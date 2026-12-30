@@ -192,7 +192,7 @@ fn inside(dir: &Path, to: &str) -> Option<String> {
 }
 
 /// git のコマンド(流し方は呼ぶ側が決める)
-fn git_command(dir: &Path, args: &[&str]) -> Command {
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
     git_cmd(&std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into()), dir, args)
 }
 
@@ -899,47 +899,7 @@ pub fn free_slot(slot: &Path, branch: &str, discard: bool) -> Result<()> {
     if git(slot, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok() {
         git(slot, &["branch", "--quiet", "-D", "--", branch])?;
     }
-    trim_target(slot);
     Ok(())
-}
-
-/// 枠の cargo の置き場から、もう要らない途中のファイル(`deps` の `.o`)だけを消し、減った量を返す。macOS の既定では、組み立てる
-/// たびに名前を変えて残り続ける。デバッガが行を引くのに使うだけなので、消しても組み立て直しは起きない(依存や incremental を
-/// 消すと、次の組み立てが遅くなり、書き込みも増える)。組み立てているあいだは、何もしない
-pub fn trim_target(slot: &Path) -> u64 {
-    let target = slot.join("target");
-    if !target.join("CACHEDIR.TAG").is_file() || std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) {
-        return 0;
-    }
-    let mut sum = 0;
-    for p in std::fs::read_dir(&target).into_iter().flatten().flatten().map(|e| e.path()) {
-        // cargo は、組み立てるあいだ、`.cargo-lock`(新しい版は `.cargo-build-lock` なども)に鍵を掛ける。1つでも取れなければ、触らない
-        let names = std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path());
-        let is_lock = |f: &PathBuf| {
-            f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(".cargo") && n.ends_with("lock"))
-        };
-        let locks: Vec<_> = names.filter(is_lock).collect();
-        let held: Vec<_> =
-            locks.iter().filter_map(|l| std::fs::File::open(l).ok().filter(|f| f.try_lock().is_ok())).collect();
-        // 閉じるだけだと、ちょうど立てている途中の子が、鍵を持ったままになることがある
-        let unlock = |held: Vec<std::fs::File>| held.iter().for_each(|f| _ = f.unlock());
-        if locks.is_empty() || held.len() != locks.len() {
-            unlock(held);
-            continue;
-        }
-        for f in std::fs::read_dir(p.join("deps")).into_iter().flatten().flatten().map(|e| e.path()) {
-            // incremental と同じ実体のもの(リンクが2つ以上)は、消しても空かないので数えない
-            let size = std::fs::symlink_metadata(&f).ok().filter(|m| m.is_file()).map(|m| {
-                use std::os::unix::fs::MetadataExt;
-                if m.nlink() > 1 { 0 } else { m.blocks() * 512 }
-            });
-            if f.extension().is_some_and(|e| e == "o") && std::fs::remove_file(&f).is_ok() {
-                sum += size.unwrap_or(0);
-            }
-        }
-        unlock(held);
-    }
-    sum
 }
 
 /// 枠の置き場所の頭(`GARENNE_WORKTREES`、無ければ `$HOME/garenne`)
@@ -1166,31 +1126,6 @@ mod tests {
         // 枠が無ければ true
         assert!(untouched(&d.join("nowhere"), "main"));
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    /// 枠の target からは、要らない途中のファイルだけを消す。cargo が動いているあいだと、cargo の置き場でないものには触らない
-    #[test]
-    fn only_leftover_objects_are_trimmed_and_never_during_a_build() {
-        let dir = std::env::temp_dir().join(format!("garenne-target-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let at = |p: &str| dir.join("target").join(p);
-        std::fs::create_dir_all(at("debug/deps")).unwrap();
-        std::fs::create_dir_all(at("debug/incremental/a")).unwrap();
-        std::fs::write(at("debug/.cargo-lock"), "").unwrap();
-        let lock = std::fs::File::create(at("debug/.cargo-build-lock")).unwrap();
-        for f in ["debug/deps/a.1.o", "debug/deps/liba.rlib", "debug/incremental/a/x.o"] {
-            std::fs::write(at(f), vec![1; 50_000]).unwrap();
-        }
-        assert_eq!(trim_target(&dir), 0);
-        std::fs::write(at("CACHEDIR.TAG"), "x").unwrap();
-        lock.lock().unwrap();
-        assert_eq!(trim_target(&dir), 0);
-        assert!(at("debug/deps/a.1.o").exists());
-        lock.unlock().unwrap();
-        assert!(trim_target(&dir) >= 50_000);
-        assert!(!at("debug/deps/a.1.o").exists());
-        assert!(at("debug/deps/liba.rlib").exists() && at("debug/incremental/a/x.o").exists());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

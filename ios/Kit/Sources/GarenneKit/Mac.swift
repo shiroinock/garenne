@@ -16,13 +16,17 @@ final class Mac {
     /// 登録があるかを、まだ読めていない
     @ObservationIgnored private var unreadable = false
     @ObservationIgnored private var stamp: String?
+    /// 渡し終えた、通知の届け先
+    @ObservationIgnored private var told: (Registration, String?)?
     /// 読みに行った回の番号と、最後に使った答えの番号(引いて更新と取り直しが重なって、古い答えがあとから届いても使わない)
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var used = 0
     private let keep: any Keep
     private let door: @Sendable (Address) -> Door
+    private let seal: @Sendable () -> Seal?
 
-    init(keep: any Keep, door: @escaping @Sendable (Address) -> Door = { Door(at: $0) }) {
+    init(keep: any Keep, seal: @escaping @Sendable () -> Seal? = { nil }, door: @escaping @Sendable (Address) -> Door = { Door(at: $0) }) {
+        self.seal = seal
         self.keep = keep
         self.door = door
         wake()
@@ -45,8 +49,10 @@ final class Mac {
     var asks: [AskShown] { state?.asks.filter(\.mine) ?? [] }
 
     func pair(_ link: PairLink) async throws {
-        let token = try await door(link.at).pair(code: link.code)
-        let r = Registration(at: link.at, token: token)
+        let seal = self.seal()
+        let got = try await door(link.at).pair(code: link.code, key: seal?.open)
+        // ID を返さない前の版の Mac は、鍵も受け取っていない
+        let r = Registration(at: link.at, token: got.token, id: got.id, seal: got.id == nil ? nil : seal?.blob)
         try keep.save(r)
         forget()
         parted = nil
@@ -99,6 +105,33 @@ final class Mac {
         try await door(to.at).answer(a, token: to.token)
     }
 
+    /// 通知の届け先を Mac に渡す(token が無ければ、もう送らないでもらう)。同じものは、立ち上がってから1度だけ。
+    /// 届かなかったので、また渡すべきなら false
+    @discardableResult func tell(_ p: PushReq) async -> Bool {
+        guard let r = registration else { return true }
+        let now = (r, p.token)
+        if let told, told == now { return true }
+        do {
+            try await door(r.at).push(p, token: r.token)
+        } catch {
+            // 断られたもの(通知を知らない古い Mac も含む)は、くり返しても同じ。次に前に出たときに、また渡す
+            if case .refused = error { return true }
+            return error == .unregistered
+        }
+        if registration == r { told = now }
+        return true
+    }
+
+    /// 看板を `from` から読む
+    func board(since: String?, from: Registration) async throws(Trouble) -> BoardReply? {
+        try await door(from.at).board(token: from.token, since: since)
+    }
+
+    /// 候補を、着手してよいにする
+    func pick(_ ticket: String, to: Registration) async throws(Trouble) {
+        try await door(to.at).pick(ticket, token: to.token)
+    }
+
     /// 背景に書かれた画像
     func image(_ key: String) async throws(Trouble) -> Data {
         guard let r = registration else { throw .unregistered }
@@ -118,6 +151,7 @@ final class Mac {
         readAt = nil
         stamp = nil
         trouble = nil
+        told = nil
     }
 }
 

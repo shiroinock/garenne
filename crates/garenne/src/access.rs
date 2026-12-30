@@ -408,6 +408,7 @@ mod tests {
             start: "origin/main".into(),
             branch: format!("o/{n}"),
             worktree: format!("/w/{n}"),
+            origin: None,
             parent: None,
             by: None,
         }
@@ -533,9 +534,12 @@ mod tests {
         let (mut t, _, b, d) = tasks("take");
         let lead = |id: &str, role| Caller::Session { id: id.into(), role, dir: None };
         let ticket = |repo: &str| Ticket {
+            short: None,
+            short_auto: false,
             id: "tk-aaaaaa".into(),
             title: "x".into(),
             body: None,
+            change: None,
             repo: repo.into(),
             priority: crate::ticket::Priority::Normal,
             after: Vec::new(),

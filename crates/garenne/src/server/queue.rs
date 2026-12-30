@@ -13,6 +13,7 @@ const LOOK_ASKER: Duration = Duration::from_secs(3);
 const LOOK_ROOM: Duration = Duration::from_secs(5);
 
 const ASKER_ENDED: &str = "頼んだセッションが終わったので、列から外した";
+const WITHDRAWN: &str = "人が画面から取り下げたので、流していない。もう一度流してよいかは、人に確かめる";
 
 pub(super) async fn with_queue<T: Send + 'static>(
     core: &Arc<Core>,
@@ -99,6 +100,85 @@ async fn asker_ended(core: &Arc<Core>, by: Option<String>) {
     }
 }
 
+/// 人が画面からする、列の操作
+pub(super) enum QueueAct {
+    First,
+    Withdraw,
+    Stop,
+}
+
+pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::Which) -> Result<()> {
+    match act {
+        QueueAct::First => {
+            with_queue(core, move |q| q.first(w)).await??;
+            core.touch();
+        }
+        QueueAct::Withdraw => {
+            let job = with_queue(core, move |q| q.withdraw(w)).await??;
+            tell_asker(core, &job, "を取り下げた(まだ流していない)。流し直してよいかは、人に確かめる").await;
+            // 頼んだ側が受け取って終わるまで待つ。その前に本体が入れ替わると、次の本体に並び直して流れてしまう
+            // (この頼みが終わるまで、本体は入れ替わらない)
+            let gone = || job.proc.is_none_or(|(pid, start)| proc_gone(pid, start));
+            for _ in 0..30 {
+                if gone() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        QueueAct::Stop => {
+            let (job, proc) = with_queue(core, move |q| q.stoppable(w)).await??;
+            // 止める前に伝える(あとだと、シグナルで落ちたのを先に見て、流し直してしまう)
+            tell_asker(core, &job, "を、流している途中で止める。流し直してよいかは、人に確かめる").await;
+            if let Err(e) = with_queue(core, move |q| q.stopping(w)).await? {
+                tell_asker(
+                    core,
+                    &job,
+                    "は、止める前に終わっていた。結果を見て、途中で止まっていれば、流し直してよいかを人に確かめる",
+                )
+                .await;
+                return Err(e);
+            }
+            let left = tokio::task::spawn_blocking(move || crate::runner::stop_asked(proc)).await?;
+            if let Some((pid, _)) = left.first() {
+                anyhow::bail!("止めたが、残っているものがある(PID {pid})");
+            }
+            // 終わったと気付いて枠を空けるまで待つ(すぐ聞き直した画面に、まだ動いているように出ないように)
+            for _ in 0..30 {
+                if with_queue(core, move |q| !q.running().iter().any(|j| j.id == w.id)).await? {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+    pump(core).await;
+    Ok(())
+}
+
+/// 人が列から外すことを、頼んだセッションに伝える。黙って消えると、エージェントが、落ちたと思って流し直す
+async fn tell_asker(core: &Arc<Core>, job: &Job, what: &str) {
+    let Some(by) = job.by.clone() else { return };
+    let cmd: String = crate::visible_line(&job.cmd).chars().take(200).collect();
+    let body = format!("人が、重い処理の列の「{cmd}」{what}。");
+    if let Err(e) = core_notify(core, by, crate::proto::Kind::Info, body).await {
+        eprintln!("garenne: 列から外したことを、頼んだセッションに伝えられない: {e:#}");
+    }
+}
+
+/// リソースモニターに見せるもの
+pub(super) async fn monitor(core: &Arc<Core>) -> Result<crate::monitor::Monitor> {
+    // 終わったものを先に取る(あいだに終わったものが、両方に入らないように)
+    let from = crate::store::now_ms().saturating_sub(crate::monitor::SPAN_MS);
+    let done = with_queue(core, move |q| q.done_since(from)).await?;
+    let queue = queue_view(core).await?;
+    let names = with_tickets(core, |ts| Ok(ts.task_names())).await?;
+    let now = crate::store::now_ms();
+    let c = core.clone();
+    let made = move || crate::monitor::make(&crate::load::read(&c.data_dir, from, now), &done, &queue, &names, now);
+    Ok(tokio::task::spawn_blocking(made).await?)
+}
+
 pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     let mut v = with_queue(core, |q| {
         let (limits, warning) = Limits::load();
@@ -108,8 +188,10 @@ pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
     let by: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.by.clone()).collect();
+    let names = with_tickets(core, |ts| Ok(ts.task_names())).await?;
     let titles = with_tasks(core, move |t| {
-        Ok(tasks.iter().map(|id| Some(t.get(id.as_deref()?)?.title.clone())).collect::<Vec<_>>())
+        let name = |r: &crate::task::TaskRec| names.get(&r.id).unwrap_or(&r.title).clone();
+        Ok(tasks.iter().map(|id| t.get(id.as_deref()?).map(name)).collect::<Vec<_>>())
     })
     .await?;
     let roles =
@@ -168,6 +250,7 @@ pub(super) async fn queue_run(
         aside: false,
         guess_ms: None,
         alone,
+        first_ms: None,
     };
     let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
     pump(&core).await;
@@ -192,6 +275,7 @@ pub(super) async fn queue_run(
                             }
                             Response { ok: true, ..Default::default() }
                         }
+                        Err(_) if with_queue(&core, move |q| q.was_withdrawn(id)).await? => Response::err(WITHDRAWN),
                         Err(_) => Response::err(ASKER_ENDED),
                     };
                     return send(&mut wr, &res).await;
@@ -261,6 +345,7 @@ pub(super) async fn step_turn(
         aside: false,
         guess_ms: None,
         alone: false,
+        first_ms: None,
     };
     let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
     let turn = Turn { core: core.clone(), id };

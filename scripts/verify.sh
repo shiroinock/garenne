@@ -9,18 +9,22 @@
 #                                       同時に立つのは2つまでで、空くのを待つ(どの置き場のものも数える)
 #                                       窓は人の画面の裏に置き、前に出たら落とす(前に出すのは、人が目の前でよいと
 #                                       言ったときだけ。GARENNE_SELFTEST_FRONT に、その言葉を入れる)
+#                                       GARENNE_SELFTEST_APP=<実行ファイル> を付けると、デバッグのビルドの代わりにそれを動かす
 #   scripts/verify.sh shot <置き場>     app で立てた画面の、いま出ている窓を全部撮り、場所を出す
 #   scripts/verify.sh task <置き場>     チケット・PR の予定・工程の結果・証拠・決めたこと・報告のある仕事を1つ作る(偽物の claude は、
 #                                       確かめる段で「通った」と答えるものに書き換える)
 #   scripts/verify.sh kanban <置き場>   task に加えて、看板の5列に出すもの(候補・TODO・済み・人への質問・2枚持つ担当・
 #                                       チケット無しのタスク)を作る
 #   scripts/verify.sh phone <置き場>    tailscaled の振りを立てる(スマホの口を、この Mac の curl から試せるようにする)
+#   scripts/verify.sh many <置き場>     速さを見るための、人の実物に近い量を作る(動いているチケット 55・終わったもの 12・
+#                                       窓口への知らせ 100・人への質問 6)
 #   scripts/verify.sh stop <置き場>     置き場で立てた画面・本体・持ち手を止め、止まったことを確かめる
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # 置き場に入ると GARENNE_* を外すので、先に取っておく
 front="${GARENNE_SELFTEST_FRONT:-}"
+app_built="${GARENNE_SELFTEST_APP:-}"
 # macOS がクラッシュの報告を書くところ(この確かめ自体を試すときだけ、別のフォルダを指す)
 reports="${GARENNE_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
@@ -82,7 +86,8 @@ EOF
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
-      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 \
+      GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 GARENNE_REVERTS_POLL_MS 0 \
+      GARENNE_NAMES_POLL_MS 0 \
       GARENNE_FAKE_MAC "$g/mac.json" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
@@ -117,12 +122,14 @@ take_turn() {
 give_turn() { [ -z "$have_turn" ] || rmdir "$turn" 2>/dev/null || true; have_turn=; }
 
 app() {
-  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="$root/app/.build/debug/Garenne" watcher="$root/app/.build/debug/trialwatch" bin pid
+  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="${app_built:-$root/app/.build/debug/Garenne}" watcher="$root/app/.build/debug/trialwatch" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
-  { [ -x "$built" ] && [ -x "$watcher" ]; } || die "app/.build/debug/Garenne が無い。先に swift build --package-path app を流す"
+  { [ -x "$built" ] && [ -x "$watcher" ]; } || die "$built か $watcher が無い。先に swift build --package-path app を流す"
+  # 試しの入っていないふつうの版は、窓を人の画面に出してしまう
+  grep -aq GARENNE_SELFTEST_SHOTS "$built" || die "$built には試しが入っていない(-Xswiftc -DDEBUG を付けてビルドする)"
   case "$keep" in '' | keep) ;; *) die "4つ目に渡せるのは keep だけ: $keep" ;; esac
   [ "$mode" != window ] || keep=keep
   stop_app
@@ -274,6 +281,33 @@ $G/window.png" > /dev/null
   echo "看板に出すものを用意した"
 }
 
+many() {
+  local desk lead t k n line text
+  enter "${1:-}"
+  mkdir -p "$G/show"
+  git -C "$G/show" init -q -b main
+  git -C "$G/show" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
+  line='一覧を開くたびに並びを作り直しているので、`app/Sources/View.swift` の **組み立て** を1度だけにし、変わったものだけを描き直す。'
+  # 説明の長さは、人のもの(130〜1900 字。真ん中は 600 字)に合わせ、1行を 70 字ほどにして、行の数で変える
+  text() { local i; for ((i = 0; i < 2 + ($1 * 7) % 15 + ($1 % 18 == 0 ? 12 : 0); i++)); do echo "- $((i + 1)). $line"; done; }
+  desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
+  k="$("$GARENNE_BIN" ticket add '担当 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
+  t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --human それをやって --why 手が空いた)"
+  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  for n in $(seq 1 25); do
+    k="$("$GARENNE_BIN" ticket add "担当 $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
+    "$GARENNE_BIN" ticket give "$k" --to "$t" --why 続き > /dev/null
+    [ "$n" -le 13 ] || "$GARENNE_BIN" ticket done "$k" > /dev/null
+  done
+  for n in $(seq 1 23); do "$GARENNE_BIN" ticket add "未着手 $n:ペインを分けたときに、題が長いと右の印が隠れるのを直す" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
+  export GARENNE_SESSION_ID="$lead"
+  for n in $(seq 1 18); do "$GARENNE_BIN" ticket add "候補 $n:知らせの一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
+  for n in $(seq 1 6); do "$GARENNE_BIN" ask "質問 $n:一覧の並びは、新しいものを上にするか" --choice 上にする --choice 今のまま --background="$(text "$n")" > /dev/null; done
+  for n in $(seq 1 100); do "$GARENNE_BIN" notify --up --kind report "報告 $n
+$(text "$n")" > /dev/null; done
+  echo "多いときの中身を用意した"
+}
+
 answer() {
   local lead n
   task "$@"
@@ -395,8 +429,9 @@ case "${1:-}" in
   shot) shift; shot "$@" ;;
   task) shift; task "$@" ;;
   kanban) shift; kanban "$@" ;;
+  many) shift; many "$@" ;;
   answer) shift; answer "$@" ;;
   phone) shift; phone "$@" ;;
   stop) shift; stop "$@" ;;
-  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | answer <置き場> | phone <置き場> | stop <置き場>" ;;
+  *) die "使い方: verify.sh new | app <置き場> <試し> [秒] [keep] | shot <置き場> | task <置き場> | kanban <置き場> | many <置き場> | answer <置き場> | phone <置き場> | stop <置き場>" ;;
 esac

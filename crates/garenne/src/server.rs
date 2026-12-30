@@ -23,12 +23,15 @@ mod flows;
 mod gate_steps;
 mod load;
 mod merge_steps;
+mod naming;
+mod operate;
 mod page;
 mod phone;
 mod pty;
 mod questions;
 mod queue;
 mod requests;
+mod reverts;
 mod roles;
 mod room;
 mod routines;
@@ -55,6 +58,7 @@ use flows::*;
 use gate_steps::*;
 use load::*;
 use merge_steps::*;
+use naming::*;
 use page::*;
 use phone::*;
 use pty::*;
@@ -116,6 +120,8 @@ struct Core {
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
     giving: tokio::sync::Mutex<()>,
+    /// 開いているが、リードが何かするまで進まない PR の URL(CI が落ちた・下書き・ぶつかっている)
+    stuck_prs: Mutex<std::collections::BTreeSet<String>>,
     /// routine のオンとオフ・書いた回の記録
     routines: Mutex<crate::routine::Routines>,
     /// 人が決めた、任せる範囲の表
@@ -123,6 +129,8 @@ struct Core {
     /// 表が変わったことを知らせるのを1つずつにする鍵(同じことを2度知らせないように)
     telling_scope: tokio::sync::Mutex<()>,
     usage: Mutex<crate::usage::Usage>,
+    /// 使用量の見込み。使用量を聞くたびに作り直す
+    paces: Mutex<Vec<crate::pace::UsagePace>>,
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
@@ -134,7 +142,14 @@ struct Core {
     refreshing: tokio::sync::Mutex<()>,
     /// 人が画面で答えたことを知らせるのを1つずつにする鍵(同じ答えを2度知らせないように)
     telling: tokio::sync::Mutex<()>,
+    /// タスクのセッションが作業しているのを、最後に見た時刻(止まったものが、いつから動いていないかを数えるため)
+    /// 立て直しても続きから数えられるように、`acted.json` にも残す
+    acted: Mutex<std::collections::HashMap<String, u64>>,
+    /// 本体が止まっていた期間(動いていない時間に数えない)
+    downs: Vec<(u64, u64)>,
     phone: PhoneDoor,
+    /// 通知の届け先
+    push: Mutex<crate::push::Push>,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -247,6 +262,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let sessions = Arc::new(Mutex::new(crate::session::Sessions::load(&data)?));
     let data_dir = data.clone();
+    if let Err(e) = crate::git_gate::keep_root(&data_dir) {
+        eprintln!("garenne: 守る枠の置き場を書いておけない: {e:#}");
+    }
+    let (acted, downs) = load_acted(&data_dir);
     let questions = crate::question::Questions::load(&data_dir)?;
     let mut tickets = crate::ticket::Tickets::load(&data_dir)?;
     if let Err(e) = tickets.sweep() {
@@ -260,7 +279,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         None => Default::default(),
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
-    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
+    let push = Mutex::new(crate::push::Push::load(&data_dir));
+    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?, crate::operate::Stages::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -286,17 +306,22 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         heavy_queue: Mutex::new(heavy_queue),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
+        stuck_prs: Default::default(),
         routines: Mutex::new(routines),
         scope: Mutex::new(scope),
         telling_scope: Default::default(),
         usage: Mutex::new(usage),
+        paces: Default::default(),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
+        acted: Mutex::new(acted),
+        downs,
         telling: tokio::sync::Mutex::new(()),
         phone,
+        push,
         flows: Default::default(),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
@@ -333,21 +358,30 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(tell_swept(core.clone()));
     tokio::spawn(tell_scope_reset(core.clone()));
     tokio::spawn(tell_changes(core.clone()));
+    tokio::spawn(watch_fixed(core.clone()));
+    tokio::spawn(keep_acted(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
     tokio::spawn(run_phone(core.clone()));
+    tokio::spawn(run_push(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }
     if let Some(every) = load_poll_interval() {
         tokio::spawn(watch_load(core.clone(), every));
     }
+    if let Some(every) = names_poll_interval() {
+        tokio::spawn(watch_names(core.clone(), every));
+    }
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
     }
     if let Some(every) = waits_poll_interval() {
         tokio::spawn(watch_waits(core.clone(), every));
+    }
+    if let Some(every) = reverts::interval() {
+        tokio::spawn(reverts::watch(core.clone(), every));
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
@@ -409,6 +443,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             },
             _ = term.recv() => {
                 core.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+                // スマホからの操作は、終わったことを書いてから終わる
+                core.phone.cut_all("本体を入れ替えた");
                 let busy = core.busy.clone();
                 tokio::spawn(async move {
                     for _ in 0..300 {

@@ -49,7 +49,7 @@ final class Quote {
         guard !busy else { return }
         // 答えるモードでは、右のターミナルに入れる
         let state = AnswerState.shared
-        if state.isOpen, !SwitcherState.shared.isOpen {
+        if state.isOpen, !SwitcherState.searching {
             guard let m = material(images) else { return }
             guard let to = state.partner else { return refuse(AnswerText.nobody, "no-agent", m.count) }
             guard accepts(to, m) else { return }
@@ -70,12 +70,13 @@ final class Quote {
             return
         }
         // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
-        let onKanban = KanbanState.shared.isOpen && !SwitcherState.shared.isOpen && !OverviewState.shared.isOpen
+        let onKanban = KanbanState.shared.isOpen && !SwitcherState.searching && !OverviewState.shared.isOpen
             && !(images ?? PicturePick.shared.shown).isEmpty
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
-        guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
+        // 画像は、選んだあとにキーがほかへ移っていることがある
+        guard let (pane, session) = target(pictures: !m.images.isEmpty && !onKanban) else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
         guard accepts(session, m) else { return }
         // 入れているあいだに、人がほかへ移ったかを見る
         func place() -> [String] { [ws.current.uuidString, ws.focused.uuidString, "\(state.isOpen)", "\(KanbanState.shared.isOpen)", "\(SwitcherState.takesKeys)"] }
@@ -213,7 +214,16 @@ final class Quote {
     private var window: NSWindow? { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
 
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
-    private func source() -> (text: String, kind: String)? { source(window?.firstResponder) }
+    /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、サイドバーなどの選択は外れるので、先に読んでおく
+    private var held: (text: String, kind: String)?
+    func hold() { held = source(window?.firstResponder) }
+    func release() { held = nil }
+    #if DEBUG
+    /// 試しが見る、いま引用に使う文
+    var picked: String? { source()?.text }
+    #endif
+
+    private func source() -> (text: String, kind: String)? { source(window?.firstResponder) ?? held }
 
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
@@ -237,8 +247,16 @@ final class Quote {
     }
 
     /// 入れる先:手前がエージェントならそのペイン、そうでなければ、見えているもののうち最後に手前だったエージェント
-    private func target() -> (UUID, SessionView)? {
+    /// `pictures` は、ペインの画像を入れるときか(ほかで選んだ文と一緒でも)
+    private func target(pictures: Bool) -> (UUID, SessionView)? {
         let ws = Workspace.shared, agents = ws.panes.compactMap { p in Self.agent(in: p).map { (p.id, $0) } }
+        // 質問のペインの文と画像なら、答えるモードと同じに、その質問の相手へ(答え終えたあとも、覚えている質問から引く)。相手のターミナルが
+        // 見えていなければ、ほかのエージェントには入れない
+        if let v = ws.focusedPane.flatMap({ TerminalStore.shared.existing($0.id) }) as? AskPaneView,
+           pictures || AskPaneView.contains(v.window?.firstResponder) {
+            let s = v.memory.last.flatMap(AnswerState.partner(of:))
+            return agents.first { $0.1.id == s?.id }
+        }
         return ([ws.focused] + recent).lazy.compactMap { id in agents.first { $0.0 == id } }.first ?? agents.first
     }
 
@@ -249,7 +267,7 @@ final class Quote {
             return switch p.content {
             case .session(let id): s.id == id
             case .shell(let key): s.isPane && s.pty == Launch.shellPty(key)
-            case .viewer: false
+            case .viewer, .ask: false
             }
         }
     }
@@ -386,22 +404,6 @@ extension SelfTest {
         await rest(1)
         check("viewer", model.error == nil && ws.focused == pane)
         if let v = ws.panes.first(where: { if case .viewer = $0.content { true } else { false } }) { ws.close(pane: v.id) }
-        // 待っているものの一覧:文の上を引いて選ぶ
-        SidebarState.shared.open(.waiting)
-        await rest(1.5)
-        if let w = main(), let c = w.contentView {
-            let x = c.bounds.width - SidebarState.shared.panel + 30
-            for y in stride(from: c.bounds.height - 150, to: c.bounds.height - 420, by: -14) {
-                await drag(NSPoint(x: x, y: y), NSPoint(x: x + 260, y: y - 3))
-                if let t = w.firstResponder as? NSText, t.selectedRange.length > 0 { break }
-            }
-        }
-        shot("3-sidebar")
-        press()
-        await rest(1)
-        check("sidebar", model.error == nil && ws.focused == pane)
-        SidebarState.shared.close()
-        await rest(0.5)
         // マウスを受けるプログラム:放したあとにクリップボードへ写される
         if let v = terminal(pane) {
             let r = v.convert(v.bounds, to: nil)

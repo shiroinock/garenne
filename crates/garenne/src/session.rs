@@ -95,6 +95,10 @@ pub struct SessionRec {
     /// 読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// 立てたときに選んだモデル・重さと、そのわけ(人がシェルで立てたものと、前の版が書いたものには無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub pick: Option<crate::pick::Pick>,
 }
 
 /// 読むだけの役(レビュー)の Claude Code に渡す道具(設計の文書の「6.」の「役ごとの起動の設定」)。`--allowedTools` は
@@ -568,7 +572,7 @@ pub fn garenne_bin_dir(data: &Path, exe: &Path) -> Result<PathBuf> {
     if !keep(&shared) {
         relink(&shared, &target)?;
     }
-    crate::windows::write_gates(&dir, None)?;
+    crate::windows::write_gates(data, &dir, None)?;
     Ok(dir)
 }
 
@@ -587,7 +591,7 @@ pub fn relink_session_bins(data: &Path, exe: &Path) -> Result<()> {
             relink(&link, &target)?;
             // 包みの無い版から動いているセッションにも、包みを置く
             if let Some(dir) = link.parent().filter(|d| *d != bin) {
-                crate::windows::write_gates(dir, None)?;
+                crate::windows::write_gates(data, dir, None)?;
             }
         }
     }
@@ -732,6 +736,9 @@ pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> 
                 && k != crate::process::MARK_ENV
                 && k != garenne_pty::STEP_SOCKS_ENV
                 && k != crate::queue::HELD_ENV
+                && k != crate::queue::WEIGHT_ENV
+                // 1回だけの許しと、試しの印
+                && !matches!(k, "GARENNE_IOS_SIM_SAID" | "IOS_SIM_TURN")
                 && !k.starts_with("CODEX_SANDBOX")
         })
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -895,6 +902,7 @@ mod tests {
             last_role: None,
             relaunchable: false,
             read_only: false,
+            pick: None,
         }
     }
 

@@ -79,6 +79,41 @@ pub fn origin(dir: &Path) -> Result<Slug> {
         .with_context(|| format!("origin({})が、GitHub のリポジトリでない", without_login(&fetch)))
 }
 
+/// `dir` から push すると行く先の、GitHub のリポジトリ(`url.<base>.insteadOf` などの置き換えのあと)。GitHub でなければ None
+pub fn destination(dir: &Path) -> Option<String> {
+    let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"]).ok()?;
+    let mut all = push.lines();
+    let one = all.next().filter(|_| all.next().is_none())?;
+    resolved(one).map(|s| s.to_string().to_lowercase())
+}
+
+/// タスクを立てるときに覚えておく、push する先。GitHub のリポジトリと書いてあるのに、置き換えで別のところ(手元のフォルダなど)へ行く
+/// ときは、その行き先も書いておく(試しのために、わざとそうしたリポジトリでも、変わっていないかを比べられるように)
+pub fn meant(dir: &Path) -> Option<String> {
+    destination(dir).or_else(|| {
+        let written = origin(dir).ok()?.to_string().to_lowercase();
+        let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"]).ok()?;
+        Some(format!("{written}(行き先は {})", without_login(&push)))
+    })
+}
+
+/// [`origin`] と同じ。ただし、push する先が、タスクを立てたとき(`was`)と違えば断る(試しの台本などが、worktree で共用している
+/// 設定を書き換えていると、別のところへ push する)
+pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
+    if let Some(was) = was {
+        let now = meant(dir);
+        if now.as_deref() != Some(was) {
+            bail!(
+                "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
+                 取り違えなら、人か窓口が戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
+                 このタスクは手で push・マージするか、立て直す",
+                now.as_deref().unwrap_or("GitHub のリポジトリでない")
+            );
+        }
+    }
+    origin(dir)
+}
+
 fn gh(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new(std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into()));
     cmd.current_dir(dir).args(args).env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0");
@@ -115,6 +150,56 @@ pub fn prs_of(dir: &Path, at: &Slug, branch: &str) -> Result<Vec<Listed>> {
     let args = ["pr", "list", "-R", &repo, "--head", branch, "--state", "all", "--limit", "100", "--json", fields];
     let all: Vec<Listed> = serde_json::from_str(&gh(dir, &args)?).context("gh の PR の一覧が読めない")?;
     Ok(all.into_iter().filter(|p| !p.is_cross_repository).collect())
+}
+
+/// 前の PR を取り消す、マージ済みの PR
+pub struct Revert {
+    pub url: String,
+    /// 取り消した PR の URL
+    pub undone: Vec<String>,
+    /// マージされた時刻(ミリ秒)
+    pub at_ms: u64,
+}
+
+/// 近ごろマージされた、取り消しの PR。GitHub の「Revert」で作ったもの(ブランチの名前か本文に、元の番号が入る)だけが分かる
+pub fn reverts(dir: &Path) -> Result<Vec<Revert>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Pr {
+        url: String,
+        #[serde(default)]
+        body: String,
+        head_ref_name: String,
+        at: u64,
+    }
+    let at = origin(dir)?;
+    let repo = at.to_string();
+    let args = ["pr", "list", "-R", &repo, "--state", "merged", "--search", "revert in:title sort:updated-desc"];
+    let args = [&args[..], &["--limit", "100", "--json", "url,body,headRefName,mergedAt"]].concat();
+    let args = [&args[..], &["--jq", "[.[] | {url, body, headRefName, at: (.mergedAt | fromdateiso8601)}]"]].concat();
+    let all: Vec<Pr> = serde_json::from_str(&gh(dir, &args)?).context("gh の PR の一覧が読めない")?;
+    // origin の書き方(大文字と小文字・前の名前)でなく、GitHub の返した URL に合わせる
+    let made = |p: Pr| {
+        let base = p.url.rsplit_once('/')?.0;
+        let undone = undone(&at, &p.head_ref_name, &p.body).into_iter().map(|n| format!("{base}/{n}")).collect();
+        Some(Revert { undone, at_ms: p.at * 1000, url: p.url })
+    };
+    Ok(all.into_iter().filter_map(made).filter(|r| !r.undone.is_empty()).collect())
+}
+
+/// 取り消しの PR のブランチの名前(`revert-<番号>-…`)と、本文(`Reverts owner/repo#<番号>`)から、元の PR の番号を読む
+fn undone(at: &Slug, branch: &str, body: &str) -> Vec<u64> {
+    let digits = |s: &str| s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok();
+    let mut out: Vec<u64> = branch.strip_prefix("revert-").and_then(digits).into_iter().collect();
+    for line in body.lines() {
+        let Some((of, n)) = line.trim().strip_prefix("Reverts ").and_then(|r| r.split_once('#')) else { continue };
+        if of.is_empty() || of.eq_ignore_ascii_case(&format!("{}/{}", at.owner, at.repo)) {
+            out.extend(digits(n));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// `head` を origin の `branch` に push する(force はしない)
@@ -368,6 +453,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_revert_names_what_it_undoes() {
+        let at = slug("https://github.com/o/r").unwrap();
+        assert_eq!(undone(&at, "revert-12-fix", "Reverts o/r#12"), [12]);
+        assert_eq!(undone(&at, "undo", "わけ\nReverts o/r#7\nReverts #8"), [7, 8]);
+        // よそのリポジトリの番号や、ただ番号が出てくるだけのものは、取り違えない
+        assert!(undone(&at, "revert-fix", "Reverts other/r#12\nsee #3").is_empty());
+    }
+
+    #[test]
     fn repositories_are_read_from_urls() {
         let is = |u: &str| slug(u).map(|s| s.to_string());
         let want = Some("github.com/me/a.b".to_string());
@@ -425,5 +519,33 @@ mod tests {
         assert_eq!(read_seen(&pr("h", false, &two)).unwrap().checks.len(), 2);
         assert!(read_seen(&pr("h", true, run)).is_err());
         assert!(read_seen(r#"{"data":{"repository":{"pullRequest":null}}}"#).is_err());
+    }
+
+    #[test]
+    fn a_push_goes_only_where_the_task_was_made_for() {
+        let d = std::env::temp_dir().join(format!("garenne-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let run = |args: &[&str]| git(&d, args).unwrap();
+        run(&["init", "-q"]);
+        assert_eq!(destination(&d), None);
+        run(&["remote", "add", "origin", "https://github.com/me/proj"]);
+        let was = destination(&d);
+        assert!(was.as_deref().is_some_and(|w| w.ends_with("me/proj")), "{was:?}");
+        let ok = || origin_as(&d, was.as_deref()).is_ok();
+        assert!(ok());
+        // 書き方だけが違うものは、同じ
+        run(&["remote", "set-url", "origin", "git@github.com:Me/proj.git"]);
+        assert!(ok());
+        // 置き換えで、別のところへ行く(`origin` だけでは分からない)
+        run(&["config", "url./tmp/fake.git.insteadOf", "git@github.com:Me/proj.git"]);
+        assert!(origin(&d).is_ok() && !ok());
+        // 試しのために、わざと置き換えてから立てたタスクは、変わらなければ通す
+        let toy = meant(&d);
+        assert!(toy.as_deref().is_some_and(|t| t.contains("/tmp/fake.git")) && origin_as(&d, toy.as_deref()).is_ok());
+        run(&["config", "--unset", "url./tmp/fake.git.insteadOf"]);
+        run(&["remote", "set-url", "origin", "https://github.com/me/other"]);
+        assert!(!ok() && origin_as(&d, None).is_ok() && origin_as(&d, toy.as_deref()).is_err());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

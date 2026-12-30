@@ -101,6 +101,12 @@ final class SessionsModel: ObservableObject {
     @Published var queue: QueueCount?
     /// Claude と Codex の使用量(本体につなげないあいだは、前のものを残す。いつの数字かは一緒に出す)
     @Published var usage: [AgentUsage] = []
+    /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(計算は本体がする)
+    @Published var paces: [UsagePace] = []
+    /// いまスマホから操作しているもの
+    @Published var operating: [OperatingView] = []
+    /// 本体とのつなぎが切れていて、操作が続いているかが分からない
+    @Published var operatingUnsure = false
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
@@ -169,20 +175,26 @@ final class SessionsModel: ObservableObject {
 
     private func received(_ snap: Snapshot) {
         all = snap.sessions
-        asks = snap.asks
+        // 変わったものだけを入れる(入れるたびに、見張っている画面が描き直されるので)
+        if asks != snap.asks { asks = snap.asks }
         let back = !linked
         linked = true
         // つながらない、という断りを消す(下で、送れなかった答えのわけを出すことがある)
         if back { error = nil }
-        tasks = snap.tasks
-        queue = snap.queue
+        if tasks != snap.tasks { tasks = snap.tasks }
+        if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
+        if let p = snap.paces, p != paces { paces = p }
+        if (snap.operating ?? []) != operating { operating = snap.operating ?? [] }
+        if operatingUnsure { operatingUnsure = false }
         settleDrafts()
         if back, error == nil { remindUnsent() }
         show()
         Notifier.shared.sync(self)
         loadNotices()
         DeskWatch.shared.sync(all, tasks) { [screen] in try await screen.ask($0) }
+        // 止めるのは、後始末を待つので長くかかる
+        MonitorState.shared.ask = { [screen] in try await screen.ask($0, timeout: 20) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }
@@ -191,10 +203,11 @@ final class SessionsModel: ObservableObject {
     private func show() {
         // 止めて持ち手からも外れたものと、終わったシェルのペインのエージェント(シェルは残るので、持ち手からは
         // 外れない)は出さない(済んでいない知らせが残るものは出す)
-        sessions = all.filter {
+        let shown = all.filter {
             let done = $0.isStopped && ($0.state == "gone" || $0.isPane)
             return (!done || $0.unread > 0) && !hidden.contains($0.id)
         }
+        if sessions != shown { sessions = shown }
         syncAttached()
     }
 
@@ -209,6 +222,8 @@ final class SessionsModel: ObservableObject {
             // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
             asks = []
             queue = nil
+            // 操作は、画面とは別のつなぎなので、続いているかもしれない。消さずに、分からないと出す
+            operatingUnsure = true
             DeskWatch.shared.unlink()
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -283,7 +298,7 @@ final class SessionsModel: ObservableObject {
         guard screen.linked else { return }
         for s in all where watched.contains(s.id) {
             guard s.unread > 0, let st = s.status else {
-                notices[s.id] = nil
+                if notices[s.id] != nil { notices[s.id] = nil }
                 peeked[s.id] = nil
                 continue
             }
@@ -306,7 +321,7 @@ final class SessionsModel: ObservableObject {
                 }
             }
         }
-        notices = notices.filter { watched.contains($0.key) }
+        if notices.contains(where: { !watched.contains($0.key) }) { notices = notices.filter { watched.contains($0.key) } }
     }
 
     /// 窓口のセッション
@@ -339,8 +354,8 @@ final class SessionsModel: ObservableObject {
     }
 
     func start(_ agent: Agent) {
-        // 立てたものは後ろのペインに出るので、頼んだときに閉じる
-        AnswerState.shared.close()
+        // 立てたものは後ろのペインに出るので、重ねた画面(答えるモード・看板・ワークスペースの一覧)は、頼んだときに閉じる
+        SwitcherState.command {}
         Task {
             do {
                 // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
@@ -406,7 +421,7 @@ final class SessionsModel: ObservableObject {
             } else {
                 drafts[ask.id]?.sent = true
                 let said = [op.text, op.note].compactMap { $0 }.joined(separator: " · ")
-                let one = AnsweredAsk(question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
+                let one = AnsweredAsk(ask: ask.id, question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
                                       atMs: UInt64(Date().timeIntervalSince1970 * 1000))
                 answered = Array(([one] + answered).prefix(AnsweredAsk.kept))
             }
@@ -418,10 +433,12 @@ final class SessionsModel: ObservableObject {
     /// 変わったなら、わけとひとことを新しい質問に移す。質問ごと無くなったのに断られていれば、わけを窓の下に出す
     private func settleDrafts() {
         for (id, d) in drafts where !asks.contains(where: { $0.id == id }) && (!d.sending || d.sent) {
+            // 直しがコミットされるなどで引っ込んだ質問は、同じ ID でまた出ることがある。書きかけは残しておく
+            let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
+            if id.contains("/"), !d.sent, d.error == nil, !d.note.isEmpty, !asks.contains(where: { $0.id.hasPrefix(kind) }) { continue }
             drafts[id] = nil
             if d.sent { continue }
             // `<タスク>/<種類>-<回>`。閉じた PR(pr)の番号は PR の番号で、回ではないので移さない
-            let kind = id.prefix(through: id.lastIndex(of: "-") ?? id.startIndex)
             // エージェントが聞いたもの(q-…)は、どれも別の質問なので移さない
             if id.contains("/"), !kind.hasSuffix("/pr-"), let next = asks.first(where: { $0.id.hasPrefix(kind) }) {
                 if d.error == nil && d.note.isEmpty { continue }
@@ -575,7 +592,13 @@ struct SessionRow: View {
     }
 
     private var subtitle: String {
-        let state = session.state == "exited" ? "exited(\(session.exit.map(String.init) ?? "?"))" : session.state
+        let state = switch session.state {
+        case "running": "動いている"
+        case "exited": session.exit.map { $0 == 0 ? "終わった" : "終わった(終了コード \($0))" } ?? "終わった"
+        case "gone": "もう無い"
+        case "unknown": "様子が分からない"
+        default: session.state
+        }
         return [task, state, session.cwd].compactMap { $0 }.joined(separator: " · ")
     }
 }

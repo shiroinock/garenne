@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// tailscaled の振り。試験の相手はどれも 127.0.0.1 なので、つないできたのが誰かは `peer` で決める
-struct Tailnet {
+pub struct Tailnet {
     peer: Arc<Mutex<Value>>,
 }
 
@@ -50,20 +50,20 @@ impl Tailnet {
     }
 }
 
-struct Got {
-    status: u16,
-    head: String,
+pub struct Got {
+    pub status: u16,
+    pub head: String,
     body: Vec<u8>,
 }
 
 impl Got {
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&self.body)))
     }
 }
 
 /// 1つのつなぎで1つ頼む。`head` は足すヘッダー。Host が無ければ、正しいものを付ける
-fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -> Got {
+pub fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -> Got {
     let mut s = TcpStream::connect(at).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let mut req = format!("{method} {path} HTTP/1.1\r\nconnection: close\r\ncontent-length: {}\r\n", body.len());
@@ -80,8 +80,8 @@ fn http(at: &str, method: &str, path: &str, head: &[(&str, &str)], body: &str) -
     Got { status, head: head.to_lowercase(), body: all[end + 4..].to_vec() }
 }
 
-struct Site {
-    at: String,
+pub struct Site {
+    pub at: String,
 }
 
 impl Site {
@@ -89,10 +89,10 @@ impl Site {
         let url = view["phone"]["url"].as_str().unwrap_or_else(|| panic!("待ち受けていない: {view}"));
         Site { at: url.trim_start_matches("http://").trim_end_matches('/').to_string() }
     }
-    fn get(&self, path: &str, token: &str) -> Got {
+    pub fn get(&self, path: &str, token: &str) -> Got {
         http(&self.at, "GET", path, &[("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))], "")
     }
-    fn post(&self, path: &str, token: &str, body: Value) -> Got {
+    pub fn post(&self, path: &str, token: &str, body: Value) -> Got {
         let head = [("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))];
         http(&self.at, "POST", path, &head, &body.to_string())
     }
@@ -104,33 +104,39 @@ impl Site {
     }
 }
 
-fn code(s: &mut Screen) -> String {
+pub fn code(s: &mut Screen) -> String {
     let r = done(s.ask(json!({"op": "phone_pair"})));
     r["phone"]["pairing"]["code"].as_str().unwrap().to_string()
 }
 
-fn done(r: Value) -> Value {
+pub fn done(r: Value) -> Value {
     assert_eq!(r["ok"], true, "{r}");
     r
 }
 
-fn launch() -> (Launcher, Tailnet) {
+pub fn launch() -> (Launcher, Tailnet) {
+    launch_with(|_, _| {})
+}
+
+pub fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) -> (Launcher, Tailnet) {
     // 振りのソケットの場所は、置き場が決まってから分かるので、本体を立て直して渡す
     let mut l = Launcher::new();
     let t = Tailnet::start(&l);
     l.crash();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut cmd = garenne();
     cmd.env("GARENNE_FAKE_TAILSCALED", l.core.dir.join("tailscaled.sock"))
         .env("GARENNE_PHONE_PORT", "0")
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
+    more(&l.core.dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &l.core.dir);
     wait_sock(&l.core.sock());
     (l, t)
 }
 
-fn on(s: &mut Screen) -> Site {
+pub fn on(s: &mut Screen) -> Site {
     Site::of(&done(s.ask(json!({"op": "phone_switch", "on": true}))))
 }
 
@@ -362,4 +368,328 @@ fn a_phone_only_picks_candidates() {
         assert_eq!(site.post("/api/pick", &token, json!({"ticket": id})).status, 409, "{id}");
     }
     assert_eq!(site.get("/api/state", &token).json()["state"]["candidates"], 0);
+}
+
+/// 通知には件数だけを載せ、鍵は送る子だけが受け取る。1回だけ鳴らし、取り消した端末には送らない
+#[test]
+fn a_registered_phone_is_told_only_the_count() {
+    use p256::pkcs8::EncodePrivateKey;
+    let pem = p256::SecretKey::from_slice(&[7; 32]).unwrap().to_pkcs8_pem(Default::default()).unwrap().to_string();
+    let secret = pem.lines().nth(1).unwrap().to_string();
+    let (l, _t) = launch_with(|dir, cmd| {
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("key.p8"), &pem).unwrap();
+        // 1Password の振り:場所を値に替えて、子の環境に入れる
+        let op = format!(
+            "#!/bin/sh\n[ \"$1 $2\" = \"run --no-masking\" ] && [ -f \"${{3#--env-file=}}\" ] && [ \"$4\" = -- ] || exit 9\nshift 4\n\
+             echo op >> {0}/ops\nwhile [ -f {0}/slow ]; do sleep 0.05; done\n\
+             export GARENNE_APNS_KEY=\"$(cat {0}/key.p8)\" GARENNE_APNS_KEY_ID=ABCDE12345 GARENNE_APNS_TEAM_ID=TEAM123456\nexec \"$@\"\n",
+            dir.display()
+        );
+        // curl の振り:受け取ったものと、鍵が渡っていないことを残す
+        let curl = format!(
+            "#!/bin/sh\n{{ echo \"args $*\"; cat; echo \"key ${{GARENNE_APNS_KEY:-none}}\"; }} >> {0}/sent\ncat {0}/apple\n",
+            dir.display()
+        );
+        for (p, text) in [("op", op), ("core-bin/curl", curl)] {
+            std::fs::write(dir.join(p), text).unwrap();
+            let x = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(dir.join(p), x).unwrap();
+        }
+        std::fs::write(dir.join("apple"), "\n200").unwrap();
+        std::fs::write(dir.join("idle"), "0").unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/key.p8\nGARENNE_APNS_KEY_ID=op://v/i/key_id\nGARENNE_APNS_TEAM_ID=op://v/i/team_id\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let sent = || std::fs::read_to_string(dir.join("sent")).unwrap_or_default();
+    let posts = || sent().lines().filter(|l| l.starts_with("data = ")).map(String::from).collect::<Vec<_>>();
+    let until = |n: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while posts().len() < n {
+            assert!(Instant::now() < end, "{n} 回目が送られない: {}", sent());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let first = ask("ひみつの質問");
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sent(), "", "届け先を渡すまでは、送らない");
+
+    let to = |t: Value| site.post("/api/push", &token, json!({"token": t, "topic": "dev.garenne.phone"})).status;
+    assert_eq!(to(json!("ab/../cd")), 400);
+    assert_eq!(site.post("/api/push", "x", json!({"token": "abcd", "topic": "x"})).status, 401);
+    assert_eq!(to(json!("abcd1234")), 200);
+    // Mac を触っているあいだは、数字だけ
+    until(1);
+    assert!(posts()[0].contains("badge") && !posts()[0].contains("alert"), "{}", sent());
+    // 離れたら、1回だけ鳴らす。続けて増えたら、鳴らさずに件数を書き替える
+    std::fs::write(dir.join("idle"), "600").unwrap();
+    until(2);
+    assert!(posts()[1].contains("答え待ちが 1 件"), "{}", sent());
+    ask("2つ目");
+    until(3);
+    assert!(posts()[2].contains("答え待ちが 2 件") && !posts()[2].contains("sound"), "{}", sent());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(posts().len(), 3);
+
+    let all = sent();
+    assert!(
+        all.contains("https://api.sandbox.push.apple.com/3/device/abcd1234")
+            && all.contains("apns-topic: dev.garenne.phone")
+    );
+    // 質問も鍵も渡らず、署名と番号は引数に出ない
+    assert!(!all.contains("ひみつ") && !all.contains(&secret) && all.contains("key none"), "{all}");
+    assert!(all.lines().filter(|l| l.starts_with("args")).all(|l| !l.contains("abcd1234") && !l.contains("bearer")));
+    let log = std::fs::read_to_string(dir.join("log")).unwrap();
+    assert!(!log.contains("abcd1234") && !log.contains(&secret), "{log}");
+    let mode = std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(l.core.data().join("push.json")).unwrap());
+    assert_eq!(mode & 0o777, 0o600);
+
+    // 鍵を取り出しているあいだに答えたら、もう鳴らさない
+    let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default().lines().count();
+    let wait_op = |before: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while ops() == before {
+            assert!(Instant::now() < end, "鍵を取り出しに行かない");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let before = ops();
+    std::fs::write(dir.join("slow"), "").unwrap();
+    let short = ask("すぐ答える質問");
+    wait_op(before);
+    assert_eq!(site.post("/api/answer", &token, json!({"ask": short, "choice": "2"})).status, 200);
+    std::fs::remove_file(dir.join("slow")).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(posts().len(), 3, "{}", sent());
+    // 鍵を取り出しているあいだに取り消した端末にも、もう送らない
+    let before = ops();
+    std::fs::write(dir.join("slow"), "").unwrap();
+    let late = ask("鍵を待つあいだの質問");
+    wait_op(before);
+    let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
+    done(s.ask(json!({"op": "phone_remove", "device": id})));
+    // 取り消した答えが返ったときには、届け先はもう無い(鍵を待っていて、見回りは止まっている)
+    let kept = || std::fs::read_to_string(l.core.data().join("push.json")).unwrap();
+    assert!(!kept().contains("abcd1234"));
+    std::fs::remove_file(dir.join("slow")).unwrap();
+    assert_ne!(late, first);
+    assert_eq!(site.post("/api/answer", &token, json!({"ask": first, "choice": "赤"})).status, 401);
+    ask("3つ目");
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(posts().len(), 3, "{}", sent());
+    assert!(!kept().contains("abcd1234"));
+}
+
+/// 出ている通知は、どこかで全部答えたら消す。アプリを開いて片付いていれば、数字だけを替える
+#[test]
+fn the_notice_goes_away_when_everything_is_answered() {
+    let (l, _t) = launch_with(|dir, cmd| {
+        let x = |p: &str, text: String| {
+            std::fs::write(dir.join(p), text).unwrap();
+            std::fs::set_permissions(dir.join(p), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // 鍵を読まず、頼まれたものだけを書き残す子の振り
+        x(
+            "op",
+            format!(
+                "#!/bin/sh\necho '{{\"gone\":false,\"why\":null}}'\nwhile read -r l; do echo \"$l\" >> {}/jobs; echo '{{\"gone\":false,\"why\":null}}'; done\n",
+                dir.display()
+            ),
+        );
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let acts = || -> Vec<String> {
+        let all = std::fs::read_to_string(dir.join("jobs")).unwrap_or_default();
+        let of = |l: &str| serde_json::from_str::<Value>(l).unwrap()["note"].clone();
+        all.lines().map(|l| format!("{} {}", of(l)["act"].as_str().unwrap(), of(l)["count"])).collect()
+    };
+    let until = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while acts() != want {
+            assert!(Instant::now() < end, "{:?}", acts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let answer = |id: &str| {
+        assert_eq!(site.post("/api/answer", &token, json!({"ask": id, "choice": "1"})).status, 200);
+    };
+    let (a, b) = (ask("1つ目"), {
+        until(&["ring 1"]);
+        ask("2つ目")
+    });
+    until(&["ring 1", "replace 2"]);
+    answer(&a);
+    until(&["ring 1", "replace 2", "replace 1"]);
+    answer(&b);
+    until(&["ring 1", "replace 2", "replace 1", "clear 0"]);
+    // 次の質問で、また鳴る。開いて片付いたあとは、出し直さない
+    let c = ask("3つ目");
+    until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1"]);
+    let r = site.get("/api/state", &token).json();
+    assert_eq!(site.get(&format!("/api/state?since={}", r["stamp"].as_str().unwrap()), &token).status, 204);
+    let e = ask("4つ目");
+    let so_far = ["ring 1", "replace 2", "replace 1", "clear 0", "ring 1", "badge 2"];
+    until(&so_far);
+    answer(&c);
+    until(&[&so_far[..], &["badge 1"]].concat());
+    answer(&e);
+    until(&[&so_far[..], &["badge 1", "clear 0"]].concat());
+}
+
+/// 設定が無いあいだは、届け先と答え待ちがあっても、鍵を取り出さず、何も送らない
+#[test]
+fn nothing_is_told_without_the_setting() {
+    let (l, _t) = launch_with(|dir, cmd| {
+        for name in ["curl", "op"] {
+            let p = dir.join("core-bin").join(name);
+            std::fs::write(&p, format!("#!/bin/sh\necho {name} >> {}/called\n", dir.display())).unwrap();
+            std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!dir.join("config/garenne/push.toml").exists() && !dir.join("called").exists());
+    // 同じ様子で設定を置くと、鍵を取り出しに行く(見ていなかったのではない)
+    std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+    let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+    std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+    let op = format!("op = \"{}/core-bin/op\"\n", dir.display());
+    std::fs::write(dir.join("config/garenne/push.toml"), op).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !dir.join("called").exists() {
+        assert!(Instant::now() < end, "設定を置いても、鍵を取り出しに行かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!std::fs::read_to_string(dir.join("called")).unwrap().contains("curl"));
+}
+
+const OP_VARS: [&str; 16] = [
+    "OP_ACCOUNT",
+    "OP_BIOMETRIC_UNLOCK_ENABLED",
+    "OP_CACHE",
+    "OP_CONFIG_DIR",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
+    "OP_DEBUG",
+    "OP_FORMAT",
+    "OP_INCLUDE_ARCHIVE",
+    "OP_INJECT_NO_WARNING",
+    "OP_ISO_TIMESTAMPS",
+    "OP_LOAD_DESKTOP_APP_SETTINGS",
+    "OP_RUN_NO_MASKING",
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_SESSION",
+    "OP_SESSION_example9",
+];
+
+/// op が返らなければ、1回で止めて窓口に知らせ、`push-check` が通るまで、本体を立て直しても呼ばない
+#[test]
+fn a_stuck_key_reader_is_called_only_once() {
+    // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
+    let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
+        // 残すのは、OP_ で始まる変数の名前と、引数と決まった値が合っていたかだけ(受け取った中身は、どこにも書かない)
+        let op = format!(
+            "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
+             [ \"$#|$1|$2|$3|$4|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|push-send' ] && [ \"$5\" -ef \"$(cat {d}/exe)\" ] \\\n\
+             && [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && ok=同じ || ok=違う\n\
+             echo \"$n$ok\" >> {d}/ops\nexec sleep 60\n",
+            d = dir.display()
+        );
+        std::fs::write(dir.join("exe"), env!("CARGO_BIN_EXE_garenne")).unwrap();
+        std::fs::write(dir.join("op"), op).unwrap();
+        std::fs::set_permissions(dir.join("op"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50")
+            .env("GARENNE_FAKE_IDLE", dir.join("idle"))
+            .env("GARENNE_PUSH_WAIT_MS", "8000")
+            // 作り物。説明書の一覧にあるもの全部と、載っていないもの。決めたもののほかは、環境にあっても op に渡らない
+            .envs(OP_VARS.map(|k| (k, "x")));
+    };
+    let (mut l, _t) = launch_with(more);
+    let dir = l.core.dir.clone();
+    let mut s = Screen::subscribed(&dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+    let marker = l.core.data().join("push.stopped");
+    let wait = |what: &str, ok: &dyn Fn() -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !ok() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("止めない", &|| marker.exists());
+    let ops = || std::fs::read_to_string(dir.join("ops")).unwrap_or_default();
+    // 窓口があとから来ても、届くまで知らせる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let inbox = || ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+    wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
+    wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
+    std::thread::sleep(Duration::from_millis(500));
+    let right = "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n";
+    assert_eq!(ops(), right, "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ");
+
+    // 立て直しても、呼ばない
+    l.crash();
+    let mut cmd = garenne();
+    cmd.env("GARENNE_FAKE_TAILSCALED", dir.join("tailscaled.sock")).env("GARENNE_PHONE_PORT", "0");
+    cmd.env("GARENNE_USAGE_POLL_MS", "0")
+        .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_ROOM_POLL_MS", "0");
+    more(&dir, &mut cmd);
+    l.core.child = Launcher::serve(cmd, &dir);
+    wait_sock(&l.core.sock());
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(ops().lines().count(), 1);
+    let desk_inbox = ok(&l.cli_as(Some(&desk), &["inbox", "--peek"]));
+    assert_eq!(desk_inbox.matches("通知を止めた").count(), 1, "{desk_inbox}");
+
+    // 確かめが通らなければ、止めたまま。通れば、始め直す
+    let check = |ms: &str| {
+        let mut c = garenne();
+        c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
+        c.envs(OP_VARS.map(|k| (k, "x"))).env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
+    };
+    assert!(!check("8000") && marker.exists());
+    assert_eq!(ops(), right.repeat(2), "push-check も、同じものだけを渡す");
+    let op = format!("#!/bin/sh\necho again >> {}/ops\necho '{{\"gone\":false,\"why\":null}}'\n", dir.display());
+    std::fs::write(dir.join("op"), op).unwrap();
+    assert!(check("60000"));
+    wait("始め直さない", &|| ops().lines().filter(|l| *l == "again").count() > 1);
 }

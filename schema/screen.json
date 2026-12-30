@@ -445,6 +445,158 @@
       ],
       "type": "string"
     },
+    "LoadBand": {
+      "properties": {
+        "end_ms": {
+          "description": "まだ動いていれば無し",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "heavy": {
+          "description": "重いものか(軽いものは、薄く見せる)",
+          "type": "boolean"
+        },
+        "start_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ms",
+        "heavy"
+      ],
+      "type": "object"
+    },
+    "LoadKind": {
+      "description": "重さの持ち主の種類(印を選ぶため)",
+      "oneOf": [
+        {
+          "enum": [
+            "simulator",
+            "system",
+            "app"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "列で流しているものと、ワークフローの段",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "エージェントのセッション",
+          "type": "string"
+        }
+      ]
+    },
+    "LoadPoint": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu": {
+          "description": "全部のコアのうち、使っている割合(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "load": {
+          "description": "1分の平均の負荷",
+          "format": "double",
+          "type": "number"
+        },
+        "memory": {
+          "description": "使っているメモリの割合(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "swap_mb": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "load",
+        "memory",
+        "swap_mb"
+      ],
+      "type": "object"
+    },
+    "LoadSpike": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "load": {
+          "format": "double",
+          "type": "number"
+        },
+        "tops": {
+          "items": {
+            "$ref": "#/$defs/LoadTop"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at_ms",
+        "load",
+        "tops"
+      ],
+      "type": "object"
+    },
+    "LoadTop": {
+      "properties": {
+        "cpu": {
+          "description": "1コアを使い切ると 100",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/LoadKind"
+        },
+        "memory_mb": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "仕事の題か、アプリの名前",
+          "type": "string"
+        },
+        "what": {
+          "description": "何をしているか(コマンド・段の名前など)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "cpu",
+        "memory_mb"
+      ],
+      "type": "object"
+    },
     "LooseTask": {
       "description": "チケット無しで始めたタスク",
       "properties": {
@@ -500,6 +652,96 @@
       },
       "required": [
         "title"
+      ],
+      "type": "object"
+    },
+    "Monitor": {
+      "properties": {
+        "bands": {
+          "description": "列で流していたものが、動いていた時間(古いものから。いま動いているものも)",
+          "items": {
+            "$ref": "#/$defs/LoadBand"
+          },
+          "type": "array"
+        },
+        "cores": {
+          "description": "コアの数。負荷がこれを大きく超えると、重く感じる(記録がまだ無ければ 0)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now_ms": {
+          "description": "本体の時計で、作った時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "points": {
+          "description": "重さの移り変わり(古いものから)",
+          "items": {
+            "$ref": "#/$defs/LoadPoint"
+          },
+          "type": "array"
+        },
+        "pressure": {
+          "description": "メモリの圧力(1 ふつう・2 注意・4 危ない。記録がまだ無ければ 0)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "重い処理の列(動いているもの、流す順の待っているもの)",
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          },
+          "type": "array"
+        },
+        "spikes": {
+          "description": "続けて重かったところの、いちばん高いとき",
+          "items": {
+            "$ref": "#/$defs/LoadSpike"
+          },
+          "type": "array"
+        },
+        "tops": {
+          "description": "いま重いもの(CPU の多い順)と、それを見た時刻",
+          "items": {
+            "$ref": "#/$defs/LoadTop"
+          },
+          "type": "array"
+        },
+        "tops_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "waiting": {
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          },
+          "type": "array"
+        },
+        "warning": {
+          "description": "列の設定が使えない、など",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "now_ms",
+        "cores",
+        "pressure",
+        "points",
+        "bands",
+        "spikes",
+        "tops",
+        "running",
+        "waiting"
       ],
       "type": "object"
     },
@@ -590,6 +832,44 @@
       ],
       "type": "object"
     },
+    "OperatingView": {
+      "description": "スマホからの操作1つ",
+      "properties": {
+        "device": {
+          "description": "端末の ID(`phone_stage` で下げると、その場で切れる)",
+          "type": "string"
+        },
+        "name": {
+          "description": "端末の名前",
+          "type": "string"
+        },
+        "session": {
+          "description": "開いているターミナルのセッション(まだ開いていなければ無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "who": {
+          "description": "そのセッションの呼び名(例:「看板の速さ」のリード)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "device",
+        "name",
+        "since_ms"
+      ],
+      "type": "object"
+    },
     "Outcome": {
       "description": "確かめたことの結果",
       "oneOf": [
@@ -618,11 +898,21 @@
     },
     "PhoneDevice": {
       "properties": {
+        "can_operate": {
+          "default": false,
+          "description": "操作もできるようにできる(端末の鍵がある)",
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
         "name": {
           "type": "string"
+        },
+        "operate": {
+          "default": false,
+          "description": "操作もできるようにしてある",
+          "type": "boolean"
         },
         "paired_ms": {
           "description": "登録した時刻",
@@ -847,6 +1137,72 @@
       ],
       "type": "object"
     },
+    "QueueItem": {
+      "properties": {
+        "cmd": {
+          "type": "string"
+        },
+        "ends_ms": {
+          "description": "終わる時刻の見込み(分からないか、いつもより長引いていれば無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "heavy": {
+          "type": "boolean"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "late": {
+          "description": "動いていて、いつもより長引いている",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "仕事の題か、頼んだもの(「窓口」など)",
+          "type": "string"
+        },
+        "queued_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "starts_ms": {
+          "description": "流し始める時刻の見込み(待っているものだけ。分からなければ無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "step": {
+          "description": "ワークフローの段(ここからは、取り下げることも止めることもできない)",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "cmd",
+        "heavy",
+        "queued_ms"
+      ],
+      "type": "object"
+    },
     "RecentNotice": {
       "description": "人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える",
       "properties": {
@@ -960,6 +1316,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "monitor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Monitor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "monitor の答え"
         },
         "notices": {
           "description": "peek の答え",
@@ -1698,6 +2065,94 @@
           "type": "object"
         },
         {
+          "description": "リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)",
+          "properties": {
+            "op": {
+              "const": "monitor",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、\n`monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)",
+          "properties": {
+            "job": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_first",
+              "type": "string"
+            },
+            "queued_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "job",
+            "queued_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "列で待っているものを取り下げ、頼んだセッションに伝える",
+          "properties": {
+            "job": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_withdraw",
+              "type": "string"
+            },
+            "queued_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "job",
+            "queued_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "列で動いているものを止め、頼んだセッションに伝える",
+          "properties": {
+            "job": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "queue_stop",
+              "type": "string"
+            },
+            "queued_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "job",
+            "queued_ms"
+          ],
+          "type": "object"
+        },
+        {
           "description": "1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも",
           "properties": {
             "op": {
@@ -1967,6 +2422,27 @@
             "device"
           ],
           "type": "object"
+        },
+        {
+          "description": "端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)",
+          "properties": {
+            "device": {
+              "type": "string"
+            },
+            "op": {
+              "const": "phone_stage",
+              "type": "string"
+            },
+            "operate": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "device",
+            "operate"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -2180,6 +2656,26 @@
             }
           ],
           "description": "チケットと routine の様子(版 10 から)"
+        },
+        "operating": {
+          "description": "いまスマホから操作しているもの(版 28 から。無ければ付けない)",
+          "items": {
+            "$ref": "#/$defs/OperatingView"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "paces": {
+          "description": "使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)",
+          "items": {
+            "$ref": "#/$defs/UsagePace"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "queue": {
           "anyOf": [
@@ -2593,6 +3089,10 @@
         "id": {
           "type": "string"
         },
+        "merge_wait": {
+          "description": "あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)",
+          "type": "boolean"
+        },
         "moved_ms": {
           "description": "今の状態になった時刻",
           "format": "uint64",
@@ -2621,6 +3121,13 @@
         },
         "said": {
           "description": "書いたときに添えた、着手してよいという人の言葉(版 19 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "short": {
+          "description": "短い名前(まだ付いていなければ無し。版 26 から)",
           "type": [
             "string",
             "null"
@@ -2673,6 +3180,100 @@
         "waiting",
         "created_ms",
         "moved_ms"
+      ],
+      "type": "object"
+    },
+    "UsagePace": {
+      "description": "画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/Agent"
+        },
+        "end_mean": {
+          "description": "期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "end_recent": {
+          "description": "直近24時間の速さで、終わりに使っている見込み(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "枠の名前(`usage` の `windows` の `name` と同じ)",
+          "type": "string"
+        },
+        "out_mean_ms": {
+          "description": "それぞれの速さで、リセットの前に使い切る時刻(使い切らないなら無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "out_recent_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "points": {
+          "description": "この期間の、これまでの数字(古いものから。間を空けて選ぶ)",
+          "items": {
+            "$ref": "#/$defs/UsagePoint"
+          },
+          "type": "array"
+        },
+        "start_ms": {
+          "description": "期間の始まり(分からなければ無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "why": {
+          "description": "見込みがまだ分からないわけ(週の枠だけ)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "name"
+      ],
+      "type": "object"
+    },
+    "UsagePoint": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "used"
       ],
       "type": "object"
     },

@@ -34,11 +34,12 @@ struct AskDraft: Equatable {
     /// ひとことの欄の案内
     static func hint(_ ask: Ask, _ picked: Choice?) -> String {
         if picked?.key == other { return picked?.text ?? "答え" }
-        if ask.from == nil { return "リードへのひとこと(任意)" }
-        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
+        // 本体が聞いたもの(マージの許しなど)は、文だけでは進まない
+        if picked == nil { return ask.from == nil ? "選ばずに書くと、文だけで伝える(許したことにはならない)" : "選ばずに書くと、文だけで答える" }
+        return ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)"
     }
 
-    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
+    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする
     mutating func write(_ s: String, for ask: Ask) {
         note = s
         if choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == Self.other }) { choice = Self.other }
@@ -50,27 +51,13 @@ struct AnsweredAsk: Identifiable, Equatable {
     static let kept = 5
     /// 質問の ID は、聞き直しで同じものになることがある
     let id = UUID()
+    let ask: String
     let question: String
     /// 選んだもの(文だけで答えたなら無し)
     let choice: String?
     /// 添えた文
     let said: String?
     let atMs: UInt64
-}
-
-/// ステータスバーの、重い処理(ビルド・試験・検査)の列の数。何も無ければ出さない
-struct QueueBadge: View {
-    @ObservedObject var model: SessionsModel
-
-    static func shows(_ model: SessionsModel) -> Bool { model.queue.map { $0.running + $0.waiting > 0 } ?? false }
-
-    var body: some View {
-        if let q = model.queue, Self.shows(model) {
-            Label(q.waiting > 0 ? "重い処理 \(q.running)・待ち \(q.waiting)" : "重い処理 \(q.running)", systemImage: "hourglass")
-                .labelStyle(.titleAndIcon).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize()
-                .help("重い処理の列:動いているもの \(q.running) 件、待っているもの \(q.waiting) 件。中身は `garenne queue` で見る")
-        }
-    }
 }
 
 /// ツールバーの、人を待っているものの印。押すと答えるモードを開く。待っているものが無ければ出さない
@@ -80,7 +67,7 @@ struct WaitingBadge: View {
     @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
-        let n = WaitingList.count(model)
+        let n = Waiting.count(model)
         let others = model.asks.filter { !$0.onlyHuman }
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
         if n > 0 || !others.isEmpty || state.isOpen {
@@ -95,72 +82,11 @@ struct WaitingBadge: View {
     }
 }
 
-/// 待っているものの一覧
-struct WaitingList: View {
-    @ObservedObject var model: SessionsModel
-    @ObservedObject private var ws = Workspace.shared
-
-    /// 人を待っている件数
-    @MainActor static func count(_ model: SessionsModel) -> Int { model.asks.count(where: \.onlyHuman) + sessions(model).count }
-
-    /// いま窓に出ているもの(見ればわかる)は数えない
-    @MainActor private static func sessions(_ model: SessionsModel) -> [SessionView] { model.waiting.filter { !Workspace.shared.isShown($0) } }
-
-    var body: some View {
-        let mine = model.asks.filter(\.onlyHuman), others = model.asks.filter { !$0.onlyHuman }, sessions = Self.sessions(model)
-        list(mine, others, sessions)
-    }
-
-    private func list(_ mine: [Ask], _ others: [Ask], _ sessions: [SessionView]) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if mine.isEmpty && others.isEmpty && sessions.isEmpty {
-                    ContentUnavailableView("待っているものは無い", systemImage: "hand.raised")
-                }
-                if !mine.isEmpty {
-                    header("あなたの答えを待っている")
-                    ForEach(mine) { AskCard(model: model, ask: $0) }
-                }
-                if !sessions.isEmpty {
-                    header("セッションが待っている(押すとペインを出す)")
-                    ForEach(sessions) { s in
-                        Button {
-                            SidebarState.shared.yield()
-                            model.show(s)
-                        } label: {
-                            SessionRow(session: s, name: model.name(of: s.id), task: model.openTitle(of: s.id)).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain).card()
-                    }
-                }
-                if !others.isEmpty {
-                    header("リードが対応中(ここから答えてもよい)")
-                    ForEach(others) { AskCard(model: model, ask: $0) }
-                }
-                if !model.answered.isEmpty {
-                    header("答えたもの")
-                    ForEach(model.answered) { a in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").font(.headline).foregroundStyle(.secondary)
-                                Spacer(minLength: 0)
-                                Text(ShortTime.text(a.atMs)).font(.caption).foregroundStyle(.secondary).fixedSize()
-                            }
-                            Text(a.question).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            if let s = a.said { Text(s).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-                        }
-                        .card()
-                    }
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-    }
-
-    private func header(_ s: String) -> some View {
-        Text(s).font(.headline)
+/// 人を待っている件数(質問と、承認などで止まっているセッション)
+enum Waiting {
+    /// いま窓に出ているセッション(見ればわかる)は数えない
+    @MainActor static func count(_ model: SessionsModel) -> Int {
+        model.asks.count(where: \.onlyHuman) + model.waiting.count { !Workspace.shared.isShown($0) }
     }
 }
 
@@ -170,6 +96,13 @@ struct AskCard: View {
     let ask: Ask
     /// 選ぶところを、長い説明より先に出す(看板)
     var answersFirst = false
+    /// 質問のペインで、書いている欄を覚えておくところ。`writes` が増えたら、そこに受け手を移す
+    var memory: AskMemory?
+    var writes = 0
+    /// 「答える」を押したとき(無ければ、そのまま送る)
+    var send: (() -> Void)?
+    enum Field { case text, note }
+    @FocusState private var field: Field?
 
     var body: some View {
         let draft = Binding(get: { model.drafts[ask.id] ?? AskDraft() }, set: { model.drafts[ask.id] = $0 })
@@ -188,11 +121,12 @@ struct AskCard: View {
             .disabled(d.sending)
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
-                AskField(what, text: draft.text, locked: d.sending)
+                AskField(what, text: draft.text, locked: d.sending).focused($field, equals: .text)
             }
             HStack(alignment: .bottom) {
                 AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
-                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
+                    .focused($field, equals: .note)
+                Button(d.sending ? "送っている…" : "答える") { if let send { send() } else { model.answer(ask) } }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {
@@ -202,6 +136,9 @@ struct AskCard: View {
             if answersFirst { background }
         }
         .card()
+        // 選んだばかりの欄が並んでから移る
+        .onChange(of: writes) { DispatchQueue.main.async { field = memory?.field } }
+        .onChange(of: field) { if let field { memory?.field = field } }
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled

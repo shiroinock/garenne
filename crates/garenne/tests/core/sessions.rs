@@ -3,7 +3,7 @@
 use crate::harness::*;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -37,9 +37,19 @@ fn core_starts_lists_and_stops_sessions() {
         std::fs::read_dir(Path::new(g).parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     placed.sort();
     let want: &[&str] = if cfg!(target_os = "macos") {
-        &["codex", "garenne", "garenne-headless.cjs", "open", "osascript"]
+        &[
+            ".garenne-gates",
+            "codex",
+            "garenne",
+            "garenne-headless.cjs",
+            "git",
+            "open",
+            "osascript",
+            "xcodebuild",
+            "xcrun",
+        ]
     } else {
-        &["codex", "garenne"]
+        &[".garenne-gates", "codex", "garenne", "git"]
     };
     assert_eq!(placed, want);
     // 作業フォルダは呼んだ人のフォルダ
@@ -260,7 +270,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
     assert_eq!(peek.len(), 2);
     // 割り込みの待ちは受け継がない(済んでいない知らせに声をかけ直せるように)
-    let follow = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let follow = garenne()
         .args(["inbox", "--follow", "--session", &a])
         .env("GARENNE_CORE_SOCK", &core_sock)
         .env("GARENNE_DATA_DIR", dir.join("data"))

@@ -186,7 +186,7 @@ extension SessionsModel {
         case .session(let id): sessions.first { $0.id == id }
         case .shell(let key):
             Launch.shellPty(key).flatMap { pty in sessions.first { $0.isPane && $0.pty == pty && !$0.isEnded } }
-        case .viewer: nil
+        case .viewer, .ask: nil
         }
     }
 }

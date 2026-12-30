@@ -174,6 +174,8 @@ struct KanbanDetail: View {
             }
         }
         .onAppear { pages.watch(item.task) }
+        // 閉じてすぐ同じものを開くと、作り直されずに残っている
+        .onChange(of: state.isOpen) { _, on in if on { pages.watch(item.task) } }
         .onChange(of: item.task) { _, t in pages.watch(t) }
     }
 

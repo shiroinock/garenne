@@ -2,23 +2,30 @@ import SwiftUI
 
 @main
 struct GarenneApp: App {
+    @UIApplicationDelegateAdaptor private var bell: Bell
     @State private var mac: Mac
     @State private var round: Round
+    @State private var board: Board
+    @State private var remote = Remote(hand: FaceHand())
 
     init() {
-        let mac = Mac(keep: KeychainKeep())
+        let mac = Mac(keep: KeychainKeep(), seal: Seal.make)
         _mac = State(initialValue: mac)
         _round = State(initialValue: Round(mac: mac))
+        _board = State(initialValue: Board(mac: mac))
     }
 
     var body: some Scene {
-        WindowGroup { RootView(mac: mac, round: round) }
+        WindowGroup { RootView(mac: mac, round: round, board: board, remote: remote, bell: bell) }
     }
 }
 
 struct RootView: View {
     let mac: Mac
     let round: Round
+    let board: Board
+    let remote: Remote
+    let bell: Bell
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -26,7 +33,7 @@ struct RootView: View {
             if mac.registration == nil {
                 PairView(mac: mac)
             } else {
-                AsksView(mac: mac, round: round)
+                AsksView(mac: mac, round: round, board: board, remote: remote)
             }
         }
         .veiled()
@@ -36,15 +43,33 @@ struct RootView: View {
         } message: { l in
             Text("「\(l.question)」は、送る前に閉じていた(ほかで答えたか、取り下げられた)。\n\n\(l.text)")
         }
-        .onChange(of: mac.registration) { round.reset() }
+        .onChange(of: mac.registration) {
+            round.reset()
+            board.reset()
+            remote.stop()
+            if mac.registration == nil { bell.stop() }
+        }
         .onChange(of: mac.state) { round.tidy() }
+        // いま読めた数だけを使う(読めないときに、古い数で通知を片付けない)
+        .onChange(of: mac.readAt) { if mac.readAt != nil, phase == .active { bell.show(mac.asks.count) } }
         // 閉じたら、取り消しを待っている答えも送る
-        .onChange(of: phase) { if phase == .background { sendAndSleep() } }
+        .onChange(of: phase) { if phase == .background { remote.stop(); sendAndSleep(); bell.leave() } }
         // 前に出ているあいだだけ読む。登録し直したら、読み直す
         .task(id: Watching(on: phase == .active, registration: mac.registration)) {
             guard phase == .active else { return }
             mac.wake()
             await mac.watch()
+        }
+        .task(id: Watching(on: phase == .active, registration: mac.registration)) {
+            guard phase == .active, mac.registration != nil else { return }
+            await bell.ask()
+        }
+        .task(id: Telling(watching: Watching(on: phase == .active, registration: mac.registration), token: bell.token, decided: bell.decided)) {
+            guard phase == .active, bell.decided, let topic = Bundle.main.bundleIdentifier else { return }
+            // 許しを取り下げたことも、つながり次第伝える
+            while !Task.isCancelled, await !mac.tell(PushReq(token: bell.token, topic: topic)) {
+                try? await Task.sleep(for: .seconds(10))
+            }
         }
     }
 
@@ -61,6 +86,12 @@ struct RootView: View {
             await round.settle()
             end()
         }
+    }
+
+    private struct Telling: Equatable {
+        let watching: Watching
+        let token: String?
+        let decided: Bool
     }
 
     private struct Watching: Equatable {

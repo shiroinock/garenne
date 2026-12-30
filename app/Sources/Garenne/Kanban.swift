@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // 看板(設計の文書(非公開)の「5. 画面」):チケットを、窓いっぱいに重ねた5列で見る。⌘⇧J で開く。札を押すと、同じ画面の中で
@@ -10,6 +11,7 @@ enum KanbanText {
     static let candidate = "候補", todo = "TODO", doing = "作業中", mine = "あなたの番", done = "済み"
     static let empty = "無し", nothingForYou = "待っているものは無い"
     static let running = "動いている"
+    static let mergeWait = "マージ待ち", mergeWaitHelp = "PR は全部出してあり、CI かマージを待っている"
     static let close = "看板を閉じる", back = "看板", backHelp = "看板に戻る(esc)"
     static func more(_ n: Int) -> String { "もっと見る(残り \(n) 件)" }
     static let less = "たたむ"
@@ -206,6 +208,10 @@ final class KanbanState: ObservableObject {
     @Published var unfolded = false
     /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
     @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
+    /// 閉じたあと、列を頭まで送り直す
+    let rewind = PassthroughSubject<Void, Never>()
+    /// 閉じたあと、まだ姿を戻していない
+    private var used = false
     /// 詳細の流れの並び(↑↓ で動く先。描くたびに決まる)
     var entries: [String] = []
     /// いま選ばれて見えているもの
@@ -221,10 +227,12 @@ final class KanbanState: ObservableObject {
     /// `item` があれば、その詳細から見せる(閉じるまでは、戻ると看板になる)
     func open(_ item: String? = nil) {
         if !isOpen {
-            SwitcherState.shared.close()
+            SwitcherState.closeSearch()
             OverviewState.shared.close()
             AnswerState.shared.close()
-            (isOpen, self.item, unfolded) = (true, nil, false)
+            // 閉じてすぐ開いたときは、まだ戻していない
+            reset()
+            isOpen = true
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()
             SwitcherState.releaseKeys()
@@ -235,13 +243,52 @@ final class KanbanState: ObservableObject {
         if let item { select(item) }
     }
 
+    /// 看板がキーを受けたら、書き足す欄を出す
+    private var writes = false
+
+    /// 看板を開いて、TODO を書き足す欄を出す。看板が載るのと同時に出すと、載った看板が、欄からキーを取ってしまう
+    func openWriting() {
+        guard isOpen else {
+            writes = true
+            return open()
+        }
+        // 欄は列の上のボタンから出るので、詳細を見ていれば、先に列へ戻す
+        guard item != nil else { return writing = true }
+        escape()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen, item == nil { writing = true } }
+    }
+
+    /// 看板が載って、キーを受けた
+    func landed() {
+        guard writes else { return }
+        writes = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen { writing = true } }
+    }
+
     func close() {
         guard isOpen else { return }
-        (isOpen, writing) = (false, false)
+        (isOpen, writing, writes) = (false, false, false)
         PicturePick.shared.clear()
         TaskPageState.shared.watch(nil)
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
+        // 消えきってから、次に開くときの姿(看板の頭)に戻しておく
+        used = true
+        Task {
+            try? await Task.sleep(for: .seconds(Self.duration + 0.1))
+            if !isOpen { reset() }
+        }
+    }
+
+    /// 前に見ていた姿が残っていれば、看板の頭に戻す
+    private func reset() {
+        guard used else { return }
+        used = false
+        // 同じ値を入れても描き直しになるので、変わったものだけ
+        if item != nil { item = nil }
+        if entry != nil { entry = nil }
+        if unfolded { unfolded = false }
+        rewind.send()
     }
 
     func select(_ id: String) {
@@ -299,18 +346,17 @@ final class KanbanState: ObservableObject {
     }
 }
 
-/// 窓に重ねる看板
+/// 窓に重ねる看板。開くたびに組み立てると、札の多い Mac で 0.1 秒を超えるので、捨てずに隠しておく
 struct KanbanOverlay: View {
-    @ObservedObject var model: SessionsModel
+    let model: SessionsModel
     @ObservedObject private var state = KanbanState.shared
 
     var body: some View {
-        ZStack {
-            if state.isOpen { KanbanView(model: model).environment(\.pictureLayer, .kanban).transition(.opacity) }
-        }
-        .animation(KanbanState.motion, value: state.isOpen)
-        // 閉じていくあいだは、下のペインを押せる
-        .allowsHitTesting(state.isOpen)
+        Tucked(shown: state.isOpen, linger: KanbanState.duration + 0.05) { KanbanView(model: model).environment(\.pictureLayer, .kanban) }
+            .opacity(state.isOpen ? 1 : 0)
+            .animation(KanbanState.motion, value: state.isOpen)
+            // 閉じていくあいだは、下のペインを押せる
+            .allowsHitTesting(state.isOpen)
     }
 }
 
@@ -318,33 +364,55 @@ struct KanbanView: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = KanbanState.shared
     @ObservedObject private var board = BoardState.shared
+    @State private var last = Last()
+    /// 描くたびに作ると、中身が同じでも変わったと見なされ、下の部品が全部見直される
+    private static let links = OpenURLAction { url in
+        NoticeText.open(url)
+        return .handled
+    }
+
+    /// 隠れているあいだは、最後に見せたもののままにする(見えない札を、変わるたびに描き直さないように)。開いたときに、変わった札だけを描き直す
+    @MainActor private final class Last {
+        private var items: [KanbanItem] = [], ready = false
+        /// 見せるものと、最後のままか
+        func take(_ open: Bool, _ board: Board?, _ model: SessionsModel) -> (items: [KanbanItem], frozen: Bool) {
+            // はじめの1回は、開く前に組み立てておく
+            guard open || !ready else { return (items, true) }
+            (items, ready) = (KanbanItem.all(board, model), board != nil)
+            return (items, false)
+        }
+    }
 
     var body: some View {
-        let items = KanbanItem.all(board.board, model)
+        let (items, frozen) = last.take(state.isOpen, board.board, model)
         let item = items.first { $0.id == state.item }
-        VStack(spacing: 0) {
-            if let item {
-                KanbanDetail(model: model, item: item).id(item.id)
-            } else {
-                HStack(spacing: 10) {
-                    Text(KanbanText.title).font(.title3.bold())
-                    if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
-                    if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
-                    Spacer(minLength: 0)
-                    KanbanCloseButton()
+        ZStack {
+            // 詳細を見ているあいだも、捨てずに隠しておく(戻るときに、組み立て直さない)
+            Tucked(shown: item == nil, frozen: frozen) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text(KanbanText.title).font(.title3.bold())
+                        if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
+                        if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
+                        Spacer(minLength: 0)
+                        KanbanCloseButton()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    Divider()
+                    if board.board == nil, board.loadError == nil {
+                        ProgressView(KanbanText.reading).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        KanbanColumns(items: items, unfolded: state.unfolded).equatable()
+                    }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                Divider()
-                if board.board == nil, board.loadError == nil {
-                    ProgressView(KanbanText.reading).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    KanbanColumns(items: items)
-                }
+                .environment(\.pictureLayer, .kanban)
             }
+            if let item { KanbanDetail(model: model, item: item).id(item.id) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
-        .background(KanbanKeys().frame(width: 0, height: 0))
+        // 隠れているあいだは、キーを受けない
+        .background { if state.isOpen { KanbanKeys().frame(width: 0, height: 0) } }
         // 見ていた札が無くなったら(質問だけの札に答えた、など)、看板に戻る
         .onChange(of: state.item != nil && item == nil && board.board != nil) { _, gone in if gone { state.escape() } }
         // すき間を押しても、後ろのペインに届かないように
@@ -352,10 +420,7 @@ struct KanbanView: View {
         .onTapGesture {}
         // 欄に書いている途中の esc
         .onExitCommand { state.escape() }
-        .environment(\.openURL, OpenURLAction { url in
-            NoticeText.open(url)
-            return .handled
-        })
+        .environment(\.openURL, Self.links)
     }
 }
 
@@ -366,26 +431,34 @@ struct KanbanCloseButton: View {
 }
 
 /// 5列。狭い窓では、列を細くしすぎずに横に送る
-private struct KanbanColumns: View {
+private struct KanbanColumns: View, Equatable {
     let items: [KanbanItem]
+    let unfolded: Bool
     private static let gap: CGFloat = 14, narrow: CGFloat = 180
+    /// 書き直す時刻の起点。描くたびに `.now` から数え直すと、時刻も毎回変わり、全部の札が描き直される
+    private static let start = Date()
+    @State private var at = ScrollPosition(edge: .leading)
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.items == b.items && a.unfolded == b.unfolded }
 
     var body: some View {
         GeometryReader { geo in
             let n = CGFloat(KanbanColumn.all.count)
             let width = max(Self.narrow, ((geo.size.width - 2 * 16 - (n - 1) * Self.gap) / n).rounded(.down))
             // 経った時間は、1分ごとに書き直す
-            TimelineView(.periodic(from: .now, by: 60)) { now in
+            TimelineView(.periodic(from: Self.start, by: 60)) { now in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: Self.gap) {
                         ForEach(KanbanColumn.all, id: \.lane) { c in
-                            KanbanColumnView(column: c, items: items.filter { $0.lane == c.lane }, now: now.date).frame(width: width)
+                            KanbanColumnView(column: c, items: items.filter { $0.lane == c.lane }, unfolded: unfolded, now: now.date).frame(width: width)
                         }
                     }
                     .padding(.horizontal, 16).padding(.top, 12)
                     .frame(height: geo.size.height, alignment: .top)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .scrollPosition($at)
+                .onReceive(KanbanState.shared.rewind) { at.scrollTo(edge: .leading) }
             }
         }
     }
@@ -394,25 +467,24 @@ private struct KanbanColumns: View {
 private struct KanbanColumnView: View {
     let column: KanbanColumn
     let items: [KanbanItem]
+    let unfolded: Bool
     let now: Date
-    @ObservedObject private var state = KanbanState.shared
-    @ObservedObject private var board = BoardState.shared
+    /// 見張らない(開け閉めなどのたびに、全部の列を見直さないように)
+    private let state = KanbanState.shared
     /// 引いている札が上に来ている札(列の余白なら空の文字)
     @State private var over: String?
+    @State private var at = ScrollPosition(edge: .top)
 
     var body: some View {
         let hot = column.lane == .mine && !items.isEmpty
-        let shown = state.unfolded ? items : Array(items.prefix(column.fold ?? items.count)), rest = items.count - shown.count
+        let shown = unfolded ? items : Array(items.prefix(column.fold ?? items.count)), rest = items.count - shown.count
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Text(column.name).font(.headline).foregroundStyle(hot ? AnyShapeStyle(.orange) : AnyShapeStyle(.primary))
                 Text("\(items.count)").font(.headline).monospacedDigit().foregroundStyle(.secondary)
                 if column.lane == .todo {
                     Spacer(minLength: 0)
-                    Button(KanbanText.write, systemImage: "plus") { state.writing = true }.labelStyle(.iconOnly).help(KanbanText.write)
-                        .popover(isPresented: $state.writing, arrowEdge: .bottom) {
-                            TicketForm(repos: board.board?.repos ?? [], close: { state.writing = false }).padding(10).frame(width: 460)
-                        }
+                    KanbanWriteButton()
                 }
             }
             // 「+」のある列だけ、見出しが下がらないように
@@ -424,10 +496,8 @@ private struct KanbanColumnView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: column.look == .card ? 8 : 0) {
-                        ForEach(shown) { i in
-                            card(i)
-                        }
-                        if rest > 0 || (state.unfolded && items.count > column.fold ?? items.count) {
+                        ForEach(shown) { KanbanRow(item: $0, column: column, now: now, over: $over).equatable() }
+                        if rest > 0 || (unfolded && items.count > column.fold ?? items.count) {
                             Button(rest > 0 ? KanbanText.more(rest) : KanbanText.less) { state.unfolded.toggle() }.padding(.top, 8)
                         }
                     }
@@ -436,6 +506,8 @@ private struct KanbanColumnView: View {
                 // いつも出るスクロールバーの分だけ、送れる列の札が細くならないように
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize)
+                .scrollPosition($at)
+                .onReceive(state.rewind) { at.scrollTo(edge: .top) }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -444,17 +516,56 @@ private struct KanbanColumnView: View {
         .overlay { if over == "" { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint.opacity(0.5), lineWidth: 1.5).padding(-6).allowsHitTesting(false) } }
     }
 
+}
+
+/// TODO を書き足すボタン
+private struct KanbanWriteButton: View {
+    @ObservedObject private var state = KanbanState.shared
+    @ObservedObject private var board = BoardState.shared
+
+    var body: some View {
+        Button(KanbanText.write, systemImage: "plus") { state.writing = true }.labelStyle(.iconOnly).help(KanbanText.write)
+            .popover(isPresented: $state.writing, arrowEdge: .bottom) {
+                TicketForm(repos: board.board?.repos ?? [], close: { state.writing = false }).padding(10).frame(width: 460)
+            }
+    }
+}
+
+/// 札1枚と、押す・引く・右クリックの受け手。見せるものが同じなら描き直さない(看板は、どこかの1件が変わるたびに、全部の列を見直すので)
+private struct KanbanRow: View, Equatable {
+    let item: KanbanItem
+    let column: KanbanColumn
+    /// 今の状態になってからの時間(時刻のまま持つと、毎分ではなく毎回変わる)
+    private let time: String?
+    /// 引いている札が、この札の上に来ているか
+    private let hot: Bool
+    @Binding private var over: String?
+    /// 見張らない(描くのに要る値は、上に写してある)
+    private let state = KanbanState.shared, board = BoardState.shared
+
+    @MainActor init(item: KanbanItem, column: KanbanColumn, now: Date, over: Binding<String?>) {
+        (self.item, self.column, _over) = (item, column, over)
+        time = column.fields.contains(.time) ? item.movedMs.map { KanbanCard.elapsed($0, now) } : nil
+        hot = item.ticket.map { over.wrappedValue == $0.id } ?? false
+    }
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.item == b.item && a.column.lane == b.column.lane && a.time == b.time && a.hot == b.hot
+    }
+
+    var body: some View { card(item) }
+
     /// 候補と TODO の札は、引いて動かせる。Button だと、押したところから引けないので、引ける札だけは押すのを自分で受ける
     /// (引けない札でも自分で受けると、窓が手前に無いときの1回目のクリックが効かない)
     @ViewBuilder private func card(_ i: KanbanItem) -> some View {
-        let face = KanbanCard(item: i, column: column, now: now).contentShape(Rectangle())
+        let face = KanbanCard(item: i, column: column, time: time).contentShape(Rectangle())
         if let t = i.ticket, t.state == .todo || t.state == .candidate, i.lane != .mine {
             face.onTapGesture { state.select(i.id) }
                 .help(i.title)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton).accessibilityAction { state.select(i.id) }
                 .draggable(t.id)
                 .modifier(DropPlace(on: t.state == .todo, target: t.id, over: $over) { state.drop($0, on: t.id) })
-                .overlay { if over == t.id { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
+                .overlay { if hot { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(.tint, lineWidth: 2) } }
                 .contextMenu {
                     if t.state == .candidate {
                         Button(KanbanText.pick) { board.pick(t) }
@@ -495,9 +606,12 @@ private struct DropPlace: ViewModifier {
 private struct KanbanCard: View {
     let item: KanbanItem
     let column: KanbanColumn
-    let now: Date
+    let time: String?
 
     var body: some View {
+        #if DEBUG
+        let _ = SelfTest.kanbanCards += 1
+        #endif
         switch column.look {
         case .card:
             VStack(alignment: .leading, spacing: 6) {
@@ -507,7 +621,7 @@ private struct KanbanCard: View {
                     HStack(spacing: 6) {
                         if marks { KanbanMarks(item: item) }
                         Spacer(minLength: 0)
-                        if let time { time }
+                        if let time { elapsed(time) }
                     }
                 }
             }
@@ -518,16 +632,13 @@ private struct KanbanCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(item.title).font(.callout).lineLimit(1)
                 Spacer(minLength: 0)
-                if let time { time }
+                if let time { elapsed(time) }
             }
             .padding(.horizontal, 4).padding(.vertical, 5)
         }
     }
 
-    private var time: Text? {
-        guard column.fields.contains(.time), let ms = item.movedMs else { return nil }
-        return Text(Self.elapsed(ms, now)).font(.callout).monospacedDigit().foregroundStyle(.secondary)
-    }
+    private func elapsed(_ s: String) -> Text { Text(s).font(.callout).monospacedDigit().foregroundStyle(.secondary) }
 
     /// `47分`・`3時間`・`2日`
     static func elapsed(_ ms: UInt64, _ now: Date) -> String {
@@ -565,6 +676,9 @@ private struct KanbanMarks: View {
             .font(.callout)
         } else {
             Label(KanbanText.running, systemImage: "circle.dotted").font(.callout).foregroundStyle(.green).lineLimit(1)
+        }
+        if item.ticket?.mergeWait == true {
+            Label(KanbanText.mergeWait, systemImage: "arrow.triangle.merge").font(.callout).foregroundStyle(.secondary).lineLimit(1).help(KanbanText.mergeWaitHelp)
         }
     }
 }
@@ -612,13 +726,14 @@ private struct KanbanKeys: NSViewRepresentable {
             left = window
             guard KanbanState.shared.isOpen else { return }
             window.makeFirstResponder(self)
+            KanbanState.shared.landed()
             // 書いていた欄が消えたときと、Tab で後ろのペインに移ったときは、受け直す(見えないターミナルに字が入らないように)
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
                 MainActor.assumeIsolated {
                     DispatchQueue.main.async {
-                        guard let self, KanbanState.shared.isOpen, let w = self.window else { return }
+                        guard let self, KanbanState.shared.isOpen, !SwitcherState.searching, let w = self.window else { return }
                         let r = w.firstResponder
-                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
+                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
                     }
                 }
             }

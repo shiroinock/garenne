@@ -2,7 +2,7 @@
 
 use crate::harness::*;
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -12,13 +12,14 @@ fn codex_session_gets_queued_nudges() {
     let bin = fake_codex(&c.dir);
     let _ = c.child.kill();
     let _ = c.child.wait();
-    c.child = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    c.child = garenne()
         .arg("serve")
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.data())
         .env("GARENNE_CODEX_BIN", &bin)
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -98,7 +99,7 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     let dir = l.core.dir.clone();
     let desk = ok(&l.cli(&["start", "codex", "--role", "desk"])).trim().to_string();
     let hook = |args: &[&str], input: &str| -> Output {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         c.args(args)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 21;
+pub const REVISION: u32 = 28;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -88,6 +88,15 @@ pub enum ScreenOp {
     },
     /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
     Board,
+    /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
+    Monitor,
+    /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
+    /// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
+    QueueFirst { job: u64, queued_ms: u64 },
+    /// 列で待っているものを取り下げ、頼んだセッションに伝える
+    QueueWithdraw { job: u64, queued_ms: u64 },
+    /// 列で動いているものを止め、頼んだセッションに伝える
+    QueueStop { job: u64, queued_ms: u64 },
     /// 1つの仕事の中身を返す(版 13 から。`task_file` も)。終わった仕事のものも
     Task { task: String },
     /// 仕事の記録にある成果物(証拠と出力)を、名前の付いた読むだけのファイルにして、場所を返す
@@ -129,6 +138,8 @@ pub enum ScreenOp {
     PhoneUnpair,
     /// 端末の登録を取り消す
     PhoneRemove { device: String },
+    /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
+    PhoneStage { device: String, operate: bool },
 }
 
 /// 本体から流すもの
@@ -168,6 +179,9 @@ pub struct Reply {
     /// board の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<Box<Board>>,
+    /// monitor の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor: Option<Box<crate::monitor::Monitor>>,
     /// task の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Box<crate::page::TaskPage>>,
@@ -218,6 +232,9 @@ pub struct TaskRef {
 pub struct TicketView {
     pub id: String,
     pub title: String,
+    /// 短い名前(まだ付いていなければ無し。版 26 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     pub repo: String,
@@ -242,6 +259,9 @@ pub struct TicketView {
     /// 書いてないものも、このチケットのものと言える
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sole: bool,
+    /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_wait: bool,
     /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<PrView>,
@@ -382,6 +402,28 @@ pub struct Snapshot {
     /// Claude と Codex の使用量(版 11 から。まだ聞いていないか、CLI が入っていないものは入れない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Vec<crate::usage::AgentUsage>>,
+    /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paces: Option<Vec<crate::pace::UsagePace>>,
+    /// いまスマホから操作しているもの(版 28 から。無ければ付けない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operating: Option<Vec<OperatingView>>,
+}
+
+/// スマホからの操作1つ
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct OperatingView {
+    /// 端末の ID(`phone_stage` で下げると、その場で切れる)
+    pub device: String,
+    /// 端末の名前
+    pub name: String,
+    pub since_ms: u64,
+    /// 開いているターミナルのセッション(まだ開いていなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// そのセッションの呼び名(例:「看板の速さ」のリード)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
 }
 
 /// 重い処理の列で、動いているものと待っているものの数(中身は `garenne queue` で見る)
@@ -619,7 +661,14 @@ mod tests {
         apply(
             &mut flow,
             1,
-            FlowEvent::Started { name: "x".into(), def: def.into(), first: "impl".into(), ticket: None, named: false },
+            FlowEvent::Started {
+                name: "x".into(),
+                def: def.into(),
+                first: "impl".into(),
+                ticket: None,
+                named: false,
+                work: None,
+            },
         );
         let seen = |f: &Option<Flow>| {
             let f = f.as_ref().unwrap();

@@ -69,6 +69,8 @@ enum Ask {
         note: Option<String>,
     },
     Board,
+    Monitor,
+    Queue(QueueAct, crate::queue::Which),
     Task(String),
     TaskFile {
         task: String,
@@ -82,6 +84,7 @@ enum Ask {
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
 pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+    use crate::queue::Which;
     use crate::routine::RoutineAct;
     use crate::screen::{Describe, MIN_REVISION, REVISION, Reply, ScreenMessage, ScreenOp, ScreenRequest};
     use crate::ticket::TicketAct;
@@ -161,7 +164,22 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 continue;
             }
             ScreenOp::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } => {
-                Ask::Op(Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None })
+                Ask::Op(Op::Start {
+                    agent,
+                    model,
+                    effort,
+                    tier: None,
+                    why: Some(crate::pick::Why::Named),
+                    choices: Vec::new(),
+                    prompt,
+                    cwd,
+                    env,
+                    cols,
+                    rows,
+                    role,
+                    no_role,
+                    for_task: None,
+                })
             }
             ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
             ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),
@@ -169,11 +187,22 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
+            ScreenOp::Monitor => Ask::Monitor,
+            ScreenOp::QueueFirst { job: id, queued_ms } => Ask::Queue(QueueAct::First, Which { id, queued_ms }),
+            ScreenOp::QueueWithdraw { job: id, queued_ms } => Ask::Queue(QueueAct::Withdraw, Which { id, queued_ms }),
+            ScreenOp::QueueStop { job: id, queued_ms } => Ask::Queue(QueueAct::Stop, Which { id, queued_ms }),
             ScreenOp::Task { task } => Ask::Task(task),
             ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
-            ScreenOp::TicketAdd { title, body, repo, priority } => {
-                Ask::Ticket(TicketAct::Add { title, body, cwd: repo, priority, after: Vec::new(), said: None })
-            }
+            ScreenOp::TicketAdd { title, body, repo, priority } => Ask::Ticket(TicketAct::Add {
+                title,
+                short: None,
+                body,
+                change: None,
+                cwd: repo,
+                priority,
+                after: Vec::new(),
+                said: None,
+            }),
             ScreenOp::TicketPick { ticket, seen } => {
                 Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })
             }
@@ -191,6 +220,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::PhonePair => Ask::Phone(PhoneAct::Pair),
             ScreenOp::PhoneUnpair => Ask::Phone(PhoneAct::Unpair),
             ScreenOp::PhoneRemove { device } => Ask::Phone(PhoneAct::Remove(device)),
+            ScreenOp::PhoneStage { device, operate } => Ask::Phone(PhoneAct::Stage(device, operate)),
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);
@@ -203,6 +233,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         tokio::spawn(async move {
             let _busy = busy;
             let (mut list, mut shown, mut page, mut path, mut phone) = (None, None, None, None, None);
+            let mut seen = None;
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -215,6 +246,13 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     shown = Some(Box::new(b));
                     Response { ok: true, ..Default::default() }
                 }),
+                Ask::Monitor => monitor(&core).await.map(|m| {
+                    seen = Some(Box::new(m));
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Queue(act, w) => {
+                    queue_act(&core, act, w).await.map(|()| Response { ok: true, ..Default::default() })
+                }
                 Ask::Task(id) => task_page(&core, id).await.map(|p| {
                     page = Some(Box::new(p));
                     Response { ok: true, ..Default::default() }
@@ -249,6 +287,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     notices: r.notices,
                     recent: list,
                     board: shown,
+                    monitor: seen,
                     task: page,
                     path,
                     phone,
@@ -319,6 +358,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                 sessions,
                 asks: asks(&core).await?.0,
                 tasks: task_views(&core, ids).await?,
+                operating: super::operate::shown(&core).await?,
                 queue: Some(with_queue(&core, |q| q.count()).await?),
                 // routine の設定が読めないときも、ほかの一覧は流す
                 board: board_mark(&core)
@@ -326,6 +366,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                     .inspect_err(|e| eprintln!("garenne: チケットと routine の様子が分からない: {e:#}"))
                     .ok(),
                 usage: Some(core.usage.lock().unwrap_or_else(|e| e.into_inner()).all()),
+                paces: Some(core.paces.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             })
         };
         match made.await {

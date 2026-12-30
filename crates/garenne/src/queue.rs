@@ -18,6 +18,9 @@ const LINE_VERSION: u32 = 1;
 /// 待って止まらないように
 pub const HELD_ENV: &str = "GARENNE_QUEUE_HELD";
 
+/// 持っている枠の重さ。軽い枠の中から重いものを頼まれたら、重い枠も待つ(並ばずに流したときは、付けない)
+pub const WEIGHT_ENV: &str = "GARENNE_QUEUE_WEIGHT";
+
 /// 優先度の1段の差を、これだけ早く来たのと同じに数える(長く待ったものが、いつまでも追い越されないように)。見込みの差
 /// (いちばん大きくて 20 分)がどうでも、20 分早く来るまでは、上の段を追い越さない
 const STEP_MS: u64 = 40 * 60 * 1000;
@@ -56,6 +59,14 @@ pub enum Weight {
 }
 
 impl Weight {
+    /// [`WEIGHT_ENV`] に書く名前
+    pub fn name(self) -> &'static str {
+        match self {
+            Weight::Heavy => "heavy",
+            Weight::Light => "light",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Weight::Heavy => "重い",
@@ -163,13 +174,30 @@ pub struct Job {
     /// ほかの重いものが、短いものも含めて、どれも動いていないときだけ流す(長さを測るときなど)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alone: bool,
+    /// 人が「先に流す」を押した時刻(待っているあいだだけ。あとで押したものほど先)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_ms: Option<u64>,
+}
+
+/// 人が画面で指したもの。本体を立て直すと、待っているものの番号は振り直されるので、並んだ時刻も合わせて見る
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Which {
+    pub id: u64,
+    pub queued_ms: u64,
+}
+
+impl Which {
+    fn is(&self, j: &Job) -> bool {
+        (j.id, j.queued_ms) == (self.id, self.queued_ms)
+    }
 }
 
 impl Job {
     /// 小さいものから流す。`length` は、流す長さの見込み(初めてなら無い)
-    fn turn(&self, length: Option<u64>) -> (u64, u64) {
+    fn turn(&self, length: Option<u64>) -> (u64, u64, u64) {
         let length = length.unwrap_or(UNKNOWN_MS).min(LONGEST_MS) * LENGTH_WEIGHT;
-        (self.queued_ms.saturating_add(self.priority as u64 * STEP_MS + length), self.id)
+        let first = u64::MAX - self.first_ms.unwrap_or(0);
+        (first, self.queued_ms.saturating_add(self.priority as u64 * STEP_MS + length), self.id)
     }
 
     /// 流し始めてから、短いとみなす長さを超えたか
@@ -210,6 +238,14 @@ enum Event {
         /// どの commit のきれいな checkout で流したか(変更があった・流すあいだに変わった・根で流していないなら無い)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<String>,
+        /// 人が途中で止めた(流す長さの見込みにも、通ったかの記録にも使わない)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
+    },
+    /// 人が、待っているものを先頭に出した(本体が入れ替わって並び直しても、同じところに戻す)
+    First {
+        proc: (u32, u64),
+        first_ms: u64,
     },
     /// 順番が来る前に、待つのをやめた
     Left {
@@ -226,6 +262,14 @@ pub struct Ran {
     pub head: String,
     pub at_ms: u64,
     pub ok: bool,
+}
+
+/// 終わったものが動いていた時間
+#[derive(Clone, Debug, PartialEq)]
+pub struct Done {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub heavy: bool,
 }
 
 /// `dir` がリポジトリの根で、コミットしていない変更が無ければ、今の commit
@@ -261,7 +305,7 @@ pub struct QueueView {
 pub struct JobView {
     #[serde(flatten)]
     pub job: Job,
-    /// タスクの題
+    /// タスクの短い呼び名(チケットの無いタスクは、題)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 頼んだセッションの役
@@ -296,6 +340,16 @@ pub struct Queue {
     /// 流し始めたときの、きれいな checkout の場所と commit(本体を立て直すと忘れる)
     heads: HashMap<u64, (PathBuf, String)>,
     ran: Vec<Ran>,
+    /// 最近終わったものの、動いていた時間(古いものから)
+    done: VecDeque<Done>,
+    /// 人が取り下げて、まだ頼んだ側に伝えていないもの
+    withdrawn: BTreeSet<u64>,
+    /// 人が止めているもの
+    stopped: BTreeSet<u64>,
+    /// 長引いて、人が止めたコマンド。あとこの回数を流し終えるまで、短いものとは見なさない
+    hung: HashMap<(String, String), usize>,
+    /// 人が先頭に出した、待っているもののプロセスと、押した時刻
+    firsts: HashMap<(u32, u64), u64>,
 }
 
 impl Queue {
@@ -311,6 +365,11 @@ impl Queue {
             exits: HashMap::new(),
             heads: HashMap::new(),
             ran: Vec::new(),
+            done: VecDeque::new(),
+            withdrawn: BTreeSet::new(),
+            stopped: BTreeSet::new(),
+            hung: HashMap::new(),
+            firsts: HashMap::new(),
         };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
@@ -340,13 +399,32 @@ impl Queue {
                 self.next = self.next.max(job.id + 1);
                 self.running.push(job);
             }
-            Event::Ended { job, ran_ms, exit, signal, head, .. } => {
+            Event::Ended { job, ran_ms, exit, signal, head, stopped, .. } => {
                 self.running.retain(|j| j.id != job.id);
+                self.firsts.retain(|p, _| Some(*p) != job.proc);
                 // 終わり方の分からないものは、通ったとも落ちたとも言えない
-                if let Some(head) = head.filter(|_| exit.is_some() || signal.is_some()) {
+                if let Some(head) = head.filter(|_| !stopped && (exit.is_some() || signal.is_some())) {
                     self.ran.push(Ran { cmd: job.cmd.clone(), head, at_ms, ok: exit == Some(0) });
                 }
                 if let Some(ms) = ran_ms {
+                    let start_ms = job.started_ms.unwrap_or(at_ms.saturating_sub(ms));
+                    self.done.push_back(Done { start_ms, end_ms: start_ms + ms, heavy: job.weight == Weight::Heavy });
+                    while self.done.front().is_some_and(|d| d.end_ms + 2 * crate::monitor::SPAN_MS < at_ms) {
+                        self.done.pop_front();
+                    }
+                    let key = (job.place.clone(), job.cmd.clone());
+                    if stopped {
+                        if ms > SHORT_MS {
+                            self.hung.insert(key, SHORT_PAST);
+                        }
+                        return;
+                    }
+                    if let Some(n) = self.hung.get_mut(&key) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.hung.remove(&key);
+                        }
+                    }
                     let past = self.past.entry((job.place, job.cmd)).or_default();
                     past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
                     if past.len() > SHORT_PAST {
@@ -354,7 +432,12 @@ impl Queue {
                     }
                 }
             }
-            Event::Left { job, .. } => self.next = self.next.max(job.id + 1),
+            Event::First { proc, first_ms } => _ = self.firsts.insert(proc, first_ms),
+            Event::Left { job, .. } => {
+                self.stopped.remove(&job.id);
+                self.next = self.next.max(job.id + 1);
+                self.firsts.retain(|p, _| Some(*p) != job.proc);
+            }
         }
     }
 
@@ -369,11 +452,19 @@ impl Queue {
 
     /// 列に入れる。`job` の `id` はここで決める。返す口に、順番が来たら届く
     pub fn add(&mut self, mut job: Job) -> (u64, oneshot::Receiver<()>) {
+        let first = job.proc.and_then(|p| Some((p, *self.firsts.get(&p)?)));
         // 順番が来たと伝える前に本体が入れ替わったものは、同じプロセスが並び直す。流し始めたことにした枠を戻す
         for id in
             self.running.iter().filter(|j| j.proc.is_some() && j.proc == job.proc).map(|j| j.id).collect::<Vec<_>>()
         {
             self.end(id, None, None);
+        }
+        if let Some((proc, first_ms)) = first {
+            job.first_ms = Some(first_ms);
+            // 枠を戻したときに消えていれば、もう一度書く
+            if !self.firsts.contains_key(&proc) {
+                self.record(Event::First { proc, first_ms });
+            }
         }
         job.id = self.next;
         self.next += 1;
@@ -390,6 +481,68 @@ impl Queue {
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.sort_by_cached_key(|(j, _)| j.turn(self.longest(j)));
         self.waiting = waiting;
+    }
+
+    /// 人が、待っているものを先頭に出す
+    pub fn first(&mut self, w: Which) -> Result<()> {
+        // 同じミリ秒に2つ押しても、あとのものが先になるように
+        let last = self.waiting.iter().filter_map(|(j, _)| j.first_ms).max().unwrap_or(0);
+        let at = now_ms().max(last + 1);
+        let job = self.waiting_mut(w)?;
+        job.first_ms = Some(at);
+        if let Some(proc) = job.proc {
+            self.record(Event::First { proc, first_ms: at });
+        }
+        self.sort();
+        Ok(())
+    }
+
+    /// 人が、待っているものを取り下げる(待っている側には、口が閉じて伝わる)。取り下げたものを返す
+    pub fn withdraw(&mut self, w: Which) -> Result<Job> {
+        let job = self.waiting_mut(w)?.clone();
+        if job.proc.is_none() {
+            bail!("ワークフローの段は、ここからは取り下げられない(タスクのほうで止める)");
+        }
+        self.withdrawn.insert(w.id);
+        self.leave(w.id);
+        Ok(job)
+    }
+
+    /// 人が取り下げたものか(1度だけ答える)
+    pub fn was_withdrawn(&mut self, id: u64) -> bool {
+        self.withdrawn.remove(&id)
+    }
+
+    /// 人が止めてよい、動いているもの
+    pub fn stoppable(&self, w: Which) -> Result<(Job, (u32, u64))> {
+        let job = self.running.iter().find(|j| w.is(j)).context("もう終わっている")?.clone();
+        let Some((pid, start)) = job.proc else {
+            bail!("ワークフローの段は、ここからは止められない(タスクのほうで止める)");
+        };
+        // 終わったと気付く前に押したもの。通った検査を、止めたことにしない
+        if proc_gone(pid, start) {
+            bail!("もう終わっている");
+        }
+        Ok((job, (pid, start)))
+    }
+
+    /// シグナルを送る直前に、止めたと印を付ける(早く付けると、自分で終わったものまで、止めたことになる)
+    pub fn stopping(&mut self, w: Which) -> Result<()> {
+        let (_, proc) = self.stoppable(w)?;
+        // 一緒に止まるもの(軽いものの中の重いもの、など)にも付ける。止めているあいだに順番が来るかもしれないので、待っているものにも
+        let family = crate::process::Family::whole(proc);
+        let jobs = self.running.iter().chain(self.waiting.iter().map(|(j, _)| j));
+        let all: Vec<u64> = jobs.filter(|j| j.proc.is_some_and(|p| family.has(p.0))).map(|j| j.id).collect();
+        self.stopped.extend(all);
+        self.stopped.insert(w.id);
+        Ok(())
+    }
+
+    fn waiting_mut(&mut self, w: Which) -> Result<&mut Job> {
+        if self.running.iter().any(|j| w.is(j)) {
+            bail!("もう流し始めている");
+        }
+        self.waiting.iter_mut().find(|(j, _)| w.is(j)).map(|(j, _)| j).context("もう列に無い")
     }
 
     /// 待つのをやめたものを外す
@@ -510,15 +663,24 @@ impl Queue {
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
         let status = self.exits.remove(&id).filter(|_| now.is_some()).and_then(|w| w.status());
+        // 中から流していたものを人が止めて、外側が落ちたときは、落ちたと残す。止めたせいか、あとで本当に落ちたのかは見分けられず、
+        // 本当の失敗を隠すより、流し直すほうがよい
+        let stopped = self.stopped.remove(&id);
         self.record(Event::Ended {
             waited_ms: started.saturating_sub(job.queued_ms),
             ran_ms: now.map(|n| n.saturating_sub(started)),
             exit: status.and_then(|s| s.code()),
             signal: status.and_then(|s| s.signal()),
             head,
+            stopped,
             job,
         });
         self.sort();
+    }
+
+    /// `from_ms` より後ろまで動いていて、もう終わったもの
+    pub fn done_since(&self, from_ms: u64) -> Vec<Done> {
+        self.done.iter().filter(|d| d.end_ms > from_ms).cloned().collect()
     }
 
     pub fn running(&self) -> &[Job] {
@@ -572,6 +734,9 @@ impl Queue {
 
     /// 重いもののうち、いつも短いか。初めてのもの・回数の少ないもの・長いことがあったものは、短いとみなさない
     fn is_short(&self, j: &Job) -> bool {
+        if self.hung.contains_key(&(j.place.clone(), j.cmd.clone())) {
+            return false;
+        }
         let Some(past) = self.past.get(&(j.place.clone(), j.cmd.clone())) else { return false };
         let now = now_ms();
         let long_now = |r: &Job| (&r.place, &r.cmd) == (&j.place, &j.cmd) && r.is_long(now);
@@ -697,10 +862,17 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
     let (bin, args) = ask.argv.split_first().context("流すコマンドが無い")?;
     let mut cmd = std::process::Command::new(bin);
     cmd.args(args);
-    // もう枠を持っているものの中なら、並ばない
-    if std::env::var_os(HELD_ENV).is_none_or(|s| s != sock.as_os_str()) {
-        if let Some(why) = wait_turn(sock, data, &ask).await? {
-            eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
+    // もう枠を持っているものの中なら、並ばない。軽い枠しか持っていないのに重いものを流すときは、重い枠を待つ(重いものは軽い枠を
+    // 待たないので、持ったまま待っても止まらない)
+    let held = std::env::var_os(HELD_ENV).is_some_and(|s| s == sock.as_os_str());
+    let light = std::env::var_os(WEIGHT_ENV).is_some_and(|w| w == Weight::Light.name());
+    if !held || (light && ask.weight == Weight::Heavy) {
+        match wait_turn(sock, data, &ask).await? {
+            Some(why) => {
+                eprintln!("garenne: 重い処理の列を使えないので、並ばずに流す({})", crate::visible_line(&why));
+                cmd.env_remove(WEIGHT_ENV);
+            }
+            None => _ = cmd.env(WEIGHT_ENV, ask.weight.name()),
         }
         cmd.env(HELD_ENV, sock);
     }
@@ -874,11 +1046,87 @@ mod tests {
             aside: false,
             guess_ms: None,
             alone: false,
+            first_ms: None,
         }
     }
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.cmd.as_str()).collect()
+    }
+
+    #[test]
+    fn a_person_can_move_one_to_the_front_or_take_it_back() {
+        let (mut q, dir) = queue("ops");
+        let add = |q: &mut Queue, cmd: &str, at, proc| {
+            let (id, rx) = q.add(Job { proc, ..job(cmd, Weight::Heavy, Priority::Normal, at) });
+            (Which { id, queued_ms: at }, rx)
+        };
+        // 同じプロセスが並び直すと、前の分は終わったことになるので、別々にする
+        let me = |n| Some((std::process::id(), n));
+        let alive = |pid| Some((pid, crate::process::process_start(pid).unwrap()));
+        // 読み直したときに、終わったものとされないように、生きているプロセスを使う
+        let (mine, parent) = (alive(std::process::id()), alive(std::os::unix::process::parent_id()));
+        let (now, _rx) = add(&mut q, "now", 0, mine);
+        assert_eq!(names(&q.start_ready(Limits { heavy: 1, light: 1, short: 0 }, || false)), ["now"]);
+        let (a, _a) = add(&mut q, "a", 1, me(2));
+        let (b, mut b_rx) = add(&mut q, "b", 2, parent);
+        let (step, _s) = add(&mut q, "step", 3, None);
+        let order = |q: &Queue| q.waiting.iter().map(|(j, _)| j.cmd.clone()).collect::<Vec<_>>();
+        q.first(b).unwrap();
+        assert_eq!(order(&q), ["b", "a", "step"]);
+        q.first(step).unwrap();
+        assert_eq!(order(&q), ["step", "b", "a"]);
+        // 本体が入れ替わって並び直しても、先頭のまま
+        let mut next = Queue::load(&dir).unwrap();
+        let (_, _a2) = add(&mut next, "a", 1, me(2));
+        let (_, _b2) = add(&mut next, "b", 2, parent);
+        assert_eq!(order(&next), ["b", "a"]);
+        // 流し始めたと書いたあと、伝える前に入れ替わっても
+        assert_eq!(names(&next.start_ready(Limits { heavy: 2, light: 1, short: 0 }, || false)), ["b"]);
+        for _ in 0..2 {
+            let mut next = Queue::load(&dir).unwrap();
+            let (_, _a3) = add(&mut next, "a", 1, me(2));
+            let (_, _b3) = add(&mut next, "b", 2, parent);
+            assert_eq!(order(&next), ["b", "a"]);
+        }
+        drop(next);
+        // 番号だけ同じ、別のもの
+        assert!(q.withdraw(Which { queued_ms: 9, ..b }).is_err());
+        assert_eq!(q.withdraw(b).unwrap().cmd, "b");
+        assert!(b_rx.try_recv().is_err() && order(&q) == ["step", "a"]);
+        assert!(q.was_withdrawn(b.id) && !q.was_withdrawn(b.id) && !q.was_withdrawn(a.id));
+        // 段・動いているもの・もう無いものは、断る
+        assert!(q.withdraw(step).is_err() && q.first(now).is_err() && q.first(b).is_err() && q.stopping(a).is_err());
+        // 止めたものは、流す長さの見込みに入れない
+        assert_eq!(q.stoppable(now).unwrap().0.cmd, "now");
+        assert!(q.stopped.is_empty());
+        q.stopping(now).unwrap();
+        q.finish(now.id);
+        assert!(q.past.is_empty() && q.ran.is_empty() && q.done.len() == 1);
+        // 長引いて止めたものは、いつも短くても、しばらく短いものと見なさない
+        let short = || job("short", Weight::Heavy, Priority::Normal, 0);
+        let end = |q: &mut Queue, ms, stopped| {
+            let (exit, signal) = if stopped { (None, Some(9)) } else { (Some(0), None) };
+            q.apply(0, Event::Ended { job: short(), waited_ms: 0, ran_ms: Some(ms), exit, signal, head: None, stopped })
+        };
+        (0..SHORT_PAST).for_each(|_| end(&mut q, 1000, false));
+        assert!(q.is_short(&short()));
+        end(&mut q, 1000, true);
+        assert!(q.is_short(&short()));
+        end(&mut q, SHORT_MS + 1, true);
+        assert!(!q.is_short(&short()) && q.usual(&short()) == Some(1000));
+        (0..SHORT_PAST).for_each(|_| end(&mut q, 1000, false));
+        assert!(q.is_short(&short()) && q.hung.is_empty());
+        assert!(Queue::load(&dir).unwrap().past.is_empty());
+        // もう終わっているのに、本体がまだ気付いていないもの
+        q.running.push(Job {
+            proc: me(5),
+            started_ms: Some(1),
+            id: 99,
+            ..job("gone", Weight::Heavy, Priority::Normal, 7)
+        });
+        assert!(q.stopping(Which { id: 99, queued_ms: 7 }).is_err() && !q.stopped.contains(&99));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -948,7 +1196,18 @@ mod tests {
         let (mut q, dir) = queue("eta");
         for ms in [1000, 600_000, 500_000] {
             let j = Job { started_ms: Some(0), ..job("a", Weight::Heavy, Priority::Normal, 0) };
-            q.apply(0, Event::Ended { job: j, waited_ms: 0, ran_ms: Some(ms), exit: None, signal: None, head: None });
+            q.apply(
+                0,
+                Event::Ended {
+                    job: j,
+                    waited_ms: 0,
+                    ran_ms: Some(ms),
+                    exit: None,
+                    signal: None,
+                    head: None,
+                    stopped: false,
+                },
+            );
         }
         let _a = q.add(job("a", Weight::Heavy, Priority::Normal, 0));
         q.start_ready(Limits::default(), || true);
@@ -974,7 +1233,15 @@ mod tests {
             let job = job(cmd, Weight::Heavy, Priority::Normal, 0);
             q.apply(
                 0,
-                Event::Ended { job, waited_ms: 0, ran_ms: Some(*ms), exit: Some(exit), signal: None, head: None },
+                Event::Ended {
+                    job,
+                    waited_ms: 0,
+                    ran_ms: Some(*ms),
+                    exit: Some(exit),
+                    signal: None,
+                    head: None,
+                    stopped: false,
+                },
             );
         }
     }
@@ -994,7 +1261,18 @@ mod tests {
         // 終わり方の分からないものは、近い5回だけで見る
         for ran in [8 * min, 2000, 2000, 2000, 2000, 2000] {
             let job = job("steps", Weight::Heavy, Normal, 0);
-            q.apply(0, Event::Ended { job, waited_ms: 0, ran_ms: Some(ran), exit: None, signal: None, head: None });
+            q.apply(
+                0,
+                Event::Ended {
+                    job,
+                    waited_ms: 0,
+                    ran_ms: Some(ran),
+                    exit: None,
+                    signal: None,
+                    head: None,
+                    stopped: false,
+                },
+            );
         }
         assert_eq!(q.longest(&job("steps", Weight::Heavy, Normal, 0)), Some(2000));
         let mut keep = Vec::new();
@@ -1039,7 +1317,18 @@ mod tests {
         // 終わり方の分からないものは、証しにしない
         for _ in 0..3 {
             let job = job("unknown", Weight::Heavy, Priority::Normal, 0);
-            q.apply(0, Event::Ended { job, waited_ms: 0, ran_ms: Some(9), exit: None, signal: None, head: None });
+            q.apply(
+                0,
+                Event::Ended {
+                    job,
+                    waited_ms: 0,
+                    ran_ms: Some(9),
+                    exit: None,
+                    signal: None,
+                    head: None,
+                    stopped: false,
+                },
+            );
         }
         assert!(!is(&q, "unknown"));
         // 軽いものは、短いものとして扱わない。同じものがいま長引いていれば、短くない

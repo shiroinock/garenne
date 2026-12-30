@@ -156,6 +156,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<routine_cmd::RoutineCmd>,
     },
+    /// 重い検査を、別の Mac に送って流す(相手は `far.toml` に書く。いまは手で試すだけで、列からは使わない)
+    Far {
+        #[command(subcommand)]
+        cmd: FarCmd,
+    },
     /// 重い処理(ビルド・試験・検査)の列。何も付けなければ、動いているものと待っているものを出す。流すのは
     /// `garenne queue run -- <コマンド>`
     #[command(args_conflicts_with_subcommands = true)]
@@ -176,9 +181,9 @@ enum Cmd {
     /// いまの作業場所の、コミットした変更を、ほかのエージェントに1回だけレビューさせて、指摘を出す。材料と頼み方は
     /// ワークフローの review の段と同じ。ワークフローは進めない。頼んだ会話は、Codex や Claude Code の履歴に残らない
     Review {
-        /// 見せるエージェント
-        #[arg(long, value_enum, default_value = "codex")]
-        agent: garenne::session::Agent,
+        /// 見せるエージェント(既定は codex)
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         /// 重さ(方針がファイルごとに許す重さの中で、近いものになる)
         #[arg(long, value_enum, default_value = "standard")]
         tier: garenne::workflow::Tier,
@@ -403,6 +408,30 @@ pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
 }
 
 #[derive(Subcommand)]
+enum FarCmd {
+    /// 相手につながり、使えるかを確かめる
+    Check,
+    /// いまの作業フォルダの中身を送って流す。出力と終わり方は、手元で流したときと同じ。流せないか、結果が分からなければ 125
+    Run {
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// 受ける側の口(SSH の鍵に、これだけを許す形で書く)
+    #[command(hide = true)]
+    Serve {
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+    },
+    /// 受ける側で、1つの頼みを流す
+    #[command(hide = true)]
+    Work {
+        #[arg(long)]
+        root: std::path::PathBuf,
+        job: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum QueueCmd {
     /// 順番を待ってからコマンドを流す。出力・終了コード・Ctrl-C は、そのまま流したときと同じ。待つときだけ、標準エラーに
     /// そう出す。本体を使えなければ、一言出して、並ばずに流す
@@ -487,9 +516,9 @@ enum TaskCmd {
         /// ブランチの名前に入れる語(既定は題の英数字)
         #[arg(long)]
         name: Option<String>,
-        /// リードのエージェント
-        #[arg(long, value_enum, default_value = "claude")]
-        agent: garenne::session::Agent,
+        /// リードのエージェント(既定は claude)
+        #[arg(long, value_enum)]
+        agent: Option<garenne::session::Agent>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long)]
@@ -549,6 +578,16 @@ enum TaskCmd {
         ask: String,
         /// 何が足りないか・何が消えるかと、自分の見立て(画像は、絶対パスを書くとその場に並ぶ)
         note: String,
+    },
+    /// 本体が人に聞くことの、題と短い説明を書く(人の画面では、いちばん上に出る)。そのチケットを覚えていない人が、いきなり
+    /// 読んで分かるように書く。通ったもの・確かめられなかったものの一覧と、選択肢の意味は、本体が下に出す
+    Word {
+        /// 聞いていることの ID(`garenne asks` に出る)
+        ask: String,
+        /// 題。何を決めてほしいか(1行。例:「看板のカードの並べ替えを、見た目を確かめないまま仕上げてよいですか?」)
+        question: String,
+        /// 短い説明。人にとって何が変わるのか、何が大丈夫で、何がまだか
+        body: String,
     },
     /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
     Keep {
@@ -869,6 +908,24 @@ fn main() {
         let tool = argv.get(2).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
         garenne::windows::gate(&tool, argv.get(3..).unwrap_or_default(), &data_dir());
     }
+    // 鍵を持つ子。`op run` の中でだけ流れる
+    if argv.get(1).is_some_and(|a| a == "push-send") {
+        return garenne::push::send_main();
+    }
+    // 人が、通知の鍵の置き方を確かめる(何も送らない)
+    if argv.get(1).is_some_and(|a| a == "push-check") {
+        match garenne::push::check(&data_dir()) {
+            Ok(said) => println!("{said}"),
+            Err(e) => {
+                eprintln!("garenne: {}", visible(&format!("{e:#}")));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if argv.get(1).is_some_and(|a| a == "git-gate") {
+        garenne::git_gate::gate(argv.get(2..).unwrap_or_default(), &data_dir());
+    }
     if argv.get(1).is_some_and(|a| a == "codex-gate") {
         garenne::codex_gate::run(argv.get(2..).unwrap_or_default(), &data_dir());
     }
@@ -968,7 +1025,17 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
-            let line = |t: Tier, r: Option<Role>| println!("{}\t{}", t.name(), p.get(r, t));
+            let line = |t: Tier, r: Option<Role>| {
+                // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
+                let first = p.to_start(r, t);
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
+                let others = if others.is_empty() {
+                    String::new()
+                } else {
+                    format!("、ほかの候補 {}", others.join("・"))
+                };
+                println!("{}\t{first}{others}", t.name());
+            };
             for &t in Tier::value_variants() {
                 line(t, *role);
             }
@@ -1032,6 +1099,11 @@ struct Starting {
     agent: garenne::session::Agent,
     model: Option<String>,
     effort: Option<String>,
+    /// 重さで選んだなら、その重さと、選んだわけ
+    tier: Option<garenne::workflow::Tier>,
+    why: Option<garenne::pick::Why>,
+    /// プロファイルの候補の並び(本体が、枠を見て選び直す)
+    choices: Vec<garenne::profile::Assignment>,
     prompt: Option<String>,
 }
 
@@ -1045,7 +1117,15 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
     let (name, prompt) = words.split_first().context("エージェント(claude・codex)か、--tier を書く")?;
     let agent = garenne::session::Agent::from_str(name, false)
         .map_err(|_| anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。段階で選ぶなら --tier)"))?;
-    Ok(Starting { agent, model, effort, prompt: joined(prompt) })
+    Ok(Starting {
+        agent,
+        model,
+        effort,
+        tier: None,
+        why: Some(garenne::pick::Why::Named),
+        choices: Vec::new(),
+        prompt: joined(prompt),
+    })
 }
 
 /// 重さの段階と役から、プロファイルで引いて立てる。引くのは、頼んだ人の設定から
@@ -1064,9 +1144,18 @@ fn start_by_tier(
     }
     let all = garenne::profile::load()?.with_context(no_profiles)?;
     let (name, p) = all.pick(profile)?;
-    let a = p.get(role, tier).clone();
+    let a = p.to_start(role, tier).clone();
     eprintln!("garenne: プロファイル {name} の {} は {a}", tier.name());
-    Ok(Starting { agent: a.agent, model: Some(a.model), effort: a.effort, prompt: joined(words) })
+    let why = Some(p.why(role, tier, &a));
+    Ok(Starting {
+        agent: a.agent,
+        model: Some(a.model),
+        effort: a.effort,
+        tier: Some(tier),
+        why,
+        choices: p.candidates(role, tier).to_vec(),
+        prompt: joined(words),
+    })
 }
 
 #[derive(Subcommand)]
@@ -1280,6 +1369,26 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Far { cmd } => {
+            use garenne::{far, far_serve};
+            let host = || far::Host::load()?.context("相手が決まっていない(~/.config/garenne/far.toml の host)");
+            match cmd {
+                FarCmd::Serve { root } => {
+                    far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?)?;
+                }
+                FarCmd::Work { root, job } => far_serve::work(root, job)?,
+                FarCmd::Check => {
+                    let h = host()?;
+                    far::hello(&h)?;
+                    println!("使える: {}", visible(&h.host));
+                }
+                FarCmd::Run { argv } => far::finish(match host() {
+                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv),
+                    Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
+                }),
+            }
+            return Ok(());
+        }
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
             if *alone && *weight == garenne::queue::Weight::Light {
@@ -1432,6 +1541,7 @@ async fn run() -> Result<()> {
         | Cmd::Auth { .. }
         | Cmd::Codex { .. }
         | Cmd::PtyServe
+        | Cmd::Far { .. }
         | Cmd::ShellSetup { .. }
         | Cmd::RestartStaleCore
         | Cmd::Workflow { .. }
@@ -1581,7 +1691,8 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Start { cwd, attach, role, .. } => {
-            let Starting { agent, model, effort, prompt } = starting.context("立てるものを読んでいない")?;
+            let Starting { agent, model, effort, tier, why, choices, prompt } =
+                starting.context("立てるものを読んでいない")?;
             let cwd = match cwd {
                 Some(c) => std::path::absolute(c)?,
                 None => std::env::current_dir()?,
@@ -1593,9 +1704,27 @@ async fn run() -> Result<()> {
             let (cols, rows) = garenne_pty::client::terminal_size();
             let no_role = matches!(role, Some(RoleArg::None));
             let role = role.and_then(role_of);
-            let op = Op::Start { agent, model, effort, prompt, cwd, env, cols, rows, role, no_role, for_task: None };
+            let op = Op::Start {
+                agent,
+                model,
+                effort,
+                tier,
+                why,
+                choices,
+                prompt,
+                cwd,
+                env,
+                cols,
+                rows,
+                role,
+                no_role,
+                for_task: None,
+            };
             let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible(h));
+            }
             // 指した役が付かなかったら知らせる(前の版の本体は、役を読み飛ばして立てる)
             if let Some(want) = role
                 && res.role != Some(want)
@@ -1850,7 +1979,10 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
-            let op = Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: human };
+            let named = Some(agent.is_some() || model.is_some());
+            let agent = agent.unwrap_or(garenne::session::Agent::Claude);
+            let op =
+                Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: human };
             let (res, _) = client::request(sock, op).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             let lead = res.session.context("本体がリードの ID を返さなかった")?;
@@ -2023,12 +2155,23 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             eprintln!("garenne: タスク {} の枠に残った変更は、残す(様子が変われば、聞き直す)", t.id);
             Ok(())
         }
+        TaskCmd::Word { ask, question, body } => {
+            let id = ask.split_once('/').map(|(t, _)| t.to_string());
+            let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
+            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body }).await?;
+            eprintln!("garenne: 質問の文を書いた。人には、これが題と説明として出る");
+            Ok(())
+        }
         TaskCmd::Raise { ask, note } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
             use garenne::proto::TaskAct;
             let flow = ask.contains("/flow-");
-            let act = if flow { TaskAct::FlowRaise { ask, note } } else { TaskAct::LeftRaise { ask, note } };
+            let can_word = true;
+            let act = match flow {
+                true => TaskAct::FlowRaise { ask, note, can_word },
+                false => TaskAct::LeftRaise { ask, note, can_word },
+            };
             print_raised(&task_act(sock, id, act).await?);
             Ok(())
         }
@@ -2323,7 +2466,8 @@ fn print_flow(t: &garenne::task::TaskRec) {
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);
-        println!("  {}\t{}\t{what}{why}\t{head}{note}", r.n, visible(&r.step));
+        let made = r.made.as_ref().map(|m| format!("\t{}", visible(&m.text()))).unwrap_or_default();
+        println!("  {}\t{}\t{what}{why}\t{head}{made}{note}", r.n, visible(&r.step));
     }
 }
 

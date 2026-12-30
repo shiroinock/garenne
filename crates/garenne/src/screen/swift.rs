@@ -196,6 +196,7 @@ fn base_type(p: &Value) -> (String, bool) {
     let base = match ty {
         "string" => "String".into(),
         "boolean" => "Bool".into(),
+        "number" => "Double".into(),
         "integer" => match p["format"].as_str() {
             Some("uint64") => "UInt64".into(),
             Some("uint32") => "UInt32".into(),

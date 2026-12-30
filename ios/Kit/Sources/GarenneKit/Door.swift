@@ -21,7 +21,7 @@ enum Trouble: Error, Equatable, Sendable {
 }
 
 /// スマホの口との話し方。画面のことは知らない。
-/// 一覧は取り直しで読む。あとでターミナルを足すときは、流し続けるつなぎを、同じつなぐ先とトークンでここに足す。
+/// 一覧は取り直しで読む。ターミナルの操作は、流し続けるつなぎにする(`Line.swift`)。
 struct Door: Sendable {
     let at: Address
     private let session: URLSession
@@ -48,23 +48,42 @@ struct Door: Sendable {
         return c
     }
 
-    /// 番号を渡して、この端末のトークンを受け取る
-    func pair(code: String) async throws(Trouble) -> String {
-        let (_, data) = try await send("/api/pair", token: nil, body: PairReq(code: code))
-        return try decode(Paired.self, data).token
+    /// 番号と操作の公開鍵を渡して、この端末のトークンを受け取る。鍵を渡せるのは、このときだけ
+    func pair(code: String, key: Data?) async throws(Trouble) -> Paired {
+        let (_, data) = try await send("/api/pair", token: nil, body: PairReq(code: code, key: key?.base64EncodedString()))
+        return try decode(Paired.self, data)
     }
 
     /// 一覧。前に受け取った印から変わっていなければ nil
     func state(token: String, since: String?) async throws(Trouble) -> StateReply? {
-        // 印は本体の作った16進。それ以外なら付けない
-        let q = since.flatMap { $0.utf8.allSatisfy { $0.isHexDigit } ? "?since=\($0)" : nil } ?? ""
-        let (status, data) = try await send("/api/state" + q, token: token, body: Never?.none)
+        let (status, data) = try await send("/api/state" + Self.since(since), token: token, body: Never?.none)
         return status == 204 ? nil : try decode(StateReply.self, data)
     }
 
     /// 質問に答える
     func answer(_ a: AnswerReq, token: String) async throws(Trouble) {
         _ = try await send("/api/answer", token: token, body: a)
+    }
+
+    /// 看板。前に受け取った印から変わっていなければ nil
+    func board(token: String, since: String?) async throws(Trouble) -> BoardReply? {
+        let (status, data) = try await send("/api/board" + Self.since(since), token: token, body: Never?.none)
+        return status == 204 ? nil : try decode(BoardReply.self, data)
+    }
+
+    /// 候補を、着手してよいにする
+    func pick(_ ticket: String, token: String) async throws(Trouble) {
+        _ = try await send("/api/pick", token: token, body: PickReq(ticket: ticket))
+    }
+
+    // 印は本体の作った16進。それ以外なら付けない
+    private static func since(_ s: String?) -> String {
+        s.flatMap { $0.utf8.allSatisfy { $0.isHexDigit } ? "?since=\($0)" : nil } ?? ""
+    }
+
+    /// 通知の届け先を渡す
+    func push(_ p: PushReq, token: String) async throws(Trouble) {
+        _ = try await send("/api/push", token: token, body: p)
     }
 
     /// 背景に書かれた画像の中身
@@ -74,12 +93,25 @@ struct Door: Sendable {
         return try await send("/api/image/" + key, token: token, body: Never?.none).1
     }
 
-    private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
-        guard let url = URL(string: "http://\(at.text)\(path)") else { throw .mismatch }
+    /// 操作のつなぎ(`Line.swift`)。画面と履歴を戻すものは大きいので、受け取れる長さを広げる
+    func operating(token: String) throws(Trouble) -> URLSessionWebSocketTask {
+        let t = session.webSocketTask(with: try request("/api/operate", token: token, scheme: "ws"))
+        t.maximumMessageSize = 16 << 20
+        return t
+    }
+
+    /// つないでよい相手かを見て、口の印とトークンを付ける
+    private func request(_ path: String, token: String?, scheme: String = "http") throws(Trouble) -> URLRequest {
+        guard let url = URL(string: "\(scheme)://\(at.text)\(path)") else { throw .mismatch }
         guard at.isLoopback || tailnet() else { throw .noTailnet }
         var r = URLRequest(url: url)
         r.setValue("1", forHTTPHeaderField: "x-garenne")
         if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return r
+    }
+
+    private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
+        var r = try request(path, token: token)
         if let body {
             r.httpMethod = "POST"
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")

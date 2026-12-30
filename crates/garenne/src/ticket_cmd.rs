@@ -16,9 +16,16 @@ pub enum TicketCmd {
     /// 始まる。窓口は、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
     Add {
         title: String,
+        /// 短い名前(12字まで。一覧やリードの呼び名に使う)。書かなければ、本体が付ける
+        #[arg(long, value_name = "名前")]
+        short: Option<String>,
         /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
+        /// 済むと、人にとって何が変わるか(1文。例:「看板のカードを引っ張って並べ替えられる」)。作業のことを人に聞くときに、
+        /// 題の代わりに見せる。内輪の言葉・ID・ファイル名は使わない
+        #[arg(long, value_name = "1文")]
+        change: Option<String>,
         #[arg(long, value_enum, default_value = "normal")]
         priority: Priority,
         /// 先に済ませるチケット(いくつでも)
@@ -50,9 +57,15 @@ pub enum TicketCmd {
         id: String,
         #[arg(long)]
         title: Option<String>,
+        /// 短い名前(12字まで)。本体に付け直させるなら `--short ""`
+        #[arg(long, value_name = "名前")]
+        short: Option<String>,
         /// `-` なら標準入力から読む。消すなら `--body ""`
         #[arg(long)]
         body: Option<String>,
+        /// 済むと、人にとって何が変わるか(1文)。消すなら `--change ""`
+        #[arg(long, value_name = "1文")]
+        change: Option<String>,
         #[arg(long, value_enum)]
         priority: Option<Priority>,
         /// 先に済ませるチケットを、これに置き換える
@@ -175,12 +188,24 @@ fn first(res: Response) -> Result<Ticket> {
 
 pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     match cmd {
-        TicketCmd::Add { title, body, priority, after, cwd, human } => {
+        TicketCmd::Add { title, short, body, change, priority, after, cwd, human } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
             let t = first(
-                ask(sock, TicketAct::Add { title, body: crate::description(body)?, cwd, priority, after, said: human })
-                    .await?,
+                ask(
+                    sock,
+                    TicketAct::Add {
+                        title,
+                        short,
+                        body: crate::description(body)?,
+                        change,
+                        cwd,
+                        priority,
+                        after,
+                        said: human,
+                    },
+                )
+                .await?,
             )?;
             if t.state == State::Todo && t.by.is_some() && t.said.is_none() {
                 eprintln!(
@@ -217,11 +242,11 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 print_ticket(t, &waiting(t, &list), &Names::load(sock).await?);
             }
         }
-        TicketCmd::Edit { id, title, body, priority, after, no_after } => {
+        TicketCmd::Edit { id, title, short, body, change, priority, after, no_after } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, body: crate::description(body)?, priority, after };
+            let edit = Edit { title, short, body: crate::description(body)?, change, priority, after };
             if edit == Edit::default() {
-                bail!("直すものを指す(--title・--body・--priority・--after・--no-after)");
+                bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after)");
             }
             ask(sock, TicketAct::Edit { id, edit }).await?;
         }
@@ -266,6 +291,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
+            let named = Some(agent.is_some() || model.is_some());
             let agent = match agent {
                 Some(a) => a,
                 None => {
@@ -282,7 +308,8 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                     agent
                 }
             };
-            let act = TicketAct::Start { id, why, said: human, base, name, agent, model, effort, env, cols, rows };
+            let act =
+                TicketAct::Start { id, why, said: human, base, name, agent, named, model, effort, env, cols, rows };
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
@@ -315,6 +342,8 @@ fn repo_name(repo: &str) -> String {
 /// セッションとタスクを、仕事と役で呼ぶための名簿(ID は、人が見ても区別がつかないので)
 struct Names {
     tasks: Vec<garenne::task::TaskRec>,
+    /// タスクの短い呼び名
+    shorts: std::collections::BTreeMap<String, String>,
     desk: Option<String>,
 }
 
@@ -323,12 +352,18 @@ impl Names {
         let tasks = client::request(sock, Op::Tasks).await?.0.tasks.unwrap_or_default();
         let sessions = client::request(sock, Op::Sessions).await?.0.sessions.unwrap_or_default();
         let desk = |s: &garenne::proto::SessionView| s.rec.role == Some(garenne::session::Role::Desk);
-        Ok(Names { tasks, desk: sessions.into_iter().find(desk).map(|s| s.rec.id) })
+        let tickets = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
+        let shorts = garenne::ticket::task_names(&tickets);
+        Ok(Names { tasks, shorts, desk: sessions.into_iter().find(desk).map(|s| s.rec.id) })
+    }
+
+    fn name(&self, t: &garenne::task::TaskRec) -> String {
+        visible_line(self.shorts.get(&t.id).unwrap_or(&t.title))
     }
 
     fn task(&self, id: &str) -> String {
         let t = self.tasks.iter().find(|t| t.id == id);
-        t.map_or_else(|| "記録の無いタスク".into(), |t| format!("「{}」", visible_line(&t.title)))
+        t.map_or_else(|| "記録の無いタスク".into(), |t| format!("「{}」", self.name(t)))
     }
 
     /// 書いた・渡したセッション(無ければ人)
@@ -341,8 +376,8 @@ impl Names {
             return "窓口".into();
         }
         match self.tasks.iter().rev().find(|t| t.sessions.iter().any(|s| s == id)) {
-            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", visible_line(&t.title)),
-            Some(t) => format!("「{}」の中のセッション", visible_line(&t.title)),
+            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", self.name(t)),
+            Some(t) => format!("「{}」の中のセッション", self.name(t)),
             None => "ほかのセッション".into(),
         }
     }
@@ -376,6 +411,9 @@ fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
 
 fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     println!("{}({})", visible_line(&t.title), t.state.label());
+    if let Some(s) = &t.short {
+        println!("短い名前: {}{}", visible_line(s), if t.short_auto { "(本体が付けた)" } else { "" });
+    }
     println!("ID: {}", t.id);
     println!("優先度: {}", t.priority.label());
     println!("リポジトリ: {}", visible_line(&t.repo));
@@ -396,6 +434,9 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     }
     if let Some(a) = t.assignee() {
         println!("担当: {}のリード(タスク {})", names.task(&a.task), a.task);
+    }
+    if let Some(c) = &t.change {
+        println!("人にとって変わること: {}", visible(c));
     }
     if let Some(b) = &t.body {
         println!("説明:");
@@ -432,7 +473,8 @@ fn print_leads(l: &Leads, names: &Names) {
             (_, true) => "手が空いている",
             _ => "作業中",
         };
-        println!("\n「{}」のリード: {state}(済んでいない知らせ {} 件)", visible_line(&t.title), t.unread);
+        // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
+        println!("\n{}のリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
         println!("  タスク: {}(リポジトリ {}、ブランチ {})", t.task, repo_name(&t.repo), visible_line(&t.branch));
         for h in &t.tickets {
             println!("  チケット: {}(優先度 {})\t{}", visible_line(&h.title), h.priority.label(), h.id);

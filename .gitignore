@@ -6,6 +6,11 @@
 /app/build
 /ios/Local.xcconfig
 /ios/build
+/ios/Garenne.xcodeproj/project.xcworkspace
 /ios/Kit/.build
 /ios/Kit/.swiftpm
+/ios/Terminal/SwiftTerm
+/ios/Terminal/.swiftterm.*
+/ios/Terminal/.build
+/ios/Terminal/.swiftpm
 xcuserdata

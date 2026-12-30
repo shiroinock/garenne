@@ -55,6 +55,15 @@ nix develop -c cargo build --manifest-path "$b/Cargo.toml" --target-dir "$b/targ
 - GitHub に書くもの(PR を作る・マージする)は動かさない。確かめられなかったとする。
 - origin の要るリポジトリを作るときは、手元に `git init --bare` したものを origin にする。置き場の git は、人の認証とキーチェーンを使わず、手元のリポジトリとしかやり取りしない(`https` や `ssh` の origin は断る)。`env.sh` を外したり、この設定を上書きしたりしない(人の画面に、キーチェーンのダイアログが出る)。GitHub の URL が要るときは、`git config url.<手元のリポジトリ>.insteadOf <URL>` で手元に向ける。`gh` も、いつも失敗する偽物になっている。
 
+### 仕事の振り分け(プロファイル・枠)
+
+エージェントの選び方を変えたときは、`crates/garenne/profiles/pace.toml` を置き場の `profiles.toml` に写し、次を見る。どれに渡したかと、わけは `garenne task show` に出る。
+
+- 枠の差で替わるとき・替わらないとき(差が小さい・数字が古い・週が始まったばかり・95% 以上使った)。
+- レビューの指摘を受けて直し、別の commit になったあとの最後のレビューが、実装と別のほうになる。
+- レビューの途中で本体を落として立て直すと、最初から流し直し、選び直したものが記録に残る。
+- 役を指したとき(`review`・`lead`・`desk`)と、窓口がいなくて自動で窓口になるときは、替わらない。
+
 ### 止まったワークフローを作る
 
 人が決める質問(やり直す・このまま進める・やめる)が1つできる。
@@ -66,6 +75,9 @@ git -C "$G/repo" -c user.name=t -c user.email=t@example.com commit -q --allow-em
 printf 'description = "必ず落ちる"\n[[step]]\nid = "bad"\nkind = "script"\nrun = ["false"]\n' > "$G/config/garenne/workflows/bad.toml"
 t=$($GARENNE_BIN task new --cwd "$G/repo" 試しのタスク)
 $GARENNE_BIN task flow start bad --task "$t"; sleep 1
+# 上限まで落ちたものは、はじめは人に出ない。文を書いて上げると出る
+$GARENNE_BIN task word "$t/flow-1" 試しを続けてよいですか? 自動の検査に通りませんでした。
+$GARENNE_BIN task raise "$t/flow-1" 手元では直せない
 $GARENNE_BIN asks
 ```
 

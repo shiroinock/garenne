@@ -15,7 +15,22 @@ final class Round {
         fileprivate let to: Registration
     }
 
+    /// 見ている質問が替わったわけ。画面の動きの向きを決める
+    enum Move: Equatable {
+        /// 選んだ・次へ進んだ
+        case step
+        case postponed
+        case answered
+        /// あとに回したのを戻した
+        case unpostponed
+        /// 答えを取り消した
+        case undone
+    }
+
     private(set) var pending: Pending?
+    private(set) var move = Move.step
+    /// あとに回したばかりのもの(少しのあいだ、戻せる)
+    private(set) var justPostponed: AskShown?
     /// いま見ている質問。一覧が変わっても、見ている中身は動かさない
     private(set) var current: AskShown?
     /// あとで回したもの
@@ -38,15 +53,19 @@ final class Round {
     var count: Int { run.count }
 
     @ObservationIgnored private var timer: Task<Void, Never>?
+    @ObservationIgnored private var noticeTimer: Task<Void, Never>?
     @ObservationIgnored private var sending: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var movedAt: ContinuousClock.Instant?
     private let mac: Mac
     private let hold: Duration
     private let gap: Duration
+    private let notice: Duration
 
     /// `hold` は取り消せる長さ、`gap` は次の質問に替わった直後の、続けて押したものを受けない長さ
-    init(mac: Mac, hold: Duration = .seconds(5), gap: Duration = .milliseconds(500)) {
+    /// `notice` は、あとに回したことと「戻す」を出しておく長さ
+    init(mac: Mac, hold: Duration = .seconds(5), gap: Duration = .milliseconds(500), notice: Duration = .seconds(3)) {
+        self.notice = notice
         self.mac = mac
         self.hold = hold
         self.gap = gap
@@ -67,12 +86,17 @@ final class Round {
     /// 選んだ質問から始める(無ければ、いちばん上から)
     func start(_ ask: AskShown? = nil) {
         run = []
+        move = .step
+        clearNotice()
         if let ask { later.remove(ask.id) }
         current = ask ?? todo.first
     }
 
     /// 見るのをやめて、一覧に戻る
-    func leave() { current = nil }
+    func leave() {
+        move = .step
+        current = nil
+    }
 
     /// あとで回したものを、もう一度見る
     func again() {
@@ -84,11 +108,34 @@ final class Round {
         guard let c = current else { return }
         later.insert(c.id)
         next()
+        move = .postponed
+        clearNotice()
+        justPostponed = c
+        noticeTimer = Task { [weak self, notice] in
+            guard (try? await Task.sleep(for: notice)) != nil else { return }
+            self?.justPostponed = nil
+        }
+    }
+
+    /// あとに回したばかりのものを、戻す
+    func unpostpone() {
+        guard let ask = justPostponed else { return }
+        clearNotice()
+        later.remove(ask.id)
+        movedAt = .now
+        move = .unpostponed
+        current = ask
+    }
+
+    private func clearNotice() {
+        noticeTimer?.cancel()
+        justPostponed = nil
     }
 
     /// 一覧の並びで、見ているものの次へ。終わりまで行ったら頭に戻る
     func next() {
         movedAt = .now
+        move = .step
         let all = mac.asks
         let at = all.firstIndex { $0.id == current?.id }.map { $0 + 1 } ?? 0
         let open = Set(todo.map(\.id))
@@ -102,9 +149,40 @@ final class Round {
     /// 本体と同じ数え方の長さ(見た目の1字が、いくつかに数えられることがある)
     static func length(_ text: String) -> Int { text.unicodeScalars.count }
 
-    /// 本体は1行の文だけを受け付けるので、改行は空白にする
+    /// 本体は1行の文だけを受け付けるので、改行は空白にする。続いている引用(`> `)は、どこまでかが分かるように、1つの「」でくくる
+    /// 色の指定などの制御文字は、本体が断るので落とす
     static func line(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        var out: [String] = [], quoted: [String] = []
+        func close() {
+            if !quoted.isEmpty { out.append("「\(quoted.joined(separator: " "))」") }
+            quoted = []
+        }
+        for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let seen = raw.replacing("\t", with: " ").unicodeScalars.filter { $0.properties.generalCategory != .control }
+            let l = String(String.UnicodeScalarView(seen)).trimmingCharacters(in: .whitespaces)
+            // 引用の中の、空の行
+            if l == ">", !quoted.isEmpty { continue }
+            if l.hasPrefix("> ") {
+                quoted.append(l.dropFirst(2).trimmingCharacters(in: .whitespaces))
+            } else {
+                close()
+                if !l.isEmpty { out.append(l) }
+            }
+        }
+        close()
+        return out.joined(separator: " ")
+    }
+
+    /// 選んだ文を、引用の形で、書きかけの続きに足す。そのあとに続きを書ける
+    func quote(_ picked: String, for ask: AskShown) {
+        let lines = picked.split(whereSeparator: \.isNewline)
+            .map { $0.replacing("\t", with: " ").trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if lines.isEmpty { return }
+        var draft = drafts[ask.id] ?? ""
+        while draft.last?.isWhitespace == true { draft.removeLast() }
+        // 続けて足した引用がくっつかないように、1行空ける
+        if !draft.isEmpty { draft += "\n\n" }
+        drafts[ask.id] = draft + lines.map { "> \($0)\n" }.joined()
     }
 
     /// 払っているあいだ、呼び続ける。払った指が選択肢の上で離れても答えにならないように、すぐあとの答えを受けない
@@ -126,6 +204,8 @@ final class Round {
             self?.flush()
         }
         next()
+        move = .answered
+        clearNotice()
         return true
     }
 
@@ -136,6 +216,9 @@ final class Round {
         pending = nil
         answered.remove(p.ask.id)
         run.remove(p.ask.id)
+        clearNotice()
+        movedAt = .now
+        move = .undone
         current = p.ask
     }
 
@@ -161,6 +244,7 @@ final class Round {
     /// 登録が替わった。待っている答えは、答えたときの登録先に送る
     func reset() {
         flush()
+        clearNotice()
         current = nil
         later = []
         answered = []

@@ -262,10 +262,13 @@ async fn change(
             }
             Ok(Response { ok: true, leads: Some(l), ..Default::default() })
         }
-        TicketAct::Add { title, body, cwd, priority, after, said } => {
+        TicketAct::Add { title, short, body, change, cwd, priority, after, said } => {
             let said = crate::ask::check_note(said)?;
             let state = access::written(&who, said.as_deref())?;
             let title = check_title(&title, "チケットの題")?;
+            let short = short.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            short.as_deref().map(crate::ticket::check_short).transpose()?;
+            let change = change.map(|c| check_title(&c, CHANGE)).transpose()?;
             if !Path::new(&cwd).is_absolute() {
                 bail!("作業フォルダが絶対パスでない: {cwd}");
             }
@@ -273,7 +276,10 @@ async fn change(
             let t = Ticket {
                 id: String::new(),
                 title,
+                short,
+                short_auto: false,
                 body,
+                change,
                 repo: repo.top.to_string_lossy().into_owned(),
                 priority,
                 after,
@@ -290,6 +296,13 @@ async fn change(
         }
         TicketAct::Edit { id, mut edit } => {
             edit.title = edit.title.map(|t| check_title(&t, "チケットの題")).transpose()?;
+            edit.short = edit.short.map(|s| s.trim().to_string());
+            edit.short.as_deref().filter(|s| !s.is_empty()).map(crate::ticket::check_short).transpose()?;
+            // 空なら消す
+            edit.change = edit
+                .change
+                .map(|c| if c.trim().is_empty() { Ok(String::new()) } else { check_title(&c, CHANGE) })
+                .transpose()?;
             let t = with_tickets(core, move |ts| {
                 access::edit_ticket(&who, ts.get(&id)?)?;
                 ts.edit(&id, edit)
@@ -520,7 +533,7 @@ async fn change(
                 .with_context(|| format!("タスク {} は始めたが、チケット {id} の担当を記録できない", rec.id))?;
             Ok(Response { tasks: Some(vec![rec]), ..one(t) })
         }
-        TicketAct::Start { id, why, said, base, name, agent, model, effort, env, cols, rows } => {
+        TicketAct::Start { id, why, said, base, name, agent, named, model, effort, env, cols, rows } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let (old, asked) = givable(core, &who, &id, said.as_deref()).await?;
             // 添えた言葉がほかの許しなら、余裕が無くても始めてよいとはみなさない
@@ -552,6 +565,7 @@ async fn change(
                 base,
                 name,
                 agent,
+                named,
                 model,
                 effort,
                 env,
@@ -633,6 +647,9 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
     })
     .await?
 }
+
+/// `Ticket::change` の、断るときの呼び名
+const CHANGE: &str = "人にとって何が変わるかの文";
 
 /// 渡してよいチケットか。始める前に人に聞くことにしてある(任せる範囲の表)か、も返す(人からの頼みなら、聞かない)
 async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<&str>) -> Result<(Ticket, bool)> {

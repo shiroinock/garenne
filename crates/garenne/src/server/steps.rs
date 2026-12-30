@@ -117,7 +117,7 @@ impl<'a> StepCtx<'a> {
         let head = match tokio::task::spawn_blocking(move || clean_head(&d)).await?? {
             Ok(h) => h,
             Err(why) => {
-                let reason = format!("今の worktree では、段を流せない。{why}");
+                let reason = format!("{}{why}", crate::flow::NOT_CLEAN);
                 self.write(FlowEvent::Asked { reason, limit: false, head: None }).await?;
                 return Ok(None);
             }
@@ -129,11 +129,15 @@ impl<'a> StepCtx<'a> {
 
     /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める。
     /// 止め切れないものが残ったら、そのわけを Err で返す
+    ///
+    /// `before` があれば、流し始める直前の、worktree で共用しているものの様子を入れる(流さなければ、入れない。読めなければ
+    /// `Some(None)`)
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
         head: &str,
         run: Run,
+        before: Option<&mut Option<Option<crate::shared::Shared>>>,
         read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
     ) -> Result<(Result<Ended>, T)> {
         // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたか、worktree が
@@ -148,6 +152,9 @@ impl<'a> StepCtx<'a> {
                 None => Some(Ok(Ended::Cancelled)),
                 Some(_) => self.moved(head, "順番を待つあいだに").await?.map(|why| Err(Changed(why).into())),
             };
+        }
+        if let Some(b) = before.filter(|_| skip.is_none()) {
+            *b = Some(self.shared(None).await.map(|(s, _)| s));
         }
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
         let got = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -180,6 +187,7 @@ impl<'a> StepCtx<'a> {
             if run.queue.is_some() {
                 // 中から `queue run` を呼んでも、自分を待って止まらないように
                 cmd.env(crate::queue::HELD_ENV, &c.sock);
+                cmd.env(crate::queue::WEIGHT_ENV, crate::queue::Weight::Heavy.name());
             }
             let mark = crate::process::new_mark()?;
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -209,7 +217,8 @@ impl<'a> StepCtx<'a> {
             let _ = std::fs::remove_file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&c.data_dir, &mark);
-            crate::trial::note(&c.data_dir, &dir.join("target"), true, crate::worktree::trim_target(&dir));
+            // 使わなくなった古い組み立ての残りを消す
+            crate::target::tidy(&dir, &c.data_dir);
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
                 Err(e) if e.is::<crate::runner::Left>() => {
@@ -256,11 +265,24 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
 }
 
 /// 検査を上から順に流し、落ちたところで止める。どれを流しているかも出力に残す
-const RUN_CHECKS: &str = r#"for c in "$@"; do printf '$ %s\n' "$c"; sh -c "$c" || exit; done"#;
+const RUN_CHECKS: &str = r#"i=0; for c in "$@"; do i=$((i+1)); printf '$ %s\n' "$c"; sh -c "$c" || { e=$?; printf '\ngarenne: 検査 %s が落ちた\n' "$i"; exit "$e"; }; done"#;
+
+/// `RUN_CHECKS` の出力の終わりから、落ちた検査の番号(1 から)
+fn failed_check(file: &Path) -> Option<usize> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(file).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(200))).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.trim_end().lines().last()?.strip_prefix("garenne: 検査 ")?.strip_suffix(" が落ちた")?.parse().ok()
+}
 
 /// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
 pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let mut many = 0;
     let (argv, name) = match argv {
         Some(argv) => (argv.clone(), crate::queue::command_line(&argv)),
         None => {
@@ -272,6 +294,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
                 Ok(c) if c.is_empty() => return s.no_checks(n).await,
                 Ok(c) => {
                     let name = c.join(" && ");
+                    many = c.len();
                     let checks = c.clone();
                     s.end(n, move |_| FlowEvent::Checks { n, checks }).await?;
                     let argv = ["sh", "-c", RUN_CHECKS, "checks"].map(String::from).into_iter().chain(c).collect();
@@ -282,12 +305,17 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
         }
     };
     let run = Run { queue: Some(name), argv, env: None, files: None, shrink: false };
-    let (ended, output) = s.command(n, &head, run, crate::blob::put_output).await?;
+    let read = |data: &Path, file: &Path| (crate::blob::put_output(data, file), failed_check(file));
+    let (ended, (output, which)) = s.command(n, &head, run, None, read).await?;
     let mut unstarted = false;
     let mut changed = None;
     let (passed, exit, note) = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
-        Ok(Ended::Exit(c)) => (c == 0, Some(c), None),
+        Ok(Ended::Exit(c)) => {
+            // いくつかを順に流したときは、どれが落ちたかを残す
+            let which = which.filter(|i| c != 0 && many > 1 && *i <= many);
+            (c == 0, Some(c), which.map(|i| format!("{many}つの検査のうち、{i}つ目が落ちた(終了コード {c})")))
+        }
         Ok(Ended::Signal(s)) => (false, None, Some(format!("シグナル {s} で終わった"))),
         Ok(Ended::TimedOut) => {
             (false, None, Some(format!("{} 秒で終わらないので止めた", step_timeout().as_secs_f32())))
@@ -379,6 +407,26 @@ struct Prepared {
     aspects: Vec<String>,
 }
 
+/// `since` のあとに、タスク `t` の仕事を実際に進めたセッション。受け取り箱を読めないセッションは、立てた時刻だけで見る
+pub(super) async fn made_by(core: &Arc<Core>, t: &TaskRec, since: u64) -> Result<Option<crate::session::SessionRec>> {
+    let (ids, lead) = (t.sessions.clone(), t.lead.clone());
+    let mine: Vec<_> =
+        with_sessions(core, move |all, _| Ok(ids.iter().filter_map(|id| all.get(id).cloned()).collect())).await?;
+    let core = core.clone();
+    let made = tokio::task::spawn_blocking(move || {
+        let mut store = core.lock();
+        let worked = mine.into_iter().map(|r| {
+            let ms = store.worked_ms(&r.id).unwrap_or_else(|e| {
+                eprintln!("garenne: {} が仕事を受けた時刻が分からない: {e:#}", r.id);
+                0
+            });
+            (r, ms)
+        });
+        crate::review::implementer(&worked.collect::<Vec<_>>(), lead.as_deref(), since).cloned()
+    });
+    Ok(made.await?)
+}
+
 /// レビューの段:材料を集め、読むだけのエージェントに見せて、答えを受け取る。流せなかったときは、回数に数えずに聞く
 pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
@@ -387,9 +435,11 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
+    let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
+    let paces = paces(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, &purpose, step, &h, &at);
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -400,6 +450,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Ok(p) => p,
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
+    s.keep_picked(n, &p.reviewer, p.tier).await;
     let (reviewer, count, at) = (p.reviewer.clone(), p.aspects.len(), p.at.clone());
     let read = move |data: &Path, log: &Path| {
         // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
@@ -417,7 +468,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         let _ = std::fs::remove_dir_all(&at);
         (report, kept, used)
     };
-    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, read).await?;
+    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -430,6 +481,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     };
     let review = crate::flow::Review {
         agent: p.reviewer.agent,
+        pick: Some(p.reviewer.pick(p.tier)),
         model: p.reviewer.model,
         tier: p.tier.name().into(),
         aspects: p.aspects,
@@ -479,6 +531,8 @@ fn prepare_review(
     f: &Flow,
     purpose: &crate::review::Purpose,
     step: crate::flow::ReviewStep,
+    made: Option<crate::session::Agent>,
+    paces: &impl Fn(crate::session::Agent) -> Result<crate::pace::Pace, String>,
     head: &str,
     at: &Path,
 ) -> Result<Prepared> {
@@ -488,7 +542,16 @@ fn prepare_review(
     let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
     let m =
         review::gather(&dir, head, review::Since::Start(&t.start), step.tier, crate::policy::user_file().as_deref())?;
-    let reviewer = review::reviewer(profile, m.tier, &m.allowed, step.other_than);
+    // 実装したセッションの記録が無ければ、プロファイルで実装の段に当たるもの(プロファイルも無ければ Claude)とみなす
+    let known =
+        |role, tier| made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude);
+    let reviewer = match step.other_than {
+        Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
+        None => {
+            let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
+            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), paces)
+        }
+    };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
     let verified = f.verified_at(head);
@@ -613,6 +676,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         }
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
+    s.keep_picked(n, &who, tier).await;
     let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
@@ -629,7 +693,17 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         let _ = std::fs::remove_dir_all(&tmp);
         (answer, kept.flatten(), used, crate::spent::read(&out, ended))
     };
-    let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
+    let mut before = None;
+    let got = s.command(n, &head, run, Some(&mut before), read).await;
+    // どう終わったときも(止め切れないものが残っても、やめても)、変わっていれば伝える
+    let changed = match s.shared_changed(before).await {
+        Some(what) => Some(s.tell_changed(&what).await),
+        None => None,
+    };
+    let (ended, (answer, kept, usage, spent)) = got.map_err(|e| match &changed {
+        Some(what) => e.context(what.clone()),
+        None => e,
+    })?;
     if let Some(spent) = spent {
         // 書けなくても、確かめた結果は使う
         if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {
@@ -640,14 +714,16 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Ok(Ended::Cancelled) => return Ok(true),
         e => bad_end(agent.name(), e),
     };
+    let with = |why: String| [Some(why), changed.clone()].into_iter().flatten().collect::<Vec<_>>().join("。");
     let answer = match (why, answer) {
-        (Some(why), _) => return s.unverified(n, why, kept, None).await,
-        (None, Err(e)) => return s.unverified(n, format!("{e:#}"), kept, None).await,
+        (Some(why), _) => return s.unverified(n, with(why), kept, None).await,
+        (None, Err(e)) => return s.unverified(n, with(format!("{e:#}")), kept, None).await,
         (None, Ok(a)) => a,
     };
     let verdict = answer.verdict();
     let mut verified = crate::flow::Verified {
         agent,
+        pick: Some(who.pick(tier)),
         model: who.model,
         tier: tier.name().into(),
         procedures: m.procedures.into_iter().map(|p| p.path).collect(),
@@ -662,7 +738,11 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     // 確かめているあいだに中身が変わったなら、どの commit の結果とも言えない
     if let Some(moved) = s.moved(&head, "流しているあいだに").await? {
         verified.moved = true;
-        return s.unverified(n, moved, Some(output), Some(verified)).await;
+        return s.unverified(n, with(moved), Some(output), Some(verified)).await;
+    }
+    // 答えと証拠は残す(落ちたものがあれば、流し直さずに見られるように)
+    if let Some(why) = changed {
+        return s.unverified(n, why, Some(output), Some(verified)).await;
     }
     let (result, note) = match verdict {
         Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
@@ -689,8 +769,8 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
 
 /// `garenne task flow log` で見せる、動かして確かめた結果
 fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
-    let model = v.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
-    let mut s = format!("動かして確かめた: {}{model}、重さ {}\n{}", v.agent.name(), v.tier, v.list(None));
+    let who = crate::flow::who(v.agent, v.model.as_deref(), &v.tier, v.pick.as_ref());
+    let mut s = format!("動かして確かめた: {who}\n{}", v.list(None));
     if !problems.is_empty() {
         s.push_str(&format!("答えに足りないもの:\n- {}\n", problems.join("\n- ")));
     }
@@ -701,6 +781,57 @@ fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
 }
 
 impl StepCtx<'_> {
+    /// worktree で共用しているものの、いまの様子(分からなければ、比べない)。`since` は、比べる前の様子(一緒に返す)
+    async fn shared(
+        &self,
+        since: Option<crate::shared::Shared>,
+    ) -> Option<(crate::shared::Shared, Option<crate::shared::Shared>)> {
+        let d = self.dir();
+        let look = move || crate::shared::Shared::look(&d, since.as_ref()).map(|now| (now, since));
+        tokio::task::spawn_blocking(look)
+            .await
+            .map_err(anyhow::Error::from)
+            .flatten()
+            .inspect_err(|e| eprintln!("garenne: タスク {} の、共用の設定を見られない: {e:#}", self.t.id))
+            .ok()
+    }
+
+    /// `before` から変わったもの(変わっていないか、流していなければ None)
+    async fn shared_changed(&self, before: Option<Option<crate::shared::Shared>>) -> Option<Vec<String>> {
+        let Some(before) = before? else {
+            return Some(vec!["分からない(流す前の共用の設定を読めなかった)".into()]);
+        };
+        let Some((now, Some(before))) = self.shared(Some(before)).await else {
+            return Some(vec!["共用の設定が読めなくなった".into()]);
+        };
+        let d = self.dir();
+        let changed = tokio::task::spawn_blocking(move || before.changed(&d, &now)).await.ok()?;
+        (!changed.is_empty()).then_some(changed)
+    }
+
+    /// 窓口(いなければリード)に伝え、段を止めるわけを返す
+    async fn tell_changed(&self, what: &[String]) -> String {
+        let why = format!("流しているあいだに、worktree で共用しているものが変わった:{}", what.join("・"));
+        // だれにも届かなくても、本体の記録には残す
+        eprintln!("garenne: タスク {} の段 {}: {why}", self.t.id, self.f.at);
+        let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
+        let desk = holder_of(self.core, crate::session::Role::Desk)
+            .await
+            .ok()
+            .map(|d| (d, "窓口に伝えた。戻すかが決まるまで、流し直さない"));
+        let lead = contact_lead(self.core, self.t)
+            .await
+            .map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝え、戻すかが決まるまで、流し直さない"));
+        for (to, said) in desk.into_iter().chain(lead) {
+            let kind = crate::proto::Kind::Report;
+            match core_notify_as(self.core, crate::TASK_SENDER, to, kind, body.clone(), None).await {
+                Ok(_) => return format!("{why}({said})"),
+                Err(e) => eprintln!("garenne: 共用の設定が変わったことを、伝えられない: {e:#}"),
+            }
+        }
+        format!("{why}(だれにも伝えられなかった。人か窓口に伝える)")
+    }
+
     /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の
     /// 全部。タスクの題と説明は、チケットの写しでなければ(始めたときに担当が無かったなら、写しでも)足す
     async fn purpose(&self) -> Result<crate::review::Purpose> {
@@ -737,6 +868,14 @@ impl StepCtx<'_> {
     /// `n` 番のレビューを流せなかった。回数に数えずに聞く(直せば進むものなので、リードがやり直してよい)
     async fn unreviewed(&self, n: u32, why: String, output: Option<String>) -> Result<bool> {
         self.void(n, "のレビューを流せなかった", why, output, None).await
+    }
+
+    /// `n` 番で流すエージェントと、選んだわけを残す(書けなくても流す)
+    async fn keep_picked(&self, n: u32, who: &crate::review::Reviewer, tier: crate::workflow::Tier) {
+        let made = crate::pick::Made { session: None, agent: who.agent, pick: Some(who.pick(tier)) };
+        if let Err(e) = self.end(n, move |_| FlowEvent::Made { n, made }).await {
+            eprintln!("garenne: タスク {} の {n} 番に、選んだものを書けない: {e:#}", self.t.id);
+        }
     }
 
     /// `n` 番で動かして確かめる段を流せなかったか、答えが使えない。同じく、数えずに聞く

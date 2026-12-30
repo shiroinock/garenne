@@ -350,7 +350,14 @@ mod tests {
         apply(
             &mut f,
             1,
-            FlowEvent::Started { name: "x".into(), def: "".into(), first: "checks".into(), ticket: None, named: false },
+            FlowEvent::Started {
+                name: "x".into(),
+                def: "".into(),
+                first: "checks".into(),
+                ticket: None,
+                named: false,
+                work: None,
+            },
         );
         apply(&mut f, 1, FlowEvent::Run { n: 1, head: "h".into(), to: None });
         apply(&mut f, 1, FlowEvent::Checks { n: 1, checks: want.to_vec() });

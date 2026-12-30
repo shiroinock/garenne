@@ -14,29 +14,47 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 終わったチケットとタスクを出す数
 const CLOSED: usize = 30;
 
+/// どの仕事にも属さないセッションの呼び名
+pub(super) const OTHER: &str = "ほかのセッション";
+
 pub(super) struct Names {
     pub(super) tasks: BTreeMap<String, TaskRec>,
     roles: BTreeMap<String, Role>,
     /// タスクごとの、受けたことのあるチケット
     given: BTreeMap<String, BTreeSet<String>>,
+    /// タスクの短い呼び名(チケットの無いタスクは入れない)
+    shorts: BTreeMap<String, String>,
+    /// リードが何かするまで進まない PR
+    stuck: BTreeSet<String>,
 }
 
 impl Names {
     pub(super) async fn load(core: &Arc<Core>) -> Result<Names> {
         let tasks = with_tasks(core, |t| Ok(t.all().map(|t| (t.id.clone(), t.clone())).collect())).await?;
-        let given = with_tickets(core, |ts| {
+        let (given, shorts) = with_tickets(core, |ts| {
             let mut given: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
             for t in ts.all() {
                 for a in t.moves.iter().filter_map(|m| m.assignee.as_ref()) {
                     given.entry(a.task.clone()).or_default().insert(t.id.clone());
                 }
             }
-            Ok(given)
+            Ok((given, ts.task_names()))
         })
         .await?;
         let sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let roles = sessions.all().filter_map(|r| Some((r.id.clone(), r.role.or(r.last_role)?))).collect();
-        Ok(Names { tasks, roles, given })
+        let stuck = core.stuck_prs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Ok(Names { tasks, roles, given, shorts, stuck })
+    }
+
+    /// `who` の返した呼び名 `text` が、タスク `task` の名前を言っているか
+    pub(super) fn says(&self, text: &str, task: &str) -> bool {
+        self.tasks.get(task).is_some_and(|t| text.contains(&format!("「{}」", self.name(t))))
+    }
+
+    /// タスクの呼び名(短い名前。無ければ題)
+    fn name<'a>(&'a self, t: &'a TaskRec) -> &'a str {
+        self.shorts.get(&t.id).unwrap_or(&t.title)
     }
 
     pub(super) fn who(&self, by: Option<&str>) -> String {
@@ -49,17 +67,17 @@ impl Names {
             return "窓口".into();
         }
         let led = self.tasks.values().filter(|t| !t.closed && t.lead.as_deref() == Some(id));
-        let led: Vec<_> = led.map(|t| format!("「{}」", t.title)).collect();
+        let led: Vec<_> = led.map(|t| format!("「{}」", self.name(t))).collect();
         if led.len() > 1 {
             return format!("{}のリード", led.concat());
         }
         let mine = self.tasks.values().filter(|t| t.sessions.iter().any(|s| s == id));
         match (mine.max_by_key(|t| (!t.closed, t.created_ms)), role) {
-            (Some(t), _) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", t.title),
-            (Some(t), Some(Role::Implement)) => format!("「{}」の実装", t.title),
-            (Some(t), Some(Role::Review)) => format!("「{}」のレビュー", t.title),
-            (Some(t), _) => format!("「{}」の中のセッション", t.title),
-            (None, _) => "ほかのセッション".into(),
+            (Some(t), _) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", self.name(t)),
+            (Some(t), Some(Role::Implement)) => format!("「{}」の実装", self.name(t)),
+            (Some(t), Some(Role::Review)) => format!("「{}」のレビュー", self.name(t)),
+            (Some(t), _) => format!("「{}」の中のセッション", self.name(t)),
+            (None, _) => OTHER.into(),
         }
     }
 
@@ -148,6 +166,9 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     // 書いてないものは、ほかのチケットを受けていないタスクのときだけ、このチケットのものとする(推し量らない)
     let mine = |of: &Option<String>| of.as_ref().map_or(sole, |of| *of == t.id);
     let busy = task.filter(|_| t.state == State::Assigned);
+    let mut prs: Vec<_> = busy.iter().flat_map(|k| &k.prs).filter(|p| p.is_for(&t.id) || mine(&p.ticket)).collect();
+    // 置き換えた先は、元の予定のところに入れる
+    prs.sort_by_key(|p| busy.map(|k| (k.place(p), p.n)));
     let moves = t.moves.iter().map(|m| MoveView {
         state: m.to,
         by: names.who(m.by.as_deref()),
@@ -158,7 +179,16 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
     });
     TicketView {
         sole,
-        prs: busy.iter().flat_map(|k| &k.prs).filter(|p| p.is_for(&t.id) || mine(&p.ticket)).map(PrView::of).collect(),
+        merge_wait: {
+            // 書いてない PR は、渡したあとに足したものだけを見る(済みの決め方と同じ)
+            let given =
+                t.moves.iter().find(|m| m.assignee.as_ref().is_some_and(|a| busy.is_some_and(|k| k.id == a.task)));
+            let since = given.map_or(0, |m| m.at_ms);
+            let own: Vec<_> = prs.iter().copied().filter(|p| p.ticket.is_some() || p.planned_ms >= since).collect();
+            let stuck = |p: &&crate::task::PlannedPr| p.url.as_ref().is_some_and(|u| names.stuck.contains(u));
+            crate::ticket::only_merges_left(&own) && !own.iter().any(stuck)
+        },
+        prs: prs.into_iter().map(PrView::of).collect(),
         steps: busy.map(|k| steps(k.flows().filter(|f| mine(&f.ticket)))).unwrap_or_default(),
         moves: moves.collect(),
         by: match &t.routine {
@@ -173,6 +203,7 @@ pub(super) fn ticket_view(names: &Names, t: Ticket, waiting: Vec<String>) -> Tic
         moved_ms: moved_ms(&t),
         id: t.id,
         title: t.title,
+        short: t.short,
         body: t.body,
         repo: t.repo,
         priority: t.priority,

@@ -19,6 +19,9 @@ pub struct Flow {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// 人に見せる作業の題(始めたときの、チケットの題。無ければ、PR の予定かタスクの題を見せる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
     /// `ticket` は、始めるときに指されたものか(担当が1枚だったので本体が付けたのでなく)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub named: bool,
@@ -52,6 +55,9 @@ pub struct Flow {
     /// 今聞いていることを、リードが人に上げたときの見立て(ほかのことを聞いたら消える)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised: Option<String>,
+    /// 上げたときの commit(直してから上げたものを、直し終えたとみて引っ込めないように)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_head: Option<String>,
     /// いちばん新しく聞いた時刻
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_ms: Option<u64>,
@@ -169,6 +175,9 @@ pub struct Review {
     pub model: Option<String>,
     /// 方針から決めた重さ
     pub tier: String,
+    /// 選んだもの(effort とわけ。前の版が書いたものには無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<crate::pick::Pick>,
     /// 見た観点
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aspects: Vec<String>,
@@ -189,6 +198,8 @@ pub struct Verified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<crate::pick::Pick>,
     /// 渡した手順のファイル(`Check::procedure` の番号の順)
     pub procedures: Vec<String>,
     pub checks: Vec<Check>,
@@ -241,6 +252,12 @@ pub struct Judgement {
     pub reason: Option<String>,
 }
 
+/// 流したエージェントの、人に見せる文
+pub fn who(agent: crate::session::Agent, model: Option<&str>, tier: &str, pick: Option<&crate::pick::Pick>) -> String {
+    let model = model.map(|m| format!("、モデル {m}")).unwrap_or_default();
+    pick.map_or_else(|| format!("{}{model}、重さ {tier}", agent.name()), |p| p.text(agent))
+}
+
 impl Review {
     /// 指摘と番号
     pub fn numbered(&self) -> impl Iterator<Item = (u32, &Finding)> {
@@ -283,8 +300,7 @@ impl Review {
 
     /// `garenne task flow log` と `garenne review` で見せる文
     pub fn text(&self) -> String {
-        let model = self.model.as_deref().map(|m| format!("、モデル {m}")).unwrap_or_default();
-        let mut s = format!("レビュー: {}{model}、重さ {}\n", self.agent.name(), self.tier);
+        let mut s = format!("レビュー: {}\n", who(self.agent, self.model.as_deref(), &self.tier, self.pick.as_ref()));
         if !self.aspects.is_empty() {
             s.push_str(&format!("見た観点: {}\n", self.aspects.join("、")));
         }
@@ -347,6 +363,9 @@ pub struct StepRun {
     /// 待ったもの(古い順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<Wait>,
+    /// 段を進めたものと、選んだわけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::pick::Made>,
 }
 
 /// 流したコマンドのプロセス(PID と、立った時刻)
@@ -391,6 +410,9 @@ pub enum FlowEvent {
         /// どのチケットのものか(分からなければ無し)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+        /// そのチケットの題
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        work: Option<String>,
         /// `ticket` は、始めるときに指されたものか(担当が1枚だったので本体が付けたのでなく)
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         named: bool,
@@ -422,6 +444,11 @@ pub enum FlowEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         skip: Option<SkipReason>,
         next: Next,
+    },
+    /// 段を、だれが進めたか(エージェントの段は終える前に、レビューと動かして確かめる段は始めるときに書く)
+    Made {
+        n: u32,
+        made: crate::pick::Made,
     },
     /// レビューの答えが返った。`next` が無ければ、リードの判定を待つ
     Reviewed {
@@ -501,6 +528,8 @@ pub enum FlowEvent {
     /// リードだけでは片付かないので、見立てを添えて人に上げた
     Raised {
         note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// 今の段からやり直す
     Retried,
@@ -526,7 +555,7 @@ impl FlowEvent {
 
 /// 出来事を当てる
 pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
-    if let FlowEvent::Started { name, def, first, ticket, named } = ev {
+    if let FlowEvent::Started { name, def, first, ticket, named, work } = ev {
         let base = flow.as_ref().map_or(0, |f| f.next_run() - 1);
         let proc = flow.as_ref().and_then(|f| f.proc.clone());
         let asked = flow.as_ref().map_or(0, |f| f.asked);
@@ -534,6 +563,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             name,
             def,
             ticket,
+            work,
             named,
             started_ms: at_ms,
             at: first,
@@ -545,6 +575,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             cut: 0,
             stalls: 0,
             raised: None,
+            raised_head: None,
             asked_ms: None,
             asked,
             told_to: None,
@@ -565,7 +596,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
     };
     let go = |f: &mut Flow, next: Next| {
-        f.raised = None;
+        (f.raised, f.raised_head) = (None, None);
         f.status = match next {
             Next::Step { step } => {
                 f.stalls = 0;
@@ -602,6 +633,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 skip: None,
                 checks: Vec::new(),
                 waits: Vec::new(),
+                made: None,
             });
             f.status = FlowStatus::Running { run: n };
         }
@@ -674,14 +706,15 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 skip: None,
                 checks: Vec::new(),
                 waits: Vec::new(),
+                made: None,
             });
             f.cut = 0;
             go(f, next);
         }
-        FlowEvent::Raised { note } => f.raised = Some(note),
+        FlowEvent::Raised { note, head } => (f.raised, f.raised_head) = (Some(note), head),
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
-            f.raised = None;
+            (f.raised, f.raised_head) = (None, None);
             f.asked += 1;
             f.asked_ms = Some(at_ms);
             f.stalls = if limit { 0 } else { f.stalls + 1 };
@@ -690,6 +723,11 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         FlowEvent::Checks { n, checks } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
                 r.checks = checks;
+            }
+        }
+        FlowEvent::Made { n, made } => {
+            if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
+                r.made = Some(made);
             }
         }
         // 進み方には関わらない(`garenne stats` が、記録から読む)
@@ -757,6 +795,9 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
     }
 }
+
+/// 作業フォルダが次に進める状態でないので止まったわけの、頭の文(質問の文を、これで見分ける)
+pub const NOT_CLEAN: &str = "今の worktree では、段を流せない。";
 
 /// 同じ段がこの回数だけ続けて途中で止まったら、流し直さずに聞く
 const MAX_CUT: u32 = 3;
@@ -858,6 +899,19 @@ impl Flow {
         matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
     }
 
+    /// 上限まで落ちて(か、戻り先が無くて)止まっているか。人の許しを待つものは違う
+    pub fn at_limit(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { limit: true, consent: None, .. })
+    }
+
+    /// 上限まで落ちて聞いているなら、聞いた commit
+    pub fn failed_commit(&self) -> Option<&str> {
+        match &self.status {
+            FlowStatus::Asking { limit: true, consent: None, head, .. } => head.as_deref(),
+            _ => None,
+        }
+    }
+
     /// 今の commit についてだけ聞いているなら、その commit
     pub fn asked_commit(&self) -> Option<&str> {
         match &self.status {
@@ -896,6 +950,15 @@ impl Flow {
             StepKind::Agent { role, tier } => Some((role, tier)),
             _ => None,
         }
+    }
+
+    /// このワークフローで、実装 `made` と別のエージェントが、commit `head` をもう見たか(直す前のものを見た回と、答えを使えなかった
+    /// 回は数えない)
+    pub fn seen_by_other(&self, made: crate::session::Agent, head: &str) -> bool {
+        self.runs
+            .iter()
+            .filter(|r| r.head == head && r.result != Some(RunResult::Void))
+            .any(|r| r.review.as_ref().is_some_and(|v| v.agent != made))
     }
 
     /// commit `head` を動かして確かめた、段ごとの結果(レビューに渡す。定義の順)
@@ -1141,6 +1204,7 @@ mod tests {
             first: "impl".into(),
             ticket: None,
             named: false,
+            work: None,
         });
         s
     }
@@ -1239,6 +1303,7 @@ mod tests {
             first: "impl".into(),
             ticket: None,
             named: false,
+            work: None,
         });
         assert_eq!((s.f().runs.len(), s.f().proc.clone(), s.run()), (0, Some(proc), 2));
     }
@@ -1253,6 +1318,7 @@ mod tests {
             first: "impl".into(),
             ticket: None,
             named: false,
+            work: None,
         });
         let asked = |s: &mut Sim, limit| s.ev(FlowEvent::Asked { reason: "x".into(), limit, head: None });
         for n in 1..=3 {
@@ -1271,7 +1337,14 @@ mod tests {
     #[test]
     fn a_definition_that_no_longer_reads_asks() {
         let mut s = Sim(None);
-        s.ev(FlowEvent::Started { name: "x".into(), def: "nai".into(), first: "a".into(), ticket: None, named: false });
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: "nai".into(),
+            first: "a".into(),
+            ticket: None,
+            named: false,
+            work: None,
+        });
         assert!(matches!(s.f().action(), Some(Action::Ask { .. })));
     }
 
@@ -1296,6 +1369,7 @@ mod tests {
             agent: crate::session::Agent::Claude,
             model: None,
             tier: "heavy".into(),
+            pick: None,
             aspects: Vec::new(),
             findings,
             judgements: Vec::new(),
@@ -1326,6 +1400,7 @@ mod tests {
             def: REVIEW.into(),
             first: "impl".into(),
             ticket: None,
+            work: None,
             named: false,
         });
         let wf = crate::workflow::parse(REVIEW).unwrap();
@@ -1401,6 +1476,7 @@ mod tests {
             first: "impl".into(),
             ticket: None,
             named: false,
+            work: None,
         });
         let end = |s: &mut Sim, result, next: Option<Next>| {
             let n = s.run();
@@ -1416,6 +1492,7 @@ mod tests {
                 def: def.into(),
                 first: "impl".into(),
                 ticket: None,
+                work: None,
                 named: false,
             });
             end(&mut s, RunResult::Passed, None);
@@ -1429,6 +1506,7 @@ mod tests {
             first: "impl".into(),
             ticket: None,
             named: false,
+            work: None,
         });
         end(&mut s, RunResult::Passed, None);
         end(&mut s, RunResult::Failed, None);
@@ -1456,6 +1534,7 @@ mod tests {
             agent: crate::session::Agent::Claude,
             model: None,
             tier: "light".into(),
+            pick: None,
             procedures: Vec::new(),
             checks: Vec::new(),
             uncovered: Vec::new(),

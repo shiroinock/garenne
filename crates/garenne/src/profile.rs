@@ -3,6 +3,10 @@
 //! 置き場所は `$XDG_CONFIG_HOME/garenne/profiles.toml`。無ければプロファイルを使わない(起動も知らせも、無かったときと
 //! 同じ)。間違いは読み込みのときに、見つかったものを全部まとめて断る。基本の割り当ては3つの段階を全部書かせる(抜けると、
 //! 上書きの無い役でその段階が決まらないので)。役ごとの上書きは段階ごとに置き換え、無い段階は基本に当たる。
+//!
+//! 1つの段階に、候補を並べて書ける。先頭が、初めの割り当て。ほかのエージェントの週の枠がはっきり余っていれば、そちらに替える
+//! ([`crate::split`])。先頭では役に合わないとき(実装と別のエージェントに見せるレビュー、Claude Code でしか立てられない
+//! レビューの役、実機チェック)は、並びの順に探す。
 
 use crate::adapter::usable_value;
 use crate::session::{Agent, Role};
@@ -14,10 +18,11 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// 段階に当てるもの
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Assignment {
     pub agent: Agent,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
 
@@ -33,24 +38,57 @@ impl std::fmt::Display for Assignment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// 基本の割り当て(`Tier` の順)
-    base: [Assignment; 3],
-    overrides: Vec<(Role, Tier, Assignment)>,
+    name: String,
+    /// 基本の割り当ての候補(`Tier` の順)。どれも1つ以上ある
+    base: [Vec<Assignment>; 3],
+    overrides: Vec<(Role, Tier, Vec<Assignment>)>,
 }
 
 impl Profile {
-    /// 役と段階に当たるもの。役の上書きが無ければ(役が無いときも)基本のもの
-    pub fn get(&self, role: Option<Role>, tier: Tier) -> &Assignment {
+    /// 役と段階に当たる候補(1つ以上)。役の上書きが無ければ(役が無いときも)基本のもの
+    pub fn candidates(&self, role: Option<Role>, tier: Tier) -> &[Assignment] {
         self.over(role, tier).unwrap_or(&self.base[tier as usize])
     }
 
-    fn over(&self, role: Option<Role>, tier: Tier) -> Option<&Assignment> {
-        self.overrides.iter().find(|(r, t, _)| Some(*r) == role && *t == tier).map(|(_, _, a)| a)
+    /// 役と段階に当たるもの(候補の先頭)
+    pub fn get(&self, role: Option<Role>, tier: Tier) -> &Assignment {
+        &self.candidates(role, tier)[0]
     }
 
-    /// レビューの役に Codex が当たる段階(対話のレビューは Claude Code でしか立てられないので、`garenne start` は断る)
+    /// 候補のうち、`agent` の最初のもの。無ければ先頭
+    pub fn prefer(&self, role: Option<Role>, tier: Tier, agent: Agent) -> &Assignment {
+        let all = self.candidates(role, tier);
+        all.iter().find(|a| a.agent == agent).unwrap_or(&all[0])
+    }
+
+    /// `garenne start` で立てるもの。対話のレビューは Claude Code でしか立てられないので、候補にあればそれにする
+    pub fn to_start(&self, role: Option<Role>, tier: Tier) -> &Assignment {
+        match role {
+            Some(Role::Review) => self.prefer(role, tier, Agent::Claude),
+            _ => self.get(role, tier),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// 引いたもの `a` を選んだわけ
+    pub fn why(&self, role: Option<Role>, tier: Tier, a: &Assignment) -> crate::pick::Why {
+        let profile = self.name.clone();
+        match a == self.get(role, tier) {
+            true => crate::pick::Why::First { profile },
+            false => crate::pick::Why::Fit { profile },
+        }
+    }
+
+    fn over(&self, role: Option<Role>, tier: Tier) -> Option<&[Assignment]> {
+        self.overrides.iter().find(|(r, t, _)| Some(*r) == role && *t == tier).map(|(_, _, a)| a.as_slice())
+    }
+
+    /// レビューの役の候補に Claude Code が無い段階(対話のレビューは Claude Code でしか立てられないので、`garenne start` は断る)
     pub fn unstartable_reviews(&self) -> Vec<Tier> {
-        let review = |t: &&Tier| self.get(Some(Role::Review), **t).agent != Agent::Claude;
+        let review = |t: &&Tier| self.to_start(Some(Role::Review), **t).agent != Agent::Claude;
         Tier::value_variants().iter().filter(review).copied().collect()
     }
 
@@ -133,7 +171,7 @@ pub fn parse(text: &str) -> Result<Profiles> {
                         errs.add(&at, "名前は、小文字の英字で始め、小文字の英字・数字・- だけで 32 文字まで");
                     }
                     if let Some(p) = profile(&at, v, &mut errs) {
-                        profiles.insert(name.clone(), p);
+                        profiles.insert(name.clone(), Profile { name: name.clone(), ..p });
                     }
                 }
             }
@@ -172,7 +210,7 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
     for (k, v) in t {
         let at = format!("{at}.{k}");
         if let Ok(tier) = Tier::from_str(k, false) {
-            base[tier as usize] = assignment(&at, v, errs);
+            base[tier as usize] = assignments(&at, v, errs);
         } else if let Ok(role) = Role::from_str(k, false) {
             let Value::Table(t) = v else {
                 errs.add(&at, "役の上書きは、段階ごとの表で書く");
@@ -181,7 +219,7 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
             for (k, v) in t {
                 let at = format!("{at}.{k}");
                 match Tier::from_str(k, false) {
-                    Ok(tier) => overrides.extend(assignment(&at, v, errs).map(|a| (role, tier, a))),
+                    Ok(tier) => overrides.extend(assignments(&at, v, errs).map(|a| (role, tier, a))),
                     Err(_) => errs.add(&at, format!("段階でない(書けるのは {})", words::<Tier>())),
                 }
             }
@@ -194,13 +232,32 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
         errs.add(at, format!("段階 {} の割り当てが無い(3つとも書く)", missing.join("・")));
     }
     let [Some(light), Some(standard), Some(heavy)] = base else { return None };
-    Some(Profile { base: [light, standard, heavy], overrides })
+    Some(Profile { name: String::new(), base: [light, standard, heavy], overrides })
 }
 
 /// 選べる言葉を並べる
 fn words<T: ValueEnum>() -> String {
     let all = T::value_variants().iter().filter_map(|v| v.to_possible_value());
     all.map(|v| v.get_name().to_string()).collect::<Vec<_>>().join("・")
+}
+
+/// 段階に書いたもの:1つの割り当てか、候補の並び
+fn assignments(at: &str, v: &Value, errs: &mut Errors) -> Option<Vec<Assignment>> {
+    let Value::Array(list) = v else { return assignment(at, v, errs).map(|a| vec![a]) };
+    if list.is_empty() {
+        errs.add(at, "候補を1つ以上書く");
+        return None;
+    }
+    let mut all: Vec<Option<Assignment>> = Vec::new();
+    for (i, v) in list.iter().enumerate() {
+        let at = format!("{at} の {} 番目", i + 1);
+        let a = assignment(&at, v, errs);
+        if a.is_some() && all.contains(&a) {
+            errs.add(&at, "同じ候補が、前にもある");
+        }
+        all.push(a);
+    }
+    all.into_iter().collect()
 }
 
 fn assignment(at: &str, v: &Value, errs: &mut Errors) -> Option<Assignment> {
@@ -273,6 +330,36 @@ heavy    = { agent = "codex", model = "gpt" }
     }
 
     #[test]
+    fn the_first_candidate_is_used_and_the_sample_can_be_read() {
+        let all = parse(include_str!("../profiles/pace.toml")).unwrap();
+        let (name, p) = all.pick(None).unwrap();
+        assert_eq!(name, "pace");
+        for &t in Tier::value_variants() {
+            let list = p.candidates(None, t);
+            assert_eq!(p.get(None, t), &list[0]);
+            // どの重さにも両方のエージェントがあるので、実装と違うほうに見せられる
+            assert!([Agent::Claude, Agent::Codex].iter().all(|a| p.prefer(None, t, *a).agent == *a), "{list:?}");
+        }
+        // 上書きは、候補の並びごと置き換える
+        let text = r#"
+default = "p"
+[profile.p]
+light    = [{ agent = "codex", model = "x" }, { agent = "claude", model = "c" }]
+standard = { agent = "codex", model = "y" }
+heavy    = [{ agent = "codex", model = "z" }]
+review.heavy = [{ agent = "codex", model = "r" }, { agent = "claude", model = "s" }]
+"#;
+        let all = parse(text).unwrap();
+        let p = all.pick(None).unwrap().1;
+        assert_eq!((p.candidates(None, Tier::Light).len(), p.candidates(None, Tier::Heavy).len()), (2, 1));
+        assert_eq!(p.candidates(Some(Role::Review), Tier::Heavy).len(), 2);
+        // 対話のレビューだけ、候補の中の Claude Code を立てる
+        assert_eq!(p.to_start(Some(Role::Implement), Tier::Light).model, "x");
+        assert_eq!(p.to_start(Some(Role::Review), Tier::Light).model, "c");
+        assert_eq!(p.unstartable_reviews(), [Tier::Standard]);
+    }
+
+    #[test]
     fn mistakes_are_refused_with_their_place() {
         let base = |light: &str| {
             format!(
@@ -292,6 +379,9 @@ heavy    = { agent = "codex", model = "gpt" }
             ("default = \"P\"\n[profile.P]".into(), "profile.P: 名前は"),
             (format!("default = \"p\"\n[profile.p]\nlight = {ok}"), "profile.p: 段階 standard・heavy の割り当てが無い"),
             (base("1"), "profile.p.light: { agent"),
+            (base("[]"), "profile.p.light: 候補を1つ以上"),
+            (base(&format!("[{ok}, {{ agent = \"codex\" }}]")), "profile.p.light の 2 番目: model が無い"),
+            (base(&format!("[{ok}, {ok}]")), "profile.p.light の 2 番目: 同じ候補"),
             (base("{ agent = \"claude\" }"), "profile.p.light: model が無い"),
             (base("{ model = \"m\" }"), "profile.p.light: agent が無い"),
             (

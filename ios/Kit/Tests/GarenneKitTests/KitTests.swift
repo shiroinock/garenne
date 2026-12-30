@@ -1,8 +1,17 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import Testing
 
 @testable import GarenneKit
+
+@Suite struct NoticeTests {
+    @Test func onlyZeroClears() {
+        #expect(Notice.clears(["aps": ["badge": 0, "content-available": 1]]))
+        #expect(!Notice.clears(["aps": ["badge": 2, "content-available": 1]]))
+        #expect(!Notice.clears(["aps": ["badge": 0]]) && !Notice.clears([:]))
+    }
+}
 
 @Suite struct AddressTests {
     @Test(arguments: ["100.64.0.0:1", "100.127.255.255:65535", "100.100.1.2:47826"])
@@ -105,7 +114,7 @@ let listJSON = """
 
     func mac(_ keep: MemoryKeep) -> Mac {
         let s = FakeDoor.session
-        return Mac(keep: keep) { Door(at: $0, session: s, tailnet: { true }) }
+        return Mac(keep: keep, door: { Door(at: $0, session: s, tailnet: { true }) })
     }
 
     @Test func pairsAndReads() async throws {
@@ -136,6 +145,52 @@ let listJSON = """
             #expect(s.request.value(forHTTPHeaderField: "Origin") == nil)
         }
         #expect(seen[1].request.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
+    }
+
+    /// 鍵を知らない版のアプリが残した登録で、答える・候補を選ぶ・通知の届け先を渡すが、登録し直さずに動く
+    @Test func anOldRegistrationKeepsWorking() async throws {
+        let keep = MemoryKeep()
+        let old = try JSONDecoder().decode(Registration.self, from: Data(#"{"at":"100.100.1.2:47826","token":"t"}"#.utf8))
+        keep.save(old)
+        let session = FakeDoor.session
+        let mac = Mac(keep: keep, seal: { Issue.record("登録のほかで、鍵を作った"); return nil }, door: { Door(at: $0, session: session, tailnet: { true }) })
+        FakeDoor.answer { r in
+            switch r.url!.path {
+            case "/api/state": .success((200, [:], listJSON))
+            case "/api/board": .success((200, [:], #"{"stamp":"0a","state":{"tickets":[{"id":"a","title":"a","state":"candidate","waiting":[],"steps":[],"moved_ms":1}],"loose":[]}}"#))
+            default: .success((200, [:], #"{"ok":true}"#))
+            }
+        }
+        await mac.refresh()
+        #expect(mac.asks.count == 1 && mac.trouble == nil)
+        try await mac.answer(AnswerReq(ask: "q-1", choice: "1", note: nil, text: nil), to: old)
+        #expect(await mac.tell(PushReq(token: "ab12", topic: "dev.garenne.phone")))
+        let board = Board(mac: mac)
+        await board.refresh()
+        await board.pick("a")
+        #expect(board.picks["a"] == .done)
+        let seen = FakeDoor.seen
+        #expect(Set(seen.compactMap { $0.request.url?.path }) == ["/api/state", "/api/answer", "/api/push", "/api/board", "/api/pick"])
+        #expect(seen.allSatisfy { $0.request.value(forHTTPHeaderField: "Authorization") == "Bearer t" })
+        // 登録は、書き換わりも外れもしない
+        #expect(mac.registration == old && keep.load() == old)
+    }
+
+    @Test func theKeyIsGivenOnlyWhenPairing() async throws {
+        let seal = Seal(blob: Data([1, 2]), open: Data([4, 5]))
+        let session = FakeDoor.session
+        for (reply, id, kept) in [(#"{"token":"t0","id":"ph-abc123"}"#, "ph-abc123", Data([1, 2])), (#"{"token":"t0"}"#, nil, nil)] as [(String, String?, Data?)] {
+            FakeDoor.answer { _ in .success((200, [:], reply)) }
+            let keep = MemoryKeep()
+            let m = Mac(keep: keep, seal: { seal }) { Door(at: $0, session: session, tailnet: { true }) }
+            try await m.pair(PairLink(at: at, code: "ABCD2345")!)
+            #expect(try JSONDecoder().decode(PairReq.self, from: FakeDoor.seen[0].body) == PairReq(code: "ABCD2345", key: "BAU="))
+            // 前の版の Mac は鍵を受け取っていないので、持っておかない
+            #expect(keep.load() == Registration(at: at, token: "t0", id: id, seal: kept))
+        }
+        // 前の版のアプリの登録も、そのまま読める
+        let old = try JSONDecoder().decode(Registration.self, from: Data(#"{"at":"100.100.1.2:47826","token":"t"}"#.utf8))
+        #expect(old == Registration(at: at, token: "t"))
     }
 
     @Test func refusedPairKeepsNothing() async {
@@ -195,15 +250,73 @@ let listJSON = """
         #expect(m.registration == keep.held && m.parted == nil)
     }
 
+    @Test func whereToNotifyIsToldOnce() async throws {
+        let keep = MemoryKeep()
+        keep.save(Registration(at: try #require(Address("100.100.1.2:1")), token: "t"))
+        let mac = mac(keep)
+        FakeDoor.answer { _ in .failure(URLError(.timedOut)) }
+        await mac.tell(PushReq(token: "ab12", topic: "dev.garenne.phone"))
+        FakeDoor.answer { _ in .success((200, [:], #"{"ok":true}"#)) }
+        // 届かなかったものは、また渡す。届いたものは、くり返さない
+        for t in ["ab12", "ab12", nil] { await mac.tell(PushReq(token: t, topic: "dev.garenne.phone")) }
+        #expect(FakeDoor.seen.map(\.request.url?.path) == ["/api/push", "/api/push"])
+        #expect(try JSONDecoder().decode(PushReq.self, from: try #require(FakeDoor.seen.first).body).token == "ab12")
+    }
+
     /// Tailscale が切れているあいだは、番号もトークンも送らない
     @Test func nothingIsSentWithoutTailscale() async {
         FakeDoor.answer { _ in .success((200, [:], listJSON)) }
         let door = Door(at: at, session: FakeDoor.session, tailnet: { false })
-        await #expect(throws: Trouble.noTailnet) { try await door.pair(code: "ABCD2345") }
+        await #expect(throws: Trouble.noTailnet) { try await door.pair(code: "ABCD2345", key: nil) }
         await #expect(throws: Trouble.noTailnet) { try await door.state(token: "t0", since: nil) }
         #expect(FakeDoor.seen.isEmpty)
         #expect(Tailnet.holds(interface: "utun4", ip: 0x6440_0001) && Tailnet.holds(interface: "utun4", ip: 0x647f_ffff))
         #expect(!Tailnet.holds(interface: "pdp_ip0", ip: 0x6440_0001) && !Tailnet.holds(interface: "utun4", ip: 0x6480_0000))
+    }
+
+    @Test func candidatesArePickedOnce() async throws {
+        let keep = MemoryKeep()
+        keep.save(Registration(at: at, token: "t"))
+        let mac = mac(keep)
+        let board = Board(mac: mac)
+        func ticket(_ id: String, _ priority: String, _ state: String) -> String {
+            #"{"id":"\#(id)","title":"\#(id)","priority":"\#(priority)","state":"\#(state)","waiting":[],"steps":[],"moved_ms":1}"#
+        }
+        let all = [ticket("a", "low", "candidate"), ticket("b", "high", "candidate"), ticket("c", "high", "todo"), ticket("d", "high", "candidate")]
+        func serve(_ tickets: [String], pick: Result<(Int, [String: String], String), URLError>) {
+            let json = #"{"stamp":"0a","state":{"tickets":[\#(tickets.joined(separator: ","))],"loose":[]}}"#
+            FakeDoor.answer { r in
+                switch r.url!.path {
+                case "/api/board": .success((200, [:], json))
+                case "/api/pick": pick
+                default: .success((200, [:], listJSON))
+                }
+            }
+        }
+        serve(all, pick: .success((409, [:], #"{"error":"もう候補ではない"}"#)))
+        await board.refresh()
+        // 候補だけを、優先度の高いものから
+        #expect(board.candidates?.map(\.id) == ["b", "d", "a"])
+        await board.pick("b")
+        guard case .failed(let why) = board.picks["b"] else { Issue.record("断られたのに、済んだ"); return }
+        #expect(why.contains("もう候補ではない") && board.candidates?.count == 3)
+
+        serve(all, pick: .success((200, [:], #"{"ok":true}"#)))
+        async let first: Void = board.pick("b")
+        async let second: Void = board.pick("b")
+        _ = await (first, second)
+        await board.pick("b")
+        #expect(board.picks["b"] == .done && board.candidates?.map(\.id) == ["d", "a"])
+        let sent = FakeDoor.seen.filter { $0.request.url?.path == "/api/pick" }
+        #expect(sent.count == 1)
+        #expect(try JSONDecoder().decode(PickReq.self, from: sent[0].body).ticket == "b")
+        // 人が候補に戻したら、また選べる
+        await board.refresh()
+        #expect(board.picks["b"] == nil)
+        // 登録を外したら、残さない
+        try mac.part()
+        board.reset()
+        #expect(board.candidates == nil && board.picks.isEmpty)
     }
 
     /// 先に頼んだものの答えが遅れて届いても、新しい一覧を戻さない
@@ -333,6 +446,19 @@ extension MacTests {
         r.postpone()
         #expect(r.current == nil && r.todo.isEmpty)
 
+        // あとに回したばかりのものは、戻せる。動きの向きが分かるように、替わったわけも持つ
+        let (_, t) = await round(hold: .seconds(60))
+        t.start()
+        t.postpone()
+        #expect(t.move == .postponed && t.justPostponed?.id == "a" && t.current?.id == "b")
+        t.unpostpone()
+        #expect(t.move == .unpostponed && t.current?.id == "a" && t.postponed.isEmpty && t.justPostponed == nil)
+        #expect(t.answer(t.current!.choices[0], to: t.current!) && t.move == .answered)
+        t.postpone()
+        #expect(t.pending?.ask.id == "a" && t.justPostponed?.id == "b")
+        t.undo()
+        #expect(t.move == .undone && t.current?.id == "a" && t.justPostponed == nil && t.postponed.map(\.id) == ["b"])
+
         // 払った指が選択肢の上で離れても、答えにならない
         let (_, s) = await round(hold: .seconds(60), gap: .milliseconds(50))
         s.start()
@@ -341,6 +467,20 @@ extension MacTests {
         try? await Task.sleep(for: .milliseconds(80))
         #expect(s.answer(s.current!.choices[0], to: s.current!))
         #expect(Round.line(" 一\n\n 二 ") == "一 二")
+        // 選んだ文は、書きかけを残したまま足し、送るときは、まとまりごとにくくる
+        let ask = m.asks[0]
+        r.drafts[ask.id] = "これは \n"
+        r.quote("•\tあ\n\n い ", for: ask)
+        #expect(r.drafts[ask.id] == "これは\n\n> • あ\n> い\n")
+        r.quote(" \n", for: ask)
+        r.quote("う", for: ask)
+        let draft = (r.drafts[ask.id] ?? "") + "続き"
+        #expect(draft == "これは\n\n> • あ\n> い\n\n> う\n続き")
+        #expect(Round.line(draft) == "これは 「• あ い」 「う」 続き")
+        #expect(Round.line("> あ\n>\n> い") == "「あ い」")
+        #expect(Round.line("> \u{1B}[31m赤\u{7}\tい\n続\u{0}き") == "「[31m赤 い」 続き")
+        // 自分で書いた記号は、消さない
+        #expect(Round.line("5 > 3\n>") == "5 > 3 >" && Round.line(">") == ">")
         r.again()
         #expect(r.current?.id == "a" && r.todo.count == 2)
     }
@@ -370,6 +510,56 @@ extension MacTests {
     }
 }
 
+/// Mac の側の試験(`crates/garenne/src/operate.rs`)と同じ見本
+@Suite struct SealTests {
+    @Test func signsTheSameWordsAsTheMac() throws {
+        let at = try #require(Address("100.64.0.1:47826"))
+        let nonce = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+        let text = Seal.text(at: at, id: "ph-abc123", nonce: nonce)
+        #expect(String(decoding: text, as: UTF8.self) == "garenne-operate-v1\n100.64.0.1:47826\nph-abc123\n\(nonce)")
+        let open = try #require(Data(base64Encoded: "BB4YUy/UdUwC8wQdnHXOszuD/9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt/khuztdcepDGoYiBwKM="))
+        let key = try P256.Signing.PublicKey(x963Representation: open)
+        for s in [
+            "OigBgRCY3TDNNpHPYFvudQt4wQC+MpFGzjbU36mkdNdl8fUIZpqSLz3KQlbgn4GA6jfyC3FESx3WcC1P0oFk3w==",
+            "OigBgRCY3TDNNpHPYFvudQt4wQC+MpFGzjbU36mkdNeaDgr2mWVt0cI1vakfYH5+0q8IojXTU2cdSZ1zKeHAcg==",
+        ] {
+            let sig = try P256.Signing.ECDSASignature(rawRepresentation: #require(Data(base64Encoded: s)))
+            #expect(key.isValidSignature(sig, for: text))
+        }
+    }
+}
+
+struct SwipeTests {
+    let left = CGSize(width: -80, height: 5)
+
+    @Test func movesOnlyWhenNothingElseIsGoingOn() {
+        var s = Swipe()
+        let up = CGSize(width: -40, height: 60)
+        #expect(!s.moved(from: .zero, by: up, .init()) && s.pull == 0)
+        #expect(s.moved(from: .zero, by: left, .init()) && s.pull == -80)
+        // 払い始めたら、斜めになっても付いてくる。右には行かない
+        #expect(s.moved(from: .zero, by: up, .init()) && s.pull == -40)
+        #expect(s.moved(from: .zero, by: CGSize(width: 30, height: 0), .init()) && s.pull == 0)
+    }
+
+    @Test(arguments: [Swipe.Now(picking: true), .init(writing: true), .init(sideways: true), .init(moving: true)])
+    func stays(_ now: Swipe.Now) {
+        var s = Swipe()
+        #expect(!s.moved(from: .zero, by: left, now) && s.pull == 0)
+    }
+
+    @Test func theFingerThatPickedNeverSwipes() {
+        var s = Swipe()
+        let at = CGPoint(x: 9, y: 9)
+        #expect(s.moved(from: at, by: left, .init()) && s.pull == -80)
+        #expect(!s.moved(from: at, by: left, .init(picking: true)) && s.pull == 0)
+        // 選んだところが途中で外れても、離すまでは動かない
+        #expect(!s.moved(from: at, by: left, .init()) && s.pull == 0)
+        s.lifted()
+        #expect(s.moved(from: at, by: left, .init()) && s.pull == -80)
+    }
+}
+
 @Suite struct BlockTests {
     @Test func splits() {
         let i = ImageShown(key: "k", name: "1.png", text: "/t/1.png"), j = ImageShown(key: "l", name: "2.png", text: "/t/2.png")
@@ -379,5 +569,9 @@ extension MacTests {
             .code("|a|b|"), .code("# 字のまま"), .line("終わり"),
         ])
         #expect(Block.split("", images: []).isEmpty)
+        // 続いている文は、題から1つにまとめ、コードと画像で区切る
+        let all: [Block] = [.title("t"), .heading("h"), .item("•", "x"), .code("c"), .code("d"), .line("l"), .image(i), .image(j)]
+        #expect(Block.parts(all).map(\.count) == [3, 1, 1, 1, 1, 1])
+        #expect(Block.parts([]).isEmpty)
     }
 }

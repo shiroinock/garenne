@@ -161,6 +161,9 @@ fn reply_act(t: &crate::task::TaskRec, ask: &str, choice: &str, text: Option<Str
         .find(|a| a.id == ask)
         .with_context(|| format!("{ask} は聞いていない(もう答えたか、要らなくなった)。`garenne asks` で見る"))?;
     a.pick(choice, text.as_deref())?;
+    if choice == crate::ask::OTHER {
+        return Ok(TaskAct::Words { ask: ask.into(), text: text.unwrap_or_default() });
+    }
     let pr = ask.rsplit_once("/pr-").and_then(|(_, n)| n.parse().ok());
     Ok(match (choice, pr) {
         ("replace" | "cancel", Some(n)) => TaskAct::Answer { n, replace_with: text },
@@ -189,6 +192,204 @@ pub(super) async fn task_act(
     task_act_as(core, id, act, crate::task::Answering { by: from, ..Default::default() }).await
 }
 
+/// リードが質問の文を書くのを、まだ待つか。書かないまま時間が過ぎたら、本体の文で出す(そのとき画面に流し直す)
+async fn left_to_word(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &crate::ask::Ask) -> bool {
+    let wait = std::env::var("GARENNE_WORDS_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(2 * 60 * 1000);
+    let Some(left) = t.quiet_since(&ask.id).and_then(|at| (at + wait).checked_sub(crate::store::now_ms())) else {
+        return false;
+    };
+    if left == 0 || t.is_worded(&ask.id) || contact_lead(core, t).await.is_none() {
+        return false;
+    }
+    let core = core.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(left + 50)).await;
+        core.touch();
+    });
+    true
+}
+
+/// だれも動かないまま、ここまで待ったら窓口を起こす。人に出すのは、そのあと同じだけ待っても動かないとき
+pub(super) fn idle_ms() -> u64 {
+    std::env::var("GARENNE_IDLE_ASK_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60 * 60 * 1000)
+}
+
+/// 長く動かなければ人に出すものか:上限まで落ちて止まったものと、人が文で答えたもの(ほかは、リードに任せたままでよい)
+pub(super) fn handed(t: &crate::task::TaskRec, ask: &str) -> bool {
+    let limit = t.flow.as_ref().is_some_and(|f| f.at_limit() && ask == crate::ask::flow_id(&t.id, f.asked));
+    // 待つことが残っているあいだは、それが済むのを待つ
+    t.open_holds().next().is_none() && (limit || t.heard_on(ask).is_some())
+}
+
+/// `acted.json` の中身
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Acted {
+    /// 本体が動いていた、最後の時刻
+    alive: u64,
+    /// 本体が止まっていた期間
+    downs: Vec<(u64, u64)>,
+    /// タスクごとの、セッションが最後に作業していた時刻
+    tasks: std::collections::HashMap<String, u64>,
+}
+
+/// 覚えておく、止まっていた期間の数
+const DOWNS: usize = 200;
+
+/// `since` から `now` までのうち、本体が動いていた時間。止まっていたあいだ(Mac を切っていた夜など)は、だれも動けないので数えない
+fn awake(downs: &[(u64, u64)], since: u64, now: u64) -> u64 {
+    let down: u64 = downs.iter().map(|(from, to)| (*to).min(now).saturating_sub((*from).max(since))).sum();
+    now.saturating_sub(since).saturating_sub(down)
+}
+
+fn acted_file(data: &Path) -> PathBuf {
+    data.join("acted.json")
+}
+
+/// 前の本体が見ていた、最後に作業していた時刻と、本体が止まっていた期間。読めなければ、いままでずっと止まっていたとする
+/// (立ち上がったところから数える)
+pub(super) fn load_acted(data: &Path) -> (std::collections::HashMap<String, u64>, Vec<(u64, u64)>) {
+    let acted: Option<Acted> = std::fs::read(acted_file(data)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let mut acted = acted.unwrap_or_default();
+    acted.downs.push((acted.alive, crate::store::now_ms()));
+    let old = acted.downs.len().saturating_sub(DOWNS);
+    acted.downs.drain(..old);
+    (acted.tasks, acted.downs)
+}
+
+/// 最後に作業していた時刻と、本体が動いていることを、1分おきに書く(終わったタスクの分は落とす。書けなくても、数え始めがずれるだけ)
+pub(super) async fn keep_acted(core: Arc<Core>) {
+    let every = std::env::var("GARENNE_ACTED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(60_000);
+    let mut failed = false;
+    loop {
+        tokio::time::sleep(Duration::from_millis(every)).await;
+        let open = |t: &mut crate::task::Tasks| {
+            Ok(t.all().filter(|t| !t.closed).map(|t| t.id.clone()).collect::<std::collections::HashSet<_>>())
+        };
+        let Ok(open) = with_tasks(&core, open).await else { continue };
+        let tasks = {
+            let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
+            acted.retain(|id, _| open.contains(id));
+            acted.clone()
+        };
+        let (file, acted) =
+            (acted_file(&core.data_dir), Acted { alive: crate::store::now_ms(), downs: core.downs.clone(), tasks });
+        let write = move || {
+            let tmp = file.with_extension("tmp");
+            std::fs::write(&tmp, serde_json::to_vec(&acted)?)?;
+            Ok::<_, anyhow::Error>(std::fs::rename(&tmp, &file)?)
+        };
+        let wrote = tokio::task::spawn_blocking(write).await.map_err(anyhow::Error::from).and_then(|r| r);
+        if let Err(e) = &wrote
+            && !failed
+        {
+            eprintln!("garenne: タスクが最後に動いた時刻を書けない: {e:#}");
+        }
+        failed = wrote.is_err();
+    }
+}
+
+/// タスクのセッション(リードと、リードが立てたもの)の様子。どれかが作業中なら `Acting`、全部が手を止めていると
+/// 分かっていれば `Rested`
+pub(super) async fn task_state(core: &Arc<Core>, t: &crate::task::TaskRec) -> Doing {
+    let mut all = Doing::Rested;
+    for id in t.lead.iter().chain(&t.sessions).collect::<std::collections::BTreeSet<_>>() {
+        match session_state(core, id).await {
+            Doing::Acting => return Doing::Acting,
+            Doing::Unknown => all = Doing::Unknown,
+            Doing::Rested => {}
+        }
+    }
+    all
+}
+
+/// セッションが作業しているか
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Doing {
+    Acting,
+    /// 手を止めているか、もういない
+    Rested,
+    /// 状態を知らせないか、許しを待って途中で止まっている
+    Unknown,
+}
+
+/// 読んでいない知らせがあるだけのもの(読まずに止まっている)は、作業中としない
+async fn session_state(core: &Arc<Core>, id: &str) -> Doing {
+    if !core.subagents.lock().unwrap_or_else(|e| e.into_inner()).of(id).is_empty() {
+        return Doing::Acting;
+    }
+    let l = id.to_string();
+    let rec = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
+        Ok(Some(rec)) if !rec.stopped => rec,
+        Ok(_) => return Doing::Rested,
+        Err(_) => return Doing::Unknown,
+    };
+    if matches!(agent_running(core, &rec).await, Ok(false)) {
+        return Doing::Rested;
+    }
+    match agent_state(&rec).await.as_deref() {
+        Some("idle") => Doing::Rested,
+        None | Some("blocked") => Doing::Unknown,
+        Some(_) => Doing::Acting,
+    }
+}
+
+/// リードか窓口に渡してある `ask` が、長くだれにも動かされていないなら、最後に動いてからの時間(ミリ秒)。人に出さずに
+/// リードに任せたままにしてよいもの(直してやり直せるもの)は、無し
+pub(super) async fn left_idle(core: &Arc<Core>, t: &crate::task::TaskRec, ask: &str) -> Option<u64> {
+    let since = t.quiet_since(ask).filter(|_| handed(t, ask))?;
+    // 待つことが済んだのも、動いたうち(済んだとたんに、長く動いていないことにしない)
+    let held = t.holds.iter().filter_map(|h| h.done.as_ref()).map(|d| d.at_ms).max().unwrap_or(0);
+    let now = crate::store::now_ms();
+    // タスクのセッションが作業中なら、動いている。止まったら、そこから数える
+    let acting = task_state(core, t).await == Doing::Acting;
+    let seen = {
+        let mut acted = core.acted.lock().unwrap_or_else(|e| e.into_inner());
+        if acting {
+            acted.insert(t.id.clone(), now);
+        }
+        acted.get(&t.id).copied().unwrap_or(0)
+    };
+    let since = since.max(held).max(seen);
+    if awake(&core.downs, since, now) < idle_ms() {
+        return None;
+    }
+    let dir = PathBuf::from(&t.worktree);
+    let at = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["log", "-1", "--format=%ct"])).await;
+    let at = at.ok().and_then(Result::ok).and_then(|s| s.trim().parse::<u64>().ok()).map_or(0, |s| s * 1000);
+    Some(awake(&core.downs, since.max(at), now)).filter(|w| *w >= idle_ms())
+}
+
+/// 前に人が文で答えていれば、その文と、そのあと何があったか(伝えたのに、また同じ質問が出たと見えないように)
+async fn after_words(t: &crate::task::TaskRec, ask: &str) -> Option<String> {
+    let n = |a: &str| a.rsplit_once('-').and_then(|(kind, n)| Some((kind.to_string(), n.parse::<u32>().ok()?)));
+    // 聞き直して番号が進んだものにも、前の回に伝えたことを付ける(閉じた PR の番号は、回ではない)
+    let next = |h: &crate::task::Heard| {
+        !ask.contains("/pr-") && n(ask).zip(n(&h.ask)).is_some_and(|((k, now), (was, old))| k == was && now == old + 1)
+    };
+    // 始め直したワークフローの質問には、前の作業に言ったことを付けない
+    let from = t.flow.as_ref().map_or(0, |f| f.started_ms);
+    let old = t.heard.iter().find(|h| h.at_ms >= from && next(h));
+    let h = t.heard_of(ask).or(old)?;
+    let again = h.ask != ask;
+    let (dir, from) = (PathBuf::from(&t.worktree), h.head.clone());
+    let count = move || {
+        let from = from?;
+        crate::worktree::git(&dir, &["rev-list", "--count", &format!("{from}..HEAD")]).ok()?.trim().parse::<u32>().ok()
+    };
+    let new = tokio::task::spawn_blocking(count).await.ok().flatten();
+    let then = match (new, h.back) {
+        (Some(n), _) if n > 0 => format!("新しい変更が {n} 件入った"),
+        (_, true) if h.reply.is_some() => "変更は入っていないが、返事がある".into(),
+        (_, true) => "変更は入っていないが、返事がある(下の見立て)".into(),
+        _ if again => "変更は入っていないが、もう一度流して、また止まった".into(),
+        _ => "まだだれも動いていない".into(),
+    };
+    let min = crate::store::now_ms().saturating_sub(h.at_ms) / 60_000;
+    let ago = if min < 60 { format!("{min}分前") } else { format!("{}時間前", min / 60) };
+    let reply = h.reply.as_ref().map(|r| format!("\n\n返事:\n{r}")).unwrap_or_default();
+    Some(format!("{ago}に「{}」と伝えています。そのあと:{then}。{reply}", h.text))
+}
+
 /// 人に出す、答えを待っていること(タスクのものを古いタスクから、そのあとにエージェントが聞いたもの)と、まだ人に
 /// 出していないこと。タスクの質問を人に見せるかは、ここだけで決める
 pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<crate::ask::Quiet>)> {
@@ -198,21 +399,71 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     for t in v {
         // リードに任せるのは、知らせる先(いなければ窓口)がいるときだけ
         let mut handled = None;
-        for mut ask in t.asks() {
+        // 証拠の画像は、名前でなく、そのまま並べて見せる
+        let data = core.data_dir.clone();
+        let asks = tokio::task::spawn_blocking(move || {
+            let show = |e: &crate::verify::Evidence| {
+                let name = Path::new(&e.name);
+                let ext = name.extension()?.to_str()?.to_ascii_lowercase();
+                let image = ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(&ext.as_str());
+                let path = image.then(|| crate::blob::show(&data, &e.blob, name.file_name()?.to_str()?).ok())??;
+                path.to_str().map(String::from)
+            };
+            (t.asks_with(&show), t)
+        });
+        let (asks, t) = asks.await?;
+        for mut ask in asks {
             let why = match t.quiet(&ask.id) {
-                Some(why) if why == crate::ask::LEAD => {
+                Some(why) if why == crate::ask::LEAD || why == crate::ask::REPLY => {
                     if handled.is_none() {
                         handled = Some(contact(core, &t).await.is_some());
                     }
-                    handled.unwrap_or_default().then_some(why)
+                    let mut keep = handled.unwrap_or_default();
+                    if keep && let Some(idle) = left_idle(core, &t, &ask.id).await {
+                        keep = idle < 2 * idle_ms();
+                    }
+                    // 直し終えていて、やり直しを決める窓口がいなければ、人に聞く(直している途中のコミットでは聞かない)
+                    if keep
+                        && t.flow.as_ref().is_some_and(|f| ask.id == crate::ask::flow_id(&t.id, f.asked))
+                        && holder_of(core, crate::session::Role::Desk).await.is_err()
+                        && super::flows::fixed_now(core, &t).await.unwrap_or(false)
+                        && task_state(core, &t).await == Doing::Rested
+                    {
+                        keep = false;
+                    }
+                    keep.then_some(why)
                 }
                 why => why,
             };
             match why {
                 Some(why) => quiet.push(crate::ask::Quiet { ask, why }),
+                // 直し終えていて、同じ段をやり直すだけなら、窓口が決める
+                None if ask.human
+                    && holder_of(core, crate::session::Role::Desk).await.is_ok()
+                    && super::flows::new_head(core, &t).await.is_ok_and(|h| h.is_some())
+                    && left_idle(core, &t, &ask.id).await.is_none_or(|w| w < 2 * idle_ms()) =>
+                {
+                    quiet.push(crate::ask::Quiet { ask, why: crate::ask::DESK.into() })
+                }
+                None if left_to_word(core, &t, &ask).await => {
+                    quiet.push(crate::ask::Quiet { ask, why: crate::ask::WORDS.into() })
+                }
                 None => {
                     // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
                     ask.stuck = !ask.human;
+                    // 聞いた commit のあとに進んでいれば、「このまま進める」は断るので、並べない
+                    if ask.choices.iter().any(|c| c.key == crate::ask::PROCEED)
+                        && let Some(changed) = super::flows::moved(&t).await
+                    {
+                        ask.choices.retain(|c| c.key != crate::ask::PROCEED);
+                        let b = ask.background.take().unwrap_or_default();
+                        let note = changed && !b.contains(crate::ask::UNSEEN);
+                        ask.background = Some(if note { format!("{}\n\n{b}", crate::ask::UNSEEN) } else { b });
+                    }
+                    if let Some(s) = after_words(&t, &ask.id).await {
+                        let b = ask.background.take().unwrap_or_default();
+                        ask.background = Some(format!("{s}\n\n{b}"));
+                    }
                     shown.push(ask);
                 }
             }
@@ -264,7 +515,7 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
     let _one = core.telling.lock().await;
     let i = id.to_string();
     let Ok(Some(t)) = with_tasks(core, move |t| Ok(t.get(&i).cloned())).await else { return false };
-    for a in t.answers.iter().filter(|a| a.screen) {
+    for (n, a) in t.answers.iter().enumerate().filter(|(_, a)| a.to_tell()) {
         if let Some(told) = a.told.clone() {
             let c = core.clone();
             let read = tokio::task::spawn_blocking(move || {
@@ -276,22 +527,35 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
             }
         }
         let Some(to) = contact(core, &t).await else { return false };
+        // 伝えた本人(窓口が人の言葉を伝えた、など)には送り返さない
         if a.told.as_ref().is_some_and(|told| told.to == to) {
             continue;
         }
+        if a.by.as_ref() == Some(&to) {
+            let (i, told) = (id.to_string(), crate::ask::AnswerTold { to, upto: 0 });
+            if with_tasks(core, move |t| t.answer_told(&i, n, told)).await.is_err() {
+                return false;
+            }
+            continue;
+        }
         // ひとことのあるものは、人からの知らせとして置く(読む前に、手が空いているとみて片付けないように)
-        let from = if a.note.is_some() { crate::HUMAN } else { crate::TASK_SENDER };
+        let from = if a.note.is_some() || a.choice == crate::ask::OTHER { crate::HUMAN } else { crate::TASK_SENDER };
         let body = a.notice(&t.id, &t.title);
-        let upto = match core_notify_as(core, from, to.clone(), crate::proto::Kind::Info, body, None).await {
+        // 文だけの答えは段が動かないので、窓口に届けるなら、起きる種類で送る
+        let desk = holder_of(core, crate::session::Role::Desk).await.ok();
+        let kind = match a.choice == crate::ask::OTHER && desk.as_ref() == Some(&to) {
+            true => crate::proto::Kind::Question,
+            false => crate::proto::Kind::Info,
+        };
+        let upto = match core_notify_as(core, from, to.clone(), kind, body, None).await {
             Ok(st) => st.map_or(0, |s| s.arrived),
             Err(e) => {
                 eprintln!("garenne: タスク {id} の答えを {to} に知らせられない: {e:#}");
                 return false;
             }
         };
-        let (i, ask) = (id.to_string(), a.ask.clone());
-        let told = crate::ask::AnswerTold { to, upto };
-        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, &ask, told)).await {
+        let (i, told) = (id.to_string(), crate::ask::AnswerTold { to, upto });
+        if let Err(e) = with_tasks(core, move |t| t.answer_told(&i, n, told)).await {
             eprintln!("garenne: タスク {id} の答えを知らせたことを書けない: {e:#}");
             return false;
         }
@@ -322,9 +586,15 @@ async fn task_act_as(
             act
         }
         // 枠を見る前に断る(残った変更が無い、などの関係の無いわけを返さないように)
-        TaskAct::LeftRaise { ask, .. } if !ask.contains("/left-") => bail!(
+        TaskAct::LeftRaise { ref ask, .. } if !ask.contains("/left-") && t.heard_on(ask).is_none() => bail!(
             "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、リードか窓口が決めてよいか、もう人に出ている"
         ),
+        // 人に出すものは、先に、読んで分かる文を書いておく(書く口の無い前の版の CLI からは、本体の文で出す)
+        TaskAct::LeftRaise { ref ask, can_word: true, .. } | TaskAct::FlowRaise { ref ask, can_word: true, .. }
+            if from.is_some() && t.asks().iter().any(|a| a.id == *ask) && !t.is_worded(ask) =>
+        {
+            bail!("人に上げる前に、質問の文を書く。{}", crate::ask::how_to_word(ask))
+        }
         // どの質問への答えかが分からないと、人が見ていない変更まで捨てうる
         TaskAct::Discard => bail!(
             "捨ててよいかは人が決める。聞いていることを `garenne asks` で見て、その ID に `garenne answer <ID> discard --human \"<人に言われたこと>\"` で答える"
@@ -428,6 +698,28 @@ async fn task_act_as(
             })
             .await
         }
+        TaskAct::LeftRaise { ask, note, .. } if !ask.contains("/left-") => {
+            with_tasks(core, move |t| t.reply(&id2, &ask, Some(note))).await
+        }
+        TaskAct::Words { ask, text } => {
+            // 届ける先がいなければ、答えたのに何も起きないので、断る
+            if contact(core, &t).await.is_none() {
+                bail!("いまは、リードも窓口も動いていないので、文を届けられない。選んで答えるか、窓口を立ててから送る");
+            }
+            let dir = PathBuf::from(&t.worktree);
+            let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await?;
+            with_tasks(core, move |t| t.words(&id2, &ask, &text, head.ok(), who)).await
+        }
+        TaskAct::Word { ask, question, body } => {
+            let of: Vec<String> =
+                t.prs.iter().filter_map(|p| p.ticket.clone()).chain(t.flow.and_then(|f| f.ticket)).collect();
+            let titles = with_tickets(core, move |ts| {
+                Ok(of.iter().filter_map(|k| ts.get(k).ok()).map(|t| t.title.clone()).collect::<Vec<_>>())
+            });
+            // チケットを読めなくても、文を書くのは止めない
+            let titles = titles.await.unwrap_or_default();
+            with_tasks(core, move |t| t.word(&id2, crate::task::Worded { ask, question, body }, &titles)).await
+        }
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
         TaskAct::HoldDone { n, note } => {
             let dir = PathBuf::from(&t.worktree);
@@ -465,7 +757,7 @@ async fn task_act_as(
             }
             recheck_caller(core, &from, id).await?;
             with_tasks(core, move |t| match act {
-                TaskAct::LeftRaise { ask, note } => t.raise_left(&id2, &ask, Some(note)),
+                TaskAct::LeftRaise { ask, note, .. } => t.raise_left(&id2, &ask, Some(note)),
                 _ => t.discard(&id2, &digest, who),
             })
             .await
@@ -477,7 +769,7 @@ async fn task_act_as(
     drop(giving);
     super::tickets::finish_merged(core);
     // 次の段の番より先に、人の答えを知らせる(ひとことを読んでから始められるように)
-    if screen {
+    if screen || rec.answers.last().is_some_and(|a| a.to_tell() && a.told.is_none()) {
         tell_answers(core, id).await;
     }
     if flow {
@@ -645,4 +937,25 @@ pub(super) async fn decisions(
         })
         .collect();
     Ok(Response { ok: true, decisions: Some(hit), ..Default::default() })
+}
+
+#[cfg(test)]
+mod acted_tests {
+    use super::*;
+
+    #[test]
+    fn time_while_the_core_is_down_is_not_counted() {
+        let (half, hour) = (30 * 60_000, 3_600_000);
+        // 23 時から翌朝8時まで止まっていた
+        let downs = [(23 * hour, 32 * hour)];
+        assert_eq!(awake(&downs, 23 * hour - half, 32 * hour), half);
+        // 最後に書いたあと、止まるまでのあいだに始まったもの
+        assert_eq!(awake(&downs, 23 * hour + 10_000, 32 * hour + half), half);
+        // 立ち上がってから始まったもの
+        assert_eq!(awake(&downs, 33 * hour, 34 * hour), hour);
+        // 記録が無ければ、立ち上がったところから数える
+        assert_eq!(awake(&[(0, 32 * hour)], 5 * hour, 33 * hour), hour);
+        // 時計が戻っていても、落ちない
+        assert_eq!(awake(&[(50, 40)], 90, 45), 0);
+    }
 }

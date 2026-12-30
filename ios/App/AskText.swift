@@ -1,42 +1,70 @@
 import ImageIO
 import SwiftUI
 
-/// 質問の背景。見出し・箇条書き・コードの囲みだけを見分け、書かれた画像は、その行の下に出す
+/// 質問の背景と、チケットの説明。見出し・箇条書き・コードの囲みだけを見分け、書かれた画像は、その行の下に出す
 struct AskText: View {
-    let ask: AskShown
+    /// 文と一緒に選べるように、頭に出す題
+    var title: String?
+    let text: String
+    let images: [ImageShown]
     let mac: Mac
     /// 横に長いコードや表を、横に送っているところか(払う動きと取り違えないように、外へ伝える)
     @Binding var sideways: Bool
+    let picking: Picking
+    /// 選んだ文を答えに引用する(できなければ nil)
+    var quote: ((String) -> Void)?
+    /// 画像を押すと、大きく開く
+    var opens = true
 
     var body: some View {
-        let blocks = Block.split(ask.background ?? "", images: ask.images)
+        let parts = Block.parts((title.map { [.title($0)] } ?? []) + Block.split(text, images: images))
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks.indices, id: \.self) { i in
-                switch blocks[i] {
-                case .heading(let s): Text(inline(s)).font(.headline).padding(.top, 4)
-                case .line(let s): Text(inline(s))
-                case .item(let mark, let s):
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(mark).foregroundStyle(.secondary)
-                        Text(inline(s))
-                    }
+            ForEach(parts.indices, id: \.self) { i in
+                switch parts[i][0] {
                 case .code(let s):
-                    ScrollView(.horizontal) { Text(s).font(.footnote.monospaced()).padding(10) }
+                    ScrollView(.horizontal) {
+                        Passage(blocks: parts[i], picking: picking, quote: quote)
+                            .accessibilityRepresentation { Text(s) }
+                            .padding(10)
+                    }
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         .onScrollPhaseChange { _, new in sideways = new != .idle }
                         .background(.quaternary, in: .rect(cornerRadius: 10))
-                case .image(let i): AskImage(image: i, mac: mac)
+                case .image(let i): AskImage(image: i, mac: mac, opens: opens)
+                case .title, .heading, .line, .item:
+                    Passage(blocks: parts[i], picking: picking, quote: quote)
+                        // 読み上げは、1つの長い文にせず、1行ずつ送れるようにする
+                        .accessibilityRepresentation { Spoken(blocks: parts[i]) }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .textSelection(.enabled)
+        // 文の外を触ったら、選んだところを外す
+        .background { Color.clear.contentShape(.rect).onTapGesture { picking.clear() } }
         // 開くのは https のページだけ
         .environment(\.openURL, OpenURLAction { $0.scheme == "https" ? .systemAction : .discarded })
     }
+}
 
-    private func inline(_ s: String) -> AttributedString {
-        (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+/// 読み上げに渡す形
+private struct Spoken: View {
+    let blocks: [Block]
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            ForEach(blocks.indices, id: \.self) { i in
+                switch blocks[i] {
+                case .title(let s): Text(s)
+                case .heading(let s), .line(let s): Text(AttributedString(inline: s))
+                case .item(let mark, let s):
+                    HStack {
+                        Text(mark)
+                        Text(AttributedString(inline: s))
+                    }
+                case .code, .image: EmptyView()
+                }
+            }
+        }
     }
 }
 
@@ -44,6 +72,7 @@ struct AskText: View {
 private struct AskImage: View {
     let image: ImageShown
     let mac: Mac
+    let opens: Bool
     @State private var shown: UIImage?
     @State private var failed: String?
     @State private var turn = 0
@@ -51,7 +80,7 @@ private struct AskImage: View {
 
     var body: some View {
         Button {
-            if shown != nil { large = true } else if failed != nil { turn += 1 }
+            if shown != nil { large = opens } else if failed != nil { turn += 1 }
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: 12).fill(.quaternary)

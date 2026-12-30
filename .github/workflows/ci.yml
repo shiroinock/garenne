@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Once a week, everything is built without the cache.
+  schedule:
+    - cron: "23 18 * * 6"
   workflow_dispatch:
 
 concurrency:
@@ -12,6 +15,9 @@ concurrency:
 
 permissions:
   contents: read
+
+# This workflow only reads the cache. cache.yml writes it, on main only.
+cache-mode: read
 
 jobs:
   # `nix flake check` runs the design models (spec/*.qnt, checks.spec) on the runner's system
@@ -38,8 +44,60 @@ jobs:
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
+      - name: Key
+        id: key
+        if: github.event_name != 'schedule'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: scripts/ci-cache.sh key "$SYSTEM" >> "$GITHUB_OUTPUT"
+
+      # Exact key only: no restore-keys, so parts made from other inputs are never picked up.
+      - name: Read the cache
+        id: cache
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-nix-cache
+          key: ${{ steps.key.outputs.key }}
+
+      # Nix takes a part from the cache only if it carries our signature (.github/nix-cache.pub).
       - name: nix flake check
-        run: nix flake check --print-build-logs
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          args=()
+          if [ "$HIT" = true ]; then
+            while IFS= read -r a; do args+=("$a"); done < <(scripts/ci-cache.sh args /tmp/garenne-nix-cache)
+          fi
+          nix flake check --print-build-logs ${args[@]+"${args[@]}"}
 
       - name: nix build
         run: nix build --print-build-logs
+
+  # Compiles the macOS app and the iPhone app, so type errors show up without building on a Mac at hand.
+  # GhosttyKit is headers only here, so the linker is told to leave its symbols undefined. The app built here cannot run.
+  # Not a required check yet. Uses no cache and no secrets.
+  apple:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      GARENNE_XCODE: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: GhosttyKit headers
+        run: scripts/ghosttykit.sh headers
+
+      # Both configurations: some code is only in one of them (trials in debug, the app people use in release).
+      - name: Compile the macOS app
+        run: |
+          for conf in debug release; do
+            swift build -c "$conf" --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
+          done
+
+      - name: Check the iPhone app
+        if: ${{ !cancelled() }}
+        run: scripts/ios.sh check

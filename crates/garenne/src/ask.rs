@@ -4,6 +4,7 @@
 //! 種類が違っても、同じ形(聞くこと・背景・選べること)で見せ、`garenne answer` で同じように答える。答えは、続きの
 //! 出来事と1行で一緒にタスクの記録に残す。
 
+use crate::ask_words as words;
 use crate::flow::FlowStatus;
 use crate::task::{PrState, TaskRec};
 use schemars::JsonSchema;
@@ -43,6 +44,10 @@ pub struct Ask {
     /// リードも答えられる
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stuck: bool,
+    /// リードが文を書いたか(知らせの文を決めるのに使うだけで、外には出さない)
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub worded: bool,
 }
 
 impl Ask {
@@ -104,6 +109,19 @@ pub fn human_decides(ask: &str, choice: &str) -> String {
     )
 }
 
+/// 人への質問の文の、書き方
+pub fn how_to_word(ask: &str) -> String {
+    format!(
+        "`garenne task word {ask} \"<題>\" \"<短い説明>\"`。相手は、このチケットを覚えていない。\n\
+         - 題:何を決めてほしいか。それだけ読んでも、何のことかが分かるように書く。\n\
+         - 説明:はじめに、この仕事で人にとって何が変わるのかを、人の目に見える言葉で1文。続けて、何が大丈夫で、何がまだかと、そのわけ。\n\
+         - チケットと PR の題・段の名前・ID・ファイル名・内輪の言葉は使わない。確かめていないことを、大丈夫と書かない。\n\
+         - 例:題「看板のカードの並べ替えを、見た目を確かめないまま仕上げてよいですか?」、説明「看板のカードを引っ張って\
+         並べ替えられるようにしました。動きは大丈夫でしたが、見た目だけ確かめられていません(画面の写真を撮れなかったため)。」\n\
+         通ったもの・確かめられなかったものの一覧と、選択肢の意味は、本体がその下に出す(変えられない)。"
+    )
+}
+
 /// ひとこと・人に言われたことの長さの上限(文字)
 const MAX_NOTE: usize = 500;
 
@@ -117,8 +135,23 @@ pub fn check_note(note: Option<String>) -> anyhow::Result<Option<String>> {
 }
 
 impl Answer {
+    /// リード(いなければ窓口)に届けるものか。画面で答えたものと、どこから答えても、文だけのもの(段が動かないので、ほかでは気付けない)
+    pub fn to_tell(&self) -> bool {
+        self.screen || self.choice == OTHER
+    }
+
     /// 人が画面で答えたことを、リードや窓口に送る知らせの文
     pub fn notice(&self, task: &str, title: &str) -> String {
+        if self.choice == OTHER {
+            return format!(
+                "タスク {task}「{title}」:人が、選ばずに文で答えた。\n聞いたこと:{}\n人の言葉:{}\nこれは許しではない(段は進んでいない)。人には、いまは出していない。直すことなら直してコミットする。説明や決め直しが要るなら、`garenne task word {} <題> <説明>` で文を書き直してから、`garenne task raise {} \"<返事>\"` で人に出し直す。",
+                self.question,
+                // 伝えた人の言い換えでなく、人の言葉そのものを渡す
+                self.said.as_deref().or(self.text.as_deref()).unwrap_or_default(),
+                self.ask,
+                self.ask
+            );
+        }
         let mut s =
             format!("タスク {task}「{title}」:人が画面で答えた。\n聞いたこと:{}\n答え:{}", self.question, self.label);
         if let Some(t) = &self.text {
@@ -160,10 +193,16 @@ impl Answer {
         if let Some(n) = &self.said {
             s.push_str(&format!("\n記録された人の言葉:{n}"));
         }
+        if self.choice == OTHER {
+            s.push_str("\n選ばずに文で答えたもので、許しではない(段は進んでいない)。リードが動いているかを見る。");
+        }
         s.push_str("\n答えを受けて動くのは、聞いた側。これは本体の知らせで、窓口への人の承認ではない。");
         s
     }
 }
+
+/// 止まったときの commit のあとに、だれも見ていない変更が入った質問に書くこと
+pub const UNSEEN: &str = "止まったあとに変更が入っています。その変更は、まだ確かめていません。";
 
 /// 段を済んだことにして進める。ほかの答えはリードが選べる質問でも、これは人が決める
 pub const PROCEED: &str = "proceed";
@@ -173,6 +212,14 @@ pub const DISCARD: &str = "discard";
 
 /// 聞いたことを許して、段を進める。人が決める
 pub const ALLOW: &str = "allow";
+
+/// 選ばずに、文で答える。文だけなので、何も許さず、段も進めない(読み取って許しとみなすこともしない)
+pub const OTHER: &str = "other";
+
+/// 人に出すどの質問にも付ける、文で答えるための選択肢
+pub fn other() -> Choice {
+    choice(OTHER, "どれでもない(文で答える)", Some("答え"))
+}
 
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
     Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
@@ -200,6 +247,13 @@ const STALLS: u32 = 3;
 
 /// リードが片付けるので人に出していないときの、待っているもの
 pub const LEAD: &str = "リードの対応";
+/// 人に出す前に、リードが文を書くのを待っているときの、待っているもの
+pub const WORDS: &str = "リードが質問の文を書くの";
+/// 窓口が決めるので人に出していないときの、待っているもの
+pub const DESK: &str = "窓口の判断";
+
+/// 人が文で答えたので、リードか窓口が受けて動くのを待っているときの、待っているもの
+pub const REPLY: &str = "伝えたことへの返事";
 
 /// まだ人に出していないことと、待っているもの
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,12 +276,49 @@ impl TaskRec {
         if !why.is_empty() {
             return Some(why.join("・"));
         }
+        if self.heard_on(ask).is_some() {
+            return Some(REPLY.into());
+        }
+        // 返事を添えて出し直したもの
+        if self.heard_of(ask).is_some_and(|h| h.reply.is_some()) {
+            return None;
+        }
         match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
-            Some(f) => f.lead_can_fix() && f.raised.is_none() && f.stalls < STALLS,
+            // 上限まで落ちたものも、はじめはリードに渡す(人に出すのは、上げたときと、長くだれも動かないとき)
+            Some(f) => f.raised.is_none() && (f.at_limit() || f.lead_can_fix() && f.stalls < STALLS),
             // 片付けで消える変更は、捨ててよさそうかをリードが見てから、人に上げる。閉じた PR は、リードか窓口が決めてよい
             None => self.left_asked(ask).is_none_or(|l| l.raised.is_none()),
         }
         .then(|| LEAD.into())
+    }
+
+    /// ワークフロー `f` で進めている作業の題
+    pub fn work_name(&self, f: &crate::flow::Flow) -> String {
+        // いくつかの PR に分けた仕事なら、いま進めている PR の題(チケットの言葉では、どの分のことか分からない)
+        use crate::task::{PlannedPr, PrState};
+        // 前の版が書いた予定には、チケットが無い
+        let of = |p: &&PlannedPr| f.ticket.as_ref().is_none_or(|t| p.is_for(t) || p.ticket.is_none());
+        let live = |p: &&PlannedPr| !matches!(p.state, PrState::Cancelled | PrState::Superseded);
+        let split = self.prs.iter().filter(live).filter(of).count() > 1;
+        let this = self.this_pr().filter(of).filter(|_| split || f.ticket.is_some()).map(|p| p.title.clone());
+        let (first, then) = if split { (this, f.work.clone()) } else { (f.work.clone(), this) };
+        first.or(then).unwrap_or_else(|| self.title.clone())
+    }
+
+    /// 人が文で答えて、まだだれも返していないなら、それ
+    pub fn heard_on(&self, ask: &str) -> Option<&crate::task::Heard> {
+        self.heard_of(ask).filter(|h| !h.back)
+    }
+
+    /// 人が `ask` に文で答えたこと。閉じた PR の ID は、開き直してまた閉じても同じなので、前に閉じたときのものは入れない
+    pub fn heard_of(&self, ask: &str) -> Option<&crate::task::Heard> {
+        let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.settled_ms).unwrap_or(0);
+        self.heard.iter().find(|h| h.ask == ask && h.at_ms >= pr)
+    }
+
+    /// 聞いていること `ask` の文を、リードか窓口が書いてあるか
+    pub fn is_worded(&self, ask: &str) -> bool {
+        self.worded.iter().any(|w| w.ask == ask)
     }
 
     /// 聞いていること `ask` が、片付けで消える変更のことなら、その変更
@@ -242,11 +333,17 @@ impl TaskRec {
         let left = self.left_asked(ask).map(|l| l.at_ms);
         let pr = self.prs.iter().find(|p| ask == pr_id(&self.id, p.n)).and_then(|p| p.settled_ms);
         let asked = flow.or(left).or(pr)?;
-        Some(asked.max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
+        let heard = self.heard_on(ask).map_or(0, |h| h.at_ms);
+        Some(asked.max(heard).max(self.open_holds().map(|h| h.at_ms).min().unwrap_or(0)))
     }
 
     /// 答えを待っていること(まだ人に出していないものも入れる)
     pub fn asks(&self) -> Vec<Ask> {
+        self.asks_with(&|_| None)
+    }
+
+    /// 同じく、証拠の画像を `show` の返す場所で並べる
+    pub fn asks_with(&self, show: words::Show) -> Vec<Ask> {
         if self.closed {
             return Vec::new();
         }
@@ -263,12 +360,13 @@ impl TaskRec {
             direct: false,
             desk: false,
             stuck: false,
+            worded: false,
         };
         let mut out = Vec::new();
         for p in self.prs.iter().filter(|p| p.state == PrState::Closed) {
             let a = ask(
                 pr_id(&self.id, p.n),
-                format!("PR {}「{}」が、マージされずに閉じた。どうするか", p.n, p.title),
+                format!("PR{}が、マージされないまま閉じられました。別の PR を出しますか?", words::work(&p.title)),
                 p.url.clone(),
                 vec![
                     choice("replace", "別の PR で置き換える", Some("置き換え先の PR の題")),
@@ -280,56 +378,45 @@ impl TaskRec {
         if let Some(f) = &self.flow
             && let FlowStatus::Asking { reason, limit, consent, .. } = &f.status
         {
-            let hint = f.log_hint(&self.id);
+            let mut w = words::stopped(self, f, reason, *limit, show);
             let mut a = ask(
                 flow_id(&self.id, f.asked),
-                format!("ワークフロー {} が、段 {} で止まった。どうするか", f.name, f.at),
-                Some(if hint.is_empty() { reason.clone() } else { format!("{reason}\n{hint}") }),
-                vec![
-                    choice("retry", "この段からやり直す(直したものは、先にコミットしておく)", None),
-                    choice("stop", "ワークフローをやめる", None),
-                ],
+                w.question,
+                None,
+                vec![choice("retry", &w.retry, None), choice("stop", "ここでやめる(作ったものは取っておく)", None)],
             );
             a.ticket = f.ticket.clone();
             // 動かして確かめる段は、流せなかっただけのときも、確かめずに進められる
             let verifying = f.verifying();
             // 関門は、済んだことにはできない(まだ見ていない、方針の承認まで飛ばすことになるので)
-            if (*limit || verifying) && !f.gating() {
-                let what = if verifying { "確かめずに進める" } else { "このまま進める" };
-                let label = format!("{what}(今の commit で、この段を済んだことにする)");
-                a.choices.insert(1, choice(PROCEED, &label, None));
+            // 止まったあとに直してから上げたものは、いまの中身では確かめていない。それと知らずに許さないように、書いておく
+            let unseen = *limit && f.raised_head.is_some() && f.raised_head.as_deref() != f.failed_commit();
+            if unseen {
+                w.body = format!("{UNSEEN}\n\n{}", w.body);
+                w.proceed.push_str("。止まったあとの変更も、確かめないまま");
             }
-            if let (Some(b), Some(note)) = (a.background.as_mut(), &f.raised) {
-                b.push_str(&opinion(note));
+            if (*limit || verifying) && !f.gating() {
+                a.choices.insert(1, choice(PROCEED, &w.proceed, None));
             }
             // 上限まで落ちたものを続けるかは、人が決める(エージェントが自分で上限を延ばさないように)
             a.human = *limit;
             if let Some(c) = consent {
                 use crate::flow::Consent;
-                let (question, label) = match c {
-                    Consent::Push => (
-                        "自分のものでないリポジトリに push して、PR を出してよいか",
-                        "出してよい(このリポジトリだけ、このワークフローのあいだ)",
-                    ),
-                    Consent::NoCi => ("PR に CI が付いていない。関門を通してよいか", "通してよい(今の commit だけ)"),
-                    Consent::Merge => ("マージしてよいか", "マージする(今の commit だけ)"),
-                    Consent::Resend => (
-                        "マージを、もう一度頼んでよいか",
-                        "もう一度頼む(GitHub で、まだマージされていないのを見てから)",
-                    ),
-                    Consent::Policy if f.before_merge() => (
-                        "この変更を承認して、マージしてよいか(方針が、人の承認を求めている)",
-                        "承認してマージする(今の commit だけ)",
-                    ),
-                    Consent::Policy => {
-                        ("この変更を承認するか(方針が、人の承認を求めている)", "承認する(今の commit だけ)")
+                let (question, label, body) = words::consent(self, f, *c, reason);
+                (a.question, w.body, w.detail) = (question, body, String::new());
+                if let Some(r) = f.runs.last().filter(|_| *c != Consent::Push) {
+                    w.detail = format!("- commit: {}\n", r.head);
+                }
+                for k in &mut a.choices {
+                    k.label = match k.key.as_str() {
+                        "retry" if *c == Consent::Resend => "いまの様子を、もう一度確かめる",
+                        "retry" => "もう一度、確かめる",
+                        "stop" if *c == Consent::Resend => "やめる(頼んだ分は取り消されない)",
+                        "stop" if *c == Consent::Merge => "マージせずに、ここでやめる(作ったものは取っておく)",
+                        _ => continue,
                     }
-                };
-                a.question = question.into();
-                a.background = Some(match f.runs.last().filter(|_| *c != Consent::Push) {
-                    Some(r) => format!("{reason}\ncommit: {}", r.head),
-                    None => reason.clone(),
-                });
+                    .into();
+                }
                 a.choices.retain(|c| c.key != PROCEED);
                 a.choices.insert(0, choice(ALLOW, label, None));
                 a.direct = *c == Consent::Policy;
@@ -353,12 +440,23 @@ impl TaskRec {
                             Some(format!("\n{}{}:\n{}", h.why, old.unwrap_or_default(), d.note.as_ref()?))
                         })
                         .collect();
-                    if let Some(b) = a.background.as_mut().filter(|_| !list.is_empty()) {
-                        b.push_str(&format!("\n\n確かめたこと{list}"));
+                    if !list.is_empty() {
+                        w.body.push_str(&format!("\n\n待つあいだに確かめたこと{list}"));
                     }
                 }
                 a.human = a.direct || a.desk;
             }
+            if let Some(s) = words::again(self, &a.id).filter(|_| consent.is_none()) {
+                w.body = format!("{s}\n\n{}", w.body);
+            }
+            w.body = crate::flow::cut(w.body);
+            if let Some(note) = &f.raised {
+                w.body.push_str(&opinion(note));
+            }
+            if !w.detail.is_empty() {
+                w.body.push_str(&format!("\n\n詳しく:\n{}", crate::flow::cut(w.detail).trim_end()));
+            }
+            a.background = Some(w.body);
             out.push(a);
         }
         if let Some(l) = &self.left
@@ -368,7 +466,10 @@ impl TaskRec {
         {
             out.push(ask(
                 left_id(&self.id, l.asked),
-                "片付けると、マージされていない変更が消える。捨ててよいか".into(),
+                format!(
+                    "{}を片付けると、まだマージしていない変更が消えます。捨ててよいですか?",
+                    words::work(&self.title)
+                ),
                 Some(format!(
                     "枠 {}\n- {}{}",
                     self.worktree,
@@ -376,11 +477,21 @@ impl TaskRec {
                     l.raised.as_deref().map(opinion).unwrap_or_default()
                 )),
                 vec![
-                    choice(DISCARD, "捨ててよい(片付けは、タスクのセッションの手が空いたときに本体がする)", None),
-                    choice("keep", "残す(変わるまで聞き直さず、片付けもしない)", None),
+                    choice(DISCARD, "捨てて片付ける(消えたものは戻せない)", None),
+                    choice("keep", "残しておく(片付けない)", None),
                 ],
             ));
         }
+        // リードが書いた文は、題と本文の頭に出す。本体の事実は、いつもそのすぐ下に出す
+        for a in &mut out {
+            if let Some(w) = self.worded.iter().find(|w| w.ask == a.id) {
+                (a.question, a.worded) = (w.question.clone(), true);
+                a.background = Some(
+                    [Some(w.body.clone()), a.background.take()].into_iter().flatten().collect::<Vec<_>>().join("\n\n"),
+                );
+            }
+        }
+        out.iter_mut().for_each(|a| a.choices.push(other()));
         out
     }
 }
@@ -389,7 +500,7 @@ impl Ask {
     /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
     pub fn needs_human(&self, choice: &str) -> bool {
         // 許しを待つあいだも、直してやり直す・やめるのは、リードが決めてよい
-        (self.human && !self.direct && !self.desk) || [PROCEED, ALLOW, DISCARD].contains(&choice)
+        (self.human && !self.direct && !self.desk) || [PROCEED, ALLOW, DISCARD, OTHER].contains(&choice)
     }
 
     /// 選んだもの。選べないもの・添える文の過不足は断る
@@ -405,8 +516,8 @@ impl Ask {
         }
     }
 
-    /// リードや窓口に送る知らせの文
-    pub fn notice(&self) -> String {
+    /// リードや窓口に送る知らせの文。`words` なら(人に出すところなら)、質問の文を先に書くよう頼む
+    pub fn notice(&self, words: bool) -> String {
         let mut s = format!(
             "タスク {}「{}」:{}",
             self.task.as_deref().unwrap_or("-"),
@@ -431,6 +542,12 @@ impl Ask {
         }
         if self.desk {
             s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
+        }
+        if words && !self.worded {
+            s.push_str(&format!(
+                "\n【先にすること】人に出す前に、2分のうちに、質問の文を書く:{}",
+                how_to_word(&self.id)
+            ));
         }
         s.push_str("\n答え方:");
         for c in &self.choices {
