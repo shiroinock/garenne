@@ -340,7 +340,8 @@ private struct PaceDetail: View {
                 let r = rounds[i], at = date(r.endedMs), dots = r.points.map { Dot(at: date($0.atMs), used: Double($0.used)) }
                 // 戻るまでは、最後の割合のまま
                 lines("前\(i)", dots + [Dot(at: at, used: dots.last?.used ?? 0)], Color.accentColor.opacity(0.45), [])
-                RuleMark(x: .value("時刻", at)).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1))
+                // 使った割合の線と見間違えないように、灰色の点線にする
+                RuleMark(x: .value("時刻", at)).foregroundStyle(Color.gray).lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
                     .annotation(position: .top, spacing: 1, overflowResolution: .init(x: .fit(to: .chart), y: .disabled)) {
                         Image(systemName: "arrow.counterclockwise").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -362,6 +363,8 @@ private struct PaceDetail: View {
             }
         }
         .frame(height: 130)
+        // 戻った印が、上の文に重ならないように
+        .padding(.top, rounds.isEmpty ? 0 : 16)
         .accessibilityLabel("使った割合の移り変わり" + (pace.why == nil ? "と、終わりの見込み" : "") + (rounds.isEmpty ? "" : "。枠が\(rounds.count)回戻った"))
     }
 }
