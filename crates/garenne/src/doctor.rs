@@ -271,9 +271,11 @@ fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
     for path in entries(&data.join("inbox"), &mut r.unknown) {
         if path.extension().is_some_and(|e| e == "jsonl")
             && let Some(buf) = file(&path, None, &mut r.broken)
-            && let Err(e) = crate::store::check_inbox(&path, &buf)
         {
-            r.broken.push(whole(&path, e));
+            let skipped = |n, why| r.broken.push(Broken { file: path.clone(), line: Some(n), why, whole: false });
+            if let Err(e) = crate::store::check_inbox(&path, &buf, skipped) {
+                r.broken.push(whole(&path, e));
+            }
         }
     }
     let mut blobs: BTreeSet<String> = BTreeSet::new();
