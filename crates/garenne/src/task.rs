@@ -106,30 +106,36 @@ pub struct TaskRec {
 }
 
 /// 人が、マージに口を出したこと
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Refused {
-    /// 何をしたか
-    pub why: String,
+    /// 人がしたこと・言ったこと(古いものから。消さずに全部)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<String>,
+    /// そのあとで、念のため許しを取り消したわけ(最新のものだけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// 最後に見せた、離れたチケットの様子
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tickets: Option<String>,
     /// そのあとで、マージしてよいと言った commit
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed: Option<String>,
 }
 
+/// マージに口を出したものが、何か
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpokeBy {
+    /// 人がしたこと・言ったこと
+    #[default]
+    Human,
+    /// 念のため許しを取り消したわけ
+    Recall,
+    /// 離れたチケットの、いまの様子(離れたものが無くなれば、空)
+    Tickets,
+}
+
 impl Refused {
-    /// 前に人が言ったこと(`old`)を消さずに、後ろに `why` を足した文。もう書いてあれば、そのまま
-    pub fn add(old: Option<&Refused>, why: &str) -> String {
-        match old {
-            Some(r) if r.has(why) => r.why.clone(),
-            Some(r) => format!("{}・{why}", r.why),
-            None => why.into(),
-        }
-    }
-
-    /// `why` が、もう書いてある
-    pub fn has(&self, why: &str) -> bool {
-        self.why.contains(why)
-    }
-
     /// `head` のマージを聞くときに見せる文
     pub fn shown(&self, head: &str) -> String {
         let then = match &self.allowed {
@@ -139,7 +145,8 @@ impl Refused {
                 format!("前の中身({})は、マージしてよいと言った。それから中身が変わった", h.get(..7).unwrap_or(h))
             }
         };
-        format!("{}。そのあと、{then}", self.why)
+        let all: Vec<&str> = self.said.iter().chain(&self.why).chain(&self.tickets).map(String::as_str).collect();
+        format!("{}。そのあと、{then}", all.join("・"))
     }
 }
 
@@ -571,8 +578,11 @@ enum Event {
         note: String,
     },
     /// 人が、ワークフローの質問への答えのほかで、マージに口を出した(やめた・ほかの質問に答えた・チケットを取りやめた、など)
+    /// 前の版も許しを取り消せるように、どれも同じ出来事にする
     Spoke {
         words: String,
+        #[serde(default)]
+        by: SpokeBy,
     },
     /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
     Worded(Worded),
@@ -997,12 +1007,17 @@ impl Tasks {
 
     /// 人が、動いているワークフローをやめた
     pub fn stop_by_human(&mut self, id: &str) -> Result<TaskRec> {
-        self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into() })
+        self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into(), by: SpokeBy::Human })
     }
 
-    /// 仕事 `id` のマージに、人に見せることがある(前にもらった許しは、取り消す)
-    pub fn object(&mut self, id: &str, why: &str) -> Result<()> {
-        self.record(id, Event::Spoke { words: why.into() }).map(drop)
+    #[cfg(test)]
+    pub fn record_words(&mut self, id: &str, words: &str) {
+        self.record(id, Event::Spoke { words: words.into(), by: SpokeBy::Human }).unwrap();
+    }
+
+    /// 仕事 `id` を離れたチケットの、いまの様子を、マージの質問に出す(前にもらった許しは、取り消す)
+    pub fn show_tickets(&mut self, id: &str, now: &str) -> Result<()> {
+        self.record(id, Event::Spoke { words: now.into(), by: SpokeBy::Tickets }).map(drop)
     }
 
     /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、進めていて、許しが残っているものだけ
@@ -1013,10 +1028,9 @@ impl Tasks {
             let f = t.flow.as_ref().filter(|f| !t.closed && f.active());
             f.is_some_and(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge))
         };
-        let hit = self.all().filter(|t| allowed(t) && hit(t));
-        let all: Vec<_> = hit.map(|t| (t.id.clone(), Refused::add(t.refused_merge.as_ref(), why))).collect();
-        for (id, words) in all {
-            self.record(&id, Event::Spoke { words })?;
+        let ids: Vec<String> = self.all().filter(|t| allowed(t) && hit(t)).map(|t| t.id.clone()).collect();
+        for id in ids {
+            self.record(&id, Event::Spoke { words: why.into(), by: SpokeBy::Recall })?;
         }
         Ok(())
     }
@@ -1528,9 +1542,23 @@ pub fn project_of(t: &TaskRec) -> String {
         .to_string()
 }
 
-/// 前にもらったマージの許しは、取り消されたとみる(`why` は、そのわけ)
-fn speak(t: &mut TaskRec, why: String) {
-    t.refused_merge = Some(Refused { why, allowed: None });
+/// 前にもらったマージの許しは、取り消されたとみる。人が言ったことは、残して足す
+fn speak(t: &mut TaskRec, words: String, by: SpokeBy) {
+    let r = t.refused_merge.get_or_insert_default();
+    r.allowed = None;
+    match by {
+        SpokeBy::Human => {
+            r.why = None;
+            // 言い直したものは、後ろに置く
+            r.said.retain(|w| *w != words);
+            r.said.push(words);
+        }
+        SpokeBy::Recall => r.why = Some(words),
+        SpokeBy::Tickets => r.tickets = Some(words).filter(|w| !w.is_empty()),
+    }
+    if r.said.is_empty() && r.why.is_none() && r.tickets.is_none() {
+        t.refused_merge = None;
+    }
     if let Some(f) = t.flow.as_mut() {
         f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
     }
@@ -1689,7 +1717,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             let refused = flow.is_some_and(|f| f.wants_consent()) && answer.choice != crate::ask::ALLOW;
             if human && !merges && (answer.choice == "stop" || words.is_some() || refused) {
                 let words = words.unwrap_or(&answer.label).clone();
-                speak(t, format!("人が「{words}」と答えた"));
+                speak(t, format!("人が「{words}」と答えた"), SpokeBy::Human);
             }
             // 前に口を出していたことは残し、そのあとでマージしてよいと言った commit を添える
             if let Some(r) = t.refused_merge.as_mut().filter(|_| human && merges) {
@@ -1703,7 +1731,7 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 }
             }
         }
-        Event::Spoke { words } => speak(t, words),
+        Event::Spoke { words, by } => speak(t, words, by),
         Event::AnswerTold { ask, n, told } => {
             let mine = t.answers.iter_mut().enumerate().filter(|(i, a)| n.map_or(a.ask == ask, |n| n == *i));
             mine.for_each(|(_, a)| a.told = Some(told.clone()));
@@ -2227,7 +2255,7 @@ mod tests {
             let kept = t.flow.as_ref().unwrap().consented(crate::flow::Consent::Merge, "h");
             assert_eq!(kept, t.refused_merge.is_none());
             // 前に口を出していたことは、マージを許しても残し、許した commit を添える
-            let old = Refused { why: "前の「まだ」".into(), allowed: None };
+            let old = Refused { said: vec!["前の「まだ」".into()], ..Default::default() };
             let mut t2 = TaskRec { refused_merge: Some(old), ..before };
             apply(&mut t2, 1, Event::Answered { answer: t.answers[0].clone(), then: vec![] });
             let merges = matches!(consent, Some("merge" | "resend")) && t.answers[0].choice == "allow";
@@ -2235,6 +2263,7 @@ mod tests {
             assert_eq!(old.allowed.as_deref() == Some("h"), merges);
             assert_eq!(old.shown("h").contains("まだマージしてよいとは言っていない"), !merges);
             assert_eq!(old.shown("h2").contains("それから中身が変わった"), merges);
+            assert!(old.shown("h").starts_with("前の「まだ」"), "言ったことは、ほかの答えで消えない");
             t.refused_merge.is_some()
         };
         use serde_json::json;
