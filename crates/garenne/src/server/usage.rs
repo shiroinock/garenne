@@ -25,10 +25,10 @@ pub(super) async fn watch_usage(core: Arc<Core>, every: Duration) {
     }
 }
 
-/// エージェントごとの、週の枠のペース(仕事の振り分けに使う)。読めなければ、どれも当てにならないとする(先頭のままになる)
-pub(super) async fn paces(
+/// エージェントごとの、週の枠の様子(仕事の振り分けに使う)。読めなければ、どれも当てにならないとする(先頭のままになる)
+pub(super) async fn looks(
     core: &Arc<Core>,
-) -> impl Fn(Agent) -> Result<crate::pace::Pace, String> + Send + Sync + use<> {
+) -> impl Fn(Agent) -> Result<crate::pace::Look, String> + Send + Sync + use<> {
     let c = core.clone();
     let got = tokio::task::spawn_blocking(move || {
         // 聞いていなければ、前の本体が残した数字で決めない
@@ -46,7 +46,7 @@ pub(super) async fn paces(
         (c.usage.lock().unwrap_or_else(|e| e.into_inner()).all(), lines)
     });
     let (usage, lines) = got.await.unwrap_or_default();
-    move |a| crate::pace::pace(a, usage.iter().find(|u| u.agent == a), &lines, now())
+    move |a| crate::pace::look(a, usage.iter().find(|u| u.agent == a), &lines, now())
 }
 
 pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {

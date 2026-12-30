@@ -420,10 +420,10 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
     let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
-    let paces = paces(s.core).await;
+    let looks = looks(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, &at);
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &looks, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -516,7 +516,7 @@ fn prepare_review(
     purpose: &crate::review::Purpose,
     step: crate::flow::ReviewStep,
     made: Option<crate::session::Agent>,
-    paces: &impl Fn(crate::session::Agent) -> Result<crate::pace::Pace, String>,
+    looks: &impl Fn(crate::session::Agent) -> Result<crate::pace::Look, String>,
     head: &str,
     at: &Path,
 ) -> Result<Prepared> {
@@ -533,7 +533,7 @@ fn prepare_review(
         Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
         None => {
             let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
-            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), paces)
+            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), looks)
         }
     };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;

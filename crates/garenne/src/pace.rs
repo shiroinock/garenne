@@ -18,6 +18,9 @@ pub const FRESH: u64 = 30 * 60_000;
 /// 期間のこの割合(%)が過ぎるまでは、終わりの見込みを出さない(始めほど大きく振れる)
 const EARLY: f64 = 10.0;
 
+/// 期間が始まったばかりのとき、使った割合(%)がこれより小さければ、ほとんど使っていないと見なす
+const LITTLE: u32 = 10;
+
 /// Codex は、使い始めるまで 0% のまま、リセットの時刻が動き続ける。それがこれより先なら、まだ始まっていない
 const IDLE: u64 = WEEK - HOUR;
 
@@ -60,12 +63,48 @@ pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, 
     }
     let at_ms = usage.at_ms.filter(|at| now.saturating_sub(*at) <= FRESH).ok_or("使用量の数字が古い")?;
     let w = weekly(&usage.windows).ok_or("週の枠の数字が無い")?;
-    if agent == Agent::Codex && w.used == 0 && w.resets_ms.is_some_and(|r| r > now + IDLE) {
+    if idle(agent, w, now) {
         return Err("この週は、まだ使い始めていない".into());
     }
     let resets_ms = w.resets_ms.filter(|r| *r > now && *r <= now + WEEK).ok_or("週の枠が戻る時刻が分からない")?;
     let start_ms = resets_ms - WEEK;
     Ok(Week { used: w.used, at_ms, start_ms, resets_ms, elapsed: (now - start_ms) as f64 * 100.0 / WEEK as f64 })
+}
+
+/// 枠が戻ったまま、まだ使い始めていないか
+fn idle(agent: Agent, w: &UsageWindow, now: u64) -> bool {
+    agent == Agent::Codex && w.used == 0 && w.resets_ms.is_some_and(|r| r > now + IDLE)
+}
+
+/// 仕事を振り分けるときに見る、週の枠の様子
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    /// 進み具合と使った割合を比べられる
+    Going(Pace),
+    /// 枠が戻ったばかりで、ほとんど使っていない(使った割合と、期間の過ぎた割合)。割合はまだ大きく揺れるので見込みは立てないが、
+    /// 余っているのは確か
+    Fresh { used: u32, elapsed: f64 },
+    /// 始まったばかりなのに、もう使っている(割合が揺れるので、比べられない)
+    Early,
+}
+
+impl From<Pace> for Look {
+    fn from(p: Pace) -> Look {
+        match (p.early(), p.week.used) {
+            (true, used) if used < LITTLE => Look::Fresh { used, elapsed: p.week.elapsed },
+            (true, _) => Look::Early,
+            _ => Look::Going(p),
+        }
+    }
+}
+
+/// `agent` の週の枠の様子。Err は、当てにならないわけ
+pub fn look(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Look, String> {
+    let fresh = |u: &&AgentUsage| u.why.is_none() && u.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH);
+    if usage.filter(fresh).and_then(|u| weekly(&u.windows)).is_some_and(|w| idle(agent, w, now)) {
+        return Ok(Look::Fresh { used: 0, elapsed: 0.0 });
+    }
+    pace(agent, usage, lines, now).map(Look::from)
 }
 
 /// この週の、これまでの数字(時刻と、使った割合)
@@ -290,6 +329,43 @@ mod tests {
         // 使い切ったあと
         let p = at(day(4), &[line(day(3), 100, END), line(day(4), 100, END)]).unwrap();
         assert_eq!((p.runs_out(), p.per_day()), ([Some(day(4)); 2], 0.0));
+    }
+
+    /// 枠が期間の途中で戻された3日間と同じ形の記録。渡し先は split.rs の `choose` が決める
+    #[test]
+    fn a_window_put_back_midway_has_room_until_it_is_used() {
+        let at = |lines: &[Line], now: u64| {
+            let l = lines.last().unwrap();
+            let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+            look(Agent::Codex, Some(&u), lines, now)
+        };
+        let fresh = |l: Result<Look, String>| match l {
+            Ok(Look::Fresh { used, .. }) => Some(used),
+            _ => None,
+        };
+        // 1回目の期間:1日と2時間で 22% を使った
+        let mut lines: Vec<Line> = (0..=26).map(|h| line(START + h * HOUR, (h * 22 / 26) as u32, END)).collect();
+        assert!(matches!(at(&lines, START + 26 * HOUR), Ok(Look::Going(p)) if p.week.used == 22));
+        // 戻った直後。使い始めるまで、戻る時刻は動き続ける
+        for h in [27, 28] {
+            let now = START + h * HOUR;
+            lines.push(line(now, 0, now + WEEK));
+            assert_eq!(fresh(at(&lines, now)), Some(0));
+        }
+        // 数字が古ければ、当てにしない
+        assert!(at(&lines, START + 29 * HOUR).is_err());
+        // 使い始め
+        let began = START + 28 * HOUR;
+        let mut add = |h: u64, used| {
+            lines.push(line(began + h * HOUR, used, began + WEEK));
+            at(&lines, began + h * HOUR)
+        };
+        assert_eq!(fresh(add(2, 1)), Some(1));
+        assert_eq!(fresh(add(8, 9)), Some(9));
+        // 目安を越えたら、10% が過ぎるまでは比べられない
+        assert_eq!(add(10, 10), Ok(Look::Early));
+        assert_eq!(add(16, 14), Ok(Look::Early));
+        assert!(matches!(add(17, 15), Ok(Look::Going(p)) if p.week.used == 15));
     }
 
     #[test]
