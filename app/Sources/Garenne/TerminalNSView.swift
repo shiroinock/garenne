@@ -169,7 +169,11 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     // Edit メニューの項目からも、Ghostty の束ねの action を呼ぶ(Cmd+C・Cmd+V をメニューが取っても効くように)
     @objc func copy(_ sender: Any?) { bindingAction("copy_to_clipboard") }
-    @objc func paste(_ sender: Any?) { bindingAction("paste_from_clipboard") }
+    @objc func paste(_ sender: Any?) {
+        HandedInbox.strokes += 1
+        touched = Date()
+        bindingAction("paste_from_clipboard")
+    }
     @objc override func selectAll(_ sender: Any?) {
         copied = nil
         bindingAction("select_all")
@@ -207,11 +211,18 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return true
     }
 
+    /// 作った時刻(つないだばかりかを見る)
+    let made = Date()
+
     /// 打たれたキーの数(引用を貼っている途中で、人が打ち始めたかを見る)
     private(set) var typed = 0
+    /// 最後に打つか貼るかした時刻
+    var touched = Date.distantPast
 
     override func keyDown(with event: NSEvent) {
         typed += 1
+        touched = Date()
+        HandedInbox.strokes += 1
         copied = nil
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
            event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {
@@ -389,6 +400,8 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
             keyTextAccumulator?.append(text)
         } else if let surface {
             // keyDown の外から来た文(音声入力など)は、そのまま貼る
+            touched = Date()
+            HandedInbox.strokes += 1
             text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
         }
     }
@@ -559,6 +572,29 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) }
     }
 
+    /// 入力欄が空か。打つか貼るかしたばかりのあいだは、画面に出ているものがまだ追い付いていないかもしれないので、false
+    var isEmptyInput: Bool { Date().timeIntervalSince(touched) > 1 && atPrompt }
+
+    /// カーソルが、エージェントの空の入力欄の頭(`❯` か `›` のすぐ後ろ)にあるか。書きかけがあっても、カーソルを頭に戻してあれば true
+    /// (そこに入れたものは行の頭から始まり、書きかけは次の行に送られる)。分からなければ false
+    var atPrompt: Bool {
+        guard let surface else { return false }
+        let size = ghostty_surface_size(surface), scale = window?.backingScaleFactor ?? 2
+        guard size.cell_width_px > 0, size.cell_height_px > 0 else { return false }
+        var x = 0.0, y = 0.0, w = 0.0, h = 0.0
+        // カーソルのます目の、横は真ん中、縦は下の縁。端の余白も入っている(設定で変わり、広さは分からない)ので、1ます分より狭いあいだだけ正しく読める。
+        // それより広ければ、後ろのますを読んで false になる(前のますは読まないので、書きかけを空と取り違えない)
+        ghostty_surface_ime_point(surface, &x, &y, &w, &h)
+        let column = Int(x * scale / Double(size.cell_width_px) - 0.5 + 0.01), row = Int(y * scale / Double(size.cell_height_px) + 0.01) - 1
+        guard column > 0, column < Int(size.columns), row >= 0, row < Int(size.rows) else { return false }
+        func point(_ column: Int) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_EXACT, x: UInt32(column), y: UInt32(row)) }
+        var t = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: point(0), bottom_right: point(column - 1), rectangle: false), &t) else { return false }
+        defer { ghostty_surface_free_text(surface, &t) }
+        let before = t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) } ?? ""
+        return ["❯", "›"].contains(before.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     /// 何か描かれているか(つないだばかりのターミナルは、まだ空)
     var hasOutput: Bool {
         guard let surface else { return false }
@@ -678,7 +714,9 @@ extension TerminalNSView {
     /// 落とされた文を貼る。落とされた文は信用しないので、貼り付けと同じ確かめを通す(複数行なら確かめる、など)
     private func paste(_ content: String) {
         DispatchQueue.main.async { [weak self] in
-            guard let surface = self?.surface else { return }
+            guard let self, let surface else { return }
+            HandedInbox.strokes += 1
+            touched = Date()
             content.withCString { ghostty_surface_paste_text(surface, $0, UInt(content.utf8.count)) }
         }
     }

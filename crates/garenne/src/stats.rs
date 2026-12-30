@@ -95,6 +95,28 @@ pub struct Step {
     pub tokens: u64,
 }
 
+/// モデルごとの数字。作る段と、見る段(レビュー・動かして確かめる)は分ける
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Model {
+    pub agent: String,
+    /// CLI の既定のものか、分からなければ無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// どのモデルかの記録が無い(人がシェルで立てたもの・続きから立て直したもの・前の版が立てたもの)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
+    /// 見る段か
+    pub checks: bool,
+    /// 段の長さ(人や列を待った長さも入る)
+    pub ran: Span,
+    /// 作る段なら、後ろの段で落ちて直しに戻った回数。見る段なら、答えを使えなかった回数
+    pub redone: usize,
+    /// 採用した重い指摘の数。作る段なら受けた数、見る段なら出した数
+    pub findings: usize,
+    /// 使ったトークンの数(分かった分だけ。作る段では分からない)
+    pub tokens: u64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Numbers {
     /// 合計の長いものから
@@ -110,6 +132,8 @@ pub struct Numbers {
     #[serde(default)]
     pub guess_missed: usize,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub models: Vec<Model>,
     #[serde(default)]
     pub verify: Verify,
     /// チケットを書いてから、はじめて渡すまで
@@ -320,6 +344,7 @@ impl Records {
         let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
         (n.short_waited, n.long_waited) = self.heavy_waits(&within);
         self.guesses(&within, &mut n);
+        n.models = self.models(&within);
         n.verify = self.verify(&within);
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
@@ -434,6 +459,81 @@ impl Records {
             all.into_iter().map(|(name, (ran, s))| Step { name, ran: Span::of(ran), ..s }).collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.ran.total_ms));
         out
+    }
+
+    /// だれが進めたかの分かる段だけを数える。どれも、決まった時刻で期間に入れる(直しに戻った・指摘を採用したのは、判定したとき)
+    fn models(&self, within: &impl Fn(u64) -> bool) -> Vec<Model> {
+        // エージェント・モデル・モデルの記録が無いか・見る段か
+        type Key = (&'static str, Option<String>, bool, bool);
+        #[derive(Default)]
+        struct Sum {
+            ran: Vec<u64>,
+            m: Model,
+        }
+        fn key(r: &crate::flow::StepRun) -> Option<Key> {
+            let Some(m) = r.made.as_ref() else {
+                // 進めたものを残す前の版でも、見る段の結果には、エージェントとモデルが入っている
+                let (agent, model) = match (&r.review, &r.verify) {
+                    (Some(v), _) => (v.agent, &v.model),
+                    (_, Some(v)) => (v.agent, &v.model),
+                    _ => return None,
+                };
+                return Some((agent.name(), model.clone(), false, true));
+            };
+            Some((m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), m.pick.is_none(), m.session.is_none()))
+        }
+        let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
+        for (_, task) in &self.tasks {
+            let mut flow: Option<Flow> = None;
+            for (at_ms, ev) in flow_events(task) {
+                let (n, back, ended, judged) = match &ev {
+                    FlowEvent::Ended { n, next, .. } => (*n, matches!(next, Next::Step { .. }), true, false),
+                    FlowEvent::Reviewed { n, .. } => (*n, false, true, false),
+                    FlowEvent::Judged { n, next, .. } => (*n, matches!(next, Next::Step { .. }), false, true),
+                    _ => (0, false, false, false),
+                };
+                crate::flow::apply(&mut flow, at_ms, ev);
+                let Some(f) = flow.as_ref().filter(|_| within(at_ms)) else { continue };
+                let making = |r: &&crate::flow::StepRun| key(r).is_some_and(|k| !k.3);
+                let Some(at) = f.runs.iter().position(|r| r.n == n).filter(|_| ended || judged) else { continue };
+                let r = &f.runs[at];
+                // いま見られている変更を作ったもの
+                // 担当の記録が無いものが、そのあとに作っていれば、分からない。段の外で直したもの(中身が違う)も
+                let made = |r: &&crate::flow::StepRun| f.runs.iter().any(|o| o.step == r.step && making(&o));
+                let last = f.runs[..at].iter().rfind(made).filter(|m| m.head == r.head);
+                // 中身を変えずに終えた段は、作ったのではない
+                let first = |m: &crate::flow::StepRun| f.runs[..at].iter().filter(made).find(|o| o.head == m.head);
+                let maker = last.and_then(first).and_then(key);
+                if let Some(k) = maker.clone().filter(|_| back && r.result == Some(RunResult::Failed)) {
+                    all.entry(k).or_default().m.redone += 1;
+                }
+                if judged {
+                    let heavy = r.review.as_ref().map_or(0, |v| v.accepted_important().count());
+                    for k in [maker, key(r)].into_iter().flatten().filter(|_| heavy > 0) {
+                        all.entry(k).or_default().m.findings += heavy;
+                    }
+                }
+                // 順番を待つあいだに中身が変わった、などで、流さずに終えた
+                let unstarted = r.result == Some(RunResult::Void) && r.output.is_none() && r.verify.is_none();
+                let ran = ended && r.result != Some(RunResult::Skipped) && !unstarted;
+                let Some(k) = key(r).filter(|_| ran) else { continue };
+                let checks = k.3;
+                let sum = all.entry(k).or_default();
+                sum.m.redone += (checks && r.result == Some(RunResult::Void)) as usize;
+                sum.ran.push(at_ms.saturating_sub(r.started_ms));
+                let used = r.review.as_ref().map(|r| &r.usage).or(r.verify.as_ref().map(|v| &v.usage));
+                sum.m.tokens += used.and_then(Option::as_ref).map_or(0, |u| u.total);
+            }
+        }
+        let of = |((agent, model, unknown, checks), sum): (Key, Sum)| Model {
+            agent: agent.into(),
+            model,
+            unknown,
+            checks,
+            ran: Span::of(sum.ran),
+            ..sum.m
+        };
+        all.into_iter().map(of).collect()
     }
 
     fn verify(&self, within: &impl Fn(u64) -> bool) -> Verify {
@@ -781,13 +881,14 @@ pub struct Report {
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 8] = [
+const NOTES: [&str; 9] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
     "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
+    "モデルごとの数字には、だれが進めたかの記録が無い段は入っていない",
     "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
@@ -875,6 +976,40 @@ pub fn print(r: &Report) {
             s.waived,
             old.waived,
             s.tokens,
+            old.tokens
+        );
+    }
+    println!("\nモデルごと(だれ\t回数\t真ん中\t直しに戻った・使えなかった\t採用した重い指摘\tトークン)");
+    let same =
+        |a: &Model, b: &Model| (&a.agent, &a.model, a.unknown, a.checks) == (&b.agent, &b.model, b.unknown, b.checks);
+    let gone = b.models.iter().filter(|o| !n.models.iter().any(|m| same(m, o)));
+    let gone = gone.map(|o| Model {
+        agent: o.agent.clone(),
+        model: o.model.clone(),
+        unknown: o.unknown,
+        checks: o.checks,
+        ..Default::default()
+    });
+    for m in n.models.iter().cloned().chain(gone) {
+        let old = b.models.iter().find(|o| same(o, &m)).cloned().unwrap_or_default();
+        println!(
+            "  {} {}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})",
+            m.agent,
+            crate::visible_line(m.model.as_deref().unwrap_or(if m.unknown {
+                "モデルは分からない"
+            } else {
+                "既定のモデル"
+            })),
+            if m.checks { "見る" } else { "作る" },
+            m.ran.count,
+            old.ran.count,
+            len(&m.ran),
+            len(&old.ran),
+            m.redone,
+            old.redone,
+            m.findings,
+            old.findings,
+            m.tokens,
             old.tokens
         );
     }
@@ -1193,6 +1328,174 @@ mod tests {
         let n = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.verify;
         assert_eq!((n.void.count, n.void.total_ms, n.passed.count, n.runs), (1, 40, 0, 1));
         assert_eq!((n.spent.thinking_ms, n.spent.tools["swift build"]), (10, 20));
+    }
+
+    #[test]
+    fn models_are_compared_by_what_they_made_and_checked() {
+        let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
+        let run = |at: u64, n: u32| flow(at, json!({ "k": "run", "n": n, "head": "h" }));
+        let made = |at: u64, n: u32, session: Option<&str>, agent: &str, model: &str| {
+            let pick = json!({ "model": model, "why": { "by": "first", "profile": "p" } });
+            flow(at, json!({ "k": "made", "n": n, "made": { "session": session, "agent": agent, "pick": pick } }))
+        };
+        let to = |at: u64, n: u32, step: &str| {
+            flow(at, json!({ "k": "ended", "n": n, "result": "passed", "next": { "to": "step", "step": step } }))
+        };
+        let finding = |s: &str| json!({ "severity": s, "file": "a", "line": 1, "summary": "s", "scenario": "c" });
+        let review = json!({ "agent": "codex", "tier": "heavy", "findings": [finding("important"), finding("important"), finding("nit")],
+            "usage": { "total": 50 } });
+        let judged = json!([{ "finding": 1, "accept": true }, { "finding": 2, "accept": false }]);
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            made(T + 9, 1, Some("claude-a"), "claude", "m"),
+            to(T + 10, 1, "eye"),
+            run(T + 10, 2),
+            made(T + 10, 2, None, "codex", "x"),
+            flow(T + 30, json!({ "k": "reviewed", "n": 2, "review": review })),
+            flow(
+                T + 31,
+                json!({ "k": "judged", "n": 2, "judgements": judged, "next": { "to": "step", "step": "impl" } }),
+            ),
+            run(T + 31, 3),
+            made(T + 40, 3, Some("codex-b"), "codex", "x"),
+            to(T + 41, 3, "more"),
+            // 落ちずに、次の作る段に進んだ
+            run(T + 41, 4),
+            made(T + 45, 4, Some("codex-b"), "codex", "x"),
+            to(T + 46, 4, "eye"),
+            run(T + 46, 5),
+            made(T + 46, 5, None, "claude", "m"),
+            flow(
+                T + 50,
+                json!({ "k": "reviewed", "n": 5, "review": { "agent": "claude", "tier": "heavy", "findings": [] }, "next": { "to": "finish" } }),
+            ),
+            // 直さずに、1つのモデルで通ったもの
+            flow(T + 60, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T + 60, 1),
+            made(T + 65, 1, Some("claude-a"), "claude", "m"),
+            to(T + 65, 1, "eye"),
+            run(T + 65, 2),
+            made(T + 65, 2, None, "codex", "x"),
+            flow(
+                T + 72,
+                json!({ "k": "reviewed", "n": 2, "review": { "agent": "codex", "tier": "heavy", "findings": [] }, "next": { "to": "finish" } }),
+            ),
+        ];
+        let r = Records { tasks: vec![("t-a".into(), events)], ..records() };
+        let got = |from, to, agent: &str, checks: bool| {
+            let all = r.period(from, to).numbers.models;
+            let m = all.into_iter().find(|m| m.agent == agent && m.checks == checks).unwrap_or_default();
+            (m.ran.total_ms, m.redone, m.findings, m.tokens)
+        };
+        let all = |agent, checks| got(T, T + 100, agent, checks);
+        // 指摘を受けて直しに戻ったのは、はじめに作ったほう
+        assert_eq!(all("claude", false), (15, 1, 1, 0));
+        assert_eq!(all("codex", true), (27, 0, 1, 50));
+        assert_eq!(all("codex", false), (15, 0, 0, 0));
+        assert_eq!(all("claude", true), (4, 0, 0, 0));
+        // 直しに戻ったのと指摘は、判定したときに数える(直し終わる前でも)
+        assert_eq!(got(T, T + 31, "claude", false), (10, 0, 0, 0));
+        assert_eq!(got(T + 31, T + 32, "claude", false), (0, 1, 1, 0));
+        assert_eq!(got(T + 31, T + 32, "codex", true), (0, 0, 1, 0));
+
+        // モデルの記録が無いものは、既定のモデルと分ける
+        let bare = |at: u64, n: u32| {
+            flow(at, json!({ "k": "made", "n": n, "made": { "session": "claude-a", "agent": "claude" } }))
+        };
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            bare(T + 5, 1),
+            to(T + 5, 1, "eye"),
+            run(T + 5, 2),
+            made(T + 5, 2, None, "codex", "x"),
+            flow(
+                T + 9,
+                json!({ "k": "reviewed", "n": 2, "review": { "agent": "codex", "tier": "heavy", "findings": [finding("important")] } }),
+            ),
+            flow(
+                T + 10,
+                json!({ "k": "judged", "n": 2, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
+            ),
+            run(T + 10, 3),
+            bare(T + 40, 3),
+            flow(T + 40, json!({ "k": "ended", "n": 3, "result": "passed", "next": { "to": "finish" } })),
+        ];
+        let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+        let m = models.iter().find(|m| !m.checks).unwrap();
+        assert_eq!((m.unknown, m.model.as_deref(), m.ran.total_ms), (true, None, 35));
+
+        // 担当の記録を書けなかった直しのあとの指摘は、前に作ったものに付けない。流さずに終えた実機チェックは数えない
+        let on = |at: u64, n: u32| flow(at, json!({ "k": "run", "n": n, "head": "h2" }));
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            made(T + 5, 1, Some("claude-a"), "claude", "m"),
+            to(T + 5, 1, "impl"),
+            on(T + 5, 2),
+            to(T + 9, 2, "eye"),
+            on(T + 9, 3),
+            made(T + 9, 3, None, "codex", "x"),
+            flow(
+                T + 12,
+                json!({ "k": "reviewed", "n": 3, "review": { "agent": "codex", "tier": "heavy", "findings": [finding("important")] } }),
+            ),
+            flow(
+                T + 13,
+                json!({ "k": "judged", "n": 3, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "check" } }),
+            ),
+            on(T + 13, 4),
+            made(T + 13, 4, None, "claude", "v"),
+            flow(T + 20, json!({ "k": "ended", "n": 4, "result": "void", "next": { "to": "ask", "reason": "x" } })),
+        ];
+        let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+        let by = |m: &str| models.iter().find(|x| x.model.as_deref() == Some(m));
+        assert_eq!(by("m").map(|m| (m.ran.count, m.redone, m.findings)), Some((1, 0, 0)));
+        assert_eq!(by("x").map(|m| m.findings), Some(1));
+        assert!(by("v").is_none());
+
+        // 段の外で直したものへの指摘も、前に作ったものに付けない。中身を変えずに終えた段は、作ったものに数えない
+        let judged = |head: &str| {
+            let events = vec![
+                flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+                run(T, 1),
+                made(T + 5, 1, Some("claude-a"), "claude", "m"),
+                to(T + 5, 1, "impl"),
+                run(T + 5, 2),
+                made(T + 6, 2, Some("codex-b"), "codex", "n"),
+                to(T + 6, 2, "eye"),
+                flow(T + 9, json!({ "k": "run", "n": 3, "head": head })),
+                made(T + 9, 3, None, "codex", "x"),
+                flow(
+                    T + 12,
+                    json!({ "k": "reviewed", "n": 3, "review": { "agent": "codex", "tier": "heavy", "findings": [finding("important")] } }),
+                ),
+                flow(
+                    T + 13,
+                    json!({ "k": "judged", "n": 3, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
+                ),
+            ];
+            let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+            let of = |m: &str| models.iter().find(|x| x.model.as_deref() == Some(m)).map(|m| m.findings);
+            (of("m"), of("n"))
+        };
+        assert_eq!((judged("h"), judged("h2")), ((Some(1), Some(0)), (Some(0), Some(0))));
+
+        // 前の版の、見る段の結果だけの記録も数える
+        let old = json!({ "agent": "codex", "model": "o", "tier": "heavy", "findings": [], "usage": { "total": 7 } });
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            bare(T + 5, 1),
+            to(T + 5, 1, "eye"),
+            run(T + 5, 2),
+            flow(T + 9, json!({ "k": "reviewed", "n": 2, "review": old, "next": { "to": "step", "step": "verify" } })),
+            flow(T + 10, json!({ "k": "passed", "n": 3, "result": "waived", "head": "h", "next": { "to": "finish" } })),
+        ];
+        let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+        let m = models.iter().find(|m| m.checks).unwrap();
+        assert_eq!((m.model.as_deref(), m.unknown, m.ran.total_ms, m.tokens), (Some("o"), false, 4, 7));
     }
 
     #[test]
