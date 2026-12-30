@@ -101,7 +101,7 @@ final class Quote {
 
     /// 渡された資料を入れる前に、窓口のペインを手前に出す。入れられない窓口なら、断って nil
     /// `at` は、リンクが届いたときのもの。待つあいだに人が打つか、窓口でないところへ移っていたら、受け手を移さない(打った文と Enter が、窓口に入るので)
-    func openDesk(at: HandedInbox.Link, count: [String: Any]) -> SessionView? {
+    func openDesk(at: HandedInbox.Link, count: [String: Any]) async -> SessionView? {
         let model = SessionsModel.shared
         func no(_ message: String, _ why: String) -> SessionView? {
             refuse(message, why, count)
@@ -114,7 +114,8 @@ final class Quote {
         guard HandedInbox.strokes == at.strokes else { return no(HandedText.moved, "typed") }
         guard at.pane == nil || at.pane == Workspace.shared.focused || there() else { return no(HandedText.moved, "moved") }
         SwitcherState.command { model.showDesk() }
-        // 開けなければ、わけは showDesk が書いている
+        // 離しておいたシェルのペインは、持ち手に確かめてから戻るので、少し待つ。開けなければ、わけは showDesk が書いている
+        for _ in 0..<50 where !there() && model.error == nil { try? await Task.sleep(for: .milliseconds(100)) }
         guard there() else { return no(model.error ?? "\(model.fullName(of: desk.id)) のペインにつながっていない", "detached") }
         return desk
     }

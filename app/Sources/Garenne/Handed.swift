@@ -90,7 +90,7 @@ final class HandedInbox: NSObject {
     static let shared = HandedInbox()
     /// 打つか貼るかした数(どの画面でも)。リンクを扱うあいだに、人が何かを書き始めたかを見る
     static var strokes = 0
-    /// 届いたリンクと、そのときまでに打たれた数・手前だったペイン(立ち上げたばかりなら、ペインはまだ決まっていないので nil)
+    /// 届いたリンクと、そのときまでに打たれた数・手前だったペイン(立ち上げたばかりで窓が無ければ、ペインはまだ決まっていないので nil)
     struct Link { let url: String, strokes: Int, pane: UUID? }
     private var waiting: [Link] = []
     private var busy = false
@@ -112,7 +112,7 @@ final class HandedInbox: NSObject {
     @objc private func got(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let link = e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
         guard waiting.count < Self.most else { return dropped = true }
-        waiting.append(Link(url: link, strokes: Self.strokes, pane: SessionsModel.shared.linked ? Workspace.shared.focused : nil))
+        waiting.append(Link(url: link, strokes: Self.strokes, pane: NSApp.windows.contains { AppDelegate.isMain($0) } ? Workspace.shared.focused : nil))
         guard !busy else { return }
         busy = true
         Task {
@@ -128,8 +128,8 @@ final class HandedInbox: NSObject {
         // しまった窓の中では、入れたところも、断ったわけも見えない
         if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }) {
             if w.isMiniaturized { w.deminiaturize(nil) }
-            // スマホの口の窓がキーを受けていることがある
-            w.makeKeyAndOrderFront(nil)
+            // スマホの口の窓がキーを受けていることがある。待つあいだに人が打っていたら、そのキーは移さない
+            if waiting.first?.strokes == Self.strokes { w.makeKeyAndOrderFront(nil) } else { w.orderFront(nil) }
         }
         var bad: String?
         while !waiting.isEmpty {
@@ -150,7 +150,7 @@ final class HandedInbox: NSObject {
         guard SessionsModel.shared.linked else { return refuse(HandedText.unlinked, "unlinked") }
         guard Launch.binary("terrier", envKey: GarenneCLI.terrierKey) != nil else { return refuse(HandedText.noTerrier, "no-terrier") }
         // 先に窓口を出す(terrier の答えを待ったあとに出すと、ほかのペインで打っている途中に、受け手が替わる)
-        guard let desk = Quote.shared.openDesk(at: link, count: ["from": "terrier", "items": ids.count]) else { return false }
+        guard let desk = await Quote.shared.openDesk(at: link, count: ["from": "terrier", "items": ids.count]) else { return false }
         let data: Data
         do {
             data = try await GarenneCLI.run(["show", "--json"] + ids, timeout: 20, program: "terrier")
