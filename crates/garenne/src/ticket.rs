@@ -464,6 +464,12 @@ pub enum TicketAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen: Option<State>,
     },
+    /// クラウドのセッションに頼む文を取る(頼んでよいかを、その場で確かめ直す)
+    CloudPrompt {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        said: Option<String>,
+    },
     /// 出す番のチケットで、クラウドのセッションを立てた
     CloudSent {
         id: String,
@@ -927,6 +933,11 @@ impl Tickets {
         self.list.values().filter(|t| t.cloud.is_some() && !t.state.closed()).count()
     }
 
+    /// 頼んであって、まだ終わっていない数
+    fn sent_out(&self) -> usize {
+        self.out() - self.turns().len()
+    }
+
     /// まだ出す・出さないを決める相手の、未着手のもの(並んでいる順)
     fn placeable(&self) -> Vec<&Ticket> {
         let mut v = self.all();
@@ -945,22 +956,55 @@ impl Tickets {
         asked.chain(self.turns()).map(|t| t.repo.clone()).collect()
     }
 
-    /// 出す番のもののうち、もう当てはまらなくなったもの(先に済ませるものが増えた・この Mac が要ると付いた・非公開になった、など)を
-    /// 取りやめる
-    pub fn drop_turns(&mut self, public: &BTreeMap<String, Result<bool, String>>) -> Result<()> {
-        // 1度は確かめてあるので、いま聞けないだけでは取りやめない
-        let still = |t: &Ticket| Ok(!matches!(public.get(&t.repo), Some(Ok(false))));
-        let gone = self.turns().into_iter().filter_map(|t| Some((t.id.clone(), self.look(t, still(t), 0, 1).err()?)));
-        for (id, stay) in gone.collect::<Vec<_>>() {
+    /// 出す番のもののうち、もう当てはまらなくなったもの(先に済ませるものが増えた・この Mac が要ると付いた・公開と確かめられなくなった・
+    /// 上限を下げた、など)を取りやめる。`public` に無いリポジトリと、無い `max` は、見ない
+    pub fn drop_turns(&mut self, public: &BTreeMap<String, Result<bool, String>>, max: Option<usize>) -> Result<()> {
+        let (mut out, mut gone) = (self.sent_out(), Vec::new());
+        for t in self.turns() {
+            let seen = public.get(&t.repo).cloned().unwrap_or(Ok(true));
+            match self.look(t, seen, out, max.unwrap_or(usize::MAX)) {
+                Ok(_) => out += 1,
+                Err(stay) => gone.push((t.id.clone(), stay)),
+            }
+        }
+        for (id, stay) in gone {
             self.cloud(&id, Did::Back { by: Some(crate::TASK_SENDER.into()), why: stay.why.clone(), keep: false })?;
             self.cloud(&id, Did::Stay { stay })?;
         }
         Ok(())
     }
 
+    /// 出す番か、頼んであるもの
+    pub fn in_cloud(&self, id: &str) -> Result<&Ticket> {
+        let t = self.get(id)?;
+        // 終わったものに、戻し方などを案内しても、通らない
+        if t.state.closed() {
+            bail!("チケット {id} は、もう{}", t.state.label());
+        }
+        if t.cloud.is_none() {
+            bail!("チケット {id} は、クラウドに頼むものになっていない({})", not_out(t));
+        }
+        Ok(t)
+    }
+
+    /// 出す番か頼んであるものを、いまクラウドに頼んでよいか。出す番になったときの答えは使わず、いまの様子と、呼び手がいま確かめた
+    /// `public`・`max` で決め直す
+    pub fn askable(&self, id: &str, public: Result<bool, String>, max: usize) -> Result<&Ticket> {
+        let t = self.in_cloud(id)?;
+        // 頼んであるものは、もう上限に入っている
+        let (out, max) = match self.turns().iter().position(|x| x.id == id) {
+            Some(n) => (self.sent_out() + n, max),
+            None => (0, 1),
+        };
+        match self.look(t, public, out, max) {
+            Ok(_) => Ok(t),
+            Err(s) => bail!("チケット {id} は、いまはクラウドに頼めない({})", s.why),
+        }
+    }
+
     /// クラウドに出すかを、並んでいる順に決めて残す。`public` は、リポジトリごとの、公開か(確かめられなければ、そのわけ)
     pub fn place(&mut self, public: &BTreeMap<String, Result<bool, String>>, max: usize) -> Result<()> {
-        self.drop_turns(public)?;
+        self.drop_turns(public, Some(max))?;
         for id in self.placeable().into_iter().map(|t| t.id.clone()).collect::<Vec<_>>() {
             let t = self.get(&id)?;
             let known = public.get(&t.repo);
@@ -986,23 +1030,14 @@ impl Tickets {
         branch: String,
         said: Option<String>,
     ) -> Result<Ticket> {
-        let t = self.get(id)?;
-        if t.cloud.is_none() || t.state.closed() {
-            bail!("チケット {id} は、クラウドに出す番でない({})", not_out(t));
-        }
-        // 取りやめを記録しそびれたもの
-        if let Err(s) = self.look(t, Ok(true), 0, 1) {
-            bail!("チケット {id} は、いまはクラウドに頼めない({})", s.why);
-        }
+        // 公開かと上限は、呼び手が先に確かめる([`Tickets::askable`])。ここでは、取りやめを記録しそびれたものを断る
+        self.askable(id, Ok(true), usize::MAX)?;
         self.cloud(id, Did::Sent { by, session, branch, said })
     }
 
     /// 人か窓口が、クラウドに出すのを取りやめて、手元に戻す
     pub fn bring_back(&mut self, id: &str, by: Option<String>, why: String) -> Result<Ticket> {
-        let t = self.get(id)?;
-        if t.cloud.is_none() || t.state.closed() {
-            bail!("チケット {id} は、クラウドに出していない({})", not_out(t));
-        }
+        self.in_cloud(id)?;
         self.cloud(id, Did::Back { by, why, keep: true })
     }
 
@@ -1057,7 +1092,7 @@ impl Tickets {
         let after = edit.after.map(|a| self.check_after(Some(id), a)).transpose()?;
         self.write(Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })?;
         // 直して当てはまらなくなったものを、窓口が頼む前に取りやめる
-        self.drop_turns(&BTreeMap::new())
+        self.drop_turns(&BTreeMap::new(), None)
             .context("チケットは直したが、クラウドに頼むのを取りやめたことを記録できない。もう一度直す")?;
         self.get(id).cloned()
     }
@@ -1326,11 +1361,22 @@ mod tests {
         let at = t.get(&a).unwrap().cloud.as_ref().unwrap().since();
         assert_eq!((t.late(at + 9, 10)[0].2, t.late(at + 10, 10)[0].2), (false, true));
 
-        // 聞けなくなっただけでは取りやめず、非公開になったら取りやめる
-        t.drop_turns(&BTreeMap::from([("/r".to_string(), Err("x".to_string()))])).unwrap();
-        assert!(t.get(&a).unwrap().cloud_turn());
-        t.drop_turns(&BTreeMap::from([("/r".to_string(), Ok(false))])).unwrap();
-        assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, StayKind::Private);
+        // 公開と確かめられなくなったら、取りやめる
+        for (seen, want) in [(Err("x".to_string()), StayKind::Unverified), (Ok(false), StayKind::Private)] {
+            t.drop_turns(&BTreeMap::from([("/r".to_string(), seen)]), None).unwrap();
+            assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, want);
+            t.place(&public, 3).unwrap();
+            assert!(t.get(&a).unwrap().cloud_turn());
+        }
+        // 上限を下げたら、並びの後ろのものから取りやめる
+        let late = t.add(any("late")).unwrap().id;
+        t.place(&public, 3).unwrap();
+        assert!(t.askable(&late, Ok(true), 2).is_ok() && t.askable(&late, Ok(true), 1).is_err());
+        t.drop_turns(&public, Some(1)).unwrap();
+        assert!(t.get(&a).unwrap().cloud_turn() && !t.get(&late).unwrap().cloud_turn());
+        t.shift(&late, to(State::Cancelled, None)).unwrap();
+        t.drop_turns(&public, Some(0)).unwrap();
+        assert!(!t.get(&a).unwrap().cloud_turn());
 
         // 出したものは、済むまで場所を取る。取りやめて戻すと、はじめから決め直す
         t.place(&public, 1).unwrap();

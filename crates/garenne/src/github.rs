@@ -133,9 +133,8 @@ pub fn login(dir: &Path, at: &Slug) -> Result<String> {
     Ok(name.trim().into())
 }
 
-/// `dir` の origin が、github.com の公開のリポジトリか。確かめられなければ Err
-pub fn public(dir: &Path) -> Result<bool> {
-    let at = origin(dir)?;
+/// `dir` の origin `at` が、github.com の公開のリポジトリか。確かめられなければ Err
+pub fn public(dir: &Path, at: &Slug) -> Result<bool> {
     // 社内の GitHub の「公開」は、外に公開しているのではない
     if at.host != "github.com" {
         bail!("{} のリポジトリ", at.host);

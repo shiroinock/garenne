@@ -1,7 +1,7 @@
 //! チケットをクラウドのセッションに出すこと
 
 use crate::harness::*;
-use crate::tickets::unread;
+use crate::tickets::{refused, unread};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -131,6 +131,100 @@ fn the_cloud_settings_live_in_a_file_the_previous_core_does_not_read() {
     lab.until("既定で動かない", || lab.turn(&a));
 }
 
+/// 指摘 1:公開でなくなったものの本文を、前に確かめた結果で出さない
+#[test]
+fn the_prompt_is_refused_when_the_origin_is_no_longer_public() {
+    let lab = Lab::new(&[]);
+    lab.setting("cloud.toml", "max = 9\n");
+    lab.repo("secret", "PRIVATE");
+    let closed = lab.repo("closed", "PUBLIC");
+    let moved = lab.repo("moved", "PUBLIC");
+    let (a, b) = (lab.add_turn(&closed, "Alpha"), lab.add_turn(&moved, "Beta"));
+    let text = ok(&lab.desk(&["cloud", &a]));
+    assert!(text.contains("秘密の本文") && text.contains("o/closed"), "{text}");
+    // 番になったあとで、非公開に変わった・origin を非公開のものに変えた
+    lab.seen("closed", "PRIVATE");
+    git_in(moved.as_ref(), &["remote", "set-url", "origin", "https://github.com/o/secret.git"]);
+    for id in [&a, &b] {
+        let o = lab.desk(&["cloud", id]);
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("秘密の本文"), "本文が出た: {o:?}");
+        refused(o, "公開のものしか渡せない");
+    }
+    // 取りやめて、手元に渡せるようになる
+    lab.until("取りやめない", || lab.kind(&a).as_deref() == Some("private") && !lab.turn(&b));
+}
+
+/// 指摘 1:頼んだと書くときも、その場で確かめる
+#[test]
+fn sent_is_refused_when_the_origin_is_no_longer_public() {
+    let lab = Lab::new(&[]);
+    lab.setting("cloud.toml", "max = 9\n");
+    lab.repo("secret", "PRIVATE");
+    let closed = lab.repo("closed", "PUBLIC");
+    let moved = lab.repo("moved", "PUBLIC");
+    let (a, b) = (lab.add_turn(&closed, "Alpha"), lab.add_turn(&moved, "Beta"));
+    lab.seen("closed", "PRIVATE");
+    git_in(moved.as_ref(), &["remote", "set-url", "origin", "https://github.com/o/secret.git"]);
+    for id in [&a, &b] {
+        refused(lab.desk(&["cloud", id, "--sent", "s1", "--branch", "o/x"]), "公開のものしか渡せない");
+        assert!(lab.ticket(id)["cloud"]["ref"].is_null());
+    }
+}
+
+/// 指摘 2
+#[test]
+fn nothing_goes_out_while_github_cannot_be_asked() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let (a, b) = (lab.add_turn(&repo, "Alpha"), lab.add_turn(&repo, "Beta"));
+    std::fs::remove_file(lab.dir.join("gh-prs/pub")).unwrap();
+    let o = lab.desk(&["cloud", &a]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("秘密の本文"), "本文が出た: {o:?}");
+    refused(o, "確かめられない");
+    refused(lab.desk(&["cloud", &b, "--sent", "s1", "--branch", "o/x"]), "ない");
+    lab.until("取りやめない", || lab.kind(&a).as_deref() == Some("unverified"));
+}
+
+/// 指摘 3
+#[test]
+fn the_prompt_needs_the_human_word_when_the_table_says_ask() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    lab.setting("scope.toml", "[all]\nstart_todo = \"ask\"\n");
+    let v: Value = serde_json::from_str(&ok(&lab.l.cli(&["scope", "--json"]))).unwrap();
+    ok(&lab.l.cli(&["scope", "accept", v["pending"]["mark"].as_str().unwrap()]));
+    let o = lab.desk(&["cloud", &a]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("秘密の本文"), "本文が出た: {o:?}");
+    refused(o, "任せる範囲");
+    let sent = ["cloud", &a, "--sent", "s1", "--branch", "o/x"];
+    refused(lab.desk(&sent), "任せる範囲");
+    // 人の言葉を添えれば取れる。人は、添えなくてよい
+    assert!(ok(&lab.desk(&["cloud", &a, "--human", "クラウドでやって"])).contains("秘密の本文"));
+    assert!(ok(&lab.l.cli(&["ticket", "cloud", &a])).contains("秘密の本文"));
+    ok(&lab.desk(&[&sent[..], &["--human", "クラウドでやって"]].concat()));
+}
+
+/// 指摘 4:裏の見直しを待たずに、その場で効く
+#[test]
+fn a_lowered_limit_stops_what_is_already_waiting_to_go() {
+    let lab = Lab::new(&[("GARENNE_CLOUD_POLL_MS", "3600000")]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let (a, b) = (lab.add_turn(&repo, "Alpha"), lab.add_turn(&repo, "Beta"));
+    let sent = |id: &str| lab.desk(&["cloud", id, "--sent", "s1", "--branch", "o/x"]);
+    // 1つにしたら、並びの頭のものだけ
+    lab.setting("cloud.toml", "max = 1\n");
+    ok(&lab.desk(&["cloud", &a]));
+    refused(lab.desk(&["cloud", &b]), "上限(1 件)");
+    lab.setting("cloud.toml", "max = 0\n");
+    refused(lab.desk(&["cloud", &a]), "上限(0 件)");
+    lab.setting("cloud.toml", "max = 0\n# また読む\n");
+    refused(sent(&a), "ない");
+    assert!(lab.ticket(&a)["cloud"]["ref"].is_null());
+    // 頼めないものを、待たせたままにしない
+    lab.until("取りやめない", || [&a, &b].iter().all(|t| lab.kind(t).as_deref() == Some("full")));
+}
+
 /// 指摘 5
 #[test]
 fn what_was_taken_back_stays_here_after_it_is_cancelled_and_picked_again() {
@@ -144,4 +238,25 @@ fn what_was_taken_back_stays_here_after_it_is_cancelled_and_picked_again() {
     assert_eq!(lab.kind(&a).as_deref(), Some("returned"));
     ok(&lab.desk(&["edit", &a, "--place", "anywhere"]));
     lab.until("付け直しても、番にならない", || lab.turn(&a));
+}
+
+/// 指摘 15
+#[test]
+fn a_finished_ticket_is_told_to_be_finished_before_anything_about_the_cloud() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    ok(&lab.desk(&["cloud", &a, "--sent", "s1", "--branch", "o/x"]));
+    ok(&lab.l.cli(&["ticket", "done", &a]));
+    for args in [
+        &["start", &a, "--why", "x"][..],
+        &["give", &a, "--to", "t-none", "--why", "x"],
+        &["cloud", &a],
+        &["cloud", &a, "--sent", "s2", "--branch", "o/x"],
+        &["cloud", &a, "--back", "--why", "x"],
+    ] {
+        let o = lab.desk(args);
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("--back"), "通らない案内が出た: {o:?}");
+        refused(o, "もう済み");
+    }
 }

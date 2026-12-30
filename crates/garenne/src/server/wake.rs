@@ -304,7 +304,7 @@ fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64) -> Stri
     }
     if !ask.is_empty() {
         s.push_str(&format!(
-            "次のものは、任せる範囲の表で、始める前に人に聞くことにしてある(言われたことを、--sent のときに --human に添える):{}。",
+            "次のものは、任せる範囲の表で、始める前に人に聞くことにしてある(言われたことを、頼む文を取るときと --sent のときに、--human に添える):{}。",
             listed(ask.iter().map(String::as_str))
         ));
     }

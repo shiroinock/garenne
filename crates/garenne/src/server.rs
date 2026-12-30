@@ -139,6 +139,8 @@ struct Core {
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
+    /// 公開のリポジトリかを、GitHub に聞いた答え
+    public: Mutex<Asked>,
     /// 始める余裕が無いと、断ったか知らせたエージェント(どれかに余裕ができたら、窓口を起こす)
     room_short: Mutex<Vec<crate::session::Agent>>,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
@@ -320,6 +322,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         paces: Default::default(),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
+        public: Default::default(),
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),

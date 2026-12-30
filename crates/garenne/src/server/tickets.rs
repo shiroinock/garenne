@@ -173,6 +173,14 @@ pub(super) async fn ticket_op(
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
     }
+    let act = match act {
+        TicketAct::CloudPrompt { id, said } => return ask_cloud(core, id, said, None, from).await,
+        TicketAct::CloudSent { id, session, branch, said } => {
+            let sent = (check_name(session, "セッションの番号")?, check_name(branch, "ブランチの名前")?);
+            return ask_cloud(core, id, said, Some(sent), from).await;
+        }
+        act => act,
+    };
     // 済みにするチケットは、いま渡されているタスクのもの
     if let TicketAct::Done { id, .. } | TicketAct::DoneByPr { id, .. } = &act
         && let Some(a) = get(core, id).await?.assignee()
@@ -231,7 +239,7 @@ pub(super) async fn ticket_change(
     let res = change(core, act, from, who.clone(), screen).await;
     if res.is_ok() {
         // 当てはまらなくなった出す番のものを、窓口が出す前に取りやめる。新しく出すかは、裏で決める
-        if let Err(e) = with_tickets(core, |ts| ts.drop_turns(&Default::default())).await {
+        if let Err(e) = with_tickets(core, |ts| ts.drop_turns(&Default::default(), None)).await {
             eprintln!("garenne: クラウドに出す番のチケットを見直せない: {e:#}");
         }
     }
@@ -259,7 +267,7 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
-        TicketAct::Order { .. } => unreachable!(),
+        TicketAct::Order { .. } | TicketAct::CloudPrompt { .. } | TicketAct::CloudSent { .. } => unreachable!(),
         TicketAct::Leads => {
             let l = leads(core).await?;
             // 窓口が、これを見て待つと決めることがある
@@ -426,21 +434,6 @@ async fn change(
             )
             .await;
             Ok(one(t))
-        }
-        TicketAct::CloudSent { id, session, branch, said } => {
-            access::cloud_ticket(&who)?;
-            let (session, branch) = (check_name(session, "セッションの番号")?, check_name(branch, "ブランチの名前")?);
-            let said = crate::ask::check_note(said)?;
-            let old = get(core, &id).await?;
-            // 手元のリードに渡すときと同じ決まりにする
-            if !who.human() && scope_of(core, Kind::StartTodo, &old.repo).await? == Level::Ask {
-                access::ticket_by_human(
-                    &who,
-                    said.as_deref(),
-                    "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)",
-                )?;
-            }
-            with_tickets(core, move |ts| ts.sent(&id, from, session, branch, said)).await.map(one)
         }
         TicketAct::CloudBack { id, why } => {
             access::cloud_ticket(&who)?;
@@ -705,6 +698,10 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
         Ok((t.clone(), ts.waiting(t)))
     })
     .await?;
+    // 終わったものに、クラウドから戻すことを案内しても、通らない
+    if t.state.closed() {
+        bail!("チケット {id} は、もう{}", t.state.label());
+    }
     not_in_cloud(&t)?;
     let asked = !who.human() && scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask;
     match t.state {
@@ -714,7 +711,7 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
         State::Todo => {}
         State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,
         State::Candidate => bail!("チケット {id} は候補。人が選ぶ(`garenne ticket pick`)まで渡せない"),
-        State::Done | State::Cancelled => bail!("チケット {id} は、もう{}", t.state.label()),
+        State::Done | State::Cancelled => unreachable!(),
     }
     if !waiting.is_empty() {
         bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));

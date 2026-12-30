@@ -9,6 +9,91 @@ const ASK_AGAIN: (u64, u64) = (10 * 60_000, 2 * 60_000);
 
 type Public = std::result::Result<bool, String>;
 
+/// リポジトリの場所ごとの、GitHub に聞いた時刻と、公開かどうか(出す番にするかを決めるときだけ使う。頼む直前には、聞き直す)
+pub(super) type Asked = BTreeMap<String, (u64, Public)>;
+
+/// `repo` の origin と、公開のリポジトリかを、いま確かめる
+async fn look_public(core: &Arc<Core>, repo: &str) -> Result<(Option<crate::github::Slug>, Public)> {
+    let dir = PathBuf::from(repo);
+    let (at, got) = tokio::task::spawn_blocking(move || match crate::github::origin(&dir) {
+        Ok(at) => (Some(at.clone()), crate::github::public(&dir, &at)),
+        Err(e) => (None, Err(e)),
+    })
+    .await?;
+    // 記録に残し、人にも見せるので、1行にする
+    let got = got.map_err(|e| crate::github::one_line(&format!("{e:#}")));
+    let mut asked = core.public.lock().unwrap_or_else(|e| e.into_inner());
+    asked.insert(repo.into(), (crate::store::now_ms(), got.clone()));
+    Ok((at, got))
+}
+
+/// クラウドに頼んでよい呼び手と、チケットか(手元のリードに渡すときと同じ決まりにする)
+async fn may_ask(
+    core: &Arc<Core>,
+    from: &Option<String>,
+    id: &str,
+    said: Option<&str>,
+) -> Result<crate::ticket::Ticket> {
+    use crate::scope::{Kind, Level};
+    let (who, i) = (caller(core, from).await?, id.to_string());
+    access::cloud_ticket(&who)?;
+    let t = with_tickets(core, move |ts| ts.in_cloud(&i).cloned()).await?;
+    if !who.human() && scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask {
+        access::ticket_by_human(&who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?;
+    }
+    Ok(t)
+}
+
+/// 頼む文を返す(`sent` が無いとき)か、頼んだと書く(`sent` は、セッションの番号とブランチ)。どちらも、頼んでよいかを、その場で
+/// 決め直す
+pub(super) async fn ask_cloud(
+    core: &Arc<Core>,
+    id: String,
+    said: Option<String>,
+    sent: Option<(String, String)>,
+    from: Option<String>,
+) -> Result<Response> {
+    let said = crate::ask::check_note(said)?;
+    let repo = may_ask(core, &from, &id, said.as_deref()).await?.repo;
+    // GitHub に聞くのは、鍵の外で先にする
+    let (at, public) = look_public(core, &repo).await?;
+    let seen = std::time::Instant::now();
+    let _one = core.giving.lock().await;
+    if seen.elapsed() > Duration::from_secs(30) {
+        bail!("ほかの頼みを待つあいだに、公開かを確かめた答えが古くなった。もう一度頼む");
+    }
+    // 聞くあいだに、窓口から外れた・表が変わった・チケットが変わったかもしれない
+    may_ask(core, &from, &id, said.as_deref()).await?;
+    let dir = PathBuf::from(&repo);
+    let now = tokio::task::spawn_blocking(move || crate::github::origin(&dir).ok()).await?;
+    if now != at {
+        bail!("確かめているあいだに origin が変わった。もう一度頼む");
+    }
+    let max = crate::cloud::Limits::load().context("クラウドに頼む数の上限が分からないので、頼めない")?.max;
+    let (i, standing) = (id.clone(), sent.is_some());
+    let ok = with_tickets(core, move |ts| ts.askable(&i, public, max).cloned()).await;
+    let t = match ok {
+        Ok(t) => t,
+        Err(e) => {
+            // 頼めないものを、待たせたままにしない
+            core.wake.placing.notify_one();
+            let stop = if standing { "。もう立てたセッションがあれば、止める" } else { "" };
+            bail!("{e:#}{stop}");
+        }
+    };
+    let Some((session, branch)) = sent else {
+        let at = at.context("origin が分からない")?;
+        let own = || format!("{}/cloud-{}", at.owner.to_lowercase(), t.id);
+        let branch = t.cloud.as_ref().and_then(|o| o.branch.clone()).unwrap_or_else(own);
+        let text = crate::cloud::prompt(&t, &format!("{}/{}", at.owner, at.repo), &branch);
+        return Ok(Response { ok: true, text: Some(text), ..Default::default() });
+    };
+    let t = with_tickets(core, move |ts| ts.sent(&id, from, session, branch, said)).await?;
+    core.wake.placing.notify_one();
+    core.touch();
+    Ok(Response { ok: true, tickets: Some(vec![t]), ..Default::default() })
+}
+
 /// 出すかどうかを見直す間(`GARENNE_CLOUD_POLL_MS`。0 なら決めない)。チケットが変われば、待たずに見直す
 pub(super) fn cloud_poll_interval() -> Option<Duration> {
     let ms = std::env::var("GARENNE_CLOUD_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(60_000);
@@ -16,12 +101,11 @@ pub(super) fn cloud_poll_interval() -> Option<Duration> {
 }
 
 pub(super) async fn watch_cloud(core: Arc<Core>, every: Duration) {
-    let mut asked: BTreeMap<String, (u64, Public)> = BTreeMap::new();
     loop {
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        if let Err(e) = place(&core, &mut asked).await {
+        if let Err(e) = place(&core).await {
             eprintln!("garenne: チケットをクラウドに出すかを決められない: {e:#}");
         }
         tokio::select! {
@@ -31,7 +115,7 @@ pub(super) async fn watch_cloud(core: Arc<Core>, every: Duration) {
     }
 }
 
-async fn place(core: &Arc<Core>, asked: &mut BTreeMap<String, (u64, Public)>) -> Result<()> {
+async fn place(core: &Arc<Core>) -> Result<()> {
     let limits = crate::cloud::Limits::load()?;
     let max = limits.max;
     // GitHub に聞くのは、鍵の外で先にする
@@ -39,19 +123,11 @@ async fn place(core: &Arc<Core>, asked: &mut BTreeMap<String, (u64, Public)>) ->
     let mut public = BTreeMap::new();
     for repo in repos {
         let now = crate::store::now_ms();
-        let known = asked
-            .get(&repo)
-            .filter(|(at, p)| now.saturating_sub(*at) < if p.is_ok() { ASK_AGAIN.0 } else { ASK_AGAIN.1 });
+        let known = core.public.lock().unwrap_or_else(|e| e.into_inner()).get(&repo).cloned();
+        let known = known.filter(|(at, p)| now.saturating_sub(*at) < if p.is_ok() { ASK_AGAIN.0 } else { ASK_AGAIN.1 });
         let got = match known {
-            Some((_, p)) => p.clone(),
-            None => {
-                let dir = PathBuf::from(&repo);
-                let got = tokio::task::spawn_blocking(move || crate::github::public(&dir)).await?;
-                // 記録に残し、人にも見せるので、1行にする
-                let got = got.map_err(|e| crate::github::one_line(&format!("{e:#}")));
-                asked.insert(repo.clone(), (now, got.clone()));
-                got
-            }
+            Some((_, p)) => p,
+            None => look_public(core, &repo).await?.1,
         };
         public.insert(repo, got);
     }

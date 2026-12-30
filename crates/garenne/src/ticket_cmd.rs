@@ -96,8 +96,9 @@ pub enum TicketCmd {
         /// そのセッションが使うブランチの名前
         #[arg(long, value_name = "名前", requires = "sent")]
         branch: Option<String>,
-        /// 始めてよいと人が言った言葉(任せる範囲の表で、始める前に人に聞くことにしてあるときに要る)
-        #[arg(long, value_name = "言われたこと", requires = "sent")]
+        /// 始めてよいと人が言った言葉(任せる範囲の表で、始める前に人に聞くことにしてあるときに、頼む文を取るときと --sent のときに
+        /// 要る)
+        #[arg(long, value_name = "言われたこと", conflicts_with = "back")]
         human: Option<String>,
         /// 取りやめて、手元に戻す(もう立てたセッションは止まらないので、別に止める)
         #[arg(long, conflicts_with = "sent", requires = "why")]
@@ -295,9 +296,10 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 tell_running(was);
             }
             (None, None) => {
-                let list = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
-                let t = list.iter().find(|t| t.id == id).with_context(|| format!("チケット {id} が無い"))?;
-                print!("{}", cloud_prompt(t)?);
+                let text = ask(sock, TicketAct::CloudPrompt { id, said: human }).await?.text;
+                let text = text.context("本体が、頼む文を返さなかった")?;
+                warn_local_paths(&text);
+                print!("{}", visible(&text));
             }
         },
         TicketCmd::Pick { id, human } => {
@@ -394,23 +396,15 @@ fn tell_running(session: Option<String>) {
     }
 }
 
-/// クラウドのセッションに頼む文。出す番か、出してあるものだけ(非公開のリポジトリのものなどを、うっかり出さないように)
-fn cloud_prompt(t: &Ticket) -> Result<String> {
-    let Some(out) = t.cloud.as_ref().filter(|_| !t.state.closed()) else {
-        bail!("チケット {} は、クラウドに出す番でない({})", t.id, garenne::ticket::not_out(t));
-    };
-    let at = garenne::github::origin(Path::new(&t.repo))?;
-    let branch = out.branch.clone().unwrap_or_else(|| format!("{}/cloud-{}", at.owner.to_lowercase(), t.id));
-    let text = garenne::cloud::prompt(t, &format!("{}/{}", at.owner, at.repo), &branch);
-    let paths = garenne::cloud::local_paths(&text);
+/// 頼む文に、クラウドには無い手元のパスがあれば、そう言う
+fn warn_local_paths(text: &str) {
+    let paths: Vec<_> = garenne::cloud::local_paths(text).into_iter().map(visible_line).collect();
     if !paths.is_empty() {
-        let paths: Vec<_> = paths.into_iter().map(visible_line).collect();
         eprintln!(
             "garenne: 手元のパスが入っている。クラウドには無いので、要る中身を説明に書くか、手元に戻す: {}",
             paths.join("・")
         );
     }
-    Ok(visible(&text))
 }
 
 /// クラウドに出す番か、出してあるかの一言
