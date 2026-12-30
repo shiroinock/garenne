@@ -45,3 +45,9 @@ CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwi
 
 - garenne の画面の試しは、`scripts/verify.sh app` だけで流す(裏で動き、出たら落ちる。[docs/verify/app.md](docs/verify/app.md))。
 - 前に出して流すのは、人が目の前でよいと言ったときだけ。
+
+## 人が手で作る設定
+
+- 人が外に作るもの(鍵・1Password のアイテム・設定のファイルなど)が要る機能を足すときは、片付け方の一覧を、その機能のコードの隣に書き、`crates/garenne/src/setup.rs` の `FEATURES` に並べる。用意の手順は `docs/setup/` に書き出されるので、直に書かない。
+- 設定のフォルダから新しいファイルを読むと、一覧に入れるまで試験が落ちる(設定のファイルを使わずに外のものが要る機能は、見つけられない)。
+- 機能を消すときは、先に人の Mac で `garenne setup` を流し、残った設定があれば片付けてもらう。
