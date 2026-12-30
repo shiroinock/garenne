@@ -74,12 +74,16 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
         Op::Ask { effects, detail, .. } => Some((effects.clone(), detail.clone())),
         _ => None,
     };
+    let permit = matches!(op, Op::AskPermit { .. });
     let (mut res, _) = send(sock, Some(from), op, Via::Mcp).await?;
     let mut lost = Vec::new();
     if let Some((effects, detail)) = told
         && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| !effects_shown(a, &effects, detail.as_deref()))
     {
         lost.push("effect・detail (選ぶと起きること・くわしいこと)");
+    }
+    if permit && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| a.brief.is_none()) {
+        lost.push("problem (いま困っていること)");
     }
     if wanted.is_some_and(|id| !ticket_recorded(&res, &id)) {
         lost.push("ticket (チケット)");

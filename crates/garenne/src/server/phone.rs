@@ -1184,7 +1184,16 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
             };
             AskShown {
                 source,
-                images: a.background.as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
+                // 「くわしく」だけに書いた画像は、閉じているあいだ出さない
+                images: a
+                    .brief
+                    .as_deref()
+                    .or(a.background.as_deref())
+                    .map(images)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| i.0)
+                    .collect(),
                 mine: a.for_human(),
                 agent: a.from.is_some(),
                 id: a.id,

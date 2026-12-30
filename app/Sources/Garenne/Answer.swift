@@ -33,7 +33,7 @@ enum AnswerText {
     static func keys(_ c: AnswerState.Column, list: Bool) -> String {
         switch c {
         case .list: "↑↓ 質問を選ぶ   → 質問へ   ⌘↩ 答えて次へ   ⌘] ターミナルに打つ"
-        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
+        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   0 くわしく   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
         case .terminal: "⌘[ 質問に戻る   ほかのキーは、全部ターミナルに届く"
         }
     }
@@ -251,6 +251,15 @@ final class AnswerState: ObservableObject {
         skipped.formIntersection(model.asks.map(\.id))
         if let now = model.asks.first(where: { $0.id == picked }) { if now != shown { shown = now } }
         else if picked == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
+    }
+
+    /// 「くわしく」を開いている質問
+    @Published var unfolded: String?
+
+    /// 「くわしく」を開け閉めする
+    func unfold() {
+        guard let a = shown, a.detail != nil else { return }
+        unfolded = unfolded == a.id ? nil : a.id
     }
 
     /// `n` 番目の選択肢を選ぶ(送るのは ⌘↩)
@@ -869,7 +878,7 @@ private struct AnswerQuestion: View {
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = a.brief ?? a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
             if let more = a.detail {
-                DisclosureGroup("くわしく") {
+                DisclosureGroup("くわしく", isExpanded: Binding(get: { state.unfolded == a.id }, set: { state.unfolded = $0 ? a.id : nil })) {
                     NoticeBody(text: more, cwd: model.cwd(of: a)).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -1096,7 +1105,7 @@ struct AnswerKeys: NSViewRepresentable {
             case 48: state.tab(event.modifierFlags.contains(.shift) ? -1 : 1)
             default:
                 guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
-                state.choose(n)
+                if n == 0 { state.unfold() } else { state.choose(n) }
             }
             return true
         }

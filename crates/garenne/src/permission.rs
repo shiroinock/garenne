@@ -243,7 +243,8 @@ impl Draft {
         let trouble = line(&self.trouble, ITEMS[8].0);
         let asks_once = what.ends_with(['?', '\u{ff1f}'])
             && crate::ask_stop::asks(&what) == 1
-            && what.matches(['?', '\u{ff1f}']).count() == 1;
+            && what.matches(['?', '\u{ff1f}']).count() == 1
+            && !what.contains('。');
         if !what.is_empty() && !asks_once {
             why.push(
                 "「聞くこと」は、「古いブランチを消していいですか?」のように、「…していいですか?」で終わる1文にする"
@@ -552,6 +553,7 @@ mod tests {
             "これでどう?",
             "消していいですか?出していいですか?",
             "消していいですか? 本当に要る?",
+            "一覧が遅いです。並べ方を変えていいですか?",
         ] {
             assert!(check(&Draft { what: bad.into(), ..draft() }, text()).unwrap_err().contains("いいですか"), "{bad}");
         }

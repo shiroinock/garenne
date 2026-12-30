@@ -1993,6 +1993,12 @@ async fn run() -> Result<()> {
             print_link(&res, ticket.as_deref());
             println!("{}", visible(&res.text.context("本体が、質問の文を返さなかった")?));
             for a in res.asks.unwrap_or_default() {
+                // 前の版の本体は、新しい欄を読まずに捨てる
+                if a.brief.is_none() {
+                    eprintln!(
+                        "garenne: 本体が前の版なので、いま困っていることは、人に見えない。返事に書き足すか、本体が新しくなってから聞き直す"
+                    );
+                }
                 eprintln!(
                     "garenne: 許しの質問 {id}。上の文を、そのまま返事に貼る。画面で答えれば知らせで届く。口で答えをもらったら `garenne answer {id} <yes か no。文なら other \"…\"> --human \"<言われたこと>\"`、出し直すなら `garenne ask permit --show {id}`、要らなくなったら `garenne ask --withdraw {id}`",
                     id = a.id

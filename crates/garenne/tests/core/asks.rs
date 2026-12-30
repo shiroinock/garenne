@@ -278,13 +278,13 @@ fn a_question_says_what_it_holds_up() {
         let q = ok(&o).trim().to_string();
         let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
         let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
-        (q["background"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
+        (q["brief"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
     };
-    let (background, told) = ask(&["--blocks", "一覧の画面", "--background", "見立て"]);
-    assert_eq!(background, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n見立て");
+    let (brief, told) = ask(&["--blocks", "一覧の画面", "--background", "見立て"]);
+    assert_eq!(brief, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n見立て");
     assert!(told.contains("待たずに進める"), "{told}");
     assert_eq!(ask(&["--background", "見立て"]).0, "見立て");
-    assert!(ask(&[]).0.is_null());
+    assert_eq!(ask(&[]).0, "");
     let o = l.cli_as(Some(&id), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
 }
