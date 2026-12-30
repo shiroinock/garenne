@@ -232,3 +232,50 @@ fn a_notice_to_a_session_that_has_not_begun_says_so() {
     ok(&o);
     assert!(!String::from_utf8_lossy(&o.stderr).contains("まだ始まっていない"), "{o:?}");
 }
+
+/// 権限の要る操作の hook が、道具 `tools` の順に来たあと、セッションの様子が `want` になるのを待って返す。`reviewer` は、Codex が会話の記録に書く、審査する側
+fn after_requests_reviewed_by(reviewer: &str, tools: &[&str], want: &str) -> serde_json::Value {
+    let l = Launcher::new();
+    let log = l.core.dir.join("rollout.jsonl");
+    let set = serde_json::json!({"turn_id": "t", "approval_policy": "on-request", "approvals_reviewer": reviewer});
+    let ctx = serde_json::json!({"type": "turn_context", "payload": set});
+    std::fs::write(&log, format!("{ctx}\n")).unwrap();
+    for (i, tool) in tools.iter().enumerate() {
+        let input = serde_json::json!({
+            "hook_event_name": "PermissionRequest", "turn_id": "t", "transcript_path": log,
+            "tool_name": tool, "tool_input": {"command": "gh pr checks --watch"},
+        });
+        let n = if i == 0 { String::new() } else { i.to_string() };
+        std::fs::write(l.core.dir.join(format!("permission.json{n}")), input.to_string()).unwrap();
+    }
+    let id = ok(&l.cli(&["start", "codex"])).trim().to_string();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !l.core.dir.join("hooks-sent").exists() {
+        assert!(Instant::now() < deadline, "hook を送り終えない: {}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // 持ち手は、変わったことを少しまとめてから本体に流すので、追いつくのを待ってから読む
+    std::thread::sleep(Duration::from_millis(500));
+    loop {
+        let a = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"].clone();
+        if a["state"] == want {
+            return a;
+        }
+        assert!(Instant::now() < deadline, "{want} にならない: {a}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_request_reviewed_by_codex_itself_is_not_waiting() {
+    after_requests_reviewed_by("auto_review", &["Bash"], "working");
+    // 並んで動く別の道具が人を待っていれば、それは消さない
+    after_requests_reviewed_by("auto_review", &["mcp__x__y", "Bash"], "blocked");
+}
+
+#[test]
+fn a_request_a_person_reviews_is_waiting() {
+    let a = after_requests_reviewed_by("user", &["Bash"], "blocked");
+    assert_eq!(a["kind"], "permission", "{a}");
+    assert_eq!(a["msg"], "Bash: gh pr checks --watch");
+}
