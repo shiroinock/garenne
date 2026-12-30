@@ -127,6 +127,7 @@ pub fn shapes() -> Shapes {
         one("scope.jsonl", "任せる範囲の表", Careful, crate::scope::shape()),
         one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
+        one("setup.json", "手で作った設定の台帳", Skip, crate::setup::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Reset, of::<RevertsTold>(0)),

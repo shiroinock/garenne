@@ -8,6 +8,7 @@
 //! 本体は鍵を受け取らない。送るたびに `op run --env-file=push.env.tpl -- garenne push-send` を立て、その子だけが鍵を読んで署名する。
 //! 子は署名したら待ち、本体が1台ずつ、登録が残っているのを確かめてから届け先を渡す(鍵を取り出す数秒のあいだに取り消されても、送らない)。
 
+use crate::setup::{DAY, Feature, Rec, Step, made};
 use crate::store::now_ms;
 use anyhow::{Context, Result, bail};
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -45,6 +46,135 @@ const OP_SETS: &[(&str, &str)] = &[("OP_BIOMETRIC_UNLOCK_ENABLED", "false")];
 const OP_KEEPS: &[&str] = &["OP_SERVICE_ACCOUNT_TOKEN"];
 /// op が返らなかったので、もう呼ばないという印のファイル(`<データの置き場>/`)
 const STOPPED: &str = "push.stopped";
+
+/// 手で作る設定の一覧(`setup.rs`)での名前
+pub const SETUP: &str = "push";
+
+/// 人が作るものと、片付ける順。送るのを止めてから、鍵を無効にし、写しを消す
+pub fn setup() -> Feature {
+    Feature {
+        id: SETUP.into(),
+        name: "iPhone の通知".into(),
+        files: vec!["push.toml".into(), "push.env.tpl".into()],
+        data: vec!["push.json".into(), STOPPED.into()],
+        made: vec![
+            made(
+                "apple-key",
+                "APNs の鍵",
+                "Apple の開発者サイトの Keys",
+                "鍵を開いて Revoke を押す(戻せない。ほかで使っていないかを、先に確かめる)。",
+            ),
+            made("1password", "鍵を入れたアイテム", "1Password", "鍵を無効にしたあとで、アイテムを消す。"),
+            made(
+                "op",
+                "`op` を呼ぶスクリプトと、サービスアカウントのトークン",
+                "設定に書いた場所と、トークンの置き場(キーチェーンなど)",
+                "通知のためだけに作ったものなら、1Password のサイトでサービスアカウントを消し、トークンとスクリプトも消す。ほかでも使っているなら、そのままでよい。",
+            ),
+            made(
+                "p8",
+                "落とした鍵のファイル(.p8)",
+                "落とした Mac の「ダウンロード」など",
+                "残っていれば、ゴミ箱に入れて空にする。",
+            ),
+            made(
+                "iphone",
+                "通知の許し",
+                "iPhone の「設定」→「通知」",
+                "このアプリの通知を切る(アプリを消したなら、要らない)。",
+            ),
+            made(
+                "app-id",
+                "アプリの ID の Push Notifications",
+                "Apple の開発者サイトの Identifiers",
+                "アプリも使わなくなるなら、外すか、アプリの ID ごと消す。アプリを使い続けるなら、そのままでよい(外しても、Xcode が足し直す)。",
+            ),
+        ],
+        by_hand: None,
+    }
+}
+
+/// 設定に書いてある、`op` のスクリプトと、1Password のアイテムの場所。値を書き間違えて入れていることもあるので、`op://` で始まる
+/// ものだけを、アイテムの名前まで返す
+pub fn places(text: &str) -> Vec<String> {
+    let mut out: Vec<String> =
+        toml::from_str::<File>(text).into_iter().map(|f| f.op).filter(|p| crate::setup::is_path(p)).collect();
+    for l in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+        let v = l.split_once('=').map(|(_, v)| v.trim().trim_matches('"')).unwrap_or_default();
+        let item: Vec<&str> = v.strip_prefix("op://").unwrap_or_default().split('/').take(2).collect();
+        if let [vault, item] = item[..] {
+            out.push(format!("op://{vault}/{item}"));
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// 用意の手順(`docs/setup/push.md` に書き出す)
+pub const STEPS: &[Step] = &[
+    Step {
+        makes: &["app-id"],
+        how: "iPhone をつなぎ、Xcode の ▶ で、アプリを入れる。アプリの ID と、その Push Notifications は、Xcode が自動で作る(先に Apple のサイトを開いても、まだ無い)。",
+    },
+    Step { makes: &["iphone"], how: "アプリを開いて Mac に登録し、通知を許す。" },
+    Step {
+        makes: &["apple-key", "p8"],
+        how: "Apple の開発者サイトの Keys で、APNs の鍵(Sandbox、このアプリだけ)を作り、鍵のファイル(`.p8`)を落とす。落とせるのは1回だけ。",
+    },
+    Step { makes: &["1password"], how: "1Password に、鍵のファイルと、鍵の ID・Team ID を入れる。" },
+    Step {
+        makes: &["push.env.tpl"],
+        how: "`~/.config/garenne/push.env.tpl` に、鍵の場所を書く。値そのものを書くと断る。
+
+```sh
+GARENNE_APNS_KEY=op://<ボルト>/<アイテム>/key.p8
+GARENNE_APNS_KEY_ID=op://<ボルト>/<アイテム>/key_id
+GARENNE_APNS_TEAM_ID=op://<ボルト>/<アイテム>/team_id
+```",
+    },
+    Step {
+        makes: &["op"],
+        how: "1Password の `op` を、確かめを出さずにサービスアカウントで動かすスクリプトを用意する(もうあれば、それを使う)。トークンをキーチェーンなどから取り出して、本物の `op` に渡す。シェルの環境にだけ入れても、もう動いている本体には渡らない。人のサインインは使わない。",
+    },
+    Step {
+        makes: &["push.toml"],
+        how: "`~/.config/garenne/push.toml` に、そのスクリプトの場所を書く。
+
+```toml
+op = \"/opt/bin/op\"
+```",
+    },
+    Step {
+        makes: &[],
+        how: "`garenne push-check` で、鍵を読めて署名できるかを確かめる(何も送らない)。通ったら、落とした `.p8` は、ゴミ箱に入れて空にしてよい。",
+    },
+];
+
+/// 設定はあるのに、通知を使っていないわけ
+pub fn unused(data_dir: &Path, r: &Rec, now: u64) -> Option<String> {
+    let old = |t: u64, days: u64| now.saturating_sub(t) >= days * DAY;
+    if crate::phone::devices(data_dir) == Some(0) {
+        return Some("登録したスマホが1台も無い".into());
+    }
+    // 1度しくじっただけなら言わない(つながらなかっただけのことがある)。もう呼ばないと決めたあとは、やり直さないので、日がたったかで見る
+    if r.bad_ms.is_some_and(|(first, last)| last - first >= DAY || (old(first, 1) && stopped(data_dir).is_some())) {
+        return Some("鍵を読めないまま、1日たった".into());
+    }
+    old(r.used_ms.unwrap_or(r.first_ms), 30).then(|| "30 日のあいだ、1通も送っていない".into())
+}
+
+/// 鍵を読めたかを、使っているかの記録に残す(読めないほうは、数秒おきに来るので、1時間に1度だけ書く)
+pub fn note_key(data_dir: &Path, ok: bool) {
+    crate::setup::note(data_dir, SETUP, |r| {
+        let now = now_ms();
+        r.bad_ms = match r.bad_ms {
+            _ if ok => None,
+            None => Some((now, now)),
+            Some((first, last)) if now.saturating_sub(last) >= 3600 * 1000 => Some((first, now)),
+            same => same,
+        };
+    });
+}
 
 /// 端末ごとの、通知の届け先
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
@@ -425,6 +555,7 @@ pub fn mark(data_dir: &Path, to: Option<Stop>) -> Result<()> {
 pub fn check(data_dir: &Path) -> Result<&'static str> {
     let Some(s) = Settings::load()? else { return Ok("通知は使わない(設定の push.toml が無い)") };
     drop(s.open()?);
+    note_key(data_dir, true);
     let was = stopped(data_dir).is_some();
     mark(data_dir, None)?;
     Ok(if was {
@@ -812,6 +943,20 @@ mod tests {
         let a = judge("403", r#"{"reason":"InvalidProviderToken"}"#);
         assert!(!a.gone && a.why.unwrap().contains("InvalidProviderToken"));
         assert!(!judge("000", "").gone);
+    }
+
+    #[test]
+    fn only_places_are_remembered() {
+        // 鍵の形の文字は、そのまま書かない(別の Mac に送る前の見張りが、このファイルを止める)
+        let t = format!(
+            "{}-----{} PRIVATE KEY-----\n",
+            "# op://x/y/z\nGARENNE_APNS_KEY=op://v/i/key.p8\nGARENNE_APNS_KEY_ID=\"op://v/i/key_id\"\nGARENNE_APNS_TEAM_ID=TEAM123456\n",
+            "BEGIN"
+        );
+        assert_eq!(places(&t), ["op://v/i"]);
+        assert_eq!(places("op = \"~/bin/op\"\n"), ["~/bin/op"]);
+        assert!(places("op = \"ops_himitsu\"\n").is_empty(), "書き間違えたトークンを、場所として控えない");
+        assert!(places("op = \"~/bin/op\"\nkey = \"himitsu\"\n").is_empty() && places("himitsu").is_empty());
     }
 
     #[test]

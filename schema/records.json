@@ -6660,6 +6660,175 @@
     },
     {
       "grave": [],
+      "label": "手で作った設定の台帳",
+      "line": 0,
+      "name": "setup.json",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Feature": {
+            "properties": {
+              "by_hand": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "data": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "files": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "made": {
+                "items": {
+                  "$ref": "#/$defs/Made"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "files",
+              "data",
+              "made"
+            ],
+            "type": "object"
+          },
+          "Made": {
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "place": {
+                "type": "string"
+              },
+              "undo": {
+                "type": "string"
+              },
+              "what": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "what",
+              "place",
+              "undo"
+            ],
+            "type": "object"
+          },
+          "Rec": {
+            "properties": {
+              "bad_ms": {
+                "default": null,
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "done": {
+                "additionalProperties": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "default": {},
+                "type": "object"
+              },
+              "feature": {
+                "$ref": "#/$defs/Feature"
+              },
+              "first_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kept": {
+                "default": null,
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "off": {
+                "default": false,
+                "type": "boolean"
+              },
+              "places": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "told": {
+                "default": false,
+                "type": "boolean"
+              },
+              "unused_ms": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "used_ms": {
+                "default": null,
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "feature",
+              "first_ms"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/Rec"
+        },
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "grave": [],
       "label": "スマホの通知の届け先",
       "line": 0,
       "name": "push.json",
