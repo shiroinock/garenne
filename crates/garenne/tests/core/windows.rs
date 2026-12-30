@@ -257,7 +257,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     let config = || std::fs::read_to_string(repo.join(".git/config")).unwrap();
     let before = config();
     let run = |dir: &std::path::Path, script: &str| {
-        let mut c = Command::new("/bin/sh");
+        let mut c = clean("/bin/sh");
         c.args(["-c", script]).current_dir(dir).stdin(Stdio::null());
         // `git` という名前のフォルダがあっても、本物と間違えない
         c.env("PATH", format!("{}:{}:{}", gate.display(), odd.display(), std::env::var("PATH").unwrap()));
@@ -315,7 +315,6 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない' >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", old.display(), std::env::var("PATH").unwrap());
-    let o =
-        Command::new("git").args(["config", "user.name", "t"]).current_dir(&toy).env("PATH", path).output().unwrap();
+    let o = clean("git").args(["config", "user.name", "t"]).current_dir(&toy).env("PATH", path).output().unwrap();
     assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
 }
