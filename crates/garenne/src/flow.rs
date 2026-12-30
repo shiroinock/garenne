@@ -70,19 +70,12 @@ pub struct Flow {
     /// いちばん新しくマージを頼んだ番号と、指した commit
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<(u32, String)>,
-    /// そのマージを頼んでよいとした、わけ
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sent_why: Option<String>,
     /// PR を出す段が出した(か、見つけた)PR の URL
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<String>,
     /// 人が許したことと、それが効くもの(commit か、リポジトリ)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub consents: Vec<(Consent, String)>,
-    /// 窓口がマージしてよいと決めた commit。人の許しと取り違えないよう、`consents` とは分ける(前の版の CLI は、知らない許しが
-    /// 混ざると、一覧ごと読めなくなる)
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub desk_ok: Vec<DeskOk>,
     /// 動かした段(動かした順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<StepRun>,
@@ -113,9 +106,6 @@ pub enum FlowStatus {
         /// 許しが効くもの
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<String>,
-        /// マージしてよいかを、窓口に任せてある(前の版は、人に聞いていると読む)
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        desk: bool,
     },
     /// 最後まで済んだ
     Done { told: bool },
@@ -136,15 +126,6 @@ pub enum RunResult {
     Skipped,
     /// 上限のあとや、動かして確かめられなかったときに、人がこのまま進めると決めた(通ったのではない。効くのは、記録した commit だけ)
     Waived,
-}
-
-/// 窓口が、マージしてよいと決めたこと。効くのは、窓口に見せた中身のままのときだけ(同じ commit でも、あとで CI が落ちるなど
-/// すれば、聞き直す)
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeskOk {
-    pub on: String,
-    /// 窓口に見せた、マージしてよいとみるわけ
-    pub seen: String,
 }
 
 /// 段を進める前に、人に許してもらうこと
@@ -526,15 +507,6 @@ pub enum FlowEvent {
         consent: Consent,
         on: String,
         reason: String,
-        /// マージしてよいかを、窓口に任せてある
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        desk: bool,
-    },
-    /// 窓口が、commit `on` をマージしてよいと決めた。今の段を、はじめから流し直す
-    DeskConsented {
-        on: String,
-        /// 窓口に見せたわけ
-        seen: String,
     },
     /// 人が許した。今の段を、はじめから流し直す
     Consented {
@@ -548,9 +520,6 @@ pub enum FlowEvent {
     MergeSent {
         n: u32,
         head: String,
-        /// 頼んでよいとした、わけ
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        why: Option<String>,
     },
     /// PR を出した(か、もうある PR を見つけた)
     Opened {
@@ -611,10 +580,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             asked,
             told_to: None,
             sent: None,
-            sent_why: None,
             pr: None,
             consents: Vec::new(),
-            desk_ok: Vec::new(),
             runs: Vec::new(),
         });
         return;
@@ -641,7 +608,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 f.asked_ms = Some(at_ms);
                 f.stalls = if limit { 0 } else { f.stalls + 1 };
                 let head = f.runs.last().map(|r| r.head.clone());
-                FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None, desk: false }
+                FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None }
             }
             Next::Finish => FlowStatus::Done { told: false },
         }
@@ -751,7 +718,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.asked += 1;
             f.asked_ms = Some(at_ms);
             f.stalls = if limit { 0 } else { f.stalls + 1 };
-            f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None, desk: false };
+            f.status = FlowStatus::Asking { reason, limit, told: false, head, consent: None, on: None };
         }
         FlowEvent::Checks { n, checks } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
@@ -770,7 +737,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
                 r.waits.push(Wait { at_ms, on });
             }
         }
-        FlowEvent::Need { n, consent, on: what, reason, desk: by_desk } => {
+        FlowEvent::Need { n, consent, on: what, reason } => {
             if let Some(r) = f.runs.iter_mut().find(|r| r.n == n) {
                 r.ended_ms = Some(at_ms);
                 r.result = Some(RunResult::Void);
@@ -779,8 +746,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.cut = 0;
             go(f, Next::Ask { reason, limit: false });
             f.stalls = 0;
-            if let FlowStatus::Asking { consent: c, on, desk, .. } = &mut f.status {
-                *desk = by_desk;
+            if let FlowStatus::Asking { consent: c, on, .. } = &mut f.status {
                 *c = Some(consent);
                 *on = Some(what);
             }
@@ -789,16 +755,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             // 別の PR に替わったら、前の PR について許したことは効かない
             if f.pr.as_ref().is_some_and(|p| *p != url) {
                 f.consents.retain(|(c, _)| *c == Consent::Push);
-                f.desk_ok.clear();
             }
             f.pr = Some(url);
         }
-        FlowEvent::MergeSent { n, head, why } => (f.sent, f.sent_why) = (Some((n, head)), why),
-        FlowEvent::DeskConsented { on, seen } => {
-            f.desk_ok.push(DeskOk { on, seen });
-            f.cut = 0;
-            f.status = FlowStatus::Ready;
-        }
+        FlowEvent::MergeSent { n, head } => f.sent = Some((n, head)),
         FlowEvent::Consented { consent, on, merge } => {
             if merge {
                 f.consents.push((Consent::Merge, on.clone()));
@@ -951,16 +911,6 @@ impl Flow {
     /// 進めるのに要る許しを、待っているか
     pub fn wants_consent(&self) -> bool {
         matches!(self.status, FlowStatus::Asking { consent: Some(_), .. })
-    }
-
-    /// マージしてよいかを、窓口に聞いているか(人に上げたら、人が決める)
-    pub fn desk_decides(&self) -> bool {
-        self.left_to_desk() && self.raised.is_none()
-    }
-
-    /// 窓口に任せてあったマージの質問か(人に上げたものも)
-    pub fn left_to_desk(&self) -> bool {
-        matches!(self.status, FlowStatus::Asking { consent: Some(Consent::Merge), desk: true, .. })
     }
 
     /// 上限まで落ちて(か、戻り先が無くて)止まっているか。人の許しを待つものは違う

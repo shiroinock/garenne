@@ -8,7 +8,7 @@ use crate::request::Request;
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const LINE_VERSION: u32 = 1;
@@ -22,11 +22,8 @@ pub const PREFIX: &str = "q-";
 const MAX_CHOICES: usize = 8;
 const MAX_LINE: usize = 300;
 
-/// 窓口に見せる答えの長さの上限(文字)。書ける長さ(ひとことの 500)より長い。超えるものがあれば、切ったまま任せずに、人が決める
-const MAX_SHOWN: usize = 600;
-
-/// 窓口に、マージの前に並べて見せる、人の言葉の数の上限
-const MAX_TOLD: usize = 20;
+/// マージの質問に並べる、前の答えの数の上限
+const MAX_TOLD: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
@@ -58,15 +55,6 @@ pub struct Question {
     /// 聞いたセッションが取り下げた
     #[serde(skip)]
     pub withdrawn: bool,
-}
-
-/// 人が、エージェントの質問とレビュー依頼に答えたこと(マージを任せてよいかを見るため)
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Said {
-    /// マージは人が決める、となるわけ(レビュー依頼に、まだよいと言っていない)
-    pub hold: Option<String>,
-    /// 質問と、人の答え(選んだものと、添えた言葉)。マージのことが書いてあるかは本体には分からないので、だれも読まずにはマージしない
-    pub told: Vec<String>,
 }
 
 impl Question {
@@ -158,8 +146,6 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 pub struct Questions {
     path: PathBuf,
     list: BTreeMap<String, Question>,
-    /// 読めない行があれば、その次に読めた行の時刻(人の答えを失ったかもしれない)
-    gap: Option<u64>,
 }
 
 pub(crate) fn one_line(s: &str, what: &str) -> Result<String> {
@@ -173,30 +159,17 @@ pub(crate) fn one_line(s: &str, what: &str) -> Result<String> {
 impl Questions {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = data_dir.join("questions.jsonl");
-        let mut q = Questions { path, list: BTreeMap::new(), gap: None };
-        let mut lost = false;
+        let mut q = Questions { path, list: BTreeMap::new() };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
             // 読めない行と版の違う行は飛ばす(タスクの記録と同じ)
             match serde_json::from_slice::<Line>(raw) {
-                Ok(l) if l.v == LINE_VERSION => {
-                    if std::mem::take(&mut lost) {
-                        q.gap = Some(l.at_ms);
-                    }
-                    q.apply(l.at_ms, l.ev)
-                }
+                Ok(l) if l.v == LINE_VERSION => q.apply(l.at_ms, l.ev),
                 Ok(l) => {
-                    lost = true;
                     eprintln!("garenne: {} の {} 行目は版が違うので飛ばす: {}", q.path.display(), i + 1, l.v)
                 }
-                Err(e) => {
-                    lost = true;
-                    eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1)
-                }
+                Err(e) => eprintln!("garenne: {} の {} 行目を飛ばす: {e}", q.path.display(), i + 1),
             }
-        }
-        if lost {
-            q.gap = Some(u64::MAX);
         }
         Ok(q)
     }
@@ -240,87 +213,29 @@ impl Questions {
         v
     }
 
-    /// タスク `t` のことで、エージェントの質問とレビュー依頼に人が答えたこと。どの PR のことかは言葉からは分からないので、
-    /// チケットでも時期でも絞らない。`merged` は、マージ済みの PR の commit と URL、`commits` は、マージしようとしている PR の
-    /// commit(別のタスクのレビュー依頼が見せていれば、そこに答えがあるかもしれない)
-    pub fn said(&self, t: &crate::task::TaskRec, merged: &BTreeSet<String>, commits: &BTreeSet<String>) -> Said {
-        let ticket = t.flow.as_ref().and_then(|f| f.ticket.as_ref());
-        let mine = |q: &Question| {
-            q.task.as_deref() == Some(&t.id)
-                || (q.ticket.is_some() && q.ticket.as_ref() == ticket)
-                // タスクに入っていないセッションが聞いたもの。何のことか分からないので、答えがあれば見せる
-                || (q.task.is_none() && (t.sessions.contains(&q.by) || (q.answer.is_some() && q.at_ms >= t.created_ms)))
-        };
-        // 取り下げられるのは、まだ答えていないものだけ(人は何も言っていない)
-        let mut all: Vec<_> = self.list.values().filter(|q| mine(q) && !q.withdrawn).collect();
-        all.sort_by_key(|q| q.at_ms);
-        let other = |q: &Question| !mine(q) && q.review.as_ref().is_some_and(|r| commits.contains(&r.head));
-        let cut = |s: &str| {
-            crate::visible(
-                &s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_SHOWN).collect::<String>(),
-            )
-        };
-        // ブランチごとに、いちばん新しいレビュー依頼を見て、1つでも「よい」と言っていなければ、マージは人が決める(もうマージした
-        // ものへの依頼は除く)
-        let mut latest: BTreeMap<&str, &&Question> = BTreeMap::new();
-        for q in &all {
-            if let Some(r) = &q.review {
-                latest.insert(&r.branch, q);
-            }
-        }
-        let over = |q: &Question| {
-            q.review.as_ref().is_some_and(|r| merged.contains(&r.head) || r.prs.iter().any(|p| merged.contains(p)))
-        };
-        let mut hold = latest.values().filter(|q| !over(q)).find_map(|q| match &q.answer {
-            None => Some("人にレビューを頼んでいて、まだ答えが無い".to_string()),
-            Some(a) if a.choice == crate::request::OK => None,
-            Some(a) => {
-                let words = a.said.as_ref().or(a.text.as_ref()).unwrap_or(&a.label);
-                Some(format!("人がレビュー依頼に「{}」と答えた", cut(words)))
-            }
-        });
-        let mut told = Vec::new();
-        for q in all {
-            match &q.answer {
-                None if q.review.is_none() => told.push(format!("「{}」→ まだ答えていない", cut(&q.question))),
-                None => {}
-                // 言葉を添えたかで絞らない(「まだマージしない」を選んだだけの答えも、窓口に見せる)
-                Some(a) => {
-                    let picked = (a.choice != crate::ask::OTHER).then_some(&a.label);
-                    let words = [picked, a.text.as_ref(), a.note.as_ref(), a.said.as_ref()].into_iter().flatten();
-                    let mut all: Vec<String> = Vec::new();
-                    for w in words.map(|w| cut(w)) {
-                        if !all.contains(&w) {
-                            all.push(w);
-                        }
-                    }
-                    // 印は目立たせるためだけ。並べるかどうかは変えない
-                    let own = a.choice == crate::ask::OTHER || a.text.is_some() || a.note.is_some() || a.said.is_some();
-                    let mark = if own { "【言葉つき】" } else { "" };
-                    told.push(format!("{mark}「{}」→「{}」", cut(&q.question), all.join("。")));
+    /// タスク `task` のことで、エージェントの質問とレビュー依頼に人が答えたこと(聞いたことと組で、新しいものから)。答え方では
+    /// 絞らない(「まだマージしない」を選んだだけの答えも出す)。マージしてよいかを人に聞くときに並べる
+    pub fn said(&self, task: &str) -> Vec<String> {
+        let mut all: Vec<_> = self.list.values().filter(|q| q.task.as_deref() == Some(task)).collect();
+        all.sort_by_key(|q| std::cmp::Reverse(q.at_ms));
+        let one = |q: &&Question| {
+            let a = q.answer.as_ref()?;
+            let picked = (a.choice != crate::ask::OTHER).then_some(&a.label);
+            let mut words: Vec<&str> = Vec::new();
+            for w in [picked, a.text.as_ref(), a.note.as_ref(), a.said.as_ref()].into_iter().flatten() {
+                if !words.contains(&w.as_str()) {
+                    words.push(w);
                 }
             }
-        }
-        // 新しいものを上に
-        told.reverse();
-        if self.list.values().any(other) {
-            hold.get_or_insert("別の仕事が、この PR の commit を人のレビューに出している".into());
-        }
-        if self.gap.is_some_and(|at| at >= t.created_ms) {
-            hold.get_or_insert("人の答えの記録に、読めないところがある".into());
-        }
-        let long = |q: &Question| {
-            let a = q.answer.as_ref();
-            let of = a.into_iter().flat_map(|a| [Some(&a.label), a.text.as_ref(), a.note.as_ref(), a.said.as_ref()]);
-            of.flatten().chain([&q.question]).any(|w| w.chars().count() > MAX_SHOWN)
+            Some(crate::visible(&format!("「{}」→「{}」", q.question, words.join("。"))))
         };
-        if self.list.values().filter(|q| mine(q) && !q.withdrawn).any(long) {
-            hold.get_or_insert("人の答えが長すぎて、窓口に全部は見せられない".into());
+        let mut out: Vec<String> = all.iter().filter_map(one).collect();
+        if out.len() > MAX_TOLD {
+            let left = out.len() - MAX_TOLD;
+            out.truncate(MAX_TOLD);
+            out.push(format!("ほか {left} 件"));
         }
-        if told.len() > MAX_TOLD {
-            hold.get_or_insert(format!("人の言葉が {} 件あって、窓口に全部は見せられない", told.len()));
-        }
-        Said { hold, told }
+        out
     }
 
     /// 答えたのに、まだ聞いたセッションに知らせていないもの
@@ -517,14 +432,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// マージの前に窓口に見せる人の答え:答え方で絞らず、新しいものから、聞いたことと組で並べる。読めない行があれば、人が決める
+    /// マージの質問に並べる前の答えは、答え方で絞らない
     #[test]
-    fn every_answer_is_gathered_for_the_merge() {
+    fn every_answer_is_shown_before_the_merge() {
         let dir = std::env::temp_dir().join(format!("garenne-said-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut q = Questions::load(&dir).unwrap();
-        let of = |t: &str| Some((t.to_string(), "題".to_string()));
         let two = ["よい".to_string(), "まだマージしない".into()];
         let on = |note: Option<&str>| crate::task::Answering {
             screen: true,
@@ -533,114 +447,34 @@ mod tests {
         };
         let by =
             |s: &str| crate::task::Answering { by: Some("s-9".into()), said: Some(s.into()), ..Default::default() };
-        // 答え方と、窓口に出る文(無ければ出ない)
-        type Reply = (&'static str, Option<&'static str>, crate::task::Answering);
-        let cases: [(&str, Option<Reply>, Option<&str>); 6] = [
-            ("選んだだけ", Some(("2", None, on(None))), Some("「選んだだけ」→「まだマージしない」")),
-            (
-                "ひとことつき",
-                Some(("1", None, on(Some("見せてから")))),
-                Some("【言葉つき】「ひとことつき」→「よい。見せてから」"),
-            ),
-            (
-                "窓口が伝えた",
-                Some(("2", None, by("待って"))),
-                Some("【言葉つき】「窓口が伝えた」→「まだマージしない。待って」"),
-            ),
-            (
-                "文だけ",
-                Some(("other", Some("直したら見せて"), on(None))),
-                Some("【言葉つき】「文だけ」→「直したら見せて」"),
-            ),
-            ("未回答", None, Some("「未回答」→ まだ答えていない")),
-            // 人は何も言っていない
-            ("取り下げ", None, None),
-        ];
-        let mut want = Vec::new();
-        for (ask, reply, line) in cases {
-            let id = q.add("s-1", of("t-1"), None, ask, None, None, &two).unwrap().id;
-            // 並ぶ順が決まるように
+        let mut add = |ask: &str, task: &str, reply: Option<(&str, Option<&str>, crate::task::Answering)>| {
+            let id = q.add("s-1", Some((task.into(), "題".into())), None, ask, None, None, &two).unwrap().id;
             std::thread::sleep(std::time::Duration::from_millis(3));
-            match reply {
-                Some((choice, text, who)) => drop(q.answer(&id, choice, text.map(Into::into), who).unwrap()),
-                None if ask == "取り下げ" => q.withdraw(&id, "s-1").unwrap(),
-                None => {}
+            if let Some((choice, text, who)) = reply {
+                q.answer(&id, choice, text.map(Into::into), who).unwrap();
             }
-            want.extend(line.map(String::from));
-        }
-        // 長い答えの終わりを切らない
-        let id = q.add("s-1", of("t-1"), None, "長い", None, None, &two).unwrap().id;
-        let long = format!("{}マージは待って", "あ".repeat(490));
-        q.answer(&id, "1", None, on(Some(&long))).unwrap();
-        want.push(format!("【言葉つき】「長い」→「よい。{long}」"));
-        // タスクの外で聞いたもの(答えがあるもの)
-        std::thread::sleep(std::time::Duration::from_millis(3));
-        let id = q.add("s-8", None, None, "外", None, None, &two).unwrap().id;
-        q.answer(&id, "2", None, on(None)).unwrap();
-        want.push("「外」→「まだマージしない」".into());
-        q.add("s-8", None, None, "外の未回答", None, None, &two).unwrap();
-        want.reverse();
-        q.add("s-2", of("t-2"), None, "よその話", None, None, &two).unwrap();
-        let t: crate::task::TaskRec =
-            serde_json::from_value(serde_json::json!({"id": "t-1", "title": "題", "repo": "/r",
-            "base": "main", "start": "origin/main", "branch": "b", "worktree": "/w", "sessions": [], "created_ms": 0,
-            "prs": [], "decisions": [], "closed": false}))
-            .unwrap();
-        let none = BTreeSet::new();
-        let said = q.said(&t, &none, &none);
-        assert_eq!((said.told, said.hold), (want, None));
-        // 書ける長さが変わっても、切ったものを見せたまま任せない
-        let long = q.list.values_mut().find(|x| x.question == "長い").unwrap();
-        long.answer.as_mut().unwrap().note = Some("あ".repeat(MAX_SHOWN + 1));
-        assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("長すぎて")));
+            q.said("t-1")
+        };
+        add("選んだだけ", "t-1", Some(("2", None, on(None))));
+        add("ひとことつき", "t-1", Some(("1", None, on(Some("見せてから")))));
+        add("窓口が伝えた", "t-1", Some(("2", None, by("待って"))));
+        add("文だけ", "t-1", Some(("other", Some("直したら見せて"), on(None))));
+        add("よその話", "t-2", Some(("1", None, on(None))));
+        let got = add("未回答", "t-1", None);
+        assert_eq!(
+            got,
+            [
+                "「文だけ」→「直したら見せて」",
+                "「窓口が伝えた」→「まだマージしない。待って」",
+                "「ひとことつき」→「よい。見せてから」",
+                "「選んだだけ」→「まだマージしない」"
+            ]
+        );
         for i in 0..MAX_TOLD {
-            q.add("s-1", of("t-1"), None, &format!("質問 {i}"), None, None, &two).unwrap();
+            add(&format!("質問 {i}"), "t-1", Some(("1", None, on(None))));
         }
-        assert!(q.said(&t, &none, &none).hold.is_some());
-        std::fs::write(dir.join("questions.jsonl"), "{broken}\n").unwrap();
-        let q = Questions::load(&dir).unwrap();
-        assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("読めない")));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// レビュー依頼は、ブランチごとに、いちばん新しい答えで見る。1つでも「よい」でなければ、人が決める
-    #[test]
-    fn every_branch_shown_to_the_human_needs_a_yes() {
-        let dir = std::env::temp_dir().join(format!("garenne-reviews-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let t: crate::task::TaskRec =
-            serde_json::from_value(serde_json::json!({"id": "t-1", "title": "題", "repo": "/r",
-            "base": "main", "start": "origin/main", "branch": "b", "worktree": "/w", "sessions": [], "created_ms": 0,
-            "prs": [], "decisions": [], "closed": false}))
-            .unwrap();
-        let r = |branch: &str, head: &str| -> Request {
-            serde_json::from_value(
-                serde_json::json!({"question": "q", "intent": "i", "why": "w", "instead": [], "look": [],
-                "head": head, "branch": branch, "files": 1, "checks": [], "verified": []}),
-            )
-            .unwrap()
-        };
-        let hold = |asked: &[(&str, &str, Option<&str>)], merged: &[&str]| {
-            let _ = std::fs::remove_file(dir.join("questions.jsonl"));
-            let mut q = Questions::load(&dir).unwrap();
-            for (branch, head, answer) in asked {
-                let who = crate::task::Answering { screen: true, ..Default::default() };
-                let id = q.request("s-1", ("t-1".into(), "題".into()), None, r(branch, head)).unwrap().id;
-                std::thread::sleep(std::time::Duration::from_millis(3));
-                if let Some(a) = answer {
-                    let text = (*a != crate::request::OK).then(|| "まだ".to_string());
-                    q.answer(&id, a, text, who).unwrap();
-                }
-            }
-            q.said(&t, &merged.iter().map(|m| m.to_string()).collect(), &BTreeSet::new()).hold
-        };
-        let (ok, fix) = (Some("ok"), Some(crate::request::FIX));
-        assert_eq!(hold(&[("a", "h1", ok)], &[]), None);
-        assert!(hold(&[("a", "h1", None)], &[]).is_some());
-        assert_eq!(hold(&[("a", "h1", fix), ("a", "h2", ok)], &[]), None);
-        assert!(hold(&[("a", "h1", fix), ("b", "h2", ok)], &[]).is_some_and(|h| h.contains("まだ")));
-        assert_eq!(hold(&[("a", "h1", fix), ("b", "h2", ok)], &["h1"]), None);
+        let got = add("もう1つ", "t-1", None);
+        assert!(got.len() == MAX_TOLD + 1 && got.last().unwrap().starts_with("ほか 4 件"), "{got:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

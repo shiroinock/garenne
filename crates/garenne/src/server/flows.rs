@@ -137,24 +137,14 @@ pub(super) async fn flow_act(
             with_tasks(core, move |t| {
                 let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
                 // 効くのは、聞いたもの(commit か、リポジトリ)だけ。段は、はじめから確かめ直す
-                let FlowStatus::Asking { consent: Some(consent), on: Some(on), reason, .. } = &f.status else {
+                let FlowStatus::Asking { consent: Some(consent), on: Some(on), .. } = &f.status else {
                     bail!("人の許しを待っているワークフローが無い")
                 };
-                access::allow(&me, *consent, f.desk_decides())?;
-                // 窓口に任せてあるものでも、人が決めたのなら、人の許しとして残す(待つことが残っていても効く)
-                let human = who.by.is_none() || who.said.is_some();
-                // 人が文で口を出したものは、許しではないので、窓口だけでは決めない
-                let words = t.get(&id).and_then(|t| t.human_merges.as_ref());
-                if let Some(w) = words.filter(|_| f.desk_decides() && !human) {
-                    bail!("{w}ので、窓口だけではマージを決められない。人が決めたら、その言葉を `--human` に添える");
-                }
-                let ev = match f.desk_decides() && !human {
-                    true => FlowEvent::DeskConsented { on: on.clone(), seen: reason.clone() },
-                    false => FlowEvent::Consented {
-                        consent: *consent,
-                        on: on.clone(),
-                        merge: *consent == crate::flow::Consent::Policy && f.before_merge(),
-                    },
+                access::allow(&me, *consent)?;
+                let ev = FlowEvent::Consented {
+                    consent: *consent,
+                    on: on.clone(),
+                    merge: *consent == crate::flow::Consent::Policy && f.before_merge(),
                 };
                 t.answer_flow(&id, who, crate::ask::ALLOW, ev)
             })
@@ -199,7 +189,7 @@ pub(super) async fn flow_act(
                     ),
                     Some(f) if raises(t, f) => Ok(Some(FlowEvent::Raised { note, head })),
                     _ => {
-                        bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、窓口に任せたマージと、人が文で答えたものだけ")
+                        bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、人が文で答えたものだけ")
                     }
                 })
             })
@@ -349,12 +339,7 @@ pub(super) fn flow_notice(
     match &f.status {
         // 聞くことは、ほかの聞くことと同じ形で送る
         FlowStatus::Asking { .. } => {
-            let mut ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
-            // 窓口に任せたものがリードに届くのは、窓口がいなくて、人に出しているとき
-            let no_desk = f.desk_decides() && t.lead.as_deref() == Some(to);
-            if let Some(a) = ask.as_mut().filter(|_| no_desk) {
-                a.human = true;
-            }
+            let ask = t.asks().into_iter().find(|a| a.id == crate::ask::flow_id(id, f.asked));
             let quiet = ask.as_ref().and_then(|a| t.quiet(&a.id));
             // 人に出すものは、どれも、文を書くのを待ってから出す(`left_to_word`)
             let words = quiet.is_none() && f.raised.is_none() || !f.at_limit() && ask.as_ref().is_some_and(|a| a.human);
@@ -373,12 +358,6 @@ pub(super) fn flow_notice(
                         crate::ask::how_to_word(&aid)
                     )
                 }
-                // 窓口がいなくて、リードに知らせている
-                (Some(why), _) if why == crate::ask::DESK && no_desk => {
-                    "\n窓口がいないので、人にも出す。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
-                }
-                (Some(why), _) if why == crate::ask::DESK => format!("\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で人に上げる(人が決めるまで、窓口だけではマージできなくなる)。上げる前に、{}",
- crate::ask::how_to_word(&aid)),
                 (Some(why), false) if why == crate::ask::LEAD => format!(
                     "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる(だれも動かないまま長くなれば、人にも出る)。その前に、質問の文を書く:{}",
                     crate::ask::how_to_word(&aid)
@@ -493,19 +472,9 @@ fn start_hint(
     format!("プロファイル {name} では {a}に当たる。{how}。")
 }
 
-/// ワークフローのことを知らせる先。マージするかを窓口が決めるなら、窓口(いなければ、ほかと同じ)
-async fn flow_contact(core: &Arc<Core>, t: &crate::task::TaskRec) -> Option<String> {
-    if t.flow.as_ref().is_some_and(|f| f.desk_decides())
-        && let Ok(desk) = holder_of(core, crate::session::Role::Desk).await
-    {
-        return Some(desk);
-    }
-    contact(core, t).await
-}
-
-/// 人に上げられるか:リードに渡されて止まっているか、窓口に任せたマージか、人が文で答えて、返事を待っている
+/// 人に上げられるか:リードに渡されて止まっているか、人が文で答えて、返事を待っている
 fn raises(t: &crate::task::TaskRec, f: &crate::flow::Flow) -> bool {
-    f.lead_can_fix() || f.at_limit() || f.left_to_desk() || t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some()
+    f.lead_can_fix() || f.at_limit() || t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some()
 }
 
 /// 上限まで落ちた段を、窓口が人に聞かずにやり直してよいか(窓口からの頼みか)
@@ -622,7 +591,7 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
 /// 番や質問を知らせた相手がいなくなっていたら、今の宛て先に知らせ直す
 pub(super) async fn retell_flow(core: &Arc<Core>, t: &crate::task::TaskRec) {
     let Some(f) = t.flow.as_ref().filter(|f| f.waiting()) else { return };
-    let Some(to) = flow_contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
+    let Some(to) = contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
     let (kind, body) = flow_notice(t, f, f.runs.last().map_or(0, |r| r.n), &to);
     if !tell(core, t, &to, kind, body).await {
         return;
@@ -649,7 +618,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
         }
         Action::Tell => {
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
-            let Some(to) = flow_contact(core, t).await else { return Ok(false) };
+            let Some(to) = contact(core, t).await else { return Ok(false) };
             let (kind, body) = flow_notice(t, s.f, 0, &to);
             if !tell(core, t, &to, kind, body).await {
                 return Ok(false);

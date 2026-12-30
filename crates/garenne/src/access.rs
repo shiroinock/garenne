@@ -119,8 +119,7 @@ pub fn act_on_task(c: &Caller, t: &TaskRec) -> Result<()> {
 
 /// 段を進めてよいという人の許しを、伝えてよいか。方針の承認は人が自分で答える。マージは、リードが自分の PR を自分で
 /// 通せないように、窓口だけが伝えられる
-/// (`by_desk` なら、窓口が自分で決められる)
-pub fn allow(c: &Caller, what: crate::flow::Consent, by_desk: bool) -> Result<()> {
+pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
     use crate::flow::Consent::*;
     let desk = c.role() == Some(Role::Desk);
     match what {
@@ -128,7 +127,6 @@ pub fn allow(c: &Caller, what: crate::flow::Consent, by_desk: bool) -> Result<()
         Policy => bail!(
             "これは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて答えることはできない"
         ),
-        Merge if by_desk && !desk => bail!("マージするかを決められるのは、人と窓口だけ"),
         Merge | Resend if !desk => bail!("マージしてよいという人の言葉を伝えられるのは、窓口だけ"),
         _ => Ok(()),
     }
@@ -227,8 +225,7 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
         return e;
     }
     anyhow::anyhow!(
-        "{e:#}。もう片付いているなら、窓口とリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`。\
-         任せる範囲の表で、済みにする前に人に聞くことにしてあれば、人に頼む)",
+        "{e:#}。もう片付いているなら、窓口とリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`)",
         t.id
     )
 }

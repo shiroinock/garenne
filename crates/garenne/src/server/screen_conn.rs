@@ -353,13 +353,10 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
         let made = async {
             let sessions = views(&core).await?;
             let ids = sessions.iter().map(|s| s.rec.id.clone()).collect();
-            let asked = asks(&core).await?;
-            let tasks = task_views(&core, ids, &asked).await?;
-            let asks = asked.0;
             Ok::<_, anyhow::Error>(Snapshot {
                 sessions,
-                asks,
-                tasks,
+                asks: asks(&core).await?.0,
+                tasks: task_views(&core, ids).await?,
                 queue: Some(with_queue(&core, |q| q.count()).await?),
                 // routine の設定が読めないときも、ほかの一覧は流す
                 board: board_mark(&core)

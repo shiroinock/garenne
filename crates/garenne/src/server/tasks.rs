@@ -433,9 +433,6 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                     }
                     keep.then_some(why)
                 }
-                Some(why) if why == crate::ask::DESK => {
-                    holder_of(core, crate::session::Role::Desk).await.is_ok().then_some(why)
-                }
                 why => why,
             };
             match why {
@@ -452,8 +449,6 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
                     quiet.push(crate::ask::Quiet { ask, why: crate::ask::WORDS.into() })
                 }
                 None => {
-                    // 窓口に任せたものでも、窓口がいなくて人に出すなら、人が決める(リードは決められない)
-                    ask.human |= ask.desk;
                     // 出すものは、どれも人の番だと見せる(件数と通知にも入る)
                     ask.stuck = !ask.human;
                     // 聞いた commit のあとに進んでいれば、「このまま進める」は断るので、並べない
@@ -479,27 +474,15 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     Ok((shown, quiet))
 }
 
-/// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)。`asked` は、人に出して
-/// いる質問と、まだ出していないもの(待っているものを、質問の一覧と同じに見せる)
+/// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
 pub(super) async fn task_views(
     core: &Arc<Core>,
     ids: std::collections::BTreeSet<String>,
-    (shown, quiet): &(Vec<crate::ask::Ask>, Vec<crate::ask::Quiet>),
 ) -> Result<Vec<crate::screen::TaskView>> {
-    let shown = shown.iter().map(|a| (a.id.clone(), None));
-    let waits: std::collections::BTreeMap<String, Option<String>> =
-        shown.chain(quiet.iter().map(|q| (q.ask.id.clone(), Some(q.why.clone())))).collect();
     let mut v = with_tasks(core, move |t| {
         Ok(t.all()
             .filter(|t| !t.closed || t.sessions.iter().any(|s| ids.contains(s)))
-            .map(|t| {
-                let mut v = crate::screen::TaskView::of(t);
-                let ask = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked));
-                if let Some((f, why)) = v.flow.as_mut().zip(ask.and_then(|a| waits.get(&a))) {
-                    f.waiting = why.clone();
-                }
-                (t.created_ms, v)
-            })
+            .map(|t| (t.created_ms, crate::screen::TaskView::of(t)))
             .collect::<Vec<_>>())
     })
     .await?;

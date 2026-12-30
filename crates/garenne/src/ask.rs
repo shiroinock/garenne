@@ -37,7 +37,6 @@ pub struct Ask {
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
-    // `human` でなければ、窓口が人の言葉なしで決める(任せる範囲の表で、任せてあるとき)
     /// 人の言葉を伝えて許せるのは、窓口だけ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desk: bool,
@@ -54,7 +53,7 @@ pub struct Ask {
 impl Ask {
     /// 人の番か(リードと窓口だけでは済まない)
     pub fn for_human(&self) -> bool {
-        self.human || self.direct || self.stuck
+        self.human || self.direct || self.desk || self.stuck
     }
 }
 
@@ -284,9 +283,6 @@ impl TaskRec {
         if self.heard_of(ask).is_some_and(|h| h.reply.is_some()) {
             return None;
         }
-        if self.flow.as_ref().is_some_and(|f| ask == flow_id(&self.id, f.asked) && f.desk_decides()) {
-            return Some(DESK.into());
-        }
         match self.flow.as_ref().filter(|f| ask == flow_id(&self.id, f.asked)) {
             // 上限まで落ちたものも、はじめはリードに渡す(人に出すのは、上げたときと、長くだれも動かないとき)
             Some(f) => f.raised.is_none() && (f.at_limit() || f.lead_can_fix() && f.stalls < STALLS),
@@ -406,7 +402,6 @@ impl TaskRec {
             a.human = *limit;
             if let Some(c) = consent {
                 use crate::flow::Consent;
-                let by_desk = f.desk_decides();
                 let (question, label, body) = words::consent(self, f, *c, reason);
                 (a.question, w.body, w.detail) = (question, body, String::new());
                 if let Some(r) = f.runs.last().filter(|_| *c != Consent::Push) {
@@ -449,7 +444,7 @@ impl TaskRec {
                         w.body.push_str(&format!("\n\n待つあいだに確かめたこと{list}"));
                     }
                 }
-                a.human = a.direct || (a.desk && !by_desk);
+                a.human = a.direct || a.desk;
             }
             if let Some(s) = words::again(self, &a.id).filter(|_| consent.is_none()) {
                 w.body = format!("{s}\n\n{}", w.body);
@@ -505,9 +500,7 @@ impl Ask {
     /// `choice` を選ぶのは人か(CLI からは、人に言われたことを添えたときだけ選べる)
     pub fn needs_human(&self, choice: &str) -> bool {
         // 許しを待つあいだも、直してやり直す・やめるのは、リードが決めてよい
-        let desk_decides = self.desk && !self.human;
-        (self.human && !self.direct && !self.desk)
-            || ([PROCEED, ALLOW, DISCARD, OTHER].contains(&choice) && !(desk_decides && choice == ALLOW))
+        (self.human && !self.direct && !self.desk) || [PROCEED, ALLOW, DISCARD, OTHER].contains(&choice)
     }
 
     /// 選んだもの。選べないもの・添える文の過不足は断る
@@ -547,16 +540,7 @@ impl Ask {
             s.push_str("\n人が判断できるように、`garenne request-review` で、意図・理由・見てほしいところを出しておく(まだなら)。");
             s.push_str("\nこれは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて許すことはできない。");
         }
-        if self.human && !self.direct && !self.desk {
-            s.push_str(
-                "\n直してコミットしてあり、この段をやり直すだけなら、窓口は、人の言葉が無くても `retry` と答えてよい(任せる範囲の表で、やり直しを任せてあるとき)。",
-            );
-        }
-        if self.desk && !self.human {
-            s.push_str(
-                "\n決めるのは窓口(任せる範囲の表で、任せてある)。頼まれたことと合わない、守りを弱める、などがあれば、マージせずに人に聞く。マージしたら、人に知らせる。",
-            );
-        } else if self.desk {
+        if self.desk {
             s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
         }
         if words && !self.worded {

@@ -1,18 +1,18 @@
 //! マージを頼んでよいという許し。
 //!
-//! 許し([`Permit`])は、ここでしか作れず、マージを頼む関数は、これが無いと呼べない。作り方は2つだけ:人が、その commit の
-//! マージをよいと言った([`Permit::human`])か、任せる範囲の表で任せてあると示せた([`Left`])。[`Left`] は、ふつうのマージの条件が
-//! 全部そろっているときだけ、表の `merge` に従う。1つでも欠けるか、分からなければ、`merge_other` と慎重なほうに合わせる
-//! (初めの表では、必ず人に聞く)。段を「このまま進める」・CI が無くても関門を通してよい、と人が答えたことは、マージの許しに
+//! いまは、本体がマージを頼めるのは、人が、その commit のマージをよいと言ったときだけ。任せる範囲の表や `merge.toml` が
+//! どうなっていても、窓口や本体だけでは決められない。許し([`Permit`])は、ここの1か所([`Permit::human`])でしか作れず、マージを
+//! 頼む関数は、これが無いと呼べない。段を「このまま進める」・CI が無くても関門を通してよい、と人が答えたことは、マージの許しに
 //! 数えない。
+//!
+//! 窓口に任せる道は、人の答えだけでなく、人の操作(チケットの取りやめなど)も見る形になってから、ここを開ける。
 
 use crate::flow::{Consent, Flow, RunResult, StepRun};
 use crate::github::{Seen, one_line};
 use crate::review::Severity;
-use crate::scope::Level;
 use crate::workflow::{Builtin, Script, Step, StepKind};
 
-/// ふつうのマージかを決める事実。`pr` は、頼む直前に GitHub から読んだもの
+/// ふつうのマージと違うところを見るための事実。`pr` は、頼む直前に GitHub から読んだもの
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
     pub head: &'a str,
@@ -24,91 +24,31 @@ pub struct Facts<'a> {
     pub files: Option<&'a [String]>,
     /// 残した小さい指摘を、マージのあとに issue に書く
     pub nits_kept: bool,
-    /// マージは人が決める、となったわけ(人が口を出した・人に上げた・この PR に関わる仕事が1つだけと示せない)
+    /// 人が、前に許す以外の答えをしたこと(`TaskRec::refused_merge`)
     pub words: Option<&'a str>,
-}
-
-/// 任せてあると示せたもの
-#[derive(Debug)]
-pub struct Left {
-    head: String,
-    odd: Vec<String>,
-    /// 通っている CI の数
-    ci: usize,
 }
 
 /// マージを頼んでよいという許し(その commit だけ)
 #[derive(Debug)]
 pub struct Permit {
     head: String,
-    why: String,
-}
-
-/// 見分けた結果
-#[derive(Debug)]
-pub enum Judged {
-    Left(Left),
-    /// 人に聞く。ふつうのマージの条件から外れるところ(無ければ、表で人に聞くことにしてある)
-    Human(Vec<String>),
 }
 
 impl Permit {
     /// 人が、`head` のマージをよいと言っている
     pub fn human(f: &Flow, head: &str) -> Option<Permit> {
-        f.consented(Consent::Merge, head)
-            .then(|| Permit { head: head.into(), why: "人が、マージしてよいと答えた".into() })
+        f.consented(Consent::Merge, head).then(|| Permit { head: head.into() })
     }
 
     pub fn head(&self) -> &str {
         &self.head
     }
-
-    /// 許しになった、わけ(記録に残す)
-    pub fn why(&self) -> &str {
-        &self.why
-    }
 }
 
-impl Left {
-    /// ふつうのマージの条件から外れるところ(人が、それでも任せると表で決めてあるもの)
-    pub fn odd(&self) -> &[String] {
-        &self.odd
-    }
-
-    /// 頼んでよいか。待つこと(`held`)が残っているあいだは、任せてあっても進めない。`why` は、いま窓口に見せるわけ(窓口が
-    /// 決めたときに見せたものと違えば、その許しは使わない)
-    pub fn permit(self, f: &Flow, held: bool, why: &str) -> Option<Permit> {
-        let ok = f.desk_ok.iter().any(|d| d.on == self.head && d.seen == why);
-        let how = match self.odd.is_empty() {
-            true => format!("CI {} 件が全部緑・直していない重い指摘 0 件・守りに関わるファイルの変更なし", self.ci),
-            false => format!("ふつうのマージと違うところ: {}", self.odd.join("、")),
-        };
-        (ok && !held)
-            .then(|| Permit {
-                head: self.head, why: format!("任せる範囲の表で窓口に任せてあり、窓口が決めた({how})")
-            })
-    }
-}
-
-/// 表の `merge` と `merge_other` から、だれが決めるかを見分ける
-pub fn judge(facts: &Facts, merge: Level, other: Level) -> Judged {
-    let mut odd = odd(facts);
-    // 表をどう決めてあっても、人が口を出したか、人に上げたものは、人が決める
-    if let Some(w) = facts.words {
-        odd.insert(0, format!("{}。そのあと、人はまだマージしてよいと言っていない", one_line(w)));
-        return Judged::Human(odd);
-    }
-    let level = if odd.is_empty() { merge } else { merge.max(other) };
-    match level {
-        Level::Ask => Judged::Human(odd),
-        // 「聞かずに進める」にしてあっても、窓口が決める(人か窓口の、どちらかの目が必ず入る)
-        Level::Go | Level::Tell => Judged::Left(Left { head: facts.head.into(), odd, ci: facts.pr.checks.len() }),
-    }
-}
-
-/// ふつうのマージの条件のうち、そろったと示せないもの。どの条件も、そろったと言えるときだけ外す
-fn odd(x: &Facts) -> Vec<String> {
-    let mut out = Vec::new();
+/// ふつうのマージの条件のうち、そろったと示せないもの(人に聞くときに並べる)。どの条件も、そろったと言えるときだけ外す
+pub fn unusual(x: &Facts) -> Vec<String> {
+    let mut out: Vec<String> =
+        x.words.iter().map(|w| format!("{}。そのあと、まだマージしてよいとは言っていない", one_line(w))).collect();
     if x.pr.head != x.head {
         out.push("確かめた中身と、PR の中身が違う".into());
     }
@@ -252,9 +192,9 @@ mod tests {
         r
     }
 
-    /// CI・検査・実機・レビュー・ファイル・人のほかの答えの、全部の組み合わせで、1つでも欠けたら窓口にも本体にも任せない
+    /// CI・検査・実機・レビュー・ファイル・人のほかの答えの、全部の組み合わせで、1つでも欠けたら人に見せ、どれでも、人が言うまで許しにならない
     #[test]
-    fn nothing_is_left_unless_every_condition_is_shown() {
+    fn only_the_human_gives_the_permit() {
         let check = |name: &str, required, ok| Check { name: name.into(), required, ok, started: None };
         let (yes, no) = (Some(true), Some(false));
         let ci: [Case<(Vec<Check>, usize)>; 8] = [
@@ -367,28 +307,10 @@ mod tests {
                                 );
                                 all += 1;
                                 plain += usize::from(want);
-                                // 人が文で口を出していれば、ほかが全部そろっていて、表でどう決めてあっても、人が決める
-                                for (merge, other) in Level::ALL.into_iter().flat_map(|m| Level::ALL.map(|o| (m, o))) {
-                                    let said = Facts { words: Some("まだ"), ..x };
-                                    assert!(
-                                        matches!(judge(&said, merge, other), Judged::Human(o) if o[0].contains("まだ")),
-                                        "{what}"
-                                    );
-                                }
-                                for merge in Level::ALL {
-                                    match judge(&x, merge, Level::Ask) {
-                                        Judged::Human(odd) => {
-                                            assert!(!want || merge == Level::Ask, "{what}: {odd:?}");
-                                            assert!(want || !odd.is_empty(), "{what}: わけが無い");
-                                        }
-                                        Judged::Left(l) => {
-                                            assert!(want && merge != Level::Ask, "{what}: 任せてしまう");
-                                            // 窓口が決めるまでは、許しにならない
-                                            let got = l.permit(&flow, false, "").is_some();
-                                            assert!(!got, "{what}: 窓口が決めるまえに進む");
-                                        }
-                                    }
-                                }
+                                assert_eq!(unusual(&x).is_empty(), want, "{what}: {:?}", unusual(&x));
+                                let said = Facts { words: Some("まだ"), ..x };
+                                assert!(unusual(&said)[0].contains("まだ"), "{what}");
+                                // どの組み合わせでも、人がその commit のマージをよいと言うまで、許しは作れない
                                 assert!(Permit::human(&flow, "h").is_none(), "{what}");
                             }
                         }

@@ -1036,9 +1036,8 @@ fn lead(t: TaskView, sessions: &[proto::SessionView]) -> LeadShown {
 /// 一覧。`since` が前に渡した印と同じなら、中身を返さない
 async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
     let sessions = views(core).await?;
-    let asked = asks(core).await?;
-    let tasks = task_views(core, Default::default(), &asked).await?;
-    let asks = asked.0;
+    let (asks, _) = asks(core).await?;
+    let tasks = task_views(core, Default::default()).await?;
     let names = super::board::Names::load(core).await?;
     let asks = tokio::task::spawn_blocking(move || {
         let shown = |a: crate::ask::Ask| {
