@@ -89,10 +89,12 @@ enum Commands {
                    words: "こまんどぱれっと command palette") { _ in PaletteState.shared.toggle() },
         AppCommand(id: "answer", title: AnswerText.title, about: "質問の一覧・質問・リードのターミナルを並べて、答える", group: .session, place: .sessions, key: CommandKey("a", [.command, .shift]),
                    words: "こたえるもーど しつもんにこたえる answer questions") { _ in AnswerState.shared.toggle() },
-        AppCommand(id: "board", title: "チケットと routine", about: "チケットと routine を、右のサイドバーに出す", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
+        AppCommand(id: "board", title: "チケットと routine", about: "チケットと routine を、右のサイドバーに出す", group: .session, place: .sessions,
                    words: "ちけっととるーちん tickets board sidebar") { _ in SidebarState.shared.toggle(.board) },
         AppCommand(id: "kanban", title: KanbanText.title, about: "チケットを5列に並べて、窓いっぱいに出す", group: .session, place: .sessions, key: CommandKey("j", [.command, .shift]),
                    words: "かんばん kanban") { _ in KanbanState.shared.toggle() },
+        AppCommand(id: "routines", title: RoutineText.title, about: "決めた時刻にチケットを書く作業を、看板で見る。オン・オフもここで", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
+                   words: "ていきのさぎょう るーちん routines schedule recurring") { _ in KanbanState.shared.toggleRoutines() },
         AppCommand(id: "desk", title: "窓口に戻る", about: "窓口のセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),
                    words: "まどぐちにもどる desk home", isReady: { SessionsModel.shared.desk != nil }) { _ in
             SwitcherState.command { SessionsModel.shared.showDesk() }

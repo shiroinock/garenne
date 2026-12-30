@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// チケットと routine の一覧(設計の文書(非公開)の「5. 画面」)。ツールバーの印か ⌘⇧T で、右のサイドバーに出す。
+// チケットと routine の一覧(設計の文書(非公開)の「5. 画面」)。ツールバーの印から、右のサイドバーに出す。
 // ここからの操作は、画面用の口を通り、人がしたこととして本体に残る。
 
 extension TicketView: Identifiable {}
@@ -237,6 +237,9 @@ final class BoardState: ObservableObject {
         send(.routineOn(ScreenRequestRoutineOn(config: r.config, name: r.name)), r.name)
     }
 
+    /// 看板で見せた中身 `config` で、オンにする
+    func turnOn(_ r: RoutineCard, _ config: RoutineConfig) { send(.routineOn(ScreenRequestRoutineOn(config: config, name: r.name)), r.name) }
+
     func turnOff(_ r: RoutineCard) { send(.routineOff(ScreenRequestRoutineOff(name: r.name)), r.name) }
 
     /// 一覧に無いリポジトリを選ぶ
@@ -273,7 +276,7 @@ struct BoardBadge: View {
                 Label("チケットと routine", systemImage: "checklist")
             }
         }
-        .help(state.candidates > 0 ? "チケットと routine(選ぶのを待っている候補 \(state.candidates) 件)⌘⇧T" : "チケットと routine(⌘⇧T)")
+        .help(state.candidates > 0 ? "チケットと routine(選ぶのを待っている候補 \(state.candidates) 件)" : "チケットと routine")
     }
 }
 
@@ -634,7 +637,7 @@ extension SelfTest {
         }
         log("SELFTEST start")
         step(2) { window()?.setFrame(NSRect(x: 60, y: 120, width: 1200, height: 800), display: true) }
-        step(3) { note("before"); key("t", 17, [.command, .shift]) }
+        step(3) { note("before"); SidebarState.shared.open(.board) }
         // 撮るのは裏で進むので、次の操作は少し間を空ける
         step(4) { shot("1-tickets") }
         step(4.6) { st.adding = true; st.draft.title = "画面から書いたもの"; st.draft.body = "説明の1行目\n2行目" }

@@ -585,7 +585,7 @@ extension SelfTest {
         step(20.8) { st.close() }
         step(21) { window()?.setFrame(NSRect(x: 60, y: 120, width: 700, height: 600), display: true); st.open(.board) }
         step(21.8) { check("narrow", st.overlaid); shot("8-narrow") }
-        step(22.4) { key("t", 17, [.command, .shift]) }
+        step(22.4) { st.toggle(.board) }
         step(23.2) { check("toggled", !st.isOpen); st.open(.board) }
         step(23.8) { st.close(); press() }
         // 閉じているあいだ、窓の外の欄はキーを受けない。窓は小さくでき、広げても見えない

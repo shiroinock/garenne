@@ -99,6 +99,48 @@ extension SelfTest {
                 check("pane", !st.isOpen && ws.panes.contains { if case .viewer(let v) = $0.content { v.file?.hasSuffix(".md") ?? false } else { false } })
             }
         } else { check("no-ask", false) }
+        // 定期の作業:⌘⇧T で直に開き、↑↓ で選び、中身を読んでからオンにする。オフにし、esc で看板に戻る
+        func routines() -> [RoutineCard] { BoardState.shared.board?.routines ?? [] }
+        if routines().count >= 2 {
+            key("t", 17, [.command, .shift])
+            await rest(0.8)
+            check("routines", st.isOpen && st.routines && st.item == nil && tucked() == [false, true] && responder() == "KeyView")
+            shot("11-routines")
+            let was = st.pickedRoutine(routines())?.name
+            key("", 125)
+            await rest(0.3)
+            if was == routines().last?.name { key("", 126); await rest(0.3) }
+            check("routine-picked", st.pickedRoutine(routines())?.name != was)
+            if let r = routines().first(where: { !$0.on }), let c = r.config {
+                st.routine = r.name
+                await rest(0.4)
+                BoardState.shared.turnOn(r, c)
+                await rest(1.5)
+                check("routine-on", routines().first { $0.name == r.name }?.on == true && BoardState.shared.errors[r.name] == nil)
+                shot("12-routine-on")
+                if let now = routines().first(where: { $0.name == r.name }) { BoardState.shared.turnOff(now) }
+                await rest(1.5)
+                check("routine-off", routines().first { $0.name == r.name }?.on == false)
+            } else { check("no-off-routine", false) }
+            size(640, 600)
+            await rest(0.6); shot("13-routines-narrow")
+            size(1440, 900)
+            await rest(0.6)
+            key("\u{1b}", 53)
+            await rest(0.4)
+            check("routines-esc", st.isOpen && !st.routines && tucked() == [false, false])
+            st.showRoutines()
+            await rest(0.3)
+            key("t", 17, [.command, .shift])
+            await rest(0.5)
+            check("routines-closed", !st.isOpen)
+            // 閉じて開けば、看板から
+            st.open()
+            await rest(0.5)
+            check("routines-reset", st.isOpen && !st.routines)
+            st.close()
+            await rest(0.4)
+        } else { check("no-routines", false) }
         // チケット無しのタスクと、担当が2枚持つときの、分からないもの
         for (name, i) in [("6-loose", first(.doing) { $0.ticket == nil }), ("7-two", first(.doing) { $0.ticket != nil && $0.ticket?.sole != true })] {
             guard let i else { check("no-\(name)", false); continue }
