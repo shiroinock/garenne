@@ -2,11 +2,9 @@
 //! (やり直す・やめる)は、人と窓口が決める。
 
 use super::*;
+use crate::records::RevertsTold;
 use crate::ticket::{State, Ticket};
 use std::collections::BTreeSet;
-
-/// `reverts-told.json` の中身(伝えた取り消しの PR と、チケット)
-pub(crate) type Told = BTreeSet<String>;
 
 /// 済んでから、これだけのあいだ見る
 const WATCH_MS: u64 = 14 * 24 * 60 * 60 * 1000;
@@ -57,9 +55,9 @@ async fn look(core: &Arc<Core>) -> Result<()> {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
     let file = core.data_dir.join("reverts-told.json");
     // 知らせてから書くので、あいだで落ちると、もう1度知らせる(知らせ損ねるより、よい)
-    let mut told: Told = match std::fs::read(&file) {
+    let mut told: RevertsTold = match std::fs::read(&file) {
         Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} が壊れている", file.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Told::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => RevertsTold::new(),
         Err(e) => return Err(e).with_context(|| format!("{} を読めない", file.display())),
     };
     for repo in repos {

@@ -56,10 +56,9 @@ const LINE_VERSION: u32 = 1;
 /// 置き場を作るところ。`scripts/verify.sh` と同じ場所(置き場の中では、外と同じところを `GARENNE_TRIALS` で指す)
 pub fn root() -> PathBuf {
     let abs = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let state = || abs("XDG_STATE_HOME").or_else(|| abs("HOME").map(|h| h.join(".local/state")));
     // ほかのフォルダを指していると、関係の無いものまで消しうるので、この形の場所だけを使う
     let set = abs("GARENNE_TRIALS").filter(|p| p.ends_with("garenne/trials"));
-    set.or_else(|| state().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
+    set.or_else(|| crate::state_home().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
 }
 
 /// 置き場の一覧(古いものから)。大きさは `measure` のときだけ測る
@@ -110,7 +109,7 @@ fn read(root: &Path, p: &Path) -> Option<Trial> {
 }
 
 /// 動いているプロセスの、コマンドの行と、作業フォルダ(置き場の中で組み立てているだけのものは、コマンドに場所が出ない)
-fn commands() -> Result<String> {
+pub(crate) fn commands() -> Result<String> {
     let all = crate::process::traces();
     // 自分がいるはずなので、空なら読めていない
     if all.is_empty() {
@@ -134,7 +133,7 @@ fn alive(p: &Path, running: &str) -> bool {
 }
 
 /// フォルダの中の、ディスクで使っている大きさ(リンクはたどらない)
-fn bytes(p: &Path) -> u64 {
+pub(crate) fn bytes(p: &Path) -> u64 {
     let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
     let inner = m.is_dir().then(|| std::fs::read_dir(p).ok()).flatten();
     m.blocks() * 512 + inner.into_iter().flatten().flatten().map(|e| bytes(&e.path())).sum::<u64>()
@@ -237,7 +236,7 @@ fn drop_place(root: &Path, t: &Trial) -> Result<()> {
     if let Some(w) = linked(&t.path) {
         bail!("git の作業場所がある: {}", w.display());
     }
-    remove(&t.path)?;
+    crate::discard::remove(&t.path)?;
     note(root, &t.path, false, t.bytes);
     Ok(())
 }
@@ -272,23 +271,6 @@ fn linked(p: &Path) -> Option<PathBuf> {
     // どれだけ深くても見る(見落とすと、外のリポジトリの、コミットしていない変更が消える)
     let dirs = std::fs::read_dir(p).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
     dirs.map(|e| e.path()).filter(|d| !is_built(d)).find_map(|d| linked(&d))
-}
-
-/// 読むだけにしてあるフォルダ(証拠の写しなど)も消す
-fn remove(p: &Path) -> Result<()> {
-    fn open(p: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(m) = std::fs::symlink_metadata(p) else { return };
-        if !m.is_dir() {
-            return;
-        }
-        if m.permissions().mode() & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(p, PermissionsExt::from_mode(0o700));
-        }
-        std::fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| open(&e.path()));
-    }
-    open(p);
-    std::fs::remove_dir_all(p).with_context(|| format!("消せない: {}", p.display()))
 }
 
 /// 消した量を記録する(書けなくても、片付けは済んでいる)

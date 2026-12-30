@@ -125,6 +125,22 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
+/// 登録した端末の数。記録を読めないか、読めない行があれば None(見るだけで、直さない)
+pub(crate) fn devices(data_dir: &Path) -> Option<usize> {
+    let buf = crate::store::read_only(&data_dir.join("phone.jsonl")).ok()?.unwrap_or_default();
+    // 書いている途中の行は、数えない
+    let good = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut ids = std::collections::BTreeSet::new();
+    for raw in buf[..good].split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+        match serde_json::from_slice::<Line>(raw).ok().filter(|l| l.v == LINE_VERSION)?.ev {
+            Event::Joined { device } => ids.insert(device.id),
+            Event::Removed { id } => ids.remove(&id),
+            _ => false,
+        };
+    }
+    Some(ids.len())
+}
+
 struct Pairing {
     hash: String,
     until: Instant,

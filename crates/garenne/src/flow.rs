@@ -186,6 +186,9 @@ pub struct Review {
     pub findings: Vec<Finding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub judgements: Vec<Judgement>,
+    /// マージの前に人に聞いたほうがよいとしたわけ(見て何も無ければ空。前の版の答えと、答えに無かったものは無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_human: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
 }
@@ -298,6 +301,14 @@ impl Review {
         Ok(())
     }
 
+    /// 人に聞いたほうがよいとしたところ(無ければ空)
+    pub fn asks_human(&self) -> String {
+        match self.ask_human.as_deref() {
+            None | Some([]) => String::new(),
+            Some(all) => format!("人に聞いたほうがよいとしたところ:\n- {}\n", all.join("\n- ")),
+        }
+    }
+
     /// `garenne task flow log` と `garenne review` で見せる文
     pub fn text(&self) -> String {
         let mut s = format!("レビュー: {}\n", who(self.agent, self.model.as_deref(), &self.tier, self.pick.as_ref()));
@@ -306,6 +317,7 @@ impl Review {
         }
         let list = self.list(self.numbered());
         s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
+        s.push_str(&self.asks_human());
         s
     }
 
@@ -966,6 +978,11 @@ impl Flow {
         }
     }
 
+    /// いまの中身 `head` を見て、人に聞いたほうがよいところが無いかに答えたレビューがあるか
+    pub fn looked(&self, head: &str) -> bool {
+        self.runs.iter().any(|r| r.head == head && r.review.as_ref().is_some_and(|v| v.ask_human.is_some()))
+    }
+
     /// 終わりまで進んだエージェントの段(始めから)
     fn made(&self) -> impl DoubleEndedIterator<Item = &StepRun> {
         let steps = crate::workflow::parse(&self.def).map(|w| w.steps).unwrap_or_default();
@@ -1407,6 +1424,7 @@ mod tests {
             aspects: Vec::new(),
             findings,
             judgements: Vec::new(),
+            ask_human: None,
             usage: None,
         }
     }

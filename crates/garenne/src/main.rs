@@ -18,6 +18,22 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SetupCmd {
+    /// この Mac の設定のファイルと記録を消す。--yes を付けなければ、消すものを見せるだけ
+    Remove {
+        id: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// 人が片付け終えたものに、印を付ける
+    Done { id: String, what: String },
+    /// 止めているが、のちに使うので残すと、人が決めたわけを書く。片付けるものとして出さなくなる(また使い始めたら外れる)
+    Keep { id: String, why: String },
+    /// 残すのをやめる
+    Drop { id: String },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// 本体を動かす(前に出たまま動く)
     Serve,
@@ -215,8 +231,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// 記録の点検:記録の壊れ・残ったプロセス・使っていない枠を見つけて出す。見るだけで、直しも消しもしない(片付け方の
-    /// コマンドを添えるので、人が選んで流す)
+    /// 記録の点検:記録の壊れ・残ったプロセス・使っていない枠・使っていないのに残っている設定を見つけて出す。見るだけで、
+    /// 直しも消しもしない(片付け方のコマンドを添えるので、人が選んで流す)
     Doctor {
         #[arg(long)]
         json: bool,
@@ -228,6 +244,11 @@ enum Cmd {
         compare: Option<std::path::PathBuf>,
         #[arg(long, requires = "compare")]
         json: bool,
+    },
+    /// 人が手で作った設定(Apple の鍵・1Password のアイテム・設定のファイルなど)の様子と、片付け方
+    Setup {
+        #[command(subcommand)]
+        act: Option<SetupCmd>,
     },
     /// 答えを待っていることを一覧する(閉じた PR・片付けると消える変更・止まったワークフロー)
     Asks {
@@ -1384,6 +1405,18 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        // 機能をやめたあとに使うものなので、本体を立てない
+        Cmd::Setup { act } => {
+            let said = match act {
+                None => garenne::setup::list(&data),
+                Some(SetupCmd::Remove { id, yes }) => garenne::setup::remove(&data, id, *yes),
+                Some(SetupCmd::Done { id, what }) => garenne::setup::done(&data, id, what),
+                Some(SetupCmd::Keep { id, why }) => garenne::setup::keep(&data, id, Some(why)),
+                Some(SetupCmd::Drop { id }) => garenne::setup::keep(&data, id, None),
+            };
+            print!("{}", visible(&said?));
+            return Ok(());
+        }
         Cmd::Review { agent, tier, base, purpose, timeout, json } => {
             let purpose = text_of(purpose.clone(), "目的", MAX_BODY)?;
             let ask = garenne::review_cmd::Ask {
@@ -1601,6 +1634,7 @@ async fn run() -> Result<()> {
         | Cmd::Trials { .. }
         | Cmd::Doctor { .. }
         | Cmd::Records { .. }
+        | Cmd::Setup { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
