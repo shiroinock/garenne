@@ -16,6 +16,9 @@ pub enum TicketCmd {
     /// 始まる。窓口は、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
     Add {
         title: String,
+        /// 短い名前(12字まで。一覧やリードの呼び名に使う)。書かなければ、本体が付ける
+        #[arg(long, value_name = "名前")]
+        short: Option<String>,
         /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
@@ -54,6 +57,9 @@ pub enum TicketCmd {
         id: String,
         #[arg(long)]
         title: Option<String>,
+        /// 短い名前(12字まで)。本体に付け直させるなら `--short ""`
+        #[arg(long, value_name = "名前")]
+        short: Option<String>,
         /// `-` なら標準入力から読む。消すなら `--body ""`
         #[arg(long)]
         body: Option<String>,
@@ -182,7 +188,7 @@ fn first(res: Response) -> Result<Ticket> {
 
 pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     match cmd {
-        TicketCmd::Add { title, body, change, priority, after, cwd, human } => {
+        TicketCmd::Add { title, short, body, change, priority, after, cwd, human } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
             let t = first(
@@ -190,6 +196,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                     sock,
                     TicketAct::Add {
                         title,
+                        short,
                         body: crate::description(body)?,
                         change,
                         cwd,
@@ -235,11 +242,11 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 print_ticket(t, &waiting(t, &list), &Names::load(sock).await?);
             }
         }
-        TicketCmd::Edit { id, title, body, change, priority, after, no_after } => {
+        TicketCmd::Edit { id, title, short, body, change, priority, after, no_after } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, body: crate::description(body)?, change, priority, after };
+            let edit = Edit { title, short, body: crate::description(body)?, change, priority, after };
             if edit == Edit::default() {
-                bail!("直すものを指す(--title・--body・--change・--priority・--after・--no-after)");
+                bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after)");
             }
             ask(sock, TicketAct::Edit { id, edit }).await?;
         }

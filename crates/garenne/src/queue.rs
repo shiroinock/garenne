@@ -305,7 +305,7 @@ pub struct QueueView {
 pub struct JobView {
     #[serde(flatten)]
     pub job: Job,
-    /// タスクの題
+    /// タスクの短い呼び名(チケットの無いタスクは、題)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// 頼んだセッションの役

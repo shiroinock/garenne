@@ -122,6 +122,12 @@ pub struct ByPr {
 pub struct Ticket {
     pub id: String,
     pub title: String,
+    /// 短い名前(12字まで。一覧やリードの呼び名で、題の代わりに見せる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
+    /// `short` は、本体が付けた(題を直したら付け直す。人・窓口・リードが書いたものは変えない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short_auto: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// 済むと、人にとって何が変わるか(1文。人への質問で、何の作業かを言うのに使う)
@@ -157,7 +163,34 @@ pub struct Ticket {
     pub moves: Vec<Move>,
 }
 
+/// 短い名前の長さ(文字)
+const MAX_SHORT: usize = 12;
+/// 短い名前が無いときに、題を切る長さ
+const CUT_TITLE: usize = 14;
+
+/// 短い名前として使えるか。前後の空白は、呼び手が落とす
+pub fn check_short(s: &str) -> Result<()> {
+    let n = s.chars().count();
+    if n == 0 || n > MAX_SHORT || s.chars().any(char::is_control) || s.trim() != s {
+        bail!("短い名前は、制御文字を含まない 1〜{MAX_SHORT} 文字にする({n} 文字ある)");
+    }
+    Ok(())
+}
+
+/// 題の頭(「:」か「(」の前。長ければ切る)。短い名前がまだ無いときに見せる
+pub fn cut_title(title: &str) -> String {
+    let head = title.split([':', '：', '(', '（']).next().unwrap_or("").trim();
+    let head = if head.is_empty() { title.trim() } else { head };
+    let cut: String = head.chars().take(CUT_TITLE).collect();
+    if cut.len() < head.len() { format!("{cut}…") } else { cut }
+}
+
 impl Ticket {
+    /// 短い呼び名。まだ無ければ、題の頭
+    pub fn label(&self) -> String {
+        self.short.clone().unwrap_or_else(|| cut_title(&self.title))
+    }
+
     /// いま渡してある先
     pub fn assignee(&self) -> Option<&Assignee> {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
@@ -274,6 +307,9 @@ impl Cause {
 pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// 空なら消す(本体が付け直す)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -291,6 +327,8 @@ pub enum TicketAct {
     /// 書く。`cwd` を含むリポジトリのチケットになる
     Add {
         title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        short: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -508,6 +546,11 @@ enum Event {
         id: String,
         edit: Edit,
     },
+    /// 本体が短い名前を付けた
+    Named {
+        id: String,
+        short: String,
+    },
     Moved {
         id: String,
         moved: Move,
@@ -585,7 +628,14 @@ impl Tickets {
             Event::Edited { id, edit } => {
                 let Some(t) = self.list.get_mut(&id) else { return };
                 if let Some(v) = edit.title {
+                    // 本体が付けた名前は、題が変われば合わなくなる
+                    if v != t.title && t.short_auto {
+                        (t.short, t.short_auto) = (None, false);
+                    }
                     t.title = v;
+                }
+                if let Some(v) = edit.short {
+                    (t.short, t.short_auto) = (Some(v).filter(|s| !s.is_empty()), false);
                 }
                 if let Some(v) = edit.body {
                     t.body = Some(v).filter(|b| !b.is_empty());
@@ -598,6 +648,11 @@ impl Tickets {
                 }
                 if let Some(v) = edit.after {
                     t.after = v;
+                }
+            }
+            Event::Named { id, short } => {
+                if let Some(t) = self.list.get_mut(&id) {
+                    (t.short, t.short_auto) = (Some(short), true);
                 }
             }
             Event::Moved { id, moved } => {
@@ -748,6 +803,35 @@ impl Tickets {
         self.record(id, Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })
     }
 
+    /// 短い名前を付けるもの(終わっていないもの)と、もう使われている名前
+    pub fn unnamed(&self) -> (Vec<crate::naming::Want>, std::collections::BTreeSet<String>) {
+        let open = || self.list.values().filter(|t| !t.state.closed());
+        let want = open().filter(|t| t.short.is_none());
+        let want = want.map(|t| crate::naming::Want::new(&t.id, &t.title, t.body.as_deref())).collect();
+        (want, open().filter_map(|t| t.short.clone()).collect())
+    }
+
+    /// 本体が付けた短い名前を入れる。頼んでいるあいだに、題が変わった・人が書いた・ほかで使われたなら、入れない
+    pub fn name(&mut self, id: &str, title: &str, short: &str) -> Result<()> {
+        let free = !self.list.values().any(|t| !t.state.closed() && t.short.as_deref() == Some(short));
+        if self.list.get(id).is_some_and(|t| t.title == title && t.short.is_none()) && free {
+            self.write(Event::Named { id: id.into(), short: short.into() })?;
+        }
+        Ok(())
+    }
+
+    /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
+    pub fn task_names(&self) -> BTreeMap<String, String> {
+        let first = |t: &Ticket| t.moves.iter().filter_map(|m| m.assignee.as_ref()).next().map(|a| a.task.clone());
+        let mut out = BTreeMap::new();
+        for t in self.all() {
+            if let Some(task) = first(t).filter(|k| t.made(k)) {
+                out.insert(task, t.label());
+            }
+        }
+        out
+    }
+
     pub fn shift(&mut self, id: &str, moved: Move) -> Result<Ticket> {
         self.get(id)?;
         self.record(id, Event::Moved { id: id.into(), moved })
@@ -805,6 +889,8 @@ mod tests {
             said: None,
             routine: None,
             spare: None,
+            short: None,
+            short_auto: false,
             state: State::Todo,
             created_ms: 0,
             moves: Vec::new(),
@@ -823,6 +909,18 @@ mod tests {
             merged: Vec::new(),
             at_ms: 0,
         }
+    }
+
+    #[test]
+    fn a_long_title_is_cut_at_its_head_until_it_has_a_short_name() {
+        assert_eq!(cut_title("看板を軽くする:変わった札だけを描き直す"), "看板を軽くする");
+        assert_eq!(cut_title("⌘⇧P のコマンドパレット(ショートカットも)"), "⌘⇧P のコマンドパレット");
+        assert_eq!(cut_title("サイドバーの知らせを無くして印だけにする"), "サイドバーの知らせを無くして…");
+        assert_eq!(cut_title("(仮)"), "(仮)");
+        assert!(
+            check_short("十二文字までは使える名前").is_ok() && check_short("").is_err() && check_short(" 前").is_err()
+        );
+        assert!(check_short("十三文字になると使えない名前").is_err());
     }
 
     #[test]

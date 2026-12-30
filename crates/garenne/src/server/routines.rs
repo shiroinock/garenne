@@ -286,6 +286,8 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         screen: false,
         said: None,
         routine: Some(name.into()),
+        short: None,
+        short_auto: false,
         spare: spare.map(|l| l.agent),
         // 人が中身を見てオンにした(か、今すぐ流すと言った)ものなので、着手してよい
         state: State::Todo,

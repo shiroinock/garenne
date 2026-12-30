@@ -533,6 +533,8 @@ mod tests {
         let (mut t, _, b, d) = tasks("take");
         let lead = |id: &str, role| Caller::Session { id: id.into(), role, dir: None };
         let ticket = |repo: &str| Ticket {
+            short: None,
+            short_auto: false,
             id: "tk-aaaaaa".into(),
             title: "x".into(),
             body: None,
