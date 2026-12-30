@@ -3,7 +3,7 @@
 //! フォルダを消す・ファイルを消す・名前を変えるのは `discard.rs` だけ。git に消させる・捨てさせるのは、[`ALLOWED`] に並べたところだけ。
 //! 数も合わせるので、増やすと落ち、一覧を直した差分がレビューで見える。
 //!
-//! 見つけられないもの:`scripts/` などの台本・ほかのコマンドに頼んで消すもの(シェルの文の中、名前を組み立てて渡すもの)・
+//! 見つけられないもの:`scripts/` などの台本・名前を組み立てて渡すコマンド・ほかの言葉(python など)に頼むもの・
 //! ファイルを空にする(`File::create`・`set_len`)・別の crate の関数が消すもの・エージェントが自分で打つ `rm`。
 
 use std::collections::BTreeMap;
@@ -23,24 +23,11 @@ const NAMES: &[&str] = &[
     "renameat2",
     "renamex_np",
 ];
-/// コマンドに渡すと、消す・捨てることになる言葉
-const WORDS: &[&str] = &[
-    "rm",
-    "rmdir",
-    "unlink",
-    "trash",
-    "shred",
-    "clean",
-    "reset",
-    "prune",
-    "-D",
-    "-delete",
-    "--delete",
-    "restore",
-    "remove",
-    "gc",
-    "update-ref",
-];
+/// 消す・名前を変えるコマンド(場所まで書いてあっても見る)
+const COMMANDS: &[&str] = &["rm", "rmdir", "unlink", "trash", "shred", "mv"];
+/// git などに渡すと、消す・捨てることになる言葉
+const WORDS: &[&str] =
+    &["clean", "reset", "prune", "-D", "-delete", "--delete", "restore", "remove", "gc", "update-ref"];
 
 /// 許すところ:ファイル・名前・数・わけ
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
@@ -158,9 +145,39 @@ fn close(t: &[Token], from: usize) -> usize {
     t.len()
 }
 
-/// 試験だけのもの(ちょうど `#[cfg(test)]` の付いた項目)と、ほかの属性の中を除く
-fn real(t: &[Token]) -> Vec<Token> {
-    let (mut out, mut i) = (Vec::new(), 0);
+/// `#[cfg(test)]` の付いた項目 `t[i..]` の次
+fn after_item(t: &[Token], mut i: usize) -> usize {
+    let word = |i: usize| match t.get(i) {
+        Some(Token::Word(w)) => w.as_str(),
+        _ => "",
+    };
+    // 見える範囲や `unsafe` などを飛ばした、はじめの語
+    let mut head = i;
+    while matches!(word(head), "pub" | "unsafe" | "async" | "extern" | "default")
+        || matches!(t.get(head), Some(Token::Mark('(') | Token::Text(_)))
+        || (word(head) == "const" && matches!(word(head + 1), "fn" | "unsafe" | "async" | "extern"))
+    {
+        head = if t[head] == Token::Mark('(') { close(t, head) } else { head + 1 };
+    }
+    let line = matches!(word(head), "let" | "const" | "static" | "use" | "type");
+    let item = matches!(word(head), "fn" | "mod" | "impl" | "struct" | "enum" | "union" | "trait" | "macro_rules");
+    while i < t.len() {
+        match t[i] {
+            // 入れているほうが終わった(最後の引数や欄)
+            Token::Mark(')' | ']' | '}') => return i,
+            Token::Mark(';') => return i + 1,
+            Token::Mark(',') if !line && !item => return i + 1,
+            Token::Mark('{') if !line => return close(t, i),
+            Token::Mark('(' | '[' | '{') => i = close(t, i),
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// 試験だけのもの(ちょうど `#[cfg(test)]` の付いた項目)と、ほかの属性の中を除く。試験だけの、別のファイルのモジュールの名前も返す
+fn real(t: &[Token]) -> (Vec<Token>, Vec<String>) {
+    let (mut out, mut mods, mut i) = (Vec::new(), Vec::new(), 0);
     let test = tokens("#[cfg(test)]");
     while i < t.len() {
         let attr = |i: usize| t.get(i) == Some(&Token::Mark('#')) && t.get(i + 1) == Some(&Token::Mark('['));
@@ -169,21 +186,13 @@ fn real(t: &[Token]) -> Vec<Token> {
             while attr(i) {
                 i = close(t, i + 1);
             }
-            // 項目の終わり:はじめの `{ … }` か、`;`。引数や型の括弧は飛ばす
-            while i < t.len() {
-                match t[i] {
-                    Token::Mark('{') => {
-                        i = close(t, i);
-                        break;
-                    }
-                    Token::Mark(';' | ',') => {
-                        i += 1;
-                        break;
-                    }
-                    Token::Mark('(' | '[') => i = close(t, i),
-                    _ => i += 1,
-                }
+            let end = after_item(t, i);
+            if let [.., Token::Word(m), Token::Word(name), Token::Mark(';')] = &t[i..end]
+                && m == "mod"
+            {
+                mods.push(name.clone());
             }
+            i = end;
         } else if attr(i) {
             i = close(t, i + 1);
         } else {
@@ -191,19 +200,41 @@ fn real(t: &[Token]) -> Vec<Token> {
             i += 1;
         }
     }
-    out
+    (out, mods)
+}
+
+/// 文字列 `s` が、コマンドの名前か、消す言葉か、消すシェルの文か
+fn removes(s: &str) -> bool {
+    let name = |w: &str| w.rsplit('/').next().unwrap_or_default().to_string();
+    if COMMANDS.contains(&name(s).as_str()) || WORDS.contains(&s) {
+        return true;
+    }
+    // シェルの文は、コマンドごとに分けて見る
+    s.split([';', '|', '&', '\n', '(', ')', '`', '{', '}']).any(|part| {
+        let before = |w: &&str| {
+            let set = w.split_once('=').is_some_and(|(k, _)| k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+            set || matches!(*w, "sudo" | "exec" | "command" | "then" | "do" | "else" | "!" | "env" | "nohup" | "time")
+        };
+        let words: Vec<&str> = part.split_whitespace().skip_while(before).collect();
+        let Some((first, rest)) = words.split_first() else { return false };
+        let has = |all: &[&str]| rest.iter().any(|w| all.contains(w));
+        match name(first).as_str() {
+            c if COMMANDS.contains(&c) => !rest.is_empty(),
+            "git" => has(WORDS) || has(&["rm", "mv"]),
+            "find" => has(&["-delete"]) || has(COMMANDS),
+            "xargs" => has(COMMANDS),
+            _ => false,
+        }
+    })
 }
 
 /// 見つけた名前と、数
 fn found(src: &str) -> BTreeMap<String, usize> {
     let mut out = BTreeMap::new();
-    for t in real(&tokens(src)) {
+    for t in real(&tokens(src)).0 {
         let hit = match &t {
             Token::Word(w) => NAMES.contains(&w.as_str()).then(|| w.clone()),
-            Token::Text(s) => {
-                let shell = ["rm -", "git clean", "git reset", "rmdir "].iter().any(|w| s.contains(w));
-                (WORDS.contains(&s.as_str()) || shell).then(|| format!("\"{s}\""))
-            }
+            Token::Text(s) => removes(s).then(|| format!("\"{s}\"")),
             Token::Mark(_) => None,
         };
         if let Some(h) = hit {
@@ -211,6 +242,14 @@ fn found(src: &str) -> BTreeMap<String, usize> {
         }
     }
     out
+}
+
+/// ファイル `p` が、試験だけのモジュールとして取り込むファイルとフォルダ
+fn test_only(p: &Path, src: &str) -> Vec<std::path::PathBuf> {
+    let (dir, stem) = (p.parent().unwrap(), p.file_stem().unwrap().to_str().unwrap());
+    let base = if ["lib", "main", "mod"].contains(&stem) { dir.to_path_buf() } else { dir.join(stem) };
+    let mods = real(&tokens(src)).1;
+    mods.iter().flat_map(|m| [base.join(format!("{m}.rs")), base.join(m)]).collect()
 }
 
 fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -230,16 +269,22 @@ fn nothing_is_removed_outside_the_listed_places() {
     let mut all = Vec::new();
     for c in std::fs::read_dir(crates).unwrap() {
         let c = c.unwrap().path();
+        if !c.join("Cargo.toml").is_file() {
+            continue;
+        }
         files(&c.join("src"), &mut all);
         if c.join("build.rs").exists() {
             all.push(c.join("build.rs"));
         }
     }
+    let read = |p: &std::path::PathBuf| std::fs::read_to_string(p).unwrap();
+    let tests: Vec<_> = all.iter().flat_map(|p| test_only(p, &read(p))).collect();
+    all.retain(|p| !tests.iter().any(|t| p.starts_with(t)));
     assert!(all.len() > 50 && all.iter().any(|p| p.ends_with("garenne/src/discard.rs")), "本番のコードが見えていない");
     let mut got: BTreeMap<(String, String), usize> = BTreeMap::new();
     for p in &all {
         let name = p.strip_prefix(crates).unwrap().to_str().unwrap().replace("/src/", "/");
-        for (what, n) in found(&std::fs::read_to_string(p).unwrap()) {
+        for (what, n) in found(&read(p)) {
             got.insert((name.clone(), what), n);
         }
     }
@@ -285,6 +330,22 @@ fn the_reader_tells_real_code_from_tests() {
         "fn a() { let s = \"\\\"\"; fs::remove_file(p) }",
         "/* /* */ */ fn a() { fs::remove_file(p) }",
         "mod tests { fn a() { fs::remove_file(p) } }",
+        // 試験だけの引数や欄が、最後にある
+        "fn a(p: &Path, #[cfg(test)] hook: u8) { fs::remove_file(p) }",
+        "struct S { #[cfg(test)] t: u8 }\nfn a() { fs::remove_file(p) }",
+        "fn a() { #[cfg(test)] let x = S { a: 1 }; fs::remove_file(p) }",
+        "fn a() { #[cfg(test)] { x() } fs::remove_file(p) }",
+        "#[cfg(test)]\nconst fn t() {}\nfn a() { fs::remove_file(p) }",
+        "#[cfg(test)]\nconst T: S = S { a: 1 };\nfn a() { fs::remove_file(p) }",
+        // コマンド
+        "fn a() { Command::new(\"/bin/rm\"); }",
+        "fn a() { Command::new(\"mv\"); }",
+        "fn a() { sh(\"rm \\\"$f\\\"\"); }",
+        "fn a() { sh(\"cd x; A=1 /bin/mv a b\"); }",
+        "fn a() { sh(\"git -C x clean -ffdx\"); }",
+        "fn a() { sh(\"git branch -D x\"); }",
+        "fn a() { sh(\"find . -name x -delete\"); }",
+        "fn a() { sh(\"ls | xargs rm -f\"); }",
     ] {
         assert_eq!(n(src), 1, "見つけていない: {src}");
     }
@@ -296,7 +357,20 @@ fn the_reader_tells_real_code_from_tests() {
         "#[serde(rename = \"x\")] struct S;",
         "const X: &str = \"remove_file は使わない\";",
         "fn a() { store.remove(x); my_rename(); }",
+        "#[cfg(test)]\nfn a<A, B>(p: &P) -> Result<(), String> { fs::remove_file(p) }",
+        "#[cfg(test)]\npub(crate) unsafe fn a() -> HashMap<K, V> { fs::remove_file(p) }",
+        "#[cfg(test)]\nimpl X for Y<A, B> { fn a() { fs::remove_file(p) } }",
+        "const X: &str = \"xterm -e; confirm - y/n; git status; find . -name rm.rs\";",
     ] {
         assert_eq!(n(src), 0, "間違えて見つけた: {src}");
     }
+
+    // 別のファイルに分けた、試験だけのモジュール
+    let only = |src: &str| test_only(Path::new("/c/src/screen.rs"), src);
+    assert_eq!(
+        only("#[cfg(test)]\npub(crate) mod swift;\nmod real;"),
+        [Path::new("/c/src/screen/swift.rs"), Path::new("/c/src/screen/swift")]
+    );
+    assert_eq!(test_only(Path::new("/c/src/lib.rs"), "#[cfg(test)] mod t;")[0], Path::new("/c/src/t.rs"));
+    assert!(only("#[cfg(test)] mod tests { mod x; }").is_empty());
 }
