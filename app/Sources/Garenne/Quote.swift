@@ -387,6 +387,49 @@ final class Quote {
 
 #if DEBUG
 extension SelfTest {
+    /// 本物の入力欄が空かを見分ける試し(GARENNE_SELFTEST=prompt)。置き場の files/prompt に、立てるコマンドを1行ずつ書いておく。送信はしない
+    static func prompt() async {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"], let files = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_FILES"] else { return }
+        let ws = Workspace.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        log("SELFTEST start")
+        await rest(2)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1200, height: 760), display: true)
+        let commands = ((try? String(contentsOfFile: files + "/prompt", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        if commands.isEmpty { log("SELFTEST BAD no-commands") }
+        for (n, command) in commands.enumerated() {
+            if n > 0 { ws.newSpace() }
+            await rest(1.5)
+            guard let v = TerminalStore.shared.existing(ws.focused) as? TerminalNSView, let surface = v.surface else { log("SELFTEST BAD no-terminal"); continue }
+            func say(_ s: String) { s.withCString { ghostty_surface_text(surface, $0, UInt(s.utf8.count)) } }
+            func paste(_ s: String) { s.withCString { ghostty_surface_paste_text(surface, $0, UInt(s.utf8.count)) } }
+            func check(_ name: String, _ ok: Bool) { log("SELFTEST \(ok ? "ok" : "BAD") \(n + 1)-\(name)") }
+            func key(_ chars: String, _ code: UInt16) {
+                NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window()?.windowNumber ?? 0, context: nil,
+                                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code).map { v.keyDown(with: $0) }
+            }
+            say(command + "\n")
+            await rest(12)
+            SelfTest.shoot(window(), "\(shots)/\(n + 1)-0-empty.png")
+            check("empty", v.atPrompt)
+            for p in Quote.pieces(["> 1行だけ"], fresh: v.atPrompt) { paste(p) }
+            await rest(1)
+            SelfTest.shoot(window(), "\(shots)/\(n + 1)-1-line.png")
+            check("after", !v.atPrompt)
+            for _ in 0..<12 { key("\u{7f}", 51) }
+            await rest(0.8)
+            check("emptied", v.atPrompt)
+            key("k", 40)
+            await rest(0.8)
+            check("draft", !v.atPrompt)
+            for p in Quote.pieces([(1...12).map { "> 行 \($0)" }.joined(separator: "\n")], fresh: v.atPrompt) { paste(p) }
+            await rest(1)
+            SelfTest.shoot(window(), "\(shots)/\(n + 1)-2-long.png")
+        }
+        log("SELFTEST done")
+    }
+
     /// 引用の試し(GARENNE_SELFTEST=quote)。ターミナル・ビューワー・マウスを受けるプログラムの中で選んで ⌘⇧C を押し、入れた
     /// 先のペインと、断るときを見る。入った文そのものは、偽のエージェントが書き残したもので確かめる(docs/verify/app.md)
     static func quote() async {
@@ -499,7 +542,7 @@ extension SelfTest {
         press()
         await rest(1)
         let after = String(got().dropFirst(empty.count))
-        check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("書きかけ《/》《> ") && after.hasSuffix("》《/》"))
+        check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("《書きかけ》《/》《> ") && after.hasSuffix("》《/》"))
         check("terminal", model.error == nil && ws.focused == pane && main()?.firstResponder === terminal(pane))
         shot("1-terminal")
         // ビューワー

@@ -52,8 +52,11 @@ extension SelfTest {
         check("shown", !KanbanState.shared.isOpen && ws.focusedPane?.content == .session(desk.id))
         check("quoted \(marks)", model.error == nil && marks == 3 && first.contains("> " + HandedText.head(2)) && first.contains("https://example.com/%40a/%24skill (\(a))") && first.contains("(\(b))"))
         // 題は1行で、囲みの外に出ない。ファイルを指す @ は残らない。URL の形でないものは載せない
-        check("clean", !first.contains("@") && !first.contains("$") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…")
+        check("clean", !first.contains("@") && !first.contains("$") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("> 見本 > 二行め") && first.contains("…")
             && !first.unicodeScalars.contains { $0 == "\u{200B}" || (0xE0000...0xE007F).contains($0.value) })
+        // 囲みの中の行は、入れた数だけ。見出しがいつも先頭で、題の中の「改行と >」が、別の行に見えない
+        let rows = first.replacing(#/\u{1b}\[20[01]~/#, with: "").split(whereSeparator: \.isNewline)
+        check("rows \(rows.count)", rows.count == 3 && rows[0] == "> " + HandedText.head(2) && rows[1].hasPrefix("> 見本 > 二行め"))
         let outside = first.replacing(#/\u{1b}\[200~[\s\S]*?\u{1b}\[201~/#, with: "")
         check("not-sent", !outside.contains("\r") && !outside.contains("\n"))
         SelfTest.shoot(window(), "\(shots)/1-quoted.png")
