@@ -72,7 +72,7 @@ final class TaskPageState: ObservableObject {
     @Published private(set) var loadError: String?
 
     private var ask: ((ScreenRequestOp, TimeInterval) async throws -> Reply)?
-    private var watching = false
+    private(set) var watching = false
     private var loading = false
     private var stale = false
 
