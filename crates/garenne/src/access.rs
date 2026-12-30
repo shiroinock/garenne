@@ -127,9 +127,7 @@ pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
         Policy => bail!(
             "これは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて答えることはできない"
         ),
-        Merge | Resend if !desk && c.role().is_none() => {
-            bail!("マージしてよいという人の言葉を伝えられるのは、窓口だけ")
-        }
+        Merge | Resend if !desk => bail!("マージしてよいという人の言葉を伝えられるのは、窓口だけ"),
         _ => Ok(()),
     }
 }
