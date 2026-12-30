@@ -191,7 +191,8 @@ save() {
 # 持ち手は会話を落とさないために替えないので、何版も前のものが動いていることがある
 in_use() {
   local core
-  if grep -qF "$apps/$1/" <<< "$running"; then return 0; fi
+  # 置き場の途中にリンクがあると、書き方が揃わないので、版のフォルダから下で見る
+  if grep -qF "/apps/$1/" <<< "$running"; then return 0; fi
   core="$(readlink "$apps/$1/core" 2>/dev/null || true)"
   [ -n "$core" ] && grep -qF "$core/" <<< "$running"
 }
@@ -307,7 +308,8 @@ login_env() {
       my ($file, $wait, @run) = @ARGV;
       my $pid = fork() // exit 1;
       if (!$pid) { setsid(); open STDIN, "<", "/dev/null"; open STDOUT, ">", $file; open STDERR, ">", "/dev/null"; exec @run; exit 127 }
-      $SIG{$_} = sub { kill "KILL", -$pid; unlink $file; exit 1 } for qw(ALRM INT TERM HUP);
+      # 時間切れでは、ファイルを消さない(次に作り直すと、ほかの人も読めるファイルになる)
+      $SIG{$_} = sub { kill "KILL", -$pid; unlink $file if $_[0] ne "ALRM"; exit 1 } for qw(ALRM INT TERM HUP);
       alarm $wait;
       waitpid $pid, 0;
       alarm 0;
@@ -358,6 +360,12 @@ check() {
     return 3
   fi
   compare "$1" "$core"
+}
+
+# $1 は、アプリを置く場所か。そこにあるものは丸ごと動かすので、フォルダを渡されたら(~/Applications など)断る
+place_for_app() {
+  case "$1" in */?*.app) ;; *) die "アプリの場所でない(Garenne.app まで書く): $1" ;; esac
+  if [ -e "$1" ] && [ ! -d "$1/Contents" ]; then die "そこにあるのは、アプリでない: $1"; fi
 }
 
 install_app() {
@@ -489,7 +497,7 @@ back() {
   clean "$core" restart-stale-core ${more[@]+"${more[@]}"} || failed=1
   # 印を書き替えられないと、どの確かめも、いままでの本体を正しいものとみなす(印は、Nix の包みの中身を指すことがあるので、
   # フォルダで比べる)
-  if [ "$(dirname "$(sed -n 2p "$data/current-garenne" 2>/dev/null)")" != "$(dirname "$core")" ]; then
+  if [ "$(dirname "$(sed -n 2p "$data/current-garenne" 2>/dev/null)")" != "$(cd "$(dirname "$core")" && pwd -P)" ]; then
     echo "どれが今の garenne かを、書き替えられなかった: $data/current-garenne" >&2
     failed=1
   fi
@@ -503,7 +511,7 @@ back() {
   # その版の garenne が、いま動いている本体と話せるか
   [ -n "$failed" ] || clean "$core" sessions > /dev/null || failed=1
   if [ -n "$failed" ]; then
-echo "アプリは $(name_of "$app") に替えたが、本体を立て直せなかった(わけは上)。もう一度試すなら: $core restart-stale-core ${more[*]-}" >&2
+    echo "アプリは $(name_of "$app") に替えたが、本体を立て直せなかった(わけは上)。もう一度試すなら: $core restart-stale-core ${more[*]-}" >&2
   fi
   closed=""
   [ -n "$no_open" ] || clean /usr/bin/open "$app"
@@ -532,6 +540,7 @@ case "${1:-}" in
     [ $# = 3 ] || die "使い方: install <新しいアプリ> <置く場所>"
     no_open=1
     app="$(absolute "$3")"
+    place_for_app "$app"
     install_app "$(absolute "$2")" "$app"
     exit
     ;;
@@ -557,4 +566,5 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$app" ] || app="$(cat "$apps/where" 2>/dev/null)" || die "アプリの場所が分からない(--app で渡す)"
+place_for_app "$app"
 if [ -n "$do_list" ]; then list; else back "$want"; fi

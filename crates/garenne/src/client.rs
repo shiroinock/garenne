@@ -137,7 +137,13 @@ pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> 
     }
     // 段の中からは立て直せないので、止める前に断る
     garenne_pty::refuse_in_step(sock)?;
-    let Ok(stream) = UnixStream::connect(sock).await else { return Ok(false) };
+    let Ok(stream) = UnixStream::connect(sock).await else {
+        // 本体が落ちたあとに戻すときも、動いているセッションが打つ garenne を、戻した版にそろえる
+        if newer_too {
+            crate::session::relink_session_bins(data, &me)?;
+        }
+        return Ok(false);
+    };
     let cred = stream.peer_cred().context("ソケットの相手を確かめられない")?;
     if cred.uid() != unsafe { libc::getuid() } {
         bail!("ソケットの相手が別のユーザー(uid {})なので止めない: {}", cred.uid(), sock.display());

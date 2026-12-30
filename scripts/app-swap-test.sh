@@ -57,6 +57,10 @@ app="$g/home/Applications/Garenne.app"
 mkdir -p "$g/home/Applications"
 back="$g/data/apps/back"
 now() { /usr/libexec/PlistBuddy -c 'Print :GarenneVersion' "$app/Contents/Info.plist"; }
+stop_core() {
+  kill -TERM "$(core_pid)"
+  for _ in $(seq 100); do [ -n "$(core_pid)" ] || break; sleep 0.1; done
+}
 runs() { ps -o comm= -p "$(core_pid)"; }
 
 make a 20260101.90000
@@ -276,6 +280,18 @@ is release-back "$(now)" "見本 b"
 "$back" --no-open < /dev/null > /dev/null 2>&1
 is release-forward "$(now)" "見本 g"
 is release-core "$(runs)" "$ours/core/bin/garenne"
+# 置き場の途中(上のフォルダ)にリンクがあっても、うまくいったものを、だめだったと言わない
+# (本体は、置き場の書き方が違う頼みを受けないので、同じ書き方で立て直してから)
+"$back" --no-open < /dev/null > /dev/null 2>&1
+ln -s "$g" "$g/link"
+stop_core
+GARENNE_DATA_DIR="$g/link/data" "$g/b/bin/garenne" ticket list > /dev/null
+is linked-from "$(runs)" "$g/b/bin/garenne"
+GARENNE_DATA_DIR="$g/link/data" "$g/link/data/apps/back" --no-open < /dev/null > "$g/out" 2>&1 || bad linked "$(cat "$g/out")"
+is linked "$(now)" "見本 g"
+is linked-core "$(runs)" "$ours/core/bin/garenne"
+stop_core
+"$ours/core/bin/garenne" ticket list > /dev/null
 
 # 動いているものが使っている版は、数を超えても消さない。使い終われば消える
 /bin/bash -c 'exec -a "$0" /bin/sleep 300' "$ours/core/share/mods" > /dev/null &
@@ -317,6 +333,22 @@ codesign --verify "$kept_b" && ok recopy || bad recopy
 "$back" --yes --no-open < /dev/null > /dev/null 2>&1
 is recopy-back "$(now)" "見本 b"
 
+# アプリでない場所は、動かさない
+mkdir -p "$g/folder.app/ほかのもの"
+for wrong in "$g/home/Applications" "$g/folder.app"; do
+  if "$back" --yes --no-open --app "$wrong" < /dev/null > "$g/out" 2>&1; then bad not-app; fi
+  if "$swap" install "$g/b/Garenne.app" "$wrong" > "$g/out" 2>&1; then bad not-app; fi
+done
+[ -d "$g/folder.app/ほかのもの" ] && [ -d "$app" ] && ok not-app || bad not-app
+
+# 本体が落ちていても、動いているセッションが打つ garenne は、戻した版になる
+mkdir -p "$g/data/bin/見本"
+ln -s "$g/b/bin/garenne" "$g/data/bin/見本/garenne"
+stop_core
+"$back" 20260101.110000 --yes --no-open < /dev/null > "$g/out" 2>&1 || bad relink "$(cat "$g/out")"
+is relink "$(readlink "$g/data/bin/見本/garenne")" "$g/old/bin/garenne"
+"$back" --yes --no-open < /dev/null > /dev/null 2>&1
+
 # 固まって答えない本体も、戻すときは替える(終わるのを 45 秒待ってから落とす)
 kill -STOP "$(core_pid)"
 hung="$(core_pid)"
@@ -325,8 +357,7 @@ hung="$(core_pid)"
 "$back" --yes --no-open < /dev/null > /dev/null 2>&1
 
 # 口の版が新しい本体は、ふつうは止めず、戻すときだけ止める
-kill -TERM "$(core_pid)"
-for _ in $(seq 100); do [ -n "$(core_pid)" ] || break; sleep 0.1; done
+stop_core
 python3 -I - "$g" <<'PY' &
 import fcntl, json, os, socket, sys
 g = sys.argv[1]
