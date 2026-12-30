@@ -27,6 +27,8 @@ const LOOK: u32 = 5;
 
 /// 残った子孫を止め切るのを待つ長さ
 const STOPPING: Duration = Duration::from_secs(2);
+/// 人が止めたものが、自分で後始末をして終わるのを待つ長さ
+const CLEANING: Duration = Duration::from_secs(3);
 
 /// 見張り役に止めさせるのを待つ長さ。過ぎたら、本体が直に止める
 const GRACE: Duration = Duration::from_secs(5);
@@ -377,6 +379,20 @@ pub(crate) fn stop_left(
     {
         kill_group(pid);
     }
+    family.stop(STOPPING)
+}
+
+/// 人が止めると決めたコマンドを、その子孫と一緒に止め、止め切れなかったものを返す。初めに1度だけ終わるよう頼み、後始末(一時フォルダや
+/// ロックを消す、など)をして自分で終わるのを `CLEANING` まで待つ。そのあいだに始まったもの(後始末のコマンド)には、手を出さない。
+/// 親と離れて残ったものは、コマンドがグループの頭なら、同じグループから見つけて止める(頭でなければ、見つけられない)
+pub(crate) fn stop_asked(command: (u32, u64)) -> Vec<(u32, u64)> {
+    let mut family = Family::whole(command);
+    family.ask();
+    let begin = Instant::now();
+    while begin.elapsed() < CLEANING && family.left() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    family.look_whole(command.0);
     family.stop(STOPPING)
 }
 

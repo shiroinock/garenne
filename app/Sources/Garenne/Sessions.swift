@@ -187,7 +187,8 @@ final class SessionsModel: ObservableObject {
         Notifier.shared.sync(self)
         loadNotices()
         DeskWatch.shared.sync(all, tasks) { [screen] in try await screen.ask($0) }
-        MonitorState.shared.ask = { [screen] in try await screen.ask($0) }
+        // 止めるのは、後始末を待つので長くかかる
+        MonitorState.shared.ask = { [screen] in try await screen.ask($0, timeout: 20) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }

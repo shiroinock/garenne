@@ -70,6 +70,7 @@ enum Ask {
     },
     Board,
     Monitor,
+    Queue(QueueAct, crate::queue::Which),
     Task(String),
     TaskFile {
         task: String,
@@ -83,6 +84,7 @@ enum Ask {
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
 pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<()> {
+    use crate::queue::Which;
     use crate::routine::RoutineAct;
     use crate::screen::{Describe, MIN_REVISION, REVISION, Reply, ScreenMessage, ScreenOp, ScreenRequest};
     use crate::ticket::TicketAct;
@@ -185,6 +187,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
             ScreenOp::Monitor => Ask::Monitor,
+            ScreenOp::QueueFirst { job: id, queued_ms } => Ask::Queue(QueueAct::First, Which { id, queued_ms }),
+            ScreenOp::QueueWithdraw { job: id, queued_ms } => Ask::Queue(QueueAct::Withdraw, Which { id, queued_ms }),
+            ScreenOp::QueueStop { job: id, queued_ms } => Ask::Queue(QueueAct::Stop, Which { id, queued_ms }),
             ScreenOp::Task { task } => Ask::Task(task),
             ScreenOp::TaskFile { task, blob, name } => Ask::TaskFile { task, blob, name },
             ScreenOp::TicketAdd { title, body, repo, priority } => Ask::Ticket(TicketAct::Add {
@@ -242,6 +247,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     seen = Some(Box::new(m));
                     Response { ok: true, ..Default::default() }
                 }),
+                Ask::Queue(act, w) => {
+                    queue_act(&core, act, w).await.map(|()| Response { ok: true, ..Default::default() })
+                }
                 Ask::Task(id) => task_page(&core, id).await.map(|p| {
                     page = Some(Box::new(p));
                     Response { ok: true, ..Default::default() }

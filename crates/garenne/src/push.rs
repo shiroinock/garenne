@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 const KEY: &str = "GARENNE_APNS_KEY";
@@ -34,6 +35,10 @@ const SAME_SIGN: u64 = 30 * 60;
 const AWAY: Duration = Duration::from_secs(2 * 60);
 /// 子が、鍵を取り出すか、1台に送り終えるのを待つ長さ
 const WAIT: Duration = Duration::from_secs(30);
+/// 試験で、待つ長さを替える(ミリ秒)
+const WAIT_ENV: &str = "GARENNE_PUSH_WAIT_MS";
+/// op が返らなかったので、もう呼ばないという印のファイル(`<データの置き場>/`)
+const STOPPED: &str = "push.stopped";
 
 /// 端末ごとの、通知の届け先
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -261,6 +266,10 @@ impl Settings {
         // 伏せ字にする働きは、出力を溜めることがあるので切る(子は、答えのほかに何も書かない)
         c.args(["run", "--no-masking"]).arg(format!("--env-file={}", self.env.display())).arg("--");
         c.arg(std::env::current_exe()?).arg("push-send");
+        // op は、サービスアカウントで動くときも、立つたびに 1Password のアプリの置き場を見に行く。すると macOS が「ほかの
+        // アプリのデータ」を使ってよいかの窓を人の画面に出し、答えるまで op が止まる。2つ目は公式の文書に無い指定で、これで
+        // 見に行かなくなる(https://www.1password.community/developers-76/op-cli-triggers-macos-access-data-from-other-apps-prompt-on-every-run-in-daemon-contexts-root-cause-unconditional-policies-json-probe-even-with-a-service-account-token-25335)
+        c.env("OP_BIOMETRIC_UNLOCK_ENABLED", "false").env("OP_LOAD_DESKTOP_APP_SETTINGS", "false");
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let mut child = c.spawn().with_context(|| format!("{} を立てられない", self.op.display()))?;
@@ -275,15 +284,83 @@ impl Settings {
                 }
             }
         });
-        let mut s = Sender { child, stdin, answers };
-        let ready = s.answer().context(
-            "通知の鍵を取り出せない。op がサインインしているか(サービスアカウントが読めるか)と、push.env.tpl の op:// の場所を見直す",
-        )?;
+        let s = Sender { child, stdin, answers };
+        let ready = match s.answers.recv_timeout(wait()) {
+            Ok(a) => a,
+            Err(RecvTimeoutError::Timeout) => bail!(Stuck),
+            Err(RecvTimeoutError::Disconnected) => bail!(
+                "通知の鍵を取り出せない。op がサインインしているか(サービスアカウントが読めるか)と、push.env.tpl の op:// の場所を見直す"
+            ),
+        };
         match ready.why {
             None => Ok(s),
             Some(why) => bail!("{why}"),
         }
     }
+}
+
+/// op が返らない。人の画面に、許可を求める窓が出ているかもしれない
+#[derive(Debug)]
+pub struct Stuck;
+
+impl std::fmt::Display for Stuck {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = wait().as_secs();
+        write!(
+            f,
+            "1Password の op が {s} 秒たっても返らない。人の画面に、許可を求める macOS の窓が出ているかもしれない"
+        )
+    }
+}
+
+impl std::error::Error for Stuck {}
+
+fn wait() -> Duration {
+    std::env::var(WAIT_ENV).ok().and_then(|v| v.parse().ok()).map_or(WAIT, Duration::from_millis)
+}
+
+/// op を呼ぶ前に書き、返ったら消す印(`push.stopped`)。残っていれば、返らなかったか、呼んでいるあいだに本体が落ちたので、
+/// もう呼ばない(呼び直すたびに、人の画面に窓を出しうる)。中身は、窓口に知らせ終えたか
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    /// 窓口に、まだ知らせていない
+    Untold,
+    Told,
+}
+
+pub fn stopped(data_dir: &Path) -> Option<Stop> {
+    match std::fs::read_to_string(data_dir.join(STOPPED)) {
+        Ok(t) if t.trim() == "told" => Some(Stop::Told),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(Stop::Untold),
+    }
+}
+
+/// 印を書く(None なら消す)。書けなければ、op を呼ばない
+pub fn mark(data_dir: &Path, to: Option<Stop>) -> Result<()> {
+    let p = data_dir.join(STOPPED);
+    let done = match to {
+        Some(Stop::Untold) => std::fs::write(&p, "untold\n"),
+        Some(Stop::Told) => std::fs::write(&p, "told\n"),
+        None => std::fs::remove_file(&p).or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        }),
+    };
+    done.context("通知の op を呼んでいる印を書けない")
+}
+
+/// `garenne push-check`:鍵を読めて、署名できるかだけを確かめる(何も送らない)。通れば、やめていた通知を始め直す
+pub fn check(data_dir: &Path) -> Result<&'static str> {
+    let Some(s) = Settings::load()? else { return Ok("通知は使わない(設定の push.toml が無い)") };
+    drop(s.open()?);
+    let was = stopped(data_dir).is_some();
+    mark(data_dir, None)?;
+    Ok(if was {
+        "通知の鍵を読めて、署名もできる(何も送っていない)。止めていた通知を、始め直す"
+    } else {
+        "通知の鍵を読めて、署名もできる(何も送っていない)"
+    })
 }
 
 /// 鍵を読み終えて、届け先を待っている子
@@ -296,7 +373,7 @@ pub struct Sender {
 impl Sender {
     /// 1台に送り終えた答えを待つ
     pub fn answer(&mut self) -> Result<Answer> {
-        self.answers.recv_timeout(WAIT).context("通知を送る子が答えない")
+        self.answers.recv_timeout(wait()).context("通知を送る子が答えない")
     }
 
     /// 1台分を頼む(答えは待たない)
