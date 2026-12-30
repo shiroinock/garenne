@@ -87,7 +87,7 @@ pub struct SessionRec {
     pub conversation: Option<String>,
     /// この起動で持ったことのある会話(ほかのセッションに引き継がれたものも)
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub talks: std::collections::BTreeSet<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]

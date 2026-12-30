@@ -4304,6 +4304,14 @@
                 "default": false,
                 "type": "boolean"
               },
+              "talks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true,
+                "x-record-only": true
+              },
               "wrapper_pid": {
                 "format": "uint32",
                 "minimum": 0,
