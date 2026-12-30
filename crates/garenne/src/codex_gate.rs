@@ -86,6 +86,15 @@ pub(crate) fn quiet(args: &[OsString]) -> Option<Vec<OsString>> {
     }
 }
 
+/// 包みか、人のペインのラッパーか(どちらも、頭に garenne が書いたとある)
+fn written_by_garenne(p: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::new();
+    // 本物は大きいので、頭だけ読む
+    let read = std::fs::File::open(p).and_then(|f| f.take(200).read_to_end(&mut head));
+    read.is_ok() && head.starts_with(b"#!") && String::from_utf8_lossy(&head).contains("garenne が書く")
+}
+
 /// `garenne codex-gate <包みのフォルダ> <引数…>`。戻らない
 pub fn run(args: &[OsString], data: &std::path::Path) -> ! {
     use std::os::unix::process::CommandExt;
@@ -104,6 +113,8 @@ pub fn run(args: &[OsString], data: &std::path::Path) -> ! {
         .into_iter()
         .chain(std::env::var_os(crate::wrap::WRAP_DIR_ENV).map(PathBuf::from))
         .chain(std::fs::read_dir(data.join("bin")).into_iter().flatten().flatten().map(|d| d.path()))
+        // ほかのデータの置き場の包みも飛ばす(試験などで置き場だけが変わると、包みどうしが互いを本物とみなし、呼び続ける)
+        .chain(std::env::split_paths(&path).filter(|d| written_by_garenne(&d.join("codex"))))
         .collect();
     let Some(real) = crate::wrap::find_real("codex", &path, &gates) else {
         eprintln!("garenne: 本物の codex が PATH に見つからない");
