@@ -146,6 +146,47 @@ extension SelfTest {
                 await rest(1.5)
                 check("routine-off", routines().first { $0.name == r.name }?.on == false)
             } else { check("no-off-routine", false) }
+            // 長い中身を末尾まで読んでいるあいだに設定が変わったら、見せた中身ではオンにできず、読み直すと先頭から見せる
+            func scroll(_ v: NSView) -> NSScrollView? {
+                if v.isHidden { return nil }
+                if let s = v as? NSScrollView, let h = window()?.frame.height, s.convert(s.bounds, to: nil).contains(NSPoint(x: 700, y: h - 300)) { return s }
+                return v.subviews.lazy.compactMap(scroll).first
+            }
+            func place() -> CGFloat { window()?.contentView.flatMap(scroll)?.contentView.bounds.origin.y ?? -1 }
+            if let old = routines().first(where: { !$0.on && $0.config != nil }), let c = old.config, let home = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] {
+                let file = "\(home)/garenne/routines/\(old.name).toml", text = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
+                func write(_ first: String) {
+                    let goal = ([first] + (1...80).map { "見本の行 \($0)" }).joined(separator: "\\n")
+                    let lines = text.split(separator: "\n").map { $0.hasPrefix("goal") ? "goal = \"\(goal)\"" : String($0) }
+                    try? (lines.joined(separator: "\n") + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+                }
+                func now() -> RoutineCard? { routines().first { $0.name == old.name } }
+                write("前の中身")
+                // 見せた中身と違うので断られ、一覧が読み直される
+                BoardState.shared.turnOn(old, c)
+                await rest(1.5)
+                BoardState.shared.forget(old.name)
+                st.routine = routines().first { $0.name != old.name }?.name
+                await rest(0.3)
+                st.routine = old.name
+                await rest(0.5)
+                if let s = window()?.contentView.flatMap(scroll), let seen = now()?.config, let w = window() {
+                    s.contentView.scroll(to: NSPoint(x: 0, y: (s.documentView?.frame.height ?? 0) - s.contentView.bounds.height))
+                    s.reflectScrolledClipView(s.contentView)
+                    await rest(0.4)
+                    let down = place()
+                    write("変わった中身")
+                    BoardState.shared.turnOn(old, seen)
+                    await rest(1.5)
+                    let refused = now()?.on == false && BoardState.shared.errors[old.name] != nil && place() > 100
+                    shot("12-routine-changed")
+                    // 末尾の「変わった中身を見る」を、下から探して押す
+                    for y in stride(from: w.frame.height - 16, to: w.frame.height - 160, by: -10) where place() > 1 { await DragTest.click(w, CGPoint(x: 1120, y: y)); await rest(0.25) }
+                    check("routine-reread \(Int(down))→\(Int(place()))", down > 100 && refused && abs(place()) < 1 && now()?.on == false && BoardState.shared.errors[old.name] == nil
+                        && now()?.config?.goal.hasPrefix("変わった中身") == true)
+                    shot("12-routine-reread")
+                } else { check("no-detail", false) }
+            } else { check("no-long-routine", false) }
             size(640, 600)
             await rest(0.6); shot("13-routines-narrow")
             size(1440, 900)
