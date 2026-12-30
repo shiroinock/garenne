@@ -490,23 +490,25 @@ pub(super) async fn run_push(core: Arc<Core>) {
     let Some(every) = push_interval() else { return };
     // 続けてしくじったら、送るのは間を空ける(鍵が無い、つながらない、など)。答え待ちは見続ける
     let (mut failed, mut wait) = (0usize, 0u32);
+    // 窓口に知らせ直すまで(送るほうの失敗とは、別に数える)
+    let mut tell = 0u32;
     let mut said = String::new();
     loop {
         tokio::time::sleep(every).await;
         wait = wait.saturating_sub(1);
+        tell = tell.saturating_sub(1);
         let data = core.data_dir.clone();
         let stop = tokio::task::spawn_blocking(move || crate::push::stopped(&data)).await;
         let stop = stop.unwrap_or(Some(crate::push::Stop::Told));
         // 窓口がいないか、知らせる前に本体が落ちたら、届くまで知らせ直す
-        if stop == Some(crate::push::Stop::Untold) && wait == 0 && !tell_stop(&core).await {
-            wait = 12;
+        if stop == Some(crate::push::Stop::Untold) && tell == 0 && !tell_stop(&core).await {
+            tell = 12;
         }
         match push_once(&core, wait == 0 && stop.is_none()).await {
             Ok(false) => {}
             Ok(true) => (failed, said) = (0, String::new()),
             // 印が残っているので、次に回ったときに知らせる
             Err(e) if e.is::<crate::push::Stuck>() => {
-                wait = 0;
                 eprintln!("garenne: iPhone への通知を止めた: {e:#}");
             }
             Err(e) => {
@@ -552,9 +554,9 @@ fn open_key(core: &Core, s: &crate::push::Settings) -> Result<Option<crate::push
     }
     crate::push::mark(&core.data_dir, Some(crate::push::Stop::Untold))?;
     let got = s.open();
-    if !matches!(&got, Err(e) if e.is::<crate::push::Stuck>()) {
-        crate::push::mark(&core.data_dir, None)?;
-    }
+    // 返らなかったら、書き直す(待つあいだに push-check が通って、印が消えていることがある)
+    let stuck = matches!(&got, Err(e) if e.is::<crate::push::Stuck>());
+    crate::push::mark(&core.data_dir, stuck.then_some(crate::push::Stop::Untold))?;
     got.map(Some)
 }
 
