@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 // 答え待ちの画面(設計の文書(非公開)の「5. 画面」)。ツールバーの「○ 件が人を待っている」から開き、質問に答える・
@@ -160,6 +161,8 @@ struct AskDetail: View {
     let ask: Ask
     let cwd: String?
     @State private var open = false
+    /// 画面の試しが、開いたところを写すのに使う
+    static let toggled = PassthroughSubject<Void, Never>()
 
     var body: some View {
         if let d = ask.detail {
@@ -168,6 +171,7 @@ struct AskDetail: View {
             }
             .foregroundStyle(.secondary)
             .onChange(of: ask.id) { open = false }
+            .onReceive(Self.toggled) { open.toggle() }
         }
     }
 }

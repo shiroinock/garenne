@@ -133,8 +133,8 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     assert_eq!(
         labels,
         [
-            "もう一度、自動の検査を流す",
-            "自動の検査に通っていないまま、ここで終わりにする",
+            "もう一度、自動の検査を実行する",
+            "自動の検査に失敗したまま、ここで終わりにする",
             "ここで作業を止める(書いたコードは残る。続きは進まない)",
             "どれでもない(文で答える)"
         ]
@@ -169,7 +169,7 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     // 窓口にも、答えたことだけが届く
     let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
     assert!(
-        got.contains(&ask(1)) && got.contains("人が画面で答えた") && got.contains("もう一度、自動の検査を流す"),
+        got.contains(&ask(1)) && got.contains("人が画面で答えた") && got.contains("もう一度、自動の検査を実行する"),
         "{got}"
     );
     // 答えたことが記録に残り、リードにひとことごと届く。同じ質問には、もう答えられない
@@ -2399,7 +2399,7 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
     let body = a["background"].as_str().unwrap();
     assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n記録:自動の検査に"), "{body}");
     assert!(a["detail"].as_str().unwrap().contains("止まったわけ:"), "{a}");
-    assert_eq!(a["choices"][1]["label"], "自動の検査に通っていないまま、ここで終わりにする");
+    assert_eq!(a["choices"][1]["label"], "自動の検査に失敗したまま、ここで終わりにする");
 
     // だれも書かず、動きもしなければ、本体の文で出す。画面にも、そのときに流す
     let l = Launcher::with_env(&[

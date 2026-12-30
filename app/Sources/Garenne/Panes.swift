@@ -2185,7 +2185,8 @@ extension SelfTest {
                 if NSApp.windows.contains(where: { $0.isVisible && "\(type(of: $0))".contains("SPRounded") }) { log("SELFTEST BAD autofill-window") }
                 // 選ばずに書くと、文だけで伝える。引っ込んで、答えた跡に残る
                 model.drafts[a.id] = AskDraft()
-                step(0.3) { shot("2-hint") }
+                step(0.3) { shot("2-hint"); AskDetail.toggled.send() }
+                step(0.55) { shot("2-detail"); AskDetail.toggled.send() }
                 step(0.6) { model.drafts[a.id]?.write("そこは、別のやり方で直して", for: a) }
                 step(1) {
                     shot("3-words")

@@ -73,7 +73,7 @@ fn redo(s: Option<&Step>) -> String {
         Some((StepKind::Agent { .. }, _)) => "エージェントに作業を続けさせる".into(),
         Some((StepKind::Verify { .. }, _)) => "エージェントに動かして確かめさせる".into(),
         Some((StepKind::Review { .. }, _)) => "エージェントにコードを見直させる".into(),
-        Some((StepKind::Script { .. }, n)) => format!("{n}を流す"),
+        Some((StepKind::Script { .. }, n)) => format!("{n}を実行する"),
         Some((_, n)) => format!("{n}をする"),
         None => "試す".into(),
     };
@@ -333,7 +333,7 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
         }
         Some(StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }) if limit => {
             body = why(run).map_or(format!("{what}に通らなかった"), |w| format!("{what}に通らなかった({w})"));
-            proceed = go_on(&format!("{what}に通っていないまま"), "");
+            proceed = go_on(&format!("{what}に失敗したまま"), "");
             format!("{what}に{failed}回通りませんでした。このまま進めますか?")
         }
         Some(StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }) if run.is_some() => {
