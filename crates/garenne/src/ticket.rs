@@ -581,12 +581,19 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
 pub fn task_names<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> BTreeMap<String, String> {
     let tickets: Vec<&Ticket> = tickets.into_iter().collect();
-    let mut used: BTreeMap<String, usize> = BTreeMap::new();
-    tickets.iter().for_each(|t| *used.entry(t.label()).or_default() += 1);
+    // 同じ呼び名の数(終わっていないものだけと、全部)
+    let mut used: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for t in &tickets {
+        let n = used.entry(t.label()).or_default();
+        *n = (n.0 + usize::from(!t.state.closed()), n.1 + 1);
+    }
     let mut out = BTreeMap::new();
     for t in tickets {
-        // 題を切っただけの名前がほかと重なるなら(「garenne: …」など)、見分けられるように題をそのまま使う
-        let name = if t.short.is_none() && used[&t.label()] > 1 { t.title.clone() } else { t.label() };
+        // 呼び名が重なるなら(題の頭が同じ・人が同じ名前を書いた)、見分けられるように題をそのまま使う。
+        // 終わったものと重なるだけなら、終わっていないほうは短いままにする
+        let (open, all) = used[&t.label()];
+        let same = if t.state.closed() { all } else { open };
+        let name = if same > 1 { t.title.clone() } else { t.label() };
         // 担当を外して、また別のタスクで始めることもある
         let made = t.moves.iter().filter_map(|m| m.assignee.as_ref()).filter(|a| !a.added);
         out.extend(made.map(|a| (a.task.clone(), name.clone())));
@@ -935,7 +942,7 @@ mod tests {
             given("garenne: 一覧を速くする", &[("t-a", false)]),
             given("garenne: 通知を直す", &[("t-b", false), ("t-c", false), ("t-a", true)]),
             given("看板を軽くする:描き直しを減らす", &[("t-e", false)]),
-            named,
+            named.clone(),
         ];
         let names = task_names(&all);
         let names: Vec<_> = names.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -950,6 +957,11 @@ mod tests {
                 ("t-e", "看板を軽くする")
             ]
         );
+        // 同じ名前を書いたら、どちらも題。片方が終われば、残ったほうは短い名前
+        let twin = Ticket { short: named.short.clone(), ..given("列の幅", &[("t-f", false)]) };
+        let of = |a: &Ticket, b: &Ticket| task_names([a, b]).into_values().collect::<Vec<_>>();
+        assert_eq!(of(&named, &twin), ["garenne: 列を動かす", "列の幅"]);
+        assert_eq!(of(&Ticket { state: State::Done, ..named }, &twin), ["garenne: 列を動かす", "列の操作"]);
     }
 
     #[test]
