@@ -34,7 +34,15 @@ fn stage(s: &mut Screen, p: &Iphone, operate: bool) -> Value {
 
 /// つなぐ。切り替えを断られたら、その番号
 fn dial(site: &Site, token: &str, more: &[(&'static str, &str)]) -> Result<WebSocket<TcpStream>, u16> {
-    let stream = TcpStream::connect(&site.at).unwrap();
+    dial_on(TcpStream::connect(&site.at).unwrap(), site, token, more)
+}
+
+fn dial_on(
+    stream: TcpStream,
+    site: &Site,
+    token: &str,
+    more: &[(&'static str, &str)],
+) -> Result<WebSocket<TcpStream>, u16> {
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     let mut req = format!("ws://{}/api/operate", site.at).into_client_request().unwrap();
     req.headers_mut().insert("x-garenne", "1".parse().unwrap());
@@ -77,10 +85,26 @@ fn prove(ws: &mut WebSocket<TcpStream>, signature: &str) -> Result<Value, String
 }
 
 fn begin(p: &Iphone, site: &Site) -> WebSocket<TcpStream> {
-    let mut ws = dial(site, &p.token, &[]).unwrap();
+    begin_on(TcpStream::connect(&site.at).unwrap(), p, site)
+}
+
+fn begin_on(stream: TcpStream, p: &Iphone, site: &Site) -> WebSocket<TcpStream> {
+    let mut ws = dial_on(stream, site, &p.token, &[]).unwrap();
     let n = nonce(&mut ws);
     assert_eq!(prove(&mut ws, &sign(p, site, &n)).unwrap()["t"], "ready");
     ws
+}
+
+/// 受け取る側の OS に溜め込ませないつなぎ(読むのを遅くすると、遅い回線と同じ様子になる)
+fn narrow(site: &Site) -> TcpStream {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_io().build().unwrap();
+    let stream = rt.block_on(async {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_recv_buffer_size(16 << 10).unwrap();
+        socket.connect(site.at.parse().unwrap()).await.unwrap().into_std().unwrap()
+    });
+    stream.set_nonblocking(false).unwrap();
+    stream
 }
 
 /// 記録の行(時刻を除く)。`n` 行になるまで待つ
@@ -492,10 +516,6 @@ fn a_silent_phone_is_let_go() {
     let site = on(&mut s);
     let p = pair(&site, &mut s);
     done(stage(&mut s, &p, true));
-    // 長い履歴を出すエージェント
-    let agent = l.core.dir.join("bin/claude");
-    let text = std::fs::read_to_string(&agent).unwrap().replace("exec sleep 600", "seq 1 60000; exec cat");
-    std::fs::write(&agent, text).unwrap();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let rec = l.sessions().into_iter().find(|s| s["id"] == desk.as_str()).unwrap();
     let op =
@@ -515,25 +535,6 @@ fn a_silent_phone_is_let_go() {
             m => assert!(!m.unwrap().is_close()),
         }
     }
-    // 遅い回線で長い履歴を受け取っているあいだは、離されない
-    let small: libc::c_int = 16 << 10;
-    let fd = std::os::fd::AsRawFd::as_raw_fd(ws.get_ref());
-    let set = unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, (&raw const small).cast(), 4) };
-    assert_eq!(set, 0);
-    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
-    let (from, mut got) = (Instant::now(), Vec::new());
-    while !String::from_utf8_lossy(&got[got.len().saturating_sub(40_000)..]).contains("60000") {
-        match ws.read() {
-            Ok(Message::Binary(b)) => {
-                got.extend_from_slice(&b);
-                std::thread::sleep(Duration::from_millis(b.len() as u64 / 50));
-            }
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            m => assert!(!m.unwrap().is_close()),
-        }
-        assert!(from.elapsed() < Duration::from_secs(40), "{}", got.len());
-    }
-    assert!(from.elapsed() > Duration::from_secs(3));
     // 読むのをやめると、小さい出力が流れ続けていても、離される
     tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
     let from = Instant::now();
@@ -544,6 +545,40 @@ fn a_silent_phone_is_let_go() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(record(&l, 4)[3]["why"], "端末が切った");
+}
+
+/// 遅い回線で長い履歴を受け取っているあいだは、返事が遅れても離されない
+#[test]
+fn a_slow_phone_is_not_taken_for_gone() {
+    let (l, _t) = launch_with(|_, cmd| {
+        // 履歴を流し終えるより短く、受け取る側の OS に残る分(百数十 KB)を下の速さで読み終えるより長く
+        cmd.env("GARENNE_OPERATE_LOST_MS", "4000");
+    });
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    // 長い履歴を出すエージェント
+    let agent = l.core.dir.join("bin/claude");
+    let text = std::fs::read_to_string(&agent).unwrap().replace("exec sleep 600", "seq 1 120000; exec cat");
+    std::fs::write(&agent, text).unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    std::thread::sleep(Duration::from_secs(2));
+    let mut ws = begin_on(narrow(&site), &p, &site);
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    let (from, mut got) = (Instant::now(), Vec::new());
+    while !String::from_utf8_lossy(&got[got.len().saturating_sub(40_000)..]).contains("120000") {
+        match ws.read() {
+            Ok(Message::Binary(b)) => {
+                got.extend_from_slice(&b);
+                std::thread::sleep(Duration::from_millis(b.len() as u64 / 100));
+            }
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            m => assert!(!m.unwrap().is_close()),
+        }
+        assert!(from.elapsed() < Duration::from_secs(40), "{}", got.len());
+    }
+    assert!(from.elapsed() > Duration::from_secs(5));
 }
 
 /// シェルのペインのエージェントは開けない(終わったあと、打った文がシェルで動いてしまう)

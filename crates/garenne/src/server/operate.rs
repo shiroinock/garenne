@@ -226,7 +226,7 @@ fn write(core: &Core, ev: Event) {
     }
 }
 
-pub(super) async fn run(core: Arc<Core>, s: Start) {
+pub(super) async fn run(core: Arc<Core>, s: Start, link: std::os::fd::OwnedFd) {
     // 見る前から待っておく(見てから確かめるまでのあいだの取り消しと、本体の入れ替えを、取りこぼさない)
     let mut cut = core.phone.cut.subscribe();
     let busy = Busy::new(&core.busy);
@@ -267,7 +267,7 @@ pub(super) async fn run(core: Arc<Core>, s: Start) {
             why
         }
         () = session.expired() => LATE,
-        why = serve(&mut ws, &session) => why,
+        why = serve(&mut ws, &session, &link) => why,
     };
     session.why = why;
     // 送りかけのターミナルの中身が残っていれば、閉じる知らせを送らずに捨てる(知らせより先に、その中身が送られてしまうので)
@@ -499,6 +499,20 @@ fn fits(cols: u16, rows: u16) -> bool {
 /// 圏外になった・アプリが止められたとみなすまでの間
 const LOST: Duration = Duration::from_secs(30);
 
+/// 送ったが、まだ相手に届いていないバイト数。分からなければ 0(返事だけで決める)
+fn undelivered(link: &std::os::fd::OwnedFd) -> usize {
+    use std::os::fd::AsRawFd;
+    let mut n: libc::c_int = 0;
+    #[cfg(target_os = "macos")]
+    let r = unsafe {
+        let mut len = std::mem::size_of_val(&n) as libc::socklen_t;
+        libc::getsockopt(link.as_raw_fd(), libc::SOL_SOCKET, libc::SO_NWRITE, (&raw mut n).cast(), &mut len)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let r = unsafe { libc::ioctl(link.as_raw_fd(), libc::TIOCOUTQ, &raw mut n) };
+    if r == 0 { n.max(0) as usize } else { 0 }
+}
+
 /// つなぎで起きたこと
 enum Got {
     Said(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
@@ -507,7 +521,7 @@ enum Got {
 }
 
 /// 確かめを通ったつなぎ。終わったわけを返す(触らないことと、切ることは、呼び手が見る)
-async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
+async fn serve(ws: &mut Ws, session: &Session, link: &std::os::fd::OwnedFd) -> &'static str {
     use garenne_pty::proto::{FRAME_OWN, FRAME_RESIZE, OUT_DATA, OUT_EXIT, OUT_SIZE, resize_payload};
     const GONE: &str = "端末が切った";
     let core = &session.core;
@@ -517,6 +531,8 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
     let lost = shorter("GARENNE_OPERATE_LOST_MS", LOST);
     let mut look = tokio::time::interval(lost / 6);
     let mut heard = tokio::time::Instant::now();
+    // 前に見たときに、端末に届いていなかった量と、そのあと送った量
+    let (mut queued, mut sent) = (0, 0);
     let mut term: Option<Terminal> = None;
     // 閉じたが、打ってあったものをまだ渡しているもの
     let mut leaving = Vec::new();
@@ -534,6 +550,13 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
         }
         let out = match got {
             Got::Look => {
+                // 遅い回線に溜まっているものが減っていれば、生きている(返事は、その後ろに並ぶので、流し終えるまで来ない)。
+                // 少ししか溜まっていなければ、返事だけで決める(止められたアプリでも、少しなら OS が受け取るので)
+                let now = undelivered(link);
+                if queued >= 4096 && now < queued + sent {
+                    heard = tokio::time::Instant::now();
+                }
+                (queued, sent) = (now, 0);
                 if heard.elapsed() > lost {
                     return GONE;
                 }
@@ -612,18 +635,18 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
             }
             Got::Frame(f) => match f {
                 Some((OUT_DATA, b)) => {
-                    let from = tokio::time::Instant::now();
                     // 遅い回線でも時間切れにならないように、小さく分けて送る
                     for part in b.chunks(16 << 10) {
+                        let from = tokio::time::Instant::now();
                         if let Err(why) = session.push(ws, Message::binary(part.to_vec())).await {
                             return why;
                         }
+                        // 待たされてから送れたのは、端末が前の分を受け取ったから
+                        if from.elapsed() > Duration::from_millis(20) {
+                            heard = tokio::time::Instant::now();
+                        }
                     }
-                    // 待たされてから送れたのは、端末が前の分を受け取ったから(遅い回線で長い履歴を流しているあいだは、返事が届かない)。
-                    // すぐ送れたのは、手元に溜まっただけかもしれない
-                    if from.elapsed() > Duration::from_millis(20) {
-                        heard = tokio::time::Instant::now();
-                    }
+                    sent += b.len();
                     continue;
                 }
                 Some((OUT_SIZE, b)) if b.len() == 5 => OperateOut::Size {
