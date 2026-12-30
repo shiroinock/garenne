@@ -63,6 +63,7 @@ enum KanbanText {
     static func planned(_ title: String) -> String { "まだ出していない:\(title)" }
     static let openPr = "GitHub で開く"
     static let log = "ログを見る"
+    static let picked = "進めたもの:"
     static let checks = "流した検査:", heavy = "重い指摘", light = "軽い指摘", accepted = "採用", rejected = "却下"
     static let notEnded = "まだ終わっていない"
     static let older = "これより古い報告は省いた"
