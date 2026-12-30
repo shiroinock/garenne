@@ -528,10 +528,7 @@ fn nothing_is_told_without_the_setting() {
 fn a_stuck_key_reader_is_called_only_once() {
     // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
     let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
-        let op = format!(
-            "#!/bin/sh\necho \"$OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n",
-            dir.display()
-        );
+        let op = format!("#!/bin/sh\necho \"$OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n", dir.display());
         std::fs::write(dir.join("op"), op).unwrap();
         std::fs::set_permissions(dir.join("op"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
