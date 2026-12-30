@@ -483,7 +483,11 @@ fn stand_in(v: &serde_json::Value, seq: u64) -> Result<Notice> {
             out = with;
         }
     }
-    let n: Notice = serde_json::from_value(out)?;
+    let mut n: Notice = serde_json::from_value(out)?;
+    // 本文の読めない答えは、答えとして自動で渡さない(渡すと済んだことになり、読める版に戻っても出てこない)
+    if !v["body"].is_string() {
+        n.answer = None;
+    }
     // 届いたことだけを知らせる文は、文そのもので見分けるので、変えない
     if only_arrived(&n.body) {
         return Ok(n);
@@ -512,12 +516,12 @@ fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> R
             if !v["v"].is_u64() || !v["t"].is_string() {
                 bail!("{} の {} 行目が読めない: {why}", path.display(), i + 1);
             }
-            skipped(i + 1, why);
             let seq = b.notices.len() as u64;
+            if v["t"] == "notice" && v["seq"].is_u64() && v["seq"] != seq {
+                bail!("{} の {} 行目の通し番号が飛んでいる", path.display(), i + 1);
+            }
+            skipped(i + 1, why);
             match v["t"].as_str().unwrap_or_default() {
-                "notice" if v["seq"].is_u64() && v["seq"] != seq => {
-                    bail!("{} の {} 行目の通し番号が飛んでいる", path.display(), i + 1)
-                }
                 "notice" => b.notices.push(stand_in(&v, seq)?),
                 // 済んだものが、また届いたことにならないように
                 "read" => {
@@ -586,6 +590,11 @@ mod tests {
         assert_eq!(got, want.map(|(s, f, k, t)| (s, f.to_string(), k, t)));
         assert_eq!((b.notices[1].answer.as_deref(), b.notices[2].ticket.as_deref()), (Some("q-1"), None));
         assert!(b.notices[1].body.ends_with("\n二") && b.notices[3].body == "四");
+        // 本文の読めない答えは、答えとして渡さない
+        let odd =
+            r#"{"v":1,"t":"notice","seq":0,"from":"human","kind":"answer","body":{"md":"x"},"at_ms":1,"answer":"q-1"}"#;
+        let b = parse("x.jsonl".into(), odd.as_bytes(), |_, _| {}).unwrap();
+        assert_eq!((b.notices[0].from.as_str(), b.notices[0].answer.as_deref()), ("human", None));
         // 壊れたもの(JSON でない・版と種類が無い・通し番号が飛んでいる)は、箱ごと使わない
         let far = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"info","body":"","at_ms":1}"#;
         let far2 = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"alarm","body":"","at_ms":1}"#;
