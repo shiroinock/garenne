@@ -10,6 +10,7 @@ enum AnswerText {
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
     static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
     static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
+    static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
@@ -140,14 +141,21 @@ final class AnswerState: ObservableObject {
         close()
         // 重ねて出しているサイドバーに隠れないように(見えない質問が、キーを受けてしまう)
         SidebarState.shared.yield()
-        func place(_ talk: Pane?) {
+        let (space, front) = (ws.current, ws.focused)
+        func place(_ talk: Pane?) -> Bool {
+            // シェルを確かめているあいだに、人がほかへ移ったか、質問が無くなった。いま打っているところに割り込まない
+            guard ws.current == space, ws.focused == front, !SwitcherState.takesKeys, SessionsModel.shared.asks.contains(where: { $0.id == a.id }) else {
+                SessionsModel.shared.error = AnswerText.notMoved
+                return false
+            }
             // シェルを確かめているあいだに、ほかで戻されていれば、それを使う
             ws.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk ?? s.flatMap(ws.pane(showing:)), newSpace: newSpace, wide: wide)
+            return true
         }
         // 離しておいたシェルの中で動いているなら、シェルを戻して一緒に出す
         if talk == nil, let s, s.isPane, let key = ws.detached.first(where: { Launch.shellPty($0) == s.pty }) {
             ws.attach(key, place: place)
-        } else { place(talk) }
+        } else { _ = place(talk) }
     }
 
     /// `id` があれば、それを選んで見せる

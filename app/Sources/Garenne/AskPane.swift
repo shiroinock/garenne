@@ -103,12 +103,14 @@ final class AskPaneView: NSHostingView<AnyView> {
     }
 
     /// 押したところが受け手にならないもの(余白・選択肢など)でも、キーを受ける。枠だけがここに付いて、打ったキーが隣のターミナルに
-    /// 届かないように。文を選んでいるときは、選んだままにする。`leave` なら、書いていた欄からも出る
+    /// 届かないように。文を選んでいるときは、選んだままにする。`leave` なら、書いていた欄や、選んだ文からも離れる
     private func take(leave: Bool = false) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !SwitcherState.takesKeys else { return }
+            // 押した時点で、もう受けている。前に書いていた欄には戻さない
+            if window?.firstResponder === self { memory.field = nil; return }
             if let r = responder {
-                guard let t = r as? NSText, t.isEditable ? leave : t.selectedRange.length == 0 else { return }
+                guard let t = r as? NSText, leave || (!t.isEditable && t.selectedRange.length == 0) else { return }
             }
             memory.field = nil
             window?.makeFirstResponder(self)
@@ -118,8 +120,9 @@ final class AskPaneView: NSHostingView<AnyView> {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
         if hit != nil, let e = NSApp.currentEvent, e.type == .leftMouseDown, e.window === window {
-            // 欄の外を押したら、書いていた欄から出る(数字で選び直せるように)
-            take(leave: !(hit is NSText || hit is NSTextField))
+            // 欄の外を押したら、書いていた欄から出る(数字で選び直せるように)。文の上なら、引いて選び始めたのかもしれないので、離してから
+            // 決める(`TapGesture`)
+            if !(hit is NSText || hit is NSTextField) { take(leave: true) }
         }
         return hit
     }
@@ -146,8 +149,18 @@ final class AskPaneView: NSHostingView<AnyView> {
               let r = responder, !SwitcherState.takesKeys else { return super.performKeyEquivalent(with: e) }
         // 変換の途中の文は、まだ書きかけに入っていない。すぐ送るので、欠けたまま送らないように、変換を終えるのを待つ
         if (r as? NSTextView)?.hasMarkedText() == true { return false }
-        if let a = current, AnswerState.ready(a, SessionsModel.shared.drafts[a.id]) { SessionsModel.shared.answer(a) }
+        if let a = current, AnswerState.ready(a, SessionsModel.shared.drafts[a.id]) { Self.send(a) }
         return true
+    }
+
+    /// 答える。断られたときに、このペインが見えていなければ(ほかのワークスペースに移った、など)、わけを窓の下に出す
+    static func send(_ a: Ask) {
+        let model = SessionsModel.shared, d = model.drafts[a.id], c = a.choices.first { $0.key == d?.choice }
+        let label = c.map { $0.key == AskDraft.other ? d?.said($0) ?? "" : $0.label } ?? ""
+        model.answer(a) { why in
+            guard SwitcherState.takesKeys || !Workspace.shared.panes.contains(where: { $0.content == .ask(a.id) }) else { return }
+            SessionsModel.shared.error = AnswerText.refused(label, why)
+        }
     }
 }
 
@@ -166,7 +179,7 @@ private struct AskPane: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let ask {
-                    AskCard(model: model, ask: ask, answersFirst: low, memory: memory, writes: memory.writes)
+                    AskCard(model: model, ask: ask, answersFirst: low, memory: memory, writes: memory.writes, send: { AskPaneView.send(ask) })
                         .onAppear { DispatchQueue.main.async(execute: back) }
                     Text("1〜9 選ぶ   esc 欄から出る   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {

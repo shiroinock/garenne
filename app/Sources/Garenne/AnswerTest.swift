@@ -496,6 +496,29 @@ extension SelfTest {
             check("click-note", (w.firstResponder as? NSTextView)?.isEditable == true && ws.focusedPane?.content == .ask(ask.id))
             click(w, at(4, box.bounds.height - 6))
             await rest(0.5)
+            // 書いていた欄からターミナルに移り、余白を押すと、欄でなく選択肢に戻る
+            click(w, at(120, 163))
+            await rest(0.6)
+            await toTerminal()
+            click(w, at(4, box.bounds.height - 6))
+            await rest(0.6)
+            check("margin-again", responder() == "AskPaneView")
+            // 質問の文を引いて選ぶと、選んだままになり、引用は、質問を書いたリードに入る
+            let (from, to) = (at(26, 57), at(150, 57))
+            for (t, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, CGPoint(x: (from.x + to.x) / 2, y: from.y)), (.leftMouseDragged, to), (.leftMouseUp, to)] {
+                NSEvent.mouseEvent(with: t, location: NSPoint(x: p.x, y: w.frame.height - p.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseUp ? 0 : 1).map { NSApp.postEvent($0, atStart: false) }
+            }
+            await rest(0.8)
+            let picked = w.firstResponder as? NSText
+            check("drag-select \(picked?.selectedRange.length ?? -1)", picked?.isEditable == false && (picked?.selectedRange.length ?? 0) > 0)
+            Quote.shared.run()
+            // 偽のリードは貼り付けを受けられないので、断る文に出る名前で、入れる先を確かめる
+            await until { model.error != nil }
+            check("quote error=\(model.error ?? "-")", model.error?.contains(model.name(of: lead)) == true)
+            model.error = nil
+            click(w, at(4, box.bounds.height - 6))
+            await rest(0.6)
             // 「どれでもない」を数字で選ぶと、そのまま書ける
             key("\(ask.choices.count)", 18)
             await rest(0.6)

@@ -99,6 +99,8 @@ struct AskCard: View {
     /// 質問のペインで、書いている欄を覚えておくところ。`writes` が増えたら、そこに受け手を移す
     var memory: AskMemory?
     var writes = 0
+    /// 「答える」を押したとき(無ければ、そのまま送る)
+    var send: (() -> Void)?
     enum Field { case text, note }
     @FocusState private var field: Field?
 
@@ -124,7 +126,7 @@ struct AskCard: View {
             HStack(alignment: .bottom) {
                 AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
                     .focused($field, equals: .note)
-                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
+                Button(d.sending ? "送っている…" : "答える") { if let send { send() } else { model.answer(ask) } }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {

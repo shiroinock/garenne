@@ -321,26 +321,28 @@ final class Workspace: ObservableObject {
 
     /// デタッチしたシェルを、ペインに戻す。もう終わっていれば、戻さずに一覧から外す(そのままつなぐと、
     /// `garenne-pty open` が別の新しいシェルを立てるので)
-    /// `place` があれば、開く代わりに、戻したペインを渡す(戻せなければ nil)
-    func attach(_ key: String, place: ((Pane?) -> Void)? = nil) {
-        guard detached.contains(key) else { place?(nil); return }
+    /// `place` があれば、開く代わりに、戻したペインを渡す(戻せなければ nil)。置かなければ false を返す(離したままにする)
+    func attach(_ key: String, place: ((Pane?) -> Bool)? = nil) {
+        guard detached.contains(key) else { _ = place?(nil); return }
         Launch.shellState(key) { [self] state in
             // 確かめているあいだに、もう戻した・止めた
-            guard detached.contains(key) else { place?(nil); return }
+            guard detached.contains(key) else { _ = place?(nil); return }
             switch state {
             case .running:
                 SessionsModel.shared.error = nil
-                if let place { place(Pane(content: .shell(key))) } else { open(.shell(key), later: true) }
+                if let place {
+                    guard place(Pane(content: .shell(key))) else { return }
+                } else { open(.shell(key), later: true) }
                 detached.removeAll { $0 == key }
             case .ended:
                 stopDetached(key)
                 SessionsModel.shared.error = "デタッチしたシェルは、もう終わっていた"
-                place?(nil)
+                _ = place?(nil)
             case .unknown:
                 // 動いているかもしれないので、覚えたままにする(つなぐと新しいシェルが立つか、案内だけのペインになり、
                 // それを閉じたときに、残したはずのシェルを止めてしまう)
                 SessionsModel.shared.error = "シェルの持ち手(garenne-pty)に確かめられないので、デタッチしたシェルを戻せない"
-                place?(nil)
+                _ = place?(nil)
             }
         }
     }
