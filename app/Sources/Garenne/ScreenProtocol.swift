@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 27
+let screenRevision: UInt32 = 28
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -372,6 +372,27 @@ struct Notice: Codable, Equatable, Sendable {
         case kind
         case pending
         case seq
+    }
+}
+
+/// スマホからの操作1つ
+struct OperatingView: Codable, Equatable, Sendable {
+    /// 端末の ID(`phone_stage` で下げると、その場で切れる)
+    var device: String
+    /// 端末の名前
+    var name: String
+    /// 開いているターミナルのセッション(まだ開いていなければ無し)
+    var session: String?
+    var sinceMs: UInt64
+    /// そのセッションの呼び名(例:「看板の速さ」のリード)
+    var who: String?
+
+    enum CodingKeys: String, CodingKey {
+        case device
+        case name
+        case session
+        case sinceMs = "since_ms"
+        case who
     }
 }
 
@@ -1247,6 +1268,8 @@ struct Snapshot: Codable, Equatable, Sendable {
     var asks: [Ask]
     /// チケットと routine の様子(版 10 から)
     var board: BoardMark?
+    /// いまスマホから操作しているもの(版 28 から。無ければ付けない)
+    var operating: [OperatingView]?
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)
     var paces: [UsagePace]?
     /// 重い処理の列の数(版 9 から)

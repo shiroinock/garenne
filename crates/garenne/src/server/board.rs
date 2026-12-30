@@ -14,6 +14,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 終わったチケットとタスクを出す数
 const CLOSED: usize = 30;
 
+/// どの仕事にも属さないセッションの呼び名
+pub(super) const OTHER: &str = "ほかのセッション";
+
 pub(super) struct Names {
     pub(super) tasks: BTreeMap<String, TaskRec>,
     roles: BTreeMap<String, Role>,
@@ -74,7 +77,7 @@ impl Names {
             (Some(t), Some(Role::Implement)) => format!("「{}」の実装", self.name(t)),
             (Some(t), Some(Role::Review)) => format!("「{}」のレビュー", self.name(t)),
             (Some(t), _) => format!("「{}」の中のセッション", self.name(t)),
-            (None, _) => "ほかのセッション".into(),
+            (None, _) => OTHER.into(),
         }
     }
 
