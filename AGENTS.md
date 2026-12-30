@@ -7,7 +7,8 @@ garenne で作業するエージェント(Claude Code・Codex など)への決�
 CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwin で `nix flake check` と `nix build` を流す。公開リポジトリでは、GitHub の標準の macOS の runner も無料で使える(2026-12-30 に、手元の Mac だけで確かめる形から変えた)。
 
 - aarch64-darwin の CI が緑なら、手元の Mac で同じ検査を流し直さなくてよい。
-- CI の Mac に無いもの(アプリの組み立てと画面の試し、iPhone のアプリ)は、これまでどおり手元の Mac で確かめる。
+- Mac のアプリの型の誤りと、iPhone のアプリの組み立て(`scripts/ios.sh check`)は、CI の `apple` が見る(まだ必須ではない)。緑なら、手元で組み立て直さなくてよい。
+- `apple` が見ないもの(Ghostty とのリンク、画面の見え方)は、これまでどおり手元の Mac で確かめる。
 - CI の aarch64-darwin が使えないとき(runner が空かない、など)は、PR の head のコミットを未コミットの変更の無い状態にして、手元の Mac で次を流す。
 
   ```sh
@@ -15,7 +16,7 @@ CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwi
   nix build --print-build-logs
   ```
 
-- `ios/`・`schema/phone.json`・`scripts/ios.sh` を変えた PR では、`scripts/ios.sh check` も流す(iOS の組み立ては Xcode が要り、CI にも `nix flake check` にも入っていない)。結果も報告に書く。
+- `ios/`・`schema/phone.json`・`scripts/ios.sh` を変えた PR では、CI の `apple` の結果も報告に書く(`apple` が使えないときは、手元で `scripts/ios.sh check` を流す)。
 - マージできる状態の報告(束ね役・窓口への ask など)に、その結果を書く:確かめた head の SHA、それぞれのコマンドが通ったか、落ちたなら落ちた検査とその要旨。
 - head が動いたら(レビューの直しなど)、動いたあとのコミットの結果を見る。
 - どの環境で落ちても、マージできる状態にしない。
