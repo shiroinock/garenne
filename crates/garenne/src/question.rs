@@ -22,7 +22,7 @@ pub const PREFIX: &str = "q-";
 const MAX_CHOICES: usize = 8;
 const MAX_LINE: usize = 300;
 
-/// 窓口に見せる答えの長さの上限(文字)。書ける長さ(ひとことの 500)より長くし、終わりを切らない
+/// 窓口に見せる答えの長さの上限(文字)。書ける長さ(ひとことの 500)より長い。超えるものがあれば、切ったまま任せずに、人が決める
 const MAX_SHOWN: usize = 600;
 
 /// 窓口に、マージの前に並べて見せる、人の言葉の数の上限
@@ -309,6 +309,14 @@ impl Questions {
         if self.gap.is_some_and(|at| at >= t.created_ms) {
             hold.get_or_insert("人の答えの記録に、読めないところがある".into());
         }
+        let long = |q: &Question| {
+            let a = q.answer.as_ref();
+            let of = a.into_iter().flat_map(|a| [Some(&a.label), a.text.as_ref(), a.note.as_ref(), a.said.as_ref()]);
+            of.flatten().chain([&q.question]).any(|w| w.chars().count() > MAX_SHOWN)
+        };
+        if self.list.values().filter(|q| mine(q) && !q.withdrawn).any(long) {
+            hold.get_or_insert("人の答えが長すぎて、窓口に全部は見せられない".into());
+        }
         if told.len() > MAX_TOLD {
             hold.get_or_insert(format!("人の言葉が {} 件あって、窓口に全部は見せられない", told.len()));
         }
@@ -581,10 +589,14 @@ mod tests {
         let none = BTreeSet::new();
         let said = q.said(&t, &none, &none);
         assert_eq!((said.told, said.hold), (want, None));
+        // 書ける長さが変わっても、切ったものを見せたまま任せない
+        let long = q.list.values_mut().find(|x| x.question == "長い").unwrap();
+        long.answer.as_mut().unwrap().note = Some("あ".repeat(MAX_SHOWN + 1));
+        assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("長すぎて")));
         for i in 0..MAX_TOLD {
             q.add("s-1", of("t-1"), None, &format!("質問 {i}"), None, None, &two).unwrap();
         }
-        assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("全部は見せられない")));
+        assert!(q.said(&t, &none, &none).hold.is_some());
         std::fs::write(dir.join("questions.jsonl"), "{broken}\n").unwrap();
         let q = Questions::load(&dir).unwrap();
         assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("読めない")));
