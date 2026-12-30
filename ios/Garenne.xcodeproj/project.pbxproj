@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A00000000000000000000042 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = A00000000000000000000041 /* SwiftTerm */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		A00000000000000000000004 /* Garenne.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Garenne.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000007 /* Config.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config.xcconfig; sourceTree = "<group>"; };
@@ -42,6 +46,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A00000000000000000000042 /* SwiftTerm in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +93,9 @@
 				A00000000000000000000006 /* Kit/Sources/GarenneKit */,
 			);
 			name = Garenne;
+			packageProductDependencies = (
+				A00000000000000000000041 /* SwiftTerm */,
+			);
 			productName = Garenne;
 			productReference = A00000000000000000000004 /* Garenne.app */;
 			productType = "com.apple.product-type.application";
@@ -110,6 +118,9 @@
 			);
 			mainGroup = A00000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				A00000000000000000000040 /* XCLocalSwiftPackageReference "Terminal" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A00000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -235,6 +246,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		A00000000000000000000040 /* XCLocalSwiftPackageReference "Terminal" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Terminal;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A00000000000000000000041 /* SwiftTerm */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftTerm;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A00000000000000000000001 /* Project object */;
 }

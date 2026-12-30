@@ -33,6 +33,8 @@ const LOOK: Duration = Duration::from_millis(50);
 
 /// `garenne far serve`:SSH から頼まれたものだけを受ける
 pub fn serve(root: &Path) -> Result<()> {
+    // 道具を探すところを、流すコマンドと同じにする
+    unsafe { std::env::set_var("PATH", path()) };
     let asked = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
     std::fs::create_dir_all(root.join("jobs"))?;
     std::fs::create_dir_all(root.join("slots"))?;

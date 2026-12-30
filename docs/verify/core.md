@@ -6,7 +6,7 @@
 
 ```sh
 nix develop -c cargo build
-scripts/verify.sh new        # 置き場を作り、場所(/tmp/gv.…)を出す
+scripts/verify.sh new        # 置き場を作り、場所を出す(garenne の管理下。/tmp には作らない)
 ```
 
 置き場の `env.sh` を読むと、garenne の CLI・本体・持ち手が、どれもこのチェックアウトの `target/debug` のものになり、データもソケットも置き場の中に入る。`claude` と `codex` は、待つだけの偽物になる。
@@ -35,6 +35,10 @@ scripts/verify.sh new        # 置き場を作り、場所(/tmp/gv.…)を出す
    $GARENNE_BIN sessions
    $GARENNE_BIN inbox --peek --session <3 で立てた ID>
    ```
+
+5. マージに関わる変更なら、試しの GitHub(`crates/garenne/tests/core/flows.rs` の `fake_github` と同じ形の偽の `gh`)で、人がよいと言わないままマージされる道が無いかを、答え方・操作・順を変えて探す。
+   - **本物のリポジトリの設定を書き換えない。** 設定(送り先など)は、どの worktree でも共用なので、1つの間違いが全員に効く。台本の頭で `set -eu` とし、`cd "$G"` で作業フォルダの外に出てから流す。場所の変数は `git -C "${slot:?}"` のように書き、空なら止める(空の `git -C ""` は、いまいるフォルダに効く)。`remote set-url`・`git config`・`commit`・`push` の前に、`git -C "${slot:?}" rev-parse --show-toplevel` が `$G` の中なのを確かめる。
+   - 任せる範囲の表と `merge.toml` をどう決めても、窓口とリードだけでは決められない。
 
 **変更に関わるものだけを答えに入れる**(ほかに気付いたことは `noticed` で入れる)。「確かめられなかった」が1つでもあると、段は止まる。下で確かめられないとしているものも、変更に関わらなければ答えに入れない。
 

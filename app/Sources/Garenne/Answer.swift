@@ -139,8 +139,8 @@ final class AnswerState: ObservableObject {
         ViewerLog.write("out", to: "answer.jsonl", ["to": newSpace ? "space" : "pane"])
         SwitcherState.closeSearch()
         close()
-        // 重ねて出しているサイドバーに隠れないように(見えない質問が、キーを受けてしまう)
-        SidebarState.shared.yield()
+        // 重ねて出している看板に隠れないように(見えない質問が、キーを受けてしまう)
+        Overlays.yield()
         let (space, front) = (ws.current, ws.focused)
         func place(_ talk: Pane?) -> Bool {
             // シェルを確かめているあいだに、人がほかへ移ったか、質問が無くなった。いま打っているところに割り込まない
@@ -516,8 +516,8 @@ final class AnswerState: ObservableObject {
     /// 離しておいたシェルを、ペインに戻してそこへ移る(このモードは閉じる)
     func bringBack(_ s: SessionView) {
         close()
-        // 重ねて出しているサイドバーに隠れないように
-        SidebarState.shared.yield()
+        // 重ねて出している看板に隠れないように
+        Overlays.yield()
         model.show(s)
     }
 
@@ -1036,7 +1036,7 @@ struct AnswerKeys: NSViewRepresentable {
                 return
             }
             state.terminal(false)
-            // 後ろのサイドバーなどの書く欄に移った(ここの欄なら、少しあとに writing が立つ)
+            // 後ろの画面の書く欄に移った(ここの欄なら、少しあとに writing が立つ)
             if let t = r as? NSTextView, t.isFieldEditor, t.isEditable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
                     if let self, state.isOpen, !state.writing, !SwitcherState.searching, self.window?.firstResponder === t { self.window?.makeFirstResponder(self) }
@@ -1047,7 +1047,7 @@ struct AnswerKeys: NSViewRepresentable {
             if let t = r as? NSText, !t.isEditable, !PaneContent.holds(t) { return state.reads() }
             if r === self { return state.landed() }
             if SwitcherState.searching { return }
-            if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
+            if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || PaneContent.holds(r) { w.makeFirstResponder(self) }
         }
 
         /// 窓に届く前に、ここで扱うキーか

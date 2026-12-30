@@ -25,7 +25,10 @@ impl Far {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let f = Far { dir };
-        f.write("config/garenne/places.toml", "[place.studio]\nconnect = \"ssh\"\nhost = \"ci@mini\"\n");
+        f.write(
+            "config/garenne/places.toml",
+            "[place.studio]\nconnect = \"ssh\"\nhost = \"ci@mini\"\ndata = \"private\"\n",
+        );
         // 指定を読み飛ばし、相手の名前を捨てて、残りを向こうの口に渡す。`down` があればつながらず、`cut` に書いた秒で切れる
         f.write(
             "ssh",
@@ -195,6 +198,10 @@ fn what_is_not_known_is_never_taken_as_passed() {
     ok(&f.run("sleep 5"));
     assert!(!late.exists());
 
+    // 非公開のものを渡してよいと書いていない相手には、送らない
+    f.write("config/garenne/places.toml", "[place.studio]\nconnect = \"ssh\"\nhost = \"ci@mini\"\n");
+    let o = f.run("exit 0");
+    assert!(o.status.code() == Some(125) && text(&o).1.contains("公開のもの"), "{o:?}");
     // 相手が決まっていなくても、流していないと分かる
     std::fs::remove_file(f.dir.join("config/garenne/places.toml")).unwrap();
     assert_eq!(f.run("exit 0").status.code(), Some(125));
@@ -314,8 +321,17 @@ fn the_queue_sends_what_cannot_run_here() {
     let config = l.core.dir.join("config");
     std::fs::create_dir_all(config.join("garenne")).unwrap();
     std::fs::write(config.join("garenne/places.toml"), places).unwrap();
+    // 相手にもある道具だけを使うものを送る
+    let cargo = l.core.dir.join("bin/cargo");
+    std::fs::write(&cargo, "#!/bin/sh\necho 'cargo 1.92.0 (振り)'\n").unwrap();
+    std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |more: &[&str], script: &str| {
         let mut c = crate::queue::queue_command(&l, None, &[more, &["--", "sh", "-c", script]].concat());
+        // 組み立ての環境の印があると、送らない
+        for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("CARGO_") || k.starts_with("RUST")) {
+            c.env_remove(k);
+        }
+        c.env_remove("NIX_CONFIG");
         c.current_dir(f.repo()).env("XDG_CONFIG_HOME", &config).env("GARENNE_SSH", &ssh);
         c.spawn().unwrap()
     };
@@ -323,14 +339,21 @@ fn the_queue_sends_what_cannot_run_here() {
         let o = c.wait_with_output().unwrap();
         (o.status.code(), text(&o).0)
     };
-    // 組み立てが見えるもの(cargo)は送る。ほかは、ここで流す
+    // 検査と分かるもの(cargo test)は送る。ほかは、ここで流す
     let slot = std::fs::canonicalize(&f.dir).unwrap().join("home/garenne-far/slots/0");
-    let far = "echo cargo; cat a.txt; pwd -P; exit 3";
-    assert_eq!(out(run(&[], far)), (Some(3), format!("cargo\none\n{}\n", slot.display())));
+    let far = "false && cargo test; cat a.txt; pwd -P; exit 3";
+    assert_eq!(out(run(&[], far)), (Some(3), format!("one\n{}\n", slot.display())));
     let here = std::fs::canonicalize(f.repo()).unwrap();
     assert_eq!(out(run(&[], "pwd -P")), (Some(0), format!("{}\n", here.display())));
     // はっきり指せば、ここで流せる
-    assert_eq!(out(run(&["--at", "here"], "echo cargo; pwd -P")), (Some(0), format!("cargo\n{}\n", here.display())));
+    assert_eq!(out(run(&["--at", "here"], "false && cargo test; pwd -P")), (Some(0), format!("{}\n", here.display())));
+
+    // 中から呼んでも、ここではさせないことは送る
+    let g = env!("CARGO_BIN_EXE_garenne");
+    let script = l.core.dir.join("check.sh");
+    std::fs::write(&script, format!("'{g}' queue run -- sh -c 'false && cargo test; pwd -P'\n")).unwrap();
+    let nested = format!("sh '{}'", script.display());
+    assert_eq!(out(run(&[], &nested)), (Some(0), format!("{}\n", slot.display())));
 
     // どこで、どの中身を流したかが残る
     let lines = || -> Vec<serde_json::Value> {
@@ -354,11 +377,29 @@ fn the_queue_sends_what_cannot_run_here() {
     // 送った中身が、いまの commit と同じなので、その commit で流したと数える
     assert_eq!(done["head"], git_in(&f.repo(), &["rev-parse", "HEAD"]).as_str());
 
-    // つながらなければ、ここへは回さずに待つ
+    // 送れない中身は、ここへも回さずに待つ(ここではさせないと決めてあるので)。わけは、列に出る
+    let held = |why: &str| {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
+            if q["waiting"][0]["hold"].as_str().is_some_and(|h| h.contains(why)) {
+                assert_eq!(q["running"], serde_json::json!([]), "枠を使ったまま");
+                return;
+            }
+            assert!(Instant::now() < end, "{why} が出ない: {q}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    f.write("repo/.env", "A=1\n");
+    let mut c = run(&[], "false && cargo test");
+    held("送れなかった");
+    c.kill().unwrap();
+    c.wait().unwrap();
+    std::fs::remove_file(f.repo().join(".env")).unwrap();
+    // つながらないときも同じ
     f.write("down", "");
-    let mut c = run(&[], "echo cargo again");
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(c.try_wait().unwrap().is_none());
+    let mut c = run(&[], "false && cargo test");
+    held("つながらない");
     c.kill().unwrap();
     c.wait().unwrap();
 }

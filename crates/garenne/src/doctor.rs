@@ -80,6 +80,8 @@ pub struct Report {
     pub slots: Vec<Slot>,
     /// 使っていないのに残っている、手で作った設定
     pub setups: Vec<crate::setup::Unused>,
+    /// 残っている試しの置き場
+    pub trials: Vec<crate::trial::Trial>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
 }
@@ -97,6 +99,10 @@ struct Line {
     slot_bytes: u64,
     #[serde(default)]
     setups: usize,
+    #[serde(default)]
+    trials: usize,
+    #[serde(default)]
+    trial_bytes: u64,
     unknown: usize,
 }
 
@@ -152,6 +158,10 @@ pub async fn run(data: &Path) -> Result<Report> {
         Ok(u) => r.setups = u,
         Err(e) => r.unknown.push(format!("手で作った設定の残りを見られない: {e:#}")),
     }
+    match crate::trial::list(true) {
+        Ok(v) => r.trials = v,
+        Err(e) => r.unknown.push(format!("試しの置き場を調べられない: {e:#}")),
+    }
     if data.is_dir() {
         let line = Line {
             v: LINE_VERSION,
@@ -162,6 +172,8 @@ pub async fn run(data: &Path) -> Result<Report> {
             slots: r.slots.len(),
             slot_bytes: r.slots.iter().map(|s| s.bytes).sum(),
             setups: r.setups.iter().filter(|u| u.kept.is_none()).count(),
+            trials: r.trials.len(),
+            trial_bytes: r.trials.iter().map(|t| t.bytes).sum(),
             unknown: r.unknown.len(),
         };
         let file = data.join("doctor.jsonl");
@@ -641,6 +653,12 @@ pub fn print(r: &Report) {
     line(format!("使っていないのに残っている設定: {} 件{more}", r.setups.len() - kept));
     for l in r.setups.iter().flat_map(crate::setup::lines) {
         line(format!("  {l}"));
+    }
+
+    let sum = r.trials.iter().map(|t| t.bytes).sum();
+    line(format!("試しの置き場: {} 個(合わせて {})", r.trials.len(), bytes(sum)));
+    if !r.trials.is_empty() {
+        line("  一覧は `garenne trials`。止まっていて2日より古いものを消すなら: garenne trials sweep".into());
     }
 
     if !r.unknown.is_empty() {

@@ -1537,6 +1537,184 @@ fn lines(p: PathBuf) -> usize {
 
 const AUTO: &str = "[repo.\"me/proj\"]\nmerge = \"auto\"\nnits = 2\n";
 
+/// マージしてよいかを聞いたら、人がよいと答える
+fn allow_merge(l: &Launcher, id: &str) {
+    let f = wait_flow(l, id, |f| f["status"]["consent"] == "merge");
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+}
+
+/// 人が、画面で、言葉を添えずに選ぶ
+fn pick_on_screen(l: &Launcher, ask: &str, choice: &str) {
+    let r = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "answer", "ask": ask, "choice": choice}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+/// 任せる範囲の表と merge.toml を、どちらも「聞かずに進める」にしても、人がよいと言うまで、本体はマージを頼まない。窓口もリードも、
+/// 人の言葉なしでは決められない(だれが伝えられるかの場合分けは access.rs、許しの作り方は permit.rs の試験)
+#[test]
+fn only_the_human_lets_a_merge_through() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, lead, dir) = merge_task_after(&l, AUTO, |_, _| {
+        let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+        std::fs::write(dir.join("config/garenne/scope.toml"), "[all]\nmerge = \"go\"\nmerge_other = \"go\"\n").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["scope", "--json"]))).unwrap();
+        ok(&l.cli(&["scope", "accept", v["pending"]["mark"].as_str().unwrap()]));
+    });
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    for who in [&desk, &lead] {
+        assert!(!l.cli_as(Some(who), &["answer", &ask, "allow"]).status.success());
+    }
+    // やり直しても同じ
+    ok(&l.cli_as(Some(&lead), &["answer", &ask, "retry"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["asked"].as_u64() > Some(1));
+    assert_eq!(lines(dir.join("merges")), 0);
+    ok(&l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow", "--human", "入れて"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// 人がよいと言ったあとで、マージの前に口を出したら、前の許しではマージしない。質問には、前に答えたことと、ふつうのマージと
+/// 違うところを出す
+#[test]
+fn a_later_word_takes_the_consent_back() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, dir) = merge_task(&l, "");
+    // 許したあとの確かめが終わらないようにして、そのあいだにやめる
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE").replace("nix", "lint") + "," + &ci("IN_PROGRESS", ""))
+        .unwrap();
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    let why = f["status"]["reason"].as_str().unwrap();
+    assert!(why.contains("人が「ワークフローをやめる」と答えた") && why.contains("小さい指摘 1 件"), "{why}");
+    assert_eq!(lines(dir.join("merges")), 0);
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert!(task_json(&l, &id)["refused_merge"].is_null());
+}
+
+/// マージしてよいと答えたあと、CI を待つあいだに人が何かしたら、前の許しではマージせず、もう一度聞く
+/// (何をしたら取り消すかの場合分けは recall.rs の試験。ここは、質問への答えとチケットの頼みの、2つのつなぎを見る)
+#[test]
+fn what_the_human_does_while_waiting_takes_the_consent_back() {
+    for what in ["ほかの仕事の担当の質問に答えた", "チケットを取りやめた"] {
+        let l = Launcher::with_env(FAST);
+        let ticket = std::cell::RefCell::new(String::new());
+        let (id, _, dir) = merge_task_after(&l, "", |id, _| {
+            let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
+            let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
+            *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
+            ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
+        });
+        let ticket = ticket.into_inner();
+        let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+        let ask = [
+            "ask",
+            "このままマージしてよいですか",
+            "--choice",
+            "よい",
+            "--choice",
+            "まだマージしない",
+            "--background",
+            "x",
+        ];
+        std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+        ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+        wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
+        if what == "チケットを取りやめた" {
+            ok(&l.cli(&["ticket", "cancel", &ticket]));
+        } else {
+            // どの仕事のことかは、本体には分からない
+            let repo = task_json(&l, &id)["repo"].as_str().unwrap().to_string();
+            let other = ok(&l.cli(&["task", "new", "--cwd", &repo, "別の仕事"])).trim().to_string();
+            let lead = task_json(&l, &other)["lead"].as_str().unwrap().to_string();
+            pick_on_screen(&l, ok(&l.cli_as(Some(&lead), &ask)).trim(), "2");
+        }
+        std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+        let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["asked"].as_u64() > Some(1));
+        let why = f["status"]["reason"].as_str().unwrap();
+        assert!(why.contains("そのあと、まだマージしてよいとは言っていない"), "{what}: {why}");
+        assert_eq!(lines(dir.join("merges")), 0, "{what}");
+    }
+}
+
+/// 断られた操作では、人の許しは取り消されない
+#[test]
+fn a_refused_act_keeps_the_consent() {
+    let l = Launcher::with_env(FAST);
+    let ticket = std::cell::RefCell::new(String::new());
+    let (id, lead, dir) = merge_task_after(&l, "", |id, _| {
+        let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
+        let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
+        *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
+        ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
+    });
+    let ticket = ticket.into_inner();
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    let ask = ["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"];
+    let q = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
+    for args in [&["ticket", "cancel", &ticket][..], &["answer", &q, "2"], &["answer", &q, "9", "--human", "x"]] {
+        assert!(!l.cli_as(Some(&lead), args).status.success(), "{args:?}");
+    }
+    assert!(task_json(&l, &id)["refused_merge"].is_null());
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// 承認と一緒にマージも聞く質問にも、マージの質問と同じものを並べる
+#[test]
+fn approving_and_merging_at_once_shows_the_same_list() {
+    let l = Launcher::with_env(FAST);
+    let (id, _, dir) = merge_task_after(&l, "", |id, lead| {
+        let slot = PathBuf::from(task_json(&l, id)["worktree"].as_str().unwrap());
+        std::fs::create_dir_all(slot.join(".github/workflows")).unwrap();
+        commit(&slot, ".github/workflows/x.yml");
+        let q = ok(&l.cli_as(Some(lead), &["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"]));
+        pick_on_screen(&l, q.trim(), "2");
+    });
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "policy");
+    let why = f["status"]["reason"].as_str().unwrap();
+    for part in ["守りに関わるファイルを変えている: .github/workflows/x.yml", "小さい指摘 1 件", "「どちら」→「B」"]
+    {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// 小さい指摘を issue に書くのを、表で人に聞くことにしてあれば、本体が黙って書かない
+#[test]
+fn nits_are_not_written_when_the_table_says_to_ask() {
+    let l = Launcher::with_env(FAST);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let (id, _, _) = merge_task_after(&l, AUTO, |_, _| {
+        std::fs::write(dir.join("config/garenne/scope.toml"), "[all]\nnits = \"ask\"\n").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["scope", "--json"]))).unwrap();
+        ok(&l.cli(&["scope", "accept", v["pending"]["mark"].as_str().unwrap()]));
+    });
+    let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+    assert!(f["status"]["reason"].as_str().unwrap().contains("書き残されない"), "{f}");
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let last = f["runs"].as_array().unwrap().last().unwrap().clone();
+    assert!(last["result"] == "skipped" && last["note"].as_str().unwrap().contains("人に聞くことにしてある"), "{last}");
+    assert!(!std::fs::read_to_string(dir.join("gh.calls")).unwrap().contains("comments -f"), "issue に書いた");
+}
+
 /// 既定では、マージの前に人に聞く。リードは、人の言葉を伝えて許せない。やめたあとの答えでは動き出さない
 #[test]
 fn merging_waits_for_the_human() {
@@ -2096,35 +2274,6 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
     assert_eq!(lines(dir.join("merges")), 1);
 }
 
-/// マージしてよいかを確かめている最中に、待つことが付いたら、聞かずにマージする設定でも進めない
-#[test]
-fn a_hold_added_while_checking_stops_an_automatic_merge() {
-    use std::os::unix::fs::OpenOptionsExt;
-    let l = Launcher::with_env(FAST);
-    let look = std::fs::canonicalize(&l.core.dir).unwrap().join("look");
-    assert!(std::process::Command::new("mkfifo").arg(&look).status().unwrap().success());
-    let (id, _, dir) = merge_task(&l, AUTO);
-    // GitHub の答えを1つずつ通し、マージの段が答えを待つところで止める
-    let pass = || std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&look).is_ok();
-    let until = Instant::now() + Duration::from_secs(60);
-    loop {
-        std::thread::sleep(Duration::from_millis(300));
-        let f = task_json(&l, &id)["flow"].take();
-        if f["at"] == "merge" && f["status"]["state"] == "running" {
-            break;
-        }
-        assert!(Instant::now() < until, "マージの段に来ない: {f}");
-        pass();
-    }
-    ok(&l.cli(&["task", "hold", "add", "スクショの確認", "--task", &id]));
-    while !pass() {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    std::fs::remove_file(&look).unwrap();
-    wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
-    assert_eq!(lines(dir.join("merges")), 0);
-}
-
 /// マージを頼んだまま本体が落ちたら、マージされていれば頼み直さずに終わる。小さい指摘は1度だけ書く
 #[test]
 fn a_merge_is_not_asked_twice_after_the_core_dies() {
@@ -2132,6 +2281,7 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
     let (id, lead, _) = merge_task(&l, AUTO);
+    allow_merge(&l, &id);
     let sent = |l: &Launcher| wait_flow(l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     sent(&l);
     // 頼んでいるあいだは、やめられない
@@ -2148,7 +2298,7 @@ fn a_merge_is_not_asked_twice_after_the_core_dies() {
     assert!(c.matches("- [ ] ").count() == 1 && !c.contains("@me") && c.contains("/a.txt#L1"), "{c}");
 }
 
-/// 返事を聞けず、マージもされていなければ、聞かずにマージする設定でも、頼み直す前に人に聞く
+/// 返事を聞けず、マージもされていなければ、前によいと言っていても、頼み直す前に人に聞く
 #[test]
 fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     let mut l = Launcher::with_env(FAST);
@@ -2156,6 +2306,7 @@ fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     assert!(std::process::Command::new("mkfifo").arg(dir.join("hold")).status().unwrap().success());
     std::fs::write(dir.join("refuse"), "").unwrap();
     let (id, _, _) = merge_task(&l, AUTO);
+    allow_merge(&l, &id);
     wait_flow(&l, &id, |f| f["sent"].is_array() && lines(dir.join("merges")) == 1);
     l.crash();
     // 残った gh を終わらせる
@@ -2170,7 +2321,7 @@ fn an_unanswered_merge_is_asked_about_before_it_is_sent_again() {
     let ask = resend(1);
     // 許しは、その1回だけ。断られたら、また聞く
     ok(&l.cli(&["answer", &ask, "allow", "--human", "もう一度"]));
-    wait_flow(&l, &id, |f| f["status"]["consent"] == "resend" && f["asked"].as_u64() > Some(1));
+    wait_flow(&l, &id, |f| f["status"]["consent"] == "resend" && f["asked"].as_u64() > Some(2));
     let ask = resend(2);
     std::fs::remove_file(dir.join("refuse")).unwrap();
     ok(&l.cli(&["answer", &ask, "allow", "--human", "もう一度"]));

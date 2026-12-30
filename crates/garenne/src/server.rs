@@ -2,7 +2,7 @@
 
 use crate::access;
 use crate::process::{group_alive, proc_gone, process_start};
-use crate::proto::{self, Op, Request, Response, Status};
+use crate::proto::{self, Op, Request, Response, STOPPING, Status};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::os::fd::AsRawFd;
@@ -472,9 +472,6 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
 }
 
-/// 終わろうとしているときの断り
-pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
-
 tokio::task_local! {
     /// いま扱っている頼みの、呼び手の作業フォルダ
     static CALLER_DIR: Option<PathBuf>;
@@ -578,8 +575,8 @@ async fn handle_op(
             drop(busy);
             return queue_run(rd, wr, core, req.from, pid, op).await;
         }
-        Op::QueueSent { number, tree } => {
-            let res = match queue::queue_sent(&core, pid, number, tree).await {
+        Op::QueueSent { number, tree, cwd } => {
+            let res = match queue::queue_sent(&core, pid, number, tree, cwd).await {
                 Ok(()) => Response { ok: true, ..Default::default() },
                 Err(e) => Response::err(format!("{e:#}")),
             };

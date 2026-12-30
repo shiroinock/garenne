@@ -219,7 +219,7 @@ pub fn make(samples: &[Sample], done: &[Done], queue: &QueueView, names: &Names,
     let mut bands: Vec<LoadBand> = done
         .iter()
         .map(|d| LoadBand { start_ms: d.start_ms, end_ms: Some(d.end_ms), heavy: d.heavy })
-        .chain(queue.running.iter().filter_map(|j| {
+        .chain(queue.running.iter().filter(|j| j.job.is_here()).filter_map(|j| {
             let heavy = j.job.weight == crate::queue::Weight::Heavy;
             Some(LoadBand { start_ms: j.job.started_ms?, end_ms: None, heavy })
         }))

@@ -49,12 +49,6 @@ extension SelfTest {
         shoot(WindowShot(w, behind: behind), path, in: wait ? w : nil)
     }
 
-    /// view のところだけを `path` に撮る
-    static func shoot(view: NSView?, _ path: String) {
-        guard let shot = view.flatMap(WindowShot.init), let w = view?.window else { return log("SELFTEST BAD shot \(name(path)) 窓に出ていない") }
-        shoot(shot, path, in: w)
-    }
-
     /// `w` があれば、そこに溜まっている変更を画面に出してから撮り、終わるまで主スレッドを止める
     private static func shoot(_ shot: WindowShot, _ path: String, in w: NSWindow?) {
         let done = DispatchSemaphore(value: 0), wait = w != nil

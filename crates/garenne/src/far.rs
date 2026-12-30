@@ -42,11 +42,12 @@ pub const FAILED: i32 = 125;
 pub const KEEP: &[&str] = &["/target", "/app/.build", "/app/Frameworks"];
 
 /// SSH の相手([`crate::places`] の、つなぎ方 `ssh`)
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Host {
     /// SSH の相手(`ci@studio` など)
     pub host: String,
     /// SSH の鍵のファイル。無ければ SSH の設定にまかせる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
 }
 
@@ -406,6 +407,8 @@ fn find_all<'a>(b: &'a [u8], what: &'a [u8]) -> impl Iterator<Item = usize> + 'a
 pub enum Outcome {
     /// 流し始める前にだめだった(手元で流し直してよい)
     NotStarted(String),
+    /// 送ってはいけない中身なので、送っていない
+    Refused(String),
     /// つながらないので、流し始めていない
     Offline(String),
     Code(i32),
@@ -517,25 +520,32 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> 
     let made = snapshot(cwd).and_then(|s| Ok((s, new_job()?)));
     let (s, job) = match made {
         Ok(m) => m,
-        Err(e) => return Outcome::NotStarted(format!("{e:#}")),
+        Err(e) => return Outcome::Refused(format!("{e:#}")),
     };
     if let Err(e) = push(h, cwd, &s.commit, &job) {
-        let why = format!("中身を送れない: {e:#}");
-        // つながらないだけなら、待って出し直せる
-        return if hello(h).is_ok() { Outcome::NotStarted(why) } else { Outcome::Offline(why) };
+        // 送ってよいかは、もう確かめてある。通信のせいかもしれないので、出し直せるものとする
+        return Outcome::Offline(format!("中身を送れない: {e:#}"));
     }
     let keep = KEEP.iter().map(|k| k.to_string()).collect();
     let start = Start { job, commit: s.commit, tree: s.tree, dir: s.dir, argv: argv.to_vec(), keep };
     sent(&start);
-    unsafe {
-        for sig in SIGNALS {
-            // `nohup` などで無視することになっているものは、そのまま無視する
-            if libc::signal(sig, catch as *const () as libc::sighandler_t) == libc::SIG_IGN {
-                libc::signal(sig, libc::SIG_IGN);
-            }
+    let before = SIGNALS.map(|sig| unsafe {
+        let old = libc::signal(sig, catch as *const () as libc::sighandler_t);
+        // `nohup` などで無視することになっているものは、そのまま無視する
+        if old == libc::SIG_IGN {
+            libc::signal(sig, libc::SIG_IGN);
         }
+        old
+    });
+    let end = follow(h, start);
+    // 流れなかったなら、呼び手は続ける。止め方を戻し、もう止められていれば、そのシグナルで終わったことにする
+    for (sig, old) in SIGNALS.into_iter().zip(before) {
+        unsafe { libc::signal(sig, old) };
     }
-    follow(h, start)
+    match end {
+        Outcome::NotStarted(_) if TIMES.swap(0, Ordering::SeqCst) > 0 => Outcome::Signal(CAUGHT.load(Ordering::SeqCst)),
+        end => end,
+    }
 }
 
 /// 流し始め、終わりまで読む。切れたら、つなぎ直して続きを読む
@@ -655,7 +665,7 @@ pub fn finish(o: Outcome) -> ! {
             }
             128 + s
         }
-        Outcome::NotStarted(why) | Outcome::Offline(why) => {
+        Outcome::NotStarted(why) | Outcome::Refused(why) | Outcome::Offline(why) => {
             eprintln!("garenne: 別の Mac で流していない: {why}");
             FAILED
         }
