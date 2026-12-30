@@ -86,7 +86,6 @@
             cp -r ${packages.garenne}/share $out/share
             chmod -R u+w $out
             cp ${./LICENSE} $out/share/garenne/LICENSE
-            cp ${packages.garenne-notices} $out/share/garenne/THIRD-PARTY-NOTICES.txt
             for f in $out/bin/*; do
               otool -L "$f" | awk '/^\t\/nix\/store\// { print $1 }' | while read -r lib; do
                 name="''${lib##*/}"
@@ -219,14 +218,6 @@
             };
           }
         );
-
-        # 配るものに使っている部品の、著作権の表示とライセンスの本文
-        garenne-notices = pkgs.runCommand "garenne-notices" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-          python3 ${./scripts/notices.py} ${(rust pkgs).common.cargoArtifacts.cargoVendorDir} \
-            ${
-              self.packages.${pkgs.stdenv.hostPlatform.system}.ghostty-deps
-            } ${ghostty} ${./scripts/notices} > $out
-        '';
 
         # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
         # これを組み立てると、下に書いたものが全部そろう
