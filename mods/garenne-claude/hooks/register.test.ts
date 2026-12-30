@@ -225,6 +225,21 @@ test('最初の頼みを受け取ったら、届くまで本体に知らせ、�
   expect(core.begun).toEqual(['lead', 'lead'])
 })
 
+test('最初のターンのあいだ続けて届かなければ、道具が終わったときに、もう一度知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  let exit = 1
+  const core = fakeCore(on, { session: 'lead', begunExit: () => exit })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.advance(RESTART_MS * 10)
+  const tries = core.begun.length
+  expect(tries).toBeGreaterThan(1)
+  exit = 0
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {} })
+  await clock.settle()
+  expect(core.begun.length).toBe(tries + 1)
+})
+
 test('ほかの hook を待つあいだに最初のターンが始まっても、始まったと知らせる', async ($, on) => {
   const clock = mock.clock(on)
   const core = fakeCore(on, {

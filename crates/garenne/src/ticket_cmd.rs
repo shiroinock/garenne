@@ -318,7 +318,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 Some(s) if client::caller_session().is_none() => {
                     format!("。{}。始まったかは `garenne ticket leads` で見る", s.text())
                 }
-                Some(s) => format!("。{}。始まったら知らせる", s.text()),
+                Some(s) => format!("。{}。始まったら知らせを置く(`garenne inbox` で読める)", s.text()),
                 None => String::new(),
             };
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {}){at}", visible_line(&t.title), visible(&t.branch));

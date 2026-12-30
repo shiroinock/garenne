@@ -764,7 +764,7 @@ async function sendTurn($: Ctx, event: 'interrupted' | 'human-line', session: st
 /** 始まったと知らせるのを、続けて試す回数(前の版の本体は、いつまでも断るので) */
 const BEGUN_TRIES = 5
 
-/** 最初の頼みを受け取ったと、本体に知らせる。届かなければ、間を置いて送り直し、それでもだめなら次のターンで送る(本体は、
+/** 最初の頼みを受け取ったと、本体に知らせる。届かなければ、間を置いて送り直し、それでもだめなら、道具やターンが終わったときに送る(本体は、
  *  2回めからは何もしない) */
 async function tellBegun($: Ctx): Promise<void> {
   if (!s.session || s.begun || s.begunBusy) return
@@ -944,6 +944,8 @@ export const register: Register = on => {
   on('classic.PostToolUse', async ($, e, next) => {
     const r = await next(e)
     settleAsk($, e.tool_name)
+    // 最初のターンが長いあいだに、始まったと届いていなければ、ここでも送る
+    if (s.busy) void tellBegun($)
     return r
   })
   on('classic.PostToolUseFailure', async ($, e, next) => {
@@ -956,6 +958,7 @@ export const register: Register = on => {
     const done = await next(e)
     if (e.agentId === undefined) {
       s.busy = false
+      void tellBegun($)
       s.asks.clear()
       sendStatus($, { state: 'idle' })
       // 渡したあとに別のターンが始まって終わったのに、まだ結び付かない配達は、始まらなかった(人が取り戻した、文が

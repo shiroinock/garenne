@@ -1004,7 +1004,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let o = l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]);
     let task = ok(&o).trim().to_string();
     let said = String::from_utf8(o.stderr).unwrap();
-    assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせる"), "{said}");
+    assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせを置く"), "{said}");
     // どの一覧でも、始まったとは言わない
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     let v = &leads(&l)["tasks"][0];
@@ -1017,7 +1017,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let o = l.cli(&["ticket", "start", &b, "--why", "x"]);
     ok(&o);
     let said = String::from_utf8(o.stderr).unwrap();
-    assert!(said.contains("garenne ticket leads") && !said.contains("始まったら知らせる"), "{said}");
+    assert!(said.contains("garenne ticket leads") && !said.contains("始まったら知らせを置く"), "{said}");
     // 始まったら、頼んだ窓口に1回だけ知らせる
     for _ in 0..2 {
         ok(&l.cli_as(Some(&lead), &["turn", "begun"]));
