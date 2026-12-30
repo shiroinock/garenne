@@ -127,7 +127,7 @@ pub struct Refused {
 }
 
 /// マージに口を出したものが、何か
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SpokeBy {
     /// 人がしたこと・言ったこと
@@ -225,7 +225,7 @@ pub struct HoldDone {
 }
 
 /// 人への質問の、リードが書いた文。題と本文の頭に出し、事実と選択肢は本体のものを出す
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Worded {
     pub ask: String,
     /// 題(何を決めてほしいか)
@@ -312,7 +312,7 @@ pub struct Answering {
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
 /// 人の決定は画面の入り口からだけ記録する(画面の入り口は、まだ無い)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Decision {
     /// 決定の ID(`d-` に英小文字と数字)
     pub id: String,
@@ -331,7 +331,7 @@ pub struct Decision {
 }
 
 /// プロジェクトの索引の1行(タスクの記録から作り直せる)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IndexedDecision {
     pub v: u32,
     pub task: String,
@@ -440,7 +440,7 @@ impl PlannedPr {
 }
 
 /// タスクを作ったときに残すもの
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Created {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,7 +459,7 @@ pub struct Created {
     pub by: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line<E> {
     v: u32,
     at_ms: u64,
@@ -467,7 +467,7 @@ struct Line<E> {
     ev: E,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Created(Created),
@@ -1847,6 +1847,15 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 /// 決定の索引の1行を、この版の本体が読めるか
 pub(crate) fn check_decision(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<IndexedDecision>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line<Event>>(LINE_VERSION)
+}
+
+pub(crate) fn decision_shape() -> crate::records::Form {
+    crate::records::of::<IndexedDecision>(LINE_VERSION)
 }
 
 fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
