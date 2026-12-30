@@ -46,7 +46,14 @@ final class PhoneState: ObservableObject {
     /// 操作も許すか、答えるだけに戻す(戻すと、操作しているつなぎは、その場で切れる)
     /// `failed` には、だめだったわけを渡す
     func allow(_ id: String, _ operate: Bool, failed: @escaping (String) -> Void = { _ in }) {
-        act(.phoneStage(ScreenRequestPhoneStage(device: id, operate: operate)), failed: failed)
+        let op = ScreenRequestOp.phoneStage(ScreenRequestPhoneStage(device: id, operate: operate))
+        if operate { return act(op, failed: failed) }
+        // 切るのは、ほかの頼みの返事を待たずに、いつでも送る
+        Task {
+            let e = await send(op)
+            error = e
+            if let e { failed(e) }
+        }
     }
     /// 番号をしまう(もう使えないようにする)
     func hidePairing() {
@@ -124,11 +131,10 @@ struct PhoneWindow: View {
                                 if d.operate == true {
                                     Button(PhoneText.lower) { state.allow(d.id, false) }
                                 } else if d.canOperate == true {
-                                    Button(PhoneText.allow) { allowing = d }
+                                    Button(PhoneText.allow) { allowing = d }.disabled(state.busy)
                                 }
-                                Button("取り消す…", role: .destructive) { removing = d }
+                                Button("取り消す…", role: .destructive) { removing = d }.disabled(state.busy)
                             }
-                            .disabled(state.busy)
                         } label: {
                             Text(d.name)
                             Text(d.operate == true ? PhoneText.operate : d.canOperate == true ? PhoneText.answer : PhoneText.old)
@@ -173,7 +179,7 @@ struct OperatingBadge: View {
     var body: some View {
         if !model.operating.isEmpty {
             Button { open.toggle() } label: {
-                Label(PhoneText.now(model.operating), systemImage: "iphone.radiowaves.left.and.right")
+                Label(model.operatingUnsure ? PhoneText.unsure : PhoneText.now(model.operating), systemImage: "iphone.radiowaves.left.and.right")
                     .labelStyle(.titleAndIcon).foregroundStyle(.red)
                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.width - 30)
             }
@@ -197,7 +203,7 @@ struct OperatingList: View {
                     Text(o.who.map(PhoneText.terminal) ?? PhoneText.nothing).fixedSize(horizontal: false, vertical: true)
                     Text("\(Date(timeIntervalSince1970: Double(o.sinceMs) / 1000).formatted(date: .omitted, time: .shortened)) から").foregroundStyle(.secondary)
                     // 切れるとこの一覧ごと消えるので、だめだったわけ(記録に書けず、立て直すと元に戻る、など)は、窓に残す
-                    Button(PhoneText.cut, role: .destructive) { state.allow(o.device, false) { model.error = $0 } }.disabled(state.busy)
+                    Button(PhoneText.cut, role: .destructive) { state.allow(o.device, false) { model.error = $0 } }
                 }
             }
             if let e = state.error { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
@@ -279,6 +285,14 @@ extension SelfTest {
         await rest(1)
         let main = NSApp.windows.first(where: AppDelegate.isMain)
         shoot(main, "\(shots)/3-toolbar.png")
+        // 狭い窓では、ペインの上に出る
+        if let main {
+            let was = main.frame
+            main.setFrame(NSRect(x: was.minX, y: was.minY, width: 620, height: was.height), display: true)
+            await rest(1)
+            shoot(main, "\(shots)/5-narrow.png")
+            main.setFrame(was, display: true)
+        }
         // 撮る前に本体から様子が届くと、作ったものが消える
         if model.operating.isEmpty { log("SELFTEST BAD overwritten") }
         func draw(_ v: some View, _ name: String) async {
@@ -371,6 +385,7 @@ enum PhoneText {
         Set(all.map(\.device)).count == 1 ? "\(all[0].name) が操作中" : "\(Set(all.map(\.device)).count) 台が操作中"
     }
     static func terminal(_ who: String) -> String { "\(who)のターミナル" }
+    static let unsure = "操作中か分からない"
     static let nothing = "ターミナルは、まだ開いていない"
     static let cut = "切って、答えるだけに戻す"
 }

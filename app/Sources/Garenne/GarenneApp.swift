@@ -139,8 +139,10 @@ struct MainView: View {
         let width = side.windowWidth
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
-        // 操作中の印が隠れると、操作されていることも、切るボタンも見えなくなる。出ているあいだは、その分を先に取る
-        let middle = width - Self.others - (model.operating.isEmpty ? 0 : OperatingBadge.width)
+        // ツールバーに入りきらないと、macOS は項目ごと隠す。操作されていることと、切るボタンが見えなくならないように、入らなければ
+        // ペインの上に重ねて出す(行を取ると、ターミナルの大きさが変わるので)
+        let middle: CGFloat = task != nil && inToolbar ? Self.wide - Self.others : 0
+        let badge = width >= Self.others + OperatingBadge.width + middle
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
         VStack(spacing: 0) {
             PanesWithSidebar(model: model, bottom: !bar) {
@@ -173,6 +175,11 @@ struct MainView: View {
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay { PaletteOverlay() }
+            .overlay(alignment: .topTrailing) {
+                if !badge {
+                    OperatingBadge(model: model).buttonStyle(.glass).fixedSize().padding(8)
+                }
+            }
             .background { WorkspaceAlerts() }
             .overlay(alignment: .bottom) {
                 if let e = model.error {
@@ -198,14 +205,14 @@ struct MainView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) { WorkspaceMenu() }
                 // ターミナルの行を減らさないように、ツールバーの空いているところに置く
-                if let task, inToolbar, middle >= Self.wide - Self.others {
+                if let task, inToolbar {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            .frame(width: middle)
+                            .frame(width: width - Self.others - (badge && !model.operating.isEmpty ? OperatingBadge.width : 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
-                ToolbarItem(placement: .primaryAction) { OperatingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) { if badge { OperatingBadge(model: model) } }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
