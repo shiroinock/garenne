@@ -159,7 +159,7 @@ fn codex_run_by_agents_leaves_no_history() {
     std::fs::copy(gate.join("codex"), twice.join("codex")).unwrap();
     std::os::unix::fs::symlink(&garenne, twice.join("garenne")).unwrap();
     let path = [&gate, &twice, &wrap, &real].map(|d| d.display().to_string()).join(":");
-    let mut other = Command::new(gate.join("codex"))
+    let mut other = clean(gate.join("codex"))
         .arg("app-server")
         // 包みは `dirname` などを使う(Nix の検査の中では、元の PATH にしか無い)
         .env("PATH", format!("{path}:{}", std::env::var("PATH").unwrap()))
