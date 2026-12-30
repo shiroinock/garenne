@@ -430,7 +430,10 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String]) -> Outcome {
     };
     unsafe {
         for sig in SIGNALS {
-            libc::signal(sig, catch as *const () as libc::sighandler_t);
+            // `nohup` などで無視することになっているものは、そのまま無視する
+            if libc::signal(sig, catch as *const () as libc::sighandler_t) == libc::SIG_IGN {
+                libc::signal(sig, libc::SIG_IGN);
+            }
         }
     }
     follow(h, start)
