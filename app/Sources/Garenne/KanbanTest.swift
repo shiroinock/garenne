@@ -74,7 +74,11 @@ extension SelfTest {
                 (w.firstResponder as? NSText)?.selectAll(nil)
                 await rest(0.2)
                 let picked = Quote.shared.picked
-                key("c", 8, [.command, .shift])
+                // 字から作ると「コピー」(⌘C)に当たるので、本物のキーと同じに、キーの番号から作る
+                if let c = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true) {
+                    c.flags = [.maskCommand, .maskShift]
+                    if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD quote-menu") }
+                }
                 await rest(0.5)
                 check("quote-text picked=\(picked?.count ?? 0) error=\(model.error ?? "-")", picked?.contains("一覧が短くなる") == true && model.error?.contains("引用を入れるエージェント") == true)
                 model.error = nil
