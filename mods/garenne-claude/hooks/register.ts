@@ -33,7 +33,7 @@ export const NUDGE = '本体から知らせが届いた。`garenne inbox` で読
 /** 下書きのために待っているあいだ、入力欄を読み直す間隔 */
 export const DRAFT_RECHECK_MS = 3000
 /** `garenne inbox --follow` が切れたときに、立て直すまで待つ時間 */
-const RESTART_MS = 2000
+export const RESTART_MS = 2000
 /** 声かけを渡せなかったときに、次に試すまで待つ時間 */
 const RETRY_MS = 10_000
 
@@ -220,8 +220,9 @@ const s = {
   session: undefined as string | undefined,
   garenne: 'garenne',
   busy: false,
-  // 最初の頼みを受け取ったと、本体に届いた
+  // 最初の頼みを受け取ったと、本体に届いた・いま送っている
   begun: false,
+  begunBusy: false,
   held: false,
   arrived: 0,
   read: 0,
@@ -288,6 +289,7 @@ function reset(): void {
     session: undefined,
     busy: false,
     begun: false,
+    begunBusy: false,
     held: false,
     arrived: 0,
     read: 0,
@@ -759,17 +761,29 @@ async function sendTurn($: Ctx, event: 'interrupted' | 'human-line', session: st
   }
 }
 
-/** 最初の頼みを受け取ったと、本体に知らせる。届かなければ、次のターンでもう一度知らせる(本体は、2回めからは何もしない) */
+/** 始まったと知らせるのを、続けて試す回数(前の版の本体は、いつまでも断るので) */
+const BEGUN_TRIES = 5
+
+/** 最初の頼みを受け取ったと、本体に知らせる。届かなければ、間を置いて送り直し、それでもだめなら次のターンで送る(本体は、
+ *  2回めからは何もしない) */
 async function tellBegun($: Ctx): Promise<void> {
-  if (!s.session) return
-  const gen = s.generation
-  try {
-    const r = await $.process.run([s.garenne, 'turn', 'begun'], {
-      env: { GARENNE_SESSION_ID: s.session },
-      timeoutMs: TURN_TIMEOUT_MS,
-    })
-    if (r.exitCode === 0 && gen === s.generation) s.begun = true
-  } catch {}
+  if (!s.session || s.begun || s.begunBusy) return
+  s.begunBusy = true
+  const [gen, session, garenne] = [s.generation, s.session, s.garenne]
+  for (let n = 0; n < BEGUN_TRIES && gen === s.generation; n++) {
+    if (n > 0) await $.clock.sleep(RESTART_MS)
+    try {
+      const r = await $.process.run([garenne, 'turn', 'begun'], {
+        env: { GARENNE_SESSION_ID: session },
+        timeoutMs: TURN_TIMEOUT_MS,
+      })
+      if (r.exitCode === 0) {
+        if (gen === s.generation) s.begun = true
+        break
+      }
+    } catch {}
+  }
+  if (gen === s.generation) s.begunBusy = false
 }
 
 async function follow($: Ctx, id: string, gen: number): Promise<void> {
@@ -828,7 +842,9 @@ export const register: Register = on => {
     s.session = id
     s.garenne = bin || 'garenne'
     // 立ち上がった直後は、人の入力を待っている(最初のプロンプトがあれば、すぐ turn.start で working になる)
-    if (!s.busy) sendStatus($, { state: 'idle' })
+    // 待つあいだに最初のターンが始まっていれば、そこでは宛て先が無くて送れていないので、ここで送る
+    sendStatus($, { state: s.busy ? 'working' : 'idle' })
+    if (s.busy) void tellBegun($)
     void follow($, id, gen)
     return started
   })
@@ -870,7 +886,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.busy = true
       sendStatus($, { state: 'working' })
-      if (!s.begun) void tellBegun($)
+      void tellBegun($)
       s.turnSeq++
       // 中身を渡した文のターンが始まった:渡した分までを済ませる
       const i = s.pendingAcks.findIndex(p => e.text.includes(p.tag))

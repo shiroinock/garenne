@@ -4,6 +4,7 @@ import {
   DELIVER_MAX_CHARS,
   DRAFT_RECHECK_MS,
   NUDGE,
+  RESTART_MS,
   SUBS_RECHECK_MS,
   SUBS_TRIES,
   type Notice,
@@ -43,6 +44,8 @@ function fakeCore(
     subagentsExit?: () => number
     // garenne turn begun の終了コード
     begunExit?: () => number
+    // 環境を読むあいだにすること
+    onEnv?: () => Promise<void>
   } = {},
 ) {
   const shown: string[] = []
@@ -59,7 +62,10 @@ function fakeCore(
   let draft = ''
   const queue: Status[] = []
   let wake: (() => void) | undefined
-  on('env.get', async (_$, e) => ({ value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }))
+  on('env.get', async (_$, e) => {
+    await opts.onEnv?.()
+    return { value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }
+  })
   on('process.run', async (_$, e) => {
     if (e.argv[1] === 'subagents') {
       const exitCode = opts.subagentsExit?.() ?? 0
@@ -201,13 +207,34 @@ test('最初の頼みを受け取ったら、届くまで本体に知らせ、�
   await $.turn.start({ text: 'x', turnId: 't0', agentId: 'a1' })
   await clock.settle()
   expect(core.begun).toEqual([])
-  for (const turnId of ['t1', 't2', 't3']) {
-    await $.turn.start({ text: 'x', turnId })
-    await $.turn.complete(done(turnId))
-    await clock.settle()
-    exit = 0
-  }
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  // 最初のターンが動いているあいだに、送り直す
+  exit = 0
+  await clock.advance(RESTART_MS)
   expect(core.begun).toEqual(['lead', 'lead'])
+  await $.turn.complete(done('t1'))
+  await $.turn.start({ text: 'x', turnId: 't2' })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead', 'lead'])
+})
+
+test('立ち上がりの途中で最初のターンが始まっても、始まったと知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  let first = true
+  const core = fakeCore(on, {
+    session: 'lead',
+    onEnv: async () => {
+      if (!first) return
+      first = false
+      await $.turn.start({ text: '最初の頼み', turnId: 't1' })
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  expect(core.statuses.at(-1)).toEqual(['working'])
 })
 
 test('人の割り込みのあとは、人の次の1行まで待ち、そのあと声をかけ直す', async ($, on) => {
