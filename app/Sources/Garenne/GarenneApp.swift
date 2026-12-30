@@ -218,6 +218,7 @@ struct MainView: View {
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
+                ToolbarItem(placement: .primaryAction) { OperatingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }

@@ -103,6 +103,8 @@ final class SessionsModel: ObservableObject {
     @Published var usage: [AgentUsage] = []
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(計算は本体がする)
     @Published var paces: [UsagePace] = []
+    /// いまスマホから操作しているもの
+    @Published var operating: [OperatingView] = []
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
@@ -181,6 +183,7 @@ final class SessionsModel: ObservableObject {
         if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
         if let p = snap.paces, p != paces { paces = p }
+        if (snap.operating ?? []) != operating { operating = snap.operating ?? [] }
         settleDrafts()
         if back, error == nil { remindUnsent() }
         show()
