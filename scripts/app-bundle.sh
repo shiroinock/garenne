@@ -47,7 +47,8 @@ cp "$licenses" "$app/Contents/Resources/third-party-licenses.txt"
 if [ -n "$ghostty" ]; then
   # terminfo は、Ghostty が share/ghostty の隣に探す
   mkdir -p "$app/Contents/Resources/ghostty/share"
-  cp -R "$ghostty/ghostty" "$ghostty/terminfo" "$app/Contents/Resources/ghostty/share/"
+  # シェルの統合は入れない。画面は使わず(GhosttyRuntime.swift の shell-integration = none)、GPL のファイルがある
+  tar -C "$ghostty" --exclude 'ghostty/shell-integration' -cf - ghostty terminfo | tar -C "$app/Contents/Resources/ghostty/share" -xf -
   cp "$root/app/ThirdParty/ghostty/LICENSE" "$app/Contents/Resources/ghostty/LICENSE"
 fi
 # アイコン:app/Icon/AppIcon.png(角を丸めて影を付けた 1024px)から、macOS の sips と iconutil で .icns を作る
