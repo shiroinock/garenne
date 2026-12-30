@@ -590,7 +590,11 @@ pub fn alive(pid: i64) -> bool {
 }
 
 pub fn wait_dead(pid: i64) {
-    let until = Instant::now() + Duration::from_secs(60);
+    wait_dead_within(pid, Duration::from_secs(60));
+}
+
+pub fn wait_dead_within(pid: i64, limit: Duration) {
+    let until = Instant::now() + limit;
     while alive(pid) {
         assert!(Instant::now() < until, "{pid} が残っている");
         std::thread::sleep(Duration::from_millis(50));
