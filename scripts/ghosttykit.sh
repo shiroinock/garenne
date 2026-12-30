@@ -8,6 +8,9 @@
 # 同じビルドのリソース(テーマ・シェルの統合・terminfo)は $XDG_DATA_HOME/garenne/ghostty/<版>/share に置き、
 # 画面はそこを GHOSTTY_RESOURCES_DIR にする(入っている Ghostty.app の版に頼らない)。
 #
+# scripts/ghosttykit.sh headers は、組み立てずに、ヘッダーと空のライブラリだけを置く。型を見るのに使う
+# (swift build --package-path app -Xlinker -undefined -Xlinker dynamic_lookup)。中身が無いので、できたアプリは動かない。
+#
 # 要るもの: Xcode(macOS 26 の SDK)と Metal Toolchain(xcodebuild -downloadComponent MetalToolchain)
 set -euo pipefail
 
@@ -24,6 +27,63 @@ cache="$(xdg "${XDG_CACHE_HOME:-}" "$HOME/.cache")/garenne/ghostty/$GHOSTTY_TAG"
 src="$cache/src"
 dest="$root/app/Frameworks/GhosttyKit.xcframework"
 share="$(xdg "${XDG_DATA_HOME:-}" "$HOME/.local/share")/garenne/ghostty/$GHOSTTY_TAG/share"
+
+headers() {
+  # 本物が置いてあれば、壊さない
+  [ ! -e "$dest" ] || { echo "もうある: $dest" >&2; exit 1; }
+  local tmp lib f
+  tmp="$(mktemp -d)"
+  lib="$tmp/kit/macos-arm64"
+  mkdir -p "$lib/Headers"
+  for f in ghostty.h module.modulemap; do
+    curl -sfL --retry 3 "https://raw.githubusercontent.com/ghostty-org/ghostty/$GHOSTTY_COMMIT/include/$f" -o "$lib/Headers/$f"
+  done
+  # Package.swift が、いつもリンクに要ると指定しているもの。これだけは、無いままにできない
+  echo 'int catch_exception_raise(void) { return 0; }' > "$tmp/empty.c"
+  xcrun clang -target arm64-apple-macos26.0 -c "$tmp/empty.c" -o "$tmp/empty.o"
+  xcrun ar rcs "$lib/libghostty-internal.a" "$tmp/empty.o"
+  cat > "$tmp/kit/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>AvailableLibraries</key>
+	<array>
+		<dict>
+			<key>BinaryPath</key>
+			<string>libghostty-internal.a</string>
+			<key>HeadersPath</key>
+			<string>Headers</string>
+			<key>LibraryIdentifier</key>
+			<string>macos-arm64</string>
+			<key>LibraryPath</key>
+			<string>libghostty-internal.a</string>
+			<key>SupportedArchitectures</key>
+			<array>
+				<string>arm64</string>
+			</array>
+			<key>SupportedPlatform</key>
+			<string>macos</string>
+		</dict>
+	</array>
+	<key>CFBundlePackageType</key>
+	<string>XFWK</string>
+	<key>XCFrameworkFormatVersion</key>
+	<string>1.0</string>
+</dict>
+</plist>
+PLIST
+  mkdir -p "$(dirname "$dest")"
+  mv "$tmp/kit" "$dest"
+  rm -rf "$tmp"
+  echo "ヘッダーだけを置いた(できたアプリは動かない): $dest"
+}
+
+case "${1:-}" in
+  "") ;;
+  headers) headers; exit ;;
+  *) echo "使い方: ghosttykit.sh [headers]" >&2; exit 1 ;;
+esac
 
 if [ ! -d "$src/.git" ]; then
   # 前の取得が途中で止まって残ったものは消してから、一時の場所に取って置き換える
