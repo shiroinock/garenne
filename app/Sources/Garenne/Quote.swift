@@ -249,7 +249,7 @@ final class Quote {
             return switch p.content {
             case .session(let id): s.id == id
             case .shell(let key): s.isPane && s.pty == Launch.shellPty(key)
-            case .viewer: false
+            case .viewer, .ask: false
             }
         }
     }

@@ -10,6 +10,7 @@ enum AnswerText {
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
     static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
     static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
+    static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
@@ -118,7 +119,28 @@ final class AnswerState: ObservableObject {
 
     // MARK: 開け閉め
 
-    func toggle() { isOpen ? close() : open() }
+    func toggle() {
+        guard !isOpen else { return close() }
+        // 質問のペインからは、その質問を選んで開く
+        if case .ask(let id) = Workspace.shared.focusedPane?.content { open(id) } else { open() }
+    }
+
+    /// 見ている質問と、それを書いたリードのターミナルを、ペインか新しいワークスペースに移して、このモードを閉じる。
+    /// 書きかけはモデルが持っているので、そのまま続きを書ける
+    func moveOut(newSpace: Bool) {
+        guard isOpen, let a = shown, stillAsked else { return }
+        let talk = partner.flatMap { s in
+            // このモードだけのターミナルは、つなぎ直さずに渡す(閉じても外さないように、先に手放す)
+            pane(of: s).map { p in
+                if let mine = own.removeValue(forKey: s.id) { born[mine.id] = nil }
+                return p
+            }
+        }
+        let wide = wide
+        ViewerLog.write("out", to: "answer.jsonl", ["to": newSpace ? "space" : "pane"])
+        close()
+        Workspace.shared.openAsk(a.id, name: String(a.question.prefix(20)), talk: talk, newSpace: newSpace, wide: wide)
+    }
 
     /// `id` があれば、それを選んで見せる
     func open(_ id: String? = nil) {
@@ -590,6 +612,13 @@ struct AnswerView: View {
                 } else {
                     Button(AnswerText.talk) { state.toTerminal() }.help(AnswerText.talkHelp)
                 }
+            }
+            if state.shown != nil, state.stillAsked {
+                Menu(AnswerText.out) {
+                    Button(AnswerText.toPane) { state.moveOut(newSpace: false) }
+                    Button(AnswerText.toSpace) { state.moveOut(newSpace: true) }
+                }
+                .fixedSize()
             }
             Button(AnswerText.close, systemImage: "xmark") { state.close() }.labelStyle(.iconOnly).help(AnswerText.close)
         }

@@ -424,5 +424,77 @@ extension SelfTest {
         } else { check("no-shell", false) }
         log("SELFTEST done")
     }
+
+    /// 質問を、答えるモードからペインとワークスペースに移す試し(GARENNE_SELFTEST=answer-out)。用意は `answer` と同じ
+    static func answerOut() async {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let st = AnswerState.shared, ws = Workspace.shared, model = SessionsModel.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        func responder() -> String { window()?.firstResponder.map { "\(type(of: $0))" } ?? "-" }
+        func asked(_ id: String) -> [Pane] { ws.spaces.flatMap(\.root.panes).filter { $0.content == .ask(id) } }
+        func check(_ name: String, _ ok: Bool) {
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) spaces=\(ws.spaces.count) panes=\(ws.panes.map(\.content.title)) focused=\(ws.focusedPane?.content.title ?? "-") responder=\(responder())")
+        }
+        func until(_ s: Double = 6, _ ok: () -> Bool) async {
+            var t = 0.0
+            while !ok(), t < s { await rest(0.1); t += 0.1 }
+        }
+        func menu(_ code: CGKeyCode, _ flags: CGEventFlags) {
+            guard let c = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { return }
+            c.flags = flags
+            if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD menu") }
+        }
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+            if flags.contains(.command) { _ = w.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
+        }
+
+        log("SELFTEST start")
+        await rest(1.5)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
+        SidebarState.shared.close()
+        await until { model.asks.contains { $0.onlyHuman && $0.from != nil } }
+        guard let ask = model.asks.first(where: { $0.onlyHuman && $0.from != nil }), let lead = ask.from else { return log("SELFTEST BAD no-ask") }
+        func terminal() -> NSView? { ws.spaces.flatMap(\.root.panes).first { $0.content == .session(lead) }.flatMap { TerminalStore.shared.existing($0.id) } }
+
+        // このモードだけのターミナルごと、ペインに移す
+        st.open(ask.id)
+        await until { st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }?.window != nil }
+        let mine = st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }
+        model.drafts[ask.id] = AskDraft(note: "書きかけ")
+        menu(2, .maskCommand)
+        await rest(1.2)
+        check("pane", !st.isOpen && asked(ask.id).count == 1 && ws.focusedPane?.content == .ask(ask.id) && ws.panes.count == 3 && ws.spaces.count == 1)
+        check("same-terminal", mine != nil && terminal() === mine && mine?.window != nil && (mine?.superview as? TerminalContainer)?.front == false)
+        check("keys", responder() == "AskPaneView" && model.drafts[ask.id]?.note == "書きかけ")
+        shoot(window(), "\(shots)/1-pane.png")
+        key("1", 18)
+        await rest(0.3)
+        check("choose", model.drafts[ask.id]?.choice == ask.choices[0].key)
+
+        // 質問のペインから答えるモードに戻ると、同じ質問が選ばれている。もう一度、新しいワークスペースへ
+        menu(0, [.maskCommand, .maskShift])
+        await rest(1)
+        check("back", st.isOpen && st.picked == ask.id)
+        menu(45, .maskCommand)
+        await rest(1.5)
+        check("space", !st.isOpen && ws.spaces.count == 2 && asked(ask.id).count == 1 && ws.panes.count == 2 && ws.focusedPane?.content == .ask(ask.id))
+        check("moved-terminal", terminal() === mine && mine?.window != nil && ws.spaces[0].root.panes.count == 1)
+        shoot(window(), "\(shots)/2-space.png")
+
+        // 答えると、何と答えたかが残り、閉じるとターミナルだけになる
+        if ask.choices[0].text != nil { model.drafts[ask.id]?.text = "試し" }
+        key("\r", 36, .command)
+        await until { !model.asks.contains { $0.id == ask.id } }
+        await rest(0.5)
+        check("answered error=\(model.drafts[ask.id]?.error ?? "-")", !model.asks.contains { $0.id == ask.id } && asked(ask.id).count == 1 && model.answered.first?.question == ask.question)
+        shoot(window(), "\(shots)/3-answered.png")
+        ws.closeAsk(ask.id)
+        await rest(0.8)
+        check("closed", asked(ask.id).isEmpty && ws.focusedPane?.content == .session(lead) && responder() == "TerminalNSView")
+        log("SELFTEST done")
+    }
 }
 #endif
