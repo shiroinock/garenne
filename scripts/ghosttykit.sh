@@ -28,6 +28,17 @@ src="$cache/src"
 dest="$root/app/Frameworks/GhosttyKit.xcframework"
 share="$(xdg "${XDG_DATA_HOME:-}" "$HOME/.local/share")/garenne/ghostty/$GHOSTTY_TAG/share"
 
+# 取ってくるだけのものを、通信の失敗に備えて、少し待って3回までやり直す(中身が違うときも落ちるので、結果は変わらない)
+fetch() {
+  local wait
+  for wait in 10 30 60; do
+    "$@" && return
+    echo "取れなかったので、$wait 秒待ってやり直す: $1" >&2
+    sleep "$wait"
+  done
+  "$@"
+}
+
 headers() {
   # 本物が置いてあれば、壊さない
   [ ! -e "$dest" ] || { echo "もうある: $dest" >&2; exit 1; }
@@ -36,7 +47,7 @@ headers() {
   lib="$tmp/kit/macos-arm64"
   mkdir -p "$lib/Headers"
   for f in ghostty.h module.modulemap; do
-    curl -sfL --retry 3 "https://raw.githubusercontent.com/ghostty-org/ghostty/$GHOSTTY_COMMIT/include/$f" -o "$lib/Headers/$f"
+    curl -sfL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/ghostty-org/ghostty/$GHOSTTY_COMMIT/include/$f" -o "$lib/Headers/$f"
   done
   # Package.swift が、いつもリンクに要ると指定しているもの。これだけは、無いままにできない
   echo 'int catch_exception_raise(void) { return 0; }' > "$tmp/empty.c"
@@ -89,7 +100,8 @@ if [ ! -d "$src/.git" ]; then
   # 前の取得が途中で止まって残ったものは消してから、一時の場所に取って置き換える
   rm -rf "$src" "$src.tmp"
   mkdir -p "$cache"
-  git clone --quiet --depth 1 --branch "$GHOSTTY_TAG" https://github.com/ghostty-org/ghostty.git "$src.tmp"
+  # git clone は、失敗すると、作りかけのフォルダを自分で片付ける
+  fetch git clone --quiet --depth 1 --branch "$GHOSTTY_TAG" https://github.com/ghostty-org/ghostty.git "$src.tmp"
   mv "$src.tmp" "$src"
 fi
 actual="$(git -C "$src" rev-parse HEAD)"
@@ -114,11 +126,23 @@ case "$have_zig" in
     ;;
 esac
 
+# 外のソースは、Ghostty が Nix のために用意している一覧から先に取って置く(flake.nix の ghostty-deps)。取ったものが、一覧と
+# build.zig.zon に書いてあるハッシュのどちらかと合わなければ、ここで落ちる。zig に取らせると、置いてあるサイトの不調で止まる
+deps="$(fetch nix build "$root#ghostty-deps" --no-link --print-out-paths)"
+mkdir -p "$src/zig-pkg"
+# 前の写しが途中で止まっていると、Nix の置き場の、書けない権限のまま残っている
+chmod -R u+w "$src/zig-pkg"
+# 前に取ったものが残っていても、確かめたもので上書きする
+cp -Rf "$deps/." "$src/zig-pkg/"
+chmod -R u+w "$src/zig-pkg"
+
 # 手元の CPU 向けだけをビルドする(試作なので universal にしない)。翻訳は使わない
 (
   cd "$src"
   # zig はこのリポジトリの flake.lock の nixpkgs から取る(手元のレジストリで版が変わらないように)
-  nix shell --inputs-from "$root" nixpkgs#zig -c zig build \
+  # zig は、置いてあるものの中身を確かめ直さないので、足りないものを自分で取りに行かせず、落とす
+  nix shell --inputs-from "$root" nixpkgs#zig -c env http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
+    zig build \
     -Dapp-runtime=none \
     -Demit-xcframework=true \
     -Dxcframework-target=native \
