@@ -44,7 +44,7 @@ const ITEMS: [(&str, &str); 8] = [
 ];
 
 /// 何についての許しか
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum Target {
     Pr(Pr),
@@ -53,7 +53,7 @@ pub enum Target {
 }
 
 /// GitHub から取った、PR の様子
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Pr {
     pub url: String,
     pub title: String,
@@ -148,7 +148,7 @@ fn some(l: &[String]) -> String {
 }
 
 /// 確かめ終えた、人に見せるもの
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Form {
     pub target: Target,
     pub what: String,
