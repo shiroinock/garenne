@@ -13,6 +13,8 @@ struct AskText: View {
     let picking: Picking
     /// 選んだ文を答えに引用する(できなければ nil)
     var quote: ((String) -> Void)?
+    /// 画像を押すと、大きく開く
+    var opens = true
 
     var body: some View {
         let parts = Block.parts((title.map { [.title($0)] } ?? []) + Block.split(text, images: images))
@@ -20,12 +22,15 @@ struct AskText: View {
             ForEach(parts.indices, id: \.self) { i in
                 switch parts[i][0] {
                 case .code(let s):
-                    ScrollView(.horizontal) { Text(s).font(.footnote.monospaced()).padding(10) }
+                    ScrollView(.horizontal) {
+                        Passage(blocks: parts[i], picking: picking, quote: quote)
+                            .accessibilityRepresentation { Text(s) }
+                            .padding(10)
+                    }
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         .onScrollPhaseChange { _, new in sideways = new != .idle }
                         .background(.quaternary, in: .rect(cornerRadius: 10))
-                        .textSelection(.enabled)
-                case .image(let i): AskImage(image: i, mac: mac)
+                case .image(let i): AskImage(image: i, mac: mac, opens: opens)
                 case .title, .heading, .line, .item:
                     Passage(blocks: parts[i], picking: picking, quote: quote)
                         // 読み上げは、1つの長い文にせず、1行ずつ送れるようにする
@@ -67,6 +72,7 @@ private struct Spoken: View {
 private struct AskImage: View {
     let image: ImageShown
     let mac: Mac
+    let opens: Bool
     @State private var shown: UIImage?
     @State private var failed: String?
     @State private var turn = 0
@@ -74,7 +80,7 @@ private struct AskImage: View {
 
     var body: some View {
         Button {
-            if shown != nil { large = true } else if failed != nil { turn += 1 }
+            if shown != nil { large = opens } else if failed != nil { turn += 1 }
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: 12).fill(.quaternary)

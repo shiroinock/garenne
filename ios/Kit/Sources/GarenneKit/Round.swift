@@ -158,7 +158,8 @@ final class Round {
         }
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let l = raw.trimmingCharacters(in: .whitespaces)
-            if l == ">" { continue }
+            // 引用の中の、空の行
+            if l == ">", !quoted.isEmpty { continue }
             if l.hasPrefix("> ") {
                 quoted.append(l.dropFirst(2).trimmingCharacters(in: .whitespaces))
             } else {

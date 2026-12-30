@@ -469,7 +469,9 @@ extension MacTests {
         let draft = (r.drafts[ask.id] ?? "") + "続き"
         #expect(draft == "これは\n\n> • あ\n> い\n\n> う\n続き")
         #expect(Round.line(draft) == "これは 「• あ い」 「う」 続き")
-        #expect(Round.line("5 > 3\n>") == "5 > 3")
+        #expect(Round.line("> あ\n>\n> い") == "「あ い」")
+        // 自分で書いた記号は、消さない
+        #expect(Round.line("5 > 3\n>") == "5 > 3 >" && Round.line(">") == ">")
         r.again()
         #expect(r.current?.id == "a" && r.todo.count == 2)
     }

@@ -26,7 +26,8 @@ final class Picking {
     }
 }
 
-/// 続いている題・見出し・行・箇条書きを、またいで選べる1つの文として出す(SwiftUI の Text は、1つずつしか選べない)
+/// 続いている題・見出し・行・箇条書きを、またいで選べる1つの文として出す(SwiftUI の Text は、1つずつしか選べない)。コードの
+/// 囲みは、それだけで1つにし、折り返さない
 struct Passage: UIViewRepresentable {
     let blocks: [Block]
     let picking: Picking
@@ -64,6 +65,13 @@ struct Passage: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context _: Context) -> CGSize? {
+        if case .code? = blocks.first {
+            // 折り返さない幅は、部品には聞かずに字から測る(広い枠を渡すと、枠の幅が返ることがある)
+            let wide = CGSize(width: 1_000_000, height: 1_000_000)
+            let s = uiView.attributedText.boundingRect(with: wide, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
+            let w = ceil(s.width) + 1
+            return CGSize(width: w, height: ceil(uiView.sizeThatFits(CGSize(width: w, height: wide.height)).height))
+        }
         guard let w = proposal.width, w > 0, w.isFinite else { return nil }
         return CGSize(width: w, height: ceil(uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height))
     }
@@ -113,7 +121,9 @@ struct Passage: UIViewRepresentable {
             let s = NSMutableAttributedString()
             switch b {
             case .title(let t):
-                s.append(NSAttributedString(string: t, attributes: [.font: bold(.preferredFont(forTextStyle: .title2, compatibleWith: traits))]))
+                s.append(NSAttributedString(string: t, attributes: [
+                    .font: bold(.preferredFont(forTextStyle: .title2, compatibleWith: traits)), .foregroundColor: UIColor.label,
+                ]))
             case .heading(let t):
                 if i > 0 { p.paragraphSpacingBefore = 4 }
                 s.append(inline(t, .preferredFont(forTextStyle: .headline, compatibleWith: traits)))
@@ -124,7 +134,13 @@ struct Passage: UIViewRepresentable {
                 p.tabStops = [NSTextTab(textAlignment: .left, location: at)]
                 s.append(NSAttributedString(string: mark + "\t", attributes: [.font: body, .foregroundColor: UIColor.secondaryLabel]))
                 s.append(inline(t, body))
-            case .code, .image: continue
+            case .code(let t):
+                p.paragraphSpacing = 0
+                let size = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits).pointSize
+                s.append(NSAttributedString(string: t, attributes: [
+                    .font: UIFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: UIColor.label,
+                ]))
+            case .image: continue
             }
             if i < blocks.count - 1 { s.append(NSAttributedString(string: "\n", attributes: [.font: body])) }
             s.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: s.length))

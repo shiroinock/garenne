@@ -144,7 +144,9 @@ struct RunView: View {
                     if !ask.source.isEmpty { Text(ask.source).font(.subheadline).foregroundStyle(.secondary) }
                     AskText(
                         title: ask.question, text: ask.background ?? "", images: ask.images, mac: mac, sideways: $sideways,
-                        picking: picking, quote: quoting(ask))
+                        picking: picking, quote: quoting(ask),
+                        // 書く欄の上には重ねて開けない(閉じたあとで、不意に開いてしまう)
+                        opens: writing == nil)
                     Spacer(minLength: 20)
                     choices(ask)
                 }
