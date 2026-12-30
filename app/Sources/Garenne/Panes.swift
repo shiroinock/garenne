@@ -1714,12 +1714,16 @@ extension SelfTest {
         func pinch(_ amounts: [Double], at: NSPoint) async -> Bool {
             guard let w = window(), let scroll = shown()?.scrollForTest else { return false }
             // NSScrollView は、出来事の場所でなく、いまのマウスの場所を中心にする。人のマウスは動かさず、窓のほうを動かして合わせる
-            let mouse = NSEvent.mouseLocation
-            let want = NSPoint(x: mouse.x - at.x, y: mouse.y - at.y)
-            w.setFrameOrigin(want)
+            /// 頼んだ所から、窓がどれだけずれたか
+            func meet() -> CGFloat {
+                let mouse = NSEvent.mouseLocation, want = NSPoint(x: mouse.x - at.x, y: mouse.y - at.y)
+                w.setFrameOrigin(want)
+                return hypot(w.frame.minX - want.x, w.frame.minY - want.y)
+            }
+            _ = meet()
             await pause(0.1)
-            let off = hypot(w.frame.minX - want.x, w.frame.minY - want.y)
-            log("SELFTEST pinch マウス=\(mouse) 窓=\(w.frame) 頼んだ所からのずれ=\(Int(off)) マウスが動いた=\(NSEvent.mouseLocation != mouse)")
+            // 待つあいだに人のマウスが動いているかもしれないので、送る直前に合わせ直す
+            log("SELFTEST pinch ずれ=\(Int(meet())) マウス=\(NSEvent.mouseLocation) 窓=\(w.frame)")
             for (phase, amount) in [(1, 0.0)] + amounts.map({ (2, $0) }) + [(4, 0.0)] {
                 guard let e = CGEvent(source: nil) else { return false }
                 e.type = CGEventType(rawValue: 29)!

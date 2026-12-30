@@ -33,8 +33,13 @@ public enum Backstage {
 
     /// 窓を1つも作らないうちに呼ぶ。裏で動かさないときは、何もしない
     public static func enter() {
-        guard isOn, !entered else { return }
+        guard !entered else { return }
         entered = true
+        // 人の前に出して流す試しでも、Mac の違いはそろえ、引く動きは始めない
+        guard isOn else {
+            if said != nil { machine(); holdDrags() }
+            return
+        }
         // 環境は、このあとアプリが外すので、先に読んでおく
         FileHandle.standardError.write(Data("BACKSTAGE 裏で動かす(人の画面には出ない)\n".utf8))
         app()
@@ -66,15 +71,15 @@ public enum Backstage {
             } as @convention(block) (AnyObject, NSArray, NSEvent, AnyObject) -> AnyObject
         }
         // 上の入り口の先にある、窓を出すところ。macOS が変わって別の道から来ても、窓が出る前に止まる
-        typealias Image = @convention(c) (AnyObject, Selector, AnyObject?, NSPoint, NSSize, AnyObject?, AnyObject?, AnyObject?, Bool) -> Void
+        // 引数は読まないので、macOS の版で並びが違っても壊れない
         for name in ["dragImage:at:offset:event:pasteboard:source:slideBack:", "_asyncDragImage:at:offset:event:pasteboard:source:slideBack:"]
         where class_getInstanceMethod(NSWindow.self, Selector((name))) != nil {
-            swap(NSWindow.self, name) { (_: Image, _) in
-                { _, _, _, _, _, _, _, _ in
+            swap(NSWindow.self, name) { (_: @convention(c) (AnyObject, Selector) -> Int, _) in
+                { _ in
                     escaped.append(name)
-                    guard !probed else { return }
-                    FileHandle.standardError.write(Data("SELFTEST BAD 本物の引く動きが始まるところだった \(name)\n".utf8))
-                } as @convention(block) (AnyObject, AnyObject?, NSPoint, NSSize, AnyObject?, AnyObject?, AnyObject?, Bool) -> Void
+                    if !probed { FileHandle.standardError.write(Data("SELFTEST BAD 本物の引く動きが始まるところだった \(name)\n".utf8)) }
+                    return 0
+                } as @convention(block) (AnyObject) -> Int
             }
         }
     }

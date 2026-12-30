@@ -79,6 +79,8 @@ enum DragTest {
 
     /// 入り口を通らずに、奥の道(窓を出すところ)から始めても、出る前に止まるか
     static func holds(_ w: NSWindow) -> Bool {
+        // ふさぐ前に通すと、本物が始まる
+        Backstage.holdDrags()
         guard Backstage.escaped.isEmpty, let e = NSEvent.mouseEvent(with: .leftMouseDragged, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                                     windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return false }
         Backstage.probing { w.drag(NSImage(size: NSSize(width: 8, height: 8)), at: .zero, offset: .zero, event: e, pasteboard: .withUniqueName(), source: w, slideBack: false) }
