@@ -487,8 +487,8 @@ pub(crate) fn check_inbox(path: &Path, buf: &[u8], skipped: impl FnMut(usize, St
 }
 
 /// 形の分からない知らせの代わり(`seq` 番目)。飛ばすと、届いたことに誰も気付かず、後ろの通し番号もずれるので、読める欄だけを拾って残す
-fn stand_in(v: &serde_json::Value, seq: u64) -> Result<Notice> {
-    let base = Notice { seq, at_ms: 0, ..draft("unknown", Kind::Info, String::new()) };
+fn stand_in(v: &serde_json::Value, seq: u64, at_ms: u64) -> Result<Notice> {
+    let base = Notice { seq, at_ms, ..draft("unknown", Kind::Info, String::new()) };
     let mut out = serde_json::to_value(base)?;
     for (k, x) in v.as_object().into_iter().flatten().filter(|(k, _)| *k != "seq") {
         let mut with = out.clone();
@@ -499,9 +499,9 @@ fn stand_in(v: &serde_json::Value, seq: u64) -> Result<Notice> {
         }
     }
     let mut n: Notice = serde_json::from_value(out)?;
-    // 本文の読めない答えは、答えとして自動で渡さない(渡すと済んだことになり、読める版に戻っても出てこない)
+    // 本文が読めなければ、行をそのまま見せる(渡して済んだことになっても、中身が失われないように)
     if !v["body"].is_string() {
-        n.answer = None;
+        n.body = v.to_string();
     }
     // 届いたことだけを知らせる文は、文そのもので見分けるので、変えない
     if only_arrived(&n.body) {
@@ -537,7 +537,11 @@ fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> R
             }
             skipped(i + 1, why);
             match v["t"].as_str().unwrap_or_default() {
-                "notice" => b.notices.push(stand_in(&v, seq)?),
+                "notice" => {
+                    // 時刻が読めなければ、前の知らせと同じとする(0 にすると、ずっと待たせているように見える)
+                    let at_ms = b.notices.last().map_or_else(now_ms, |n| n.at_ms);
+                    b.notices.push(stand_in(&v, seq, at_ms)?);
+                }
                 // 済んだものが、また届いたことにならないように
                 "read" => {
                     let list =
@@ -605,11 +609,12 @@ mod tests {
         assert_eq!(got, want.map(|(s, f, k, t)| (s, f.to_string(), k, t)));
         assert_eq!((b.notices[1].answer.as_deref(), b.notices[2].ticket.as_deref()), (Some("q-1"), None));
         assert!(b.notices[1].body.ends_with("\n二") && b.notices[3].body == "四");
-        // 本文の読めない答えは、答えとして渡さない
-        let odd =
-            r#"{"v":1,"t":"notice","seq":0,"from":"human","kind":"answer","body":{"md":"x"},"at_ms":1,"answer":"q-1"}"#;
-        let b = parse("x.jsonl".into(), odd.as_bytes(), |_, _| {}).unwrap();
-        assert_eq!((b.notices[0].from.as_str(), b.notices[0].answer.as_deref()), ("human", None));
+        // 本文が読めなければ、行をそのまま見せる。時刻が読めなければ、前の知らせと同じとする
+        let odd = r#"{"v":1,"t":"notice","seq":5,"from":"human","kind":"answer","body":{"md":"中身"},"at":"x","answer":"q-1"}"#;
+        let b = parse("x.jsonl".into(), format!("{text}{odd}\n").as_bytes(), |_, _| {}).unwrap();
+        let n = &b.notices[5];
+        assert_eq!((n.from.as_str(), n.answer.as_deref(), n.at_ms), ("human", Some("q-1"), 5));
+        assert!(n.body.contains("中身"), "{}", n.body);
         // 壊れたもの(JSON でない・版と種類が無い・通し番号が飛んでいる)は、箱ごと使わない
         let far = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"info","body":"","at_ms":1}"#;
         let far2 = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"alarm","body":"","at_ms":1}"#;
