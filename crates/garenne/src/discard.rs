@@ -9,6 +9,10 @@
 //! - [`built`]:作り直せるもの。中に git の作業も、git で管理しているファイルも無い
 //! - [`work`]:作業の入りうるもの。ほかに無い git の変更が無い
 //!
+//! ファイル1つは、[`file`](自分が書いた控え)・[`socket`]・[`swap`](書き終えた控えを、本番に差し替える)だけで扱う。どれもフォルダには効かない。
+//!
+//! ほかのファイルで直接に消したり名前を変えたりすると、`tests/deletes.rs` が落ちる。
+//!
 //! どれも、リンクをたどらず、自分の持ち物だけを消す。見分けられないものは残す。
 
 use anyhow::{Context, Result, bail, ensure};
@@ -26,6 +30,31 @@ pub(crate) const FROM: &str = ".from";
 pub(crate) const GONE: &str = ".gone-";
 /// git に聞くときに付けるもの:リポジトリの設定に書いてあるコマンドを動かさず、中のファイルも書き換えない
 const SAFE: [&str; 5] = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
+/// 自分が書いた控えのファイル `p` を消す(リンクなら、リンクだけを外す)
+pub fn file(p: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(p)?.is_dir() {
+        return Err(std::io::Error::other(format!("ファイルでない: {}", p.display())));
+    }
+    std::fs::remove_file(p)
+}
+
+/// もう待っている人のいないソケット `p` を消す
+pub fn socket(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    if !std::fs::symlink_metadata(p)?.file_type().is_socket() {
+        return Err(std::io::Error::other(format!("ソケットでない: {}", p.display())));
+    }
+    std::fs::remove_file(p)
+}
+
+/// 書き終えた控えのファイル `tmp` を、`to` に差し替える(読む人に、書きかけを見せない)
+pub fn swap(tmp: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(tmp)?.is_dir() {
+        return Err(std::io::Error::other(format!("ファイルでない: {}", tmp.display())));
+    }
+    std::fs::rename(tmp, to)
+}
 
 /// 自分が作ったフォルダ。手を放すと、中身ごと消える(見られるように残すなら [`Made::keep`])
 #[derive(Debug)]
@@ -638,6 +667,33 @@ mod tests {
         unit(&t, &a).unwrap();
         unit(&t, &b).unwrap();
         assert!(!a.exists() && !b.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// ファイル1つの関数は、フォルダにも、種類の違うものにも、リンクの先にも効かない
+    #[test]
+    fn single_files_only() {
+        let d = dir("file");
+        let write = |n: &str| {
+            std::fs::write(d.join(n), n).unwrap();
+            d.join(n)
+        };
+        let (a, b) = (write("a"), write("b"));
+        let sub = d.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&b, &link).unwrap();
+        assert!(file(&sub).is_err() && socket(&sub).is_err() && swap(&sub, &d.join("x")).is_err());
+        assert!(swap(&a, &sub).is_err() && socket(&a).is_err() && a.exists() && sub.exists());
+        file(&link).unwrap();
+        assert!(b.exists() && std::fs::symlink_metadata(&link).is_err());
+        swap(&a, &b).unwrap();
+        assert!(!a.exists() && std::fs::read_to_string(&b).unwrap() == "a");
+        assert_eq!(file(&a).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let s = PathBuf::from(format!("/tmp/gds-{}", std::process::id()));
+        drop(std::os::unix::net::UnixListener::bind(&s).unwrap());
+        socket(&s).unwrap();
+        assert!(!s.exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
