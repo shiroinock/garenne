@@ -78,6 +78,8 @@ impl PhoneDoor {
 
     /// 端末を「答えるだけ」に戻し、操作しているつなぎを切る。書くのを待たずに切る(ディスクが遅くても、書けなくても効くように)
     fn lower(&self, id: &str) -> Result<()> {
+        // 段の鍵は、ほかの記録を書いているあいだ待たされる。先に切り、下げてから、そのすき間に始めたものをもう一度切る
+        let _ = self.cut.send(Cut::Device(id.into()));
         self.stages().forget(id);
         let _ = self.cut.send(Cut::Device(id.into()));
         self.stages().settle()

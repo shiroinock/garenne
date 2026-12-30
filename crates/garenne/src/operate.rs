@@ -6,7 +6,7 @@
 //! 段と、始めた・終わったの記録は、登録(`phone.jsonl`)と分けて `operate.jsonl` に置く(行の種類を足すと、前の版の本体が登録を全部
 //! 捨てるので)。読めない行があれば、どの端末も「答えるだけ」に戻す。
 
-use crate::store::{append_json, now_ms, read_only, read_repaired};
+use crate::store::{append_json, now_ms, read_only};
 use anyhow::{Context, Result};
 use base64ct::{Base64, Encoding};
 use p256::ecdsa::signature::Verifier;
@@ -142,9 +142,16 @@ pub struct Stages {
 impl Stages {
     pub fn load(data_dir: &Path) -> Result<Stages> {
         let mut s = Stages { path: data_dir.join("operate.jsonl"), raised: BTreeSet::new(), unsaved: Vec::new() };
-        // 途中で切れた最後の行は、読み直すと切り詰められて、次からは見えない。下げている途中だったかもしれないので、先に見ておく
-        let torn = read_only(&s.path)?.is_some_and(|b| b.last().is_some_and(|c| *c != b'\n'));
-        let buf = read_repaired(&s.path)?.unwrap_or_default();
+        let buf = read_only(&s.path)?.unwrap_or_default();
+        // 途中で切れた最後の行は、下げている途中だったかもしれない。切り詰めずに行を閉じ、読めない行として残す(閉じられなくても、
+        // 次に書く行とつながって読めなくなるだけなので、許す側には倒れない)
+        if buf.last().is_some_and(|c| *c != b'\n') {
+            let end = std::fs::OpenOptions::new().append(true).open(&s.path);
+            if let Err(e) = end.and_then(|mut f| std::io::Write::write_all(&mut f, b"\n").and_then(|()| f.sync_data()))
+            {
+                eprintln!("garenne: {} の終わりが切れていて、直せない: {e}", s.path.display());
+            }
+        }
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
             match serde_json::from_slice::<Line>(raw) {
                 Ok(l) if l.v == LINE_VERSION => s.apply(&l.ev),
@@ -155,14 +162,6 @@ impl Stages {
                     s.raised.clear();
                 }
             }
-        }
-        if torn {
-            eprintln!("garenne: {} の終わりが切れているので、どの端末も「答えるだけ」に戻す", s.path.display());
-            for d in s.raised.clone() {
-                s.forget(&d);
-            }
-            // 書けなくても、いまは効いている。口の見回りが、あとで書き直す
-            let _ = s.settle();
         }
         Ok(s)
     }
@@ -366,6 +365,10 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(Stages::load(&dir).unwrap().of("ph-a"), Stage::Answer);
         }
+        // そのあとで許したものは、残る
+        let mut s = Stages::load(&dir).unwrap();
+        s.raise("ph-b").unwrap();
+        assert_eq!(Stages::load(&dir).unwrap().of("ph-b"), Stage::Operate);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
