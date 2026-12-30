@@ -239,14 +239,18 @@ mod tests {
             if !f.is_file() || ["server.rs", "lib.rs", "main.rs"].contains(&&*name) {
                 continue;
             }
-            let text: String = std::fs::read_to_string(&f).unwrap().split_whitespace().collect();
-            let grouped = text.split("crate::{").skip(1).filter_map(|t| t.split(';').next());
-            let grouped =
-                grouped.flat_map(|t| t.split([',', '{', '}'])).any(|t| t == "server" || t.starts_with("server::"));
-            assert!(
-                !text.contains("crate::server::") && !text.contains("crate::server;") && !grouped,
-                "{name} が server を使っている"
-            );
+            let text = std::fs::read_to_string(&f).unwrap();
+            // `server`・`server::X`・`server as x`(`server_x` は別のもの)
+            let server = |t: &str| {
+                t.trim_start()
+                    .strip_prefix("server")
+                    .is_some_and(|t| !t.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            };
+            let used = text.split("crate::").skip(1).any(|t| match t.strip_prefix('{') {
+                Some(group) => group.split(';').next().unwrap().split([',', '{', '}']).any(server),
+                None => server(t),
+            });
+            assert!(!used, "{name} が server を使っている");
             seen += 1;
         }
         assert!(seen > 40, "{seen}");
