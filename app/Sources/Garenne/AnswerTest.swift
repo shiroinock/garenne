@@ -568,6 +568,19 @@ extension SelfTest {
         await rest(0.5)
         check("answered error=\(model.drafts[ask.id]?.error ?? "-")", !model.asks.contains { $0.id == ask.id } && asked(ask.id).count == 1 && model.answered.first?.question == ask.question)
         shoot(window(), "\(shots)/3-answered.png")
+        // 答え終えたあとに選んだ文の引用も、同じリードに向かう
+        if let w = window(), let box = ws.focusedPane.flatMap({ TerminalStore.shared.existing($0.id) }) {
+            let (from, to) = (NSPoint(x: 16, y: box.isFlipped ? 21 : box.bounds.height - 21), NSPoint(x: 150, y: box.isFlipped ? 21 : box.bounds.height - 21))
+            for (t, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, NSPoint(x: 80, y: from.y)), (.leftMouseDragged, to), (.leftMouseUp, to)] {
+                NSEvent.mouseEvent(with: t, location: box.convert(p, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseUp ? 0 : 1).map { NSApp.postEvent($0, atStart: false) }
+            }
+            await rest(0.8)
+            Quote.shared.run()
+            await until { model.error != nil }
+            check("quote-after error=\(model.error ?? "-")", model.error?.contains(model.name(of: lead)) == true)
+            model.error = nil
+        }
         // ほかのワークスペースを見て戻っても、答えた跡は残る
         let here = ws.current
         ws.switchTo(ws.spaces[0].id)
