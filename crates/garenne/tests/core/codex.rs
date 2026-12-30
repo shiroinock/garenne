@@ -151,3 +151,39 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(codex_log(&dir, 2).len(), 2);
 }
+
+/// 権限の要る操作の hook が来たあとの、セッションの様子。`reviewer` は、Codex が会話の記録に書く、審査する側
+fn after_a_request_reviewed_by(reviewer: &str) -> serde_json::Value {
+    let l = Launcher::new();
+    let log = l.core.dir.join("rollout.jsonl");
+    let ctx = serde_json::json!({"type": "turn_context", "payload": {"turn_id": "t", "approvals_reviewer": reviewer}});
+    std::fs::write(&log, format!("{ctx}\n")).unwrap();
+    let input = serde_json::json!({
+        "hook_event_name": "PermissionRequest", "turn_id": "t", "transcript_path": log,
+        "tool_name": "Bash", "tool_input": {"command": "gh pr checks --watch"},
+    });
+    std::fs::write(l.core.dir.join("permission.json"), input.to_string()).unwrap();
+    let id = ok(&l.cli(&["start", "codex"])).trim().to_string();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let s = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
+        if !s["activity"].is_null() {
+            return s["activity"].clone();
+        }
+        assert!(Instant::now() < deadline, "状態が出ない: {s}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_request_reviewed_by_codex_itself_is_not_waiting() {
+    let a = after_a_request_reviewed_by("auto_review");
+    assert_eq!(a["state"], "working", "{a}");
+}
+
+#[test]
+fn a_request_a_person_reviews_is_waiting() {
+    let a = after_a_request_reviewed_by("user");
+    assert_eq!((&a["state"], &a["kind"]), (&"blocked".into(), &"permission".into()), "{a}");
+    assert_eq!(a["msg"], "Bash: gh pr checks --watch");
+}

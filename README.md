@@ -801,7 +801,7 @@ garenne status idle | done | error | clear
 - garenne のセッションの外や、送れないときは、何もせずに 0 で終わる。引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)。
 - 子が終わったら、終了コードで `done` か `error` にする(`garenne stop` で止めたものは `done`)。
 - Claude Code は mod が送る:立ち上がりで `idle`、ターンの始まりで `working`、人に承認を問うとき(`classic.PermissionRequest`。auto モードの分類器が決めるものは来ない)で `blocked permission`(説明は「Bash: <コマンドの1行目>」など)、問いの道具(AskUserQuestion)で `blocked question`、問うた道具が全部動き終わったら `working`、ターンの終わりで `idle`。変わったときだけ送る。`tool.call`・`tool.run` の hook は使わない(道具に当たる hook があると、WebFetch や WebSearch が裏に回れなくなるので)。
-- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
+- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`(Codex の自動の審査 `approvals_reviewer = "auto_review"` に回るものは、人を待っていないので `working` のまま。hook は審査の前に来て、だれが審査するかは入力に無いので、Codex が会話の記録に書く設定を読む。分からなければ、人とみなす)、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
 - 試作の限界:
   - 承認されてから道具が動き終わるまでは、`blocked` のまま(承認の直後に当たる出来事が無いので)。
   - Claude Code の承認の問いは、道具ごとの数で見る(`classic.PermissionRequest` は呼び出しの ID を持たないので)。sandbox がネットワークの許可を問う画面は `PermissionRequest` に来ないので、`blocked` にならない。
@@ -1193,7 +1193,3 @@ garenne-pty open --id-file ~/.local/state/my.id -- zsh   # ファイルの ID �
 - 口には版がある。持ち手と呼び手の版が合わなければ、持ち手が断る。
 - `attach`・`open` は、セッションの終了コードで終わる(シグナルで終わったら 128+シグナル)。持ち手を失ったときなど、garenne-pty 自身が失敗したら 125(`env`・`timeout` と同じ。セッションの終了コードと見分けられるように)、自分が SIGTERM・SIGHUP で止められたら 128+シグナルで終わる(セッションは生きている)。
 - 試作の限界:子が終わったあとも PTY を開いたままの孫がいると、その孫が閉じるまで、持ち手の読み取りのスレッドが残る。`kill` は子と子の組に SIGHUP を送り、3 秒たっても子が回収されていなければ SIGKILL を送るが、子が終わったあとに残った SIGHUP を無視する孫までは止めない(回収済みの番号は使い回されうるので、送らない)。終わったセッションは、新しい 16 個だけ残す。
-
-## ライセンス
-
-[MIT](LICENSE)。同梱する部品は、それぞれのライセンスに従う(端末の描画に使う Ghostty は [MIT](app/ThirdParty/ghostty/LICENSE))。

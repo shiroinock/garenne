@@ -91,6 +91,53 @@ pub fn trusted_hash(ev: &HookEvent, command: &str) -> String {
     format!("sha256:{hex}")
 }
 
+/// 権限の要る操作を、だれが審査するか
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reviewer {
+    Person,
+    /// Codex の自動の審査(`approvals_reviewer = "auto_review"`)
+    Auto,
+}
+
+/// PermissionRequest の hook の入力から、だれが審査するか。hook は審査の前に来て、入力に審査する側は入っていないので
+/// (0.180.0 で確かめた)、Codex が会話の記録(`transcript_path`)に書く、そのとき効いている設定を読む。セッションの途中で切り替えた
+/// ものも、そこに出る。記録から分からなければ `$CODEX_HOME/config.toml` を見て、それでも分からなければ人とする(人を待っているのに
+/// 黙っているより、待っていないのに言うほうがよい)
+pub fn reviewer(input: &serde_json::Value, home: Option<&Path>) -> Reviewer {
+    let path = input.get("transcript_path").and_then(|v| v.as_str()).map(Path::new);
+    let said = path.and_then(reviewer_in).or_else(|| {
+        let text = std::fs::read_to_string(home?.join("config.toml")).ok()?;
+        let table: toml::Table = toml::from_str(&text).ok()?;
+        Some(table.get("approvals_reviewer")?.as_str()?.to_string())
+    });
+    // 前の名前(guardian_subagent)も、同じ自動の審査
+    if matches!(said.as_deref(), Some("auto_review" | "guardian_subagent")) { Reviewer::Auto } else { Reviewer::Person }
+}
+
+/// 会話の記録の中で、最後に書かれた審査する側。ターンの始まり(`turn_context`)と、設定が変わったとき
+/// (`thread_settings_applied`)に書かれる。ほかの行(会話の中身)は読み解かない
+fn reviewer_in(path: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let (mut line, mut last) = (Vec::new(), None);
+    while file.read_until(b'\n', &mut line).ok()? > 0 {
+        let has = |w: &[u8]| line.windows(w.len()).any(|x| x == w);
+        if has(b"\"approvals_reviewer\"")
+            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line)
+        {
+            let p = &v["payload"];
+            let at = match (v["type"].as_str(), p["type"].as_str()) {
+                (Some("turn_context"), _) => &p["approvals_reviewer"],
+                (Some("event_msg"), Some("thread_settings_applied")) => &p["thread_settings"]["approvals_reviewer"],
+                _ => &serde_json::Value::Null,
+            };
+            last = at.as_str().map(str::to_string).or(last);
+        }
+        line.clear();
+    }
+    last
+}
+
 /// PermissionRequest の hook の入力から、承認を待つ説明を作る(道具の名前と、コマンドの1行目)
 pub fn permission_msg(input: &serde_json::Value) -> String {
     let tool = input.get("tool_name").and_then(|v| v.as_str()).unwrap_or("");
@@ -180,6 +227,36 @@ mod tests {
         for ev in EVENTS {
             assert!(state[0].contains(&trust_key(ev)), "{}", ev.key);
         }
+    }
+
+    #[test]
+    fn an_automatic_review_is_not_waiting_for_a_person() {
+        let d = std::env::temp_dir().join(format!("garenne-reviewer-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let log = d.join("rollout.jsonl");
+        let input = json!({"transcript_path": log, "tool_name": "Bash"});
+        let ctx = |r: &str| json!({"type": "turn_context", "payload": {"turn_id": "t", "approvals_reviewer": r}});
+        let set = |r: &str| {
+            let to = json!({"approvals_reviewer": r, "requested_approvals_reviewer": "user"});
+            json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": to}})
+        };
+        // 会話の中に、設定らしい文があっても数えない
+        let talk = json!({"type": "response_item", "payload": {"text": "\"approvals_reviewer\"", "approvals_reviewer": "user"}});
+        let write = |lines: &[serde_json::Value]| {
+            std::fs::write(&log, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        };
+        write(&[ctx("user"), set("auto_review"), ctx("auto_review"), talk.clone()]);
+        assert_eq!(reviewer(&input, None), Reviewer::Auto);
+        // 途中で人に戻した
+        write(&[ctx("auto_review"), set("user"), talk]);
+        assert_eq!(reviewer(&input, Some(&d)), Reviewer::Person);
+        // 記録から分からなければ設定から。どちらからも分からなければ人
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(reviewer(&input, Some(&d)), Reviewer::Person);
+        std::fs::write(d.join("config.toml"), "approvals_reviewer = \"auto_review\"\n[a]\nb = 1\n").unwrap();
+        assert_eq!(reviewer(&input, Some(&d)), Reviewer::Auto);
+        assert_eq!(reviewer(&json!({}), None), Reviewer::Person);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -1649,9 +1649,17 @@ async fn run() -> Result<()> {
                 CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse => {
                     status(State::Working, None, None, None)
                 }
+                // Codex の自動の審査に回るものは、人を待っていない
                 CodexHookEvent::PermissionRequest => {
-                    let msg = codex::permission_msg(&input);
-                    status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
+                    let env = |k: &str| std::env::var(k).ok();
+                    let home = garenne::session::codex_home(env("CODEX_HOME"), env("HOME"));
+                    match codex::reviewer(&input, home.as_ref().map(std::path::Path::new)) {
+                        codex::Reviewer::Auto => status(State::Working, None, None, None),
+                        codex::Reviewer::Person => {
+                            let msg = codex::permission_msg(&input);
+                            status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
+                        }
+                    }
                 }
                 CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
             };
