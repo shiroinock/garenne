@@ -1110,10 +1110,11 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let log = std::fs::read_to_string(dir.join("data/tickets.jsonl")).unwrap();
     let did: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     let of = |id: &str, what: &str| {
-        did.iter().filter(|v| v["t"] == "cloud" && v["id"] == id && v["did"] == what).cloned().collect::<Vec<_>>()
+        let of = did.iter().filter(|v| v["id"] == id && v["cloud"]["did"] == what);
+        of.map(|v| (v["at_ms"].clone(), v["cloud"].clone())).collect::<Vec<_>>()
     };
-    assert!(of(&a, "turn")[0]["at_ms"].is_u64() && of(&a, "turn")[0]["ran"]["why"].is_string());
-    assert_eq!((of(&a, "sent").len(), &of(&a, "back")[0]["why"]), (1, &"手元で見たい".into()));
-    assert_eq!((of(&d, "stay").len(), &of(&d, "stay")[0]["stay"]["kind"]), (1, &"private".into()), "{log}");
-    assert_eq!(of(&b, "back")[0]["by"], "garenne:task");
+    assert!(of(&a, "turn")[0].0.is_u64() && of(&a, "turn")[0].1["ran"]["why"].is_string());
+    assert_eq!((of(&a, "sent").len(), &of(&a, "back")[0].1["why"]), (1, &"手元で見たい".into()));
+    assert_eq!((of(&d, "stay").len(), &of(&d, "stay")[0].1["stay"]["kind"]), (1, &"private".into()), "{log}");
+    assert_eq!(of(&b, "back")[0].1["by"], "garenne:task");
 }

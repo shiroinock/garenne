@@ -3283,6 +3283,99 @@
               }
             ]
           },
+          "Did": {
+            "oneOf": [
+              {
+                "properties": {
+                  "did": {
+                    "const": "turn",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "$ref": "#/$defs/Ran"
+                  }
+                },
+                "required": [
+                  "did",
+                  "ran"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "did": {
+                    "const": "stay",
+                    "type": "string"
+                  },
+                  "stay": {
+                    "$ref": "#/$defs/Stay"
+                  }
+                },
+                "required": [
+                  "did",
+                  "stay"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "did": {
+                    "const": "sent",
+                    "type": "string"
+                  },
+                  "said": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "session": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "did",
+                  "session",
+                  "branch"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "did": {
+                    "const": "back",
+                    "type": "string"
+                  },
+                  "keep": {
+                    "type": "boolean"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "did",
+                  "why"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "Edit": {
             "properties": {
               "after": {
@@ -3813,6 +3906,16 @@
           },
           {
             "properties": {
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Did"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "edit": {
                 "$ref": "#/$defs/Edit"
               },
@@ -3919,113 +4022,6 @@
             },
             "required": [
               "t"
-            ],
-            "type": "object"
-          },
-          {
-            "oneOf": [
-              {
-                "properties": {
-                  "did": {
-                    "const": "turn",
-                    "type": "string"
-                  },
-                  "ran": {
-                    "$ref": "#/$defs/Ran"
-                  }
-                },
-                "required": [
-                  "did",
-                  "ran"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "did": {
-                    "const": "stay",
-                    "type": "string"
-                  },
-                  "stay": {
-                    "$ref": "#/$defs/Stay"
-                  }
-                },
-                "required": [
-                  "did",
-                  "stay"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "branch": {
-                    "type": "string"
-                  },
-                  "by": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "did": {
-                    "const": "sent",
-                    "type": "string"
-                  },
-                  "said": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "session": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "did",
-                  "session",
-                  "branch"
-                ],
-                "type": "object"
-              },
-              {
-                "properties": {
-                  "by": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "did": {
-                    "const": "back",
-                    "type": "string"
-                  },
-                  "keep": {
-                    "type": "boolean"
-                  },
-                  "why": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "did",
-                  "why"
-                ],
-                "type": "object"
-              }
-            ],
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "t": {
-                "const": "cloud",
-                "type": "string"
-              }
-            },
-            "required": [
-              "t",
-              "id"
             ],
             "type": "object"
           }

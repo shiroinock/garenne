@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 const LINE_VERSION: u32 = 1;
 
-/// 前の版の本体への印。クラウドに頼んだものの「先に済ませるもの」の終わりに、記録の上でだけ足す。前の版は、クラウドに頼んだという行を
-/// 読めずに飛ばすが、無いチケットは「まだ済んでいない」とみなすので、手元のリードに渡さない(断る文に、このまま出る)。
+/// 前の版の本体への印。クラウドに頼んだものの「先に済ませるもの」の終わりに、記録の上でだけ足す。前の版は、クラウドに頼んだという欄を
+/// 読み飛ばすが、無いチケットは「まだ済んでいない」とみなすので、手元のリードに渡さない(断る文に、このまま出る)。
 /// この版は、読むときに外す
 const ASKED: &str = "クラウドに依頼済み";
 
@@ -232,6 +232,11 @@ impl Ticket {
     /// クラウドに未依頼で、まだ出していないか
     pub fn cloud_turn(&self) -> bool {
         self.cloud.as_ref().is_some_and(Out::turn)
+    }
+
+    /// クラウドに依頼済みか
+    pub fn asked(&self) -> bool {
+        self.cloud.as_ref().is_some_and(|o| !o.turn())
     }
 
     /// 時刻 `at` に、タスク `task` の担当だったか
@@ -615,6 +620,9 @@ enum Event {
     Edited {
         id: String,
         edit: Edit,
+        /// クラウドに出すこと(前の版の本体は、この欄を読み飛ばす)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cloud: Option<Did>,
     },
     /// 本体が短い名前を付けた
     Named {
@@ -635,12 +643,6 @@ enum Event {
     },
     /// 窓口を起こした。多すぎるかを、あとで数える
     Woke(Woke),
-    /// クラウドに出すこと(前の版の本体は、この行を飛ばす)
-    Cloud {
-        id: String,
-        #[serde(flatten)]
-        did: Did,
-    },
 }
 
 /// 窓口を起こした知らせ
@@ -718,8 +720,6 @@ pub struct Tickets {
     last_once: Option<String>,
     /// 窓口に知らせた、クラウドに未依頼のもの(未依頼になったときと、時間を過ぎたときの、1度ずつ)
     told_turns: std::collections::BTreeSet<Turn>,
-    /// 前の版への印([`ASKED`])を付けてあるもの
-    marked: std::collections::BTreeSet<String>,
     /// 試験で、あと何回書いたら、書けなくするか
     #[cfg(test)]
     fail_after: Option<u32>,
@@ -772,7 +772,7 @@ impl Tickets {
             Event::Created { ticket } => {
                 self.list.insert(ticket.id.clone(), Ticket { created_ms: at_ms, ..*ticket });
             }
-            Event::Edited { id, edit } => {
+            Event::Edited { id, edit, cloud } => {
                 let Some(t) = self.list.get_mut(&id) else { return };
                 if let Some(v) = edit.title {
                     // 本体が付けた名前は、題が変われば合わなくなる
@@ -797,16 +797,30 @@ impl Tickets {
                     t.priority = v;
                 }
                 if let Some(mut v) = edit.after {
-                    if v.iter().any(|a| a == ASKED) {
-                        self.marked.insert(id);
-                    } else {
-                        self.marked.remove(&id);
-                    }
                     v.retain(|a| a != ASKED);
                     t.after = v;
                 }
                 if let Some(v) = edit.place {
                     (t.place, t.github, t.returned) = (v, edit.github, false);
+                }
+                match cloud {
+                    None => {}
+                    Some(Did::Turn { ran }) => {
+                        t.cloud = Some(Out { ran: crate::places::Ran { at_ms: Some(at_ms), ..ran }, branch: None });
+                        t.stay = None;
+                        // 取りやめて手元に渡せるようになったら、前に知らせたものでも、また知らせる
+                        self.woken.retain(|w| w.0 != id);
+                    }
+                    Some(Did::Stay { stay }) => t.stay = Some(stay),
+                    Some(Did::Sent { session, branch, .. }) => {
+                        if let Some(o) = &mut t.cloud {
+                            (o.ran.sent, o.branch) = (Some(session), Some(branch));
+                        }
+                    }
+                    Some(Did::Back { keep, .. }) => {
+                        t.cloud = None;
+                        t.returned |= keep;
+                    }
                 }
             }
             Event::Named { id, short } => {
@@ -833,27 +847,6 @@ impl Tickets {
                 self.woken.extend(w.tickets);
                 self.told_turns.extend(w.cloud);
                 (self.last_woke, self.last_once) = (at_ms, w.once);
-            }
-            Event::Cloud { id, did } => {
-                let Some(t) = self.list.get_mut(&id) else { return };
-                match did {
-                    Did::Turn { ran } => {
-                        t.cloud = Some(Out { ran: crate::places::Ran { at_ms: Some(at_ms), ..ran }, branch: None });
-                        t.stay = None;
-                        // 取りやめて手元に渡せるようになったら、前に知らせたものでも、また知らせる
-                        self.woken.retain(|w| w.0 != id);
-                    }
-                    Did::Stay { stay } => t.stay = Some(stay),
-                    Did::Sent { session, branch, .. } => {
-                        if let Some(o) = &mut t.cloud {
-                            (o.ran.sent, o.branch) = (Some(session), Some(branch));
-                        }
-                    }
-                    Did::Back { keep, .. } => {
-                        t.cloud = None;
-                        t.returned |= keep;
-                    }
-                }
             }
         }
     }
@@ -945,30 +938,16 @@ impl Tickets {
         v
     }
 
-    /// 前の版への印を、付けるか外す
-    fn mark(&mut self, id: &str, on: bool) -> Result<()> {
-        if self.marked.contains(id) == on {
-            return Ok(());
-        }
-        let mut after = self.get(id)?.after.clone();
-        after.extend(on.then(|| ASKED.to_string()));
-        self.write(Event::Edited { id: id.into(), edit: Edit { after: Some(after), ..Default::default() } })
-    }
-
-    /// 前の版への印を、いまの様子に合わせる。書けなくても、この版では困らないので、次に見直すときに回す
-    fn fix_marks(&mut self) {
-        let asked = |t: &Ticket| !t.state.closed() && t.cloud.as_ref().is_some_and(|o| !o.turn());
-        let off = self.list.values().filter(|t| asked(t) != self.marked.contains(&t.id));
-        for (id, on) in off.map(|t| (t.id.clone(), asked(t))).collect::<Vec<_>>() {
-            if let Err(e) = self.mark(&id, on) {
-                eprintln!("garenne: チケット {id} に、前の版への印を書けない: {e:#}");
-                return;
-            }
-        }
-    }
-
+    /// クラウドに出すことを、チケットを直した行に添えて書く。前の版への印([`ASKED`])も同じ行にあるので、途中で落ちても、食い違わない
     fn cloud(&mut self, id: &str, did: Did) -> Result<Ticket> {
-        self.record(id, Event::Cloud { id: id.into(), did })
+        let after = self.get(id)?.after.clone();
+        let after = match did {
+            Did::Sent { .. } => Some([after, vec![ASKED.into()]].concat()),
+            Did::Back { .. } => Some(after),
+            Did::Turn { .. } | Did::Stay { .. } => None,
+        };
+        let edit = Edit { after, ..Default::default() };
+        self.record(id, Event::Edited { id: id.into(), edit, cloud: Some(did) })
     }
 
     /// クラウドに未依頼のもの(並んでいる順)
@@ -1082,7 +1061,6 @@ impl Tickets {
 
     /// クラウドに出すかを、並んでいる順に決めて残す。`public` は、リポジトリの場所ごとの答え
     pub fn place(&mut self, public: &BTreeMap<String, Public>, max: usize) -> Result<()> {
-        self.fix_marks();
         self.drop_turns(public, Some(max))?;
         for id in self.placeable().into_iter().map(|t| t.id.clone()).collect::<Vec<_>>() {
             let t = self.get(&id)?;
@@ -1111,17 +1089,13 @@ impl Tickets {
     ) -> Result<Ticket> {
         // 公開かと上限は、呼び手が先に確かめる([`Tickets::askable`])。ここでは、取りやめを記録しそびれたものを断る
         self.askable(id, None, usize::MAX)?;
-        // 頼んだのに、前の版が渡せるときを作らないように、先に印を付ける
-        self.mark(id, true)?;
         self.cloud(id, Did::Sent { by, session, branch, said })
     }
 
     /// 人か窓口が、クラウドに出すのを取りやめて、手元に戻す
     pub fn bring_back(&mut self, id: &str, by: Option<String>, why: String) -> Result<Ticket> {
         self.in_cloud(id)?;
-        let t = self.cloud(id, Did::Back { by, why, keep: true })?;
-        self.fix_marks();
-        Ok(t)
+        self.cloud(id, Did::Back { by, why, keep: true })
     }
 
     /// タスク `task` が抱えているもの
@@ -1167,16 +1141,16 @@ impl Tickets {
     }
 
     pub fn edit(&mut self, id: &str, edit: Edit) -> Result<Ticket> {
-        self.get(id)?;
+        let t = self.get(id)?;
         let body = match edit.body {
             Some(b) => Some(check_body(Some(b))?.unwrap_or_default()),
             None => None,
         };
         let mut after = edit.after.map(|a| self.check_after(Some(id), a)).transpose()?;
-        if let Some(a) = after.as_mut().filter(|_| self.marked.contains(id)) {
+        if let Some(a) = after.as_mut().filter(|_| t.asked()) {
             a.push(ASKED.into());
         }
-        self.write(Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })?;
+        self.write(Event::Edited { id: id.into(), edit: Edit { body, after, ..edit }, cloud: None })?;
         // 直して当てはまらなくなったものを、窓口が頼む前に取りやめる
         self.drop_turns(&BTreeMap::new(), None)
             .context("チケットは直したが、クラウドに頼むのを取りやめたことを記録できない。もう一度直す")?;
@@ -1211,14 +1185,13 @@ impl Tickets {
     }
 
     pub fn shift(&mut self, id: &str, moved: Move) -> Result<Ticket> {
-        // 未依頼だったことが、いつ・なぜ終わったかも残す
-        if self.get(id)?.cloud_turn() && moved.to != State::Todo {
+        let t = self.get(id)?;
+        // 頼むのが終わるなら、いつ・なぜ終わったかも残す(頼んであるものは、済んでも、戻すまで覚えておく)
+        if t.cloud_turn() && moved.to != State::Todo || t.asked() && (t.state.closed() || moved.to == State::Assigned) {
             let why = format!("チケットが「{}」になった", moved.to.label());
             self.cloud(id, Did::Back { by: moved.by.clone(), why, keep: false })?;
         }
-        let t = self.record(id, Event::Moved { id: id.into(), moved })?;
-        self.fix_marks();
-        Ok(t)
+        self.record(id, Event::Moved { id: id.into(), moved })
     }
 
     /// 前の版では、窓口が書いたものは人の言葉が無くても未着手だった。まだ知らせ終えていなければ、それを候補に移す
@@ -1541,7 +1514,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// 前の版の本体が読んだときの、渡せるもの(`cloud` の行は読めずに飛ばす。無いチケットを待つものは、渡さない)
+    /// 前の版の本体が読んだときの、渡せるもの(`cloud` の欄は読み飛ばす。無いチケットを待つものは、渡さない)
     fn ready_in_the_old_core(dir: &Path) -> Vec<String> {
         let mut all: BTreeMap<String, (Vec<String>, String)> = BTreeMap::new();
         let text = std::fs::read_to_string(dir.join("tickets.jsonl")).unwrap();
@@ -1593,6 +1566,25 @@ mod tests {
         t.shift(&a, to(State::Done, None)).unwrap();
         t.shift(&a, to(State::Todo, None)).unwrap();
         assert_eq!(ready_in_the_old_core(&dir), mine);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 2回目の指摘 4:依頼済みと書く途中のどこで本体が落ちても、この版と前の版の言うことが食い違わず、見直しても変わらない
+    #[test]
+    fn a_crash_while_recording_sent_keeps_it_unambiguous() {
+        let (dir, mut t, a) = with_turn("crash-sent");
+        let log = dir.join("tickets.jsonl");
+        let before = std::fs::read_to_string(&log).unwrap().lines().count();
+        t.sent(&a, None, "s".into(), "b".into(), None).unwrap();
+        let all = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = all.lines().collect();
+        for n in before..=lines.len() {
+            std::fs::write(&log, lines[..n].iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            let kept = Tickets::load(&dir).unwrap();
+            let sent = !kept.get(&a).unwrap().cloud_turn();
+            let old = !ready_in_the_old_core(&dir).contains(&a);
+            assert_eq!((sent, old), (n == lines.len(), sent), "{n} 行目まで書いて落ちた");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
