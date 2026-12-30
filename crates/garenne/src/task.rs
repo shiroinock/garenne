@@ -1860,11 +1860,11 @@ pub(crate) fn decision_shape() -> crate::records::Form {
 
 /// 記録から、PR と質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(どの種類の行で変わっても、
 /// 答えと一緒に書いた続きで変わっても、漏らさないように)
-pub(crate) fn facts(id: &str, raw: &[u8]) -> Result<Vec<crate::since::Fact>> {
+pub(crate) fn facts(id: &str, raw: &[u8], copies: &mut crate::since::Copies) -> Result<Vec<crate::since::Fact>> {
     use crate::since::{Did, Fact, Thing};
     let mut out = Vec::new();
     let mut rec: Option<TaskRec> = None;
-    for (line, l) in crate::since::rows::<Line<Event>>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+    for (line, l) in crate::since::rows::<Line<Event>>(&format!("tasks/{id}"), raw, LINE_VERSION, &mut out) {
         let at_ms = l.at_ms;
         let Some(t) = rec.as_mut() else {
             if let Event::Created(c) = l.ev {
@@ -1910,6 +1910,7 @@ pub(crate) fn facts(id: &str, raw: &[u8]) -> Result<Vec<crate::since::Fact>> {
             add(Thing::Ask(a.id.clone()), Did::Asked, &a.question, None);
         }
     }
+    copies.extend(rec.iter().flat_map(|t| &t.answers).filter_map(|a| a.told.as_ref()?.notice()));
     Ok(out)
 }
 

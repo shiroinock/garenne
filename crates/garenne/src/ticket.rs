@@ -600,7 +600,7 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
     use crate::since::{Did, Fact, Thing};
     let mut titles: BTreeMap<String, String> = BTreeMap::new();
     let mut out = Vec::new();
-    for (line, l) in crate::since::rows::<Line>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+    for (line, l) in crate::since::rows::<Line>("tickets", raw, LINE_VERSION, &mut out) {
         let (id, did, note) = match l.ev {
             Event::Created { ticket: t } => {
                 titles.insert(t.id.clone(), t.title);

@@ -22,6 +22,8 @@ pub enum Thing {
     Ask(String),
     /// どれのことか分からない知らせ(宛て先の箱と通し番号)
     Notice(String),
+    /// 記録の、この版では読めない行
+    Row(String),
 }
 
 /// 起きたこと
@@ -46,6 +48,8 @@ pub enum Did {
     /// 答えが要らなくなった(取り下げた・古くなった)
     AskGone,
     Noticed,
+    /// この版では読めない(新しい版が書いた、壊れている)。何が起きたかは分からないが、黙って抜かさない
+    Unreadable,
 }
 
 impl Thing {
@@ -56,6 +60,7 @@ impl Thing {
             Thing::Ticket(_) => "チケット",
             Thing::Ask(_) => "質問",
             Thing::Notice(_) => "知らせ",
+            Thing::Row(_) => "記録",
         }
     }
 }
@@ -77,6 +82,7 @@ impl Did {
             Did::Answered => "答えた",
             Did::AskGone => "答えが要らなくなった",
             Did::Noticed => "知らせが届いた",
+            Did::Unreadable => "この版では読めない行がある",
         }
     }
 }
@@ -274,30 +280,38 @@ impl All {
             Ok(raw)
         };
         let mut titles = Titles::default();
-        for id in names(&data.join("tasks"), "").into_iter().filter(|n| crate::task::valid_task_id(n)) {
-            let file = format!("tasks/{id}");
-            let got = read(&format!("{file}/events.jsonl")).and_then(|raw| crate::task::facts(&id, &raw));
-            titles.learn(got.as_deref().unwrap_or_default());
-            add(file, got);
+        // 人の答えの写しとして、答えたことを伝えた知らせ(宛て先と通し番号)
+        let mut copies = Copies::new();
+        match names(&data.join("tasks"), "") {
+            Ok(ids) => {
+                for id in ids.into_iter().filter(|n| crate::task::valid_task_id(n)) {
+                    let file = format!("tasks/{id}");
+                    let raw = read(&format!("{file}/events.jsonl"));
+                    let got = raw.and_then(|raw| crate::task::facts(&id, &raw, &mut copies));
+                    titles.learn(got.as_deref().unwrap_or_default());
+                    add(file, got);
+                }
+            }
+            Err(e) => add("tasks".into(), Err(e)),
         }
         let tickets = read("tickets.jsonl").map(|raw| crate::ticket::facts(&raw));
         titles.learn(tickets.as_deref().unwrap_or_default());
         add("tickets".into(), tickets);
-        let questions = read("questions.jsonl").map(|raw| crate::question::facts(&raw));
+        let questions = read("questions.jsonl").map(|raw| crate::question::facts(&raw, &mut copies));
         let answered = questions.iter().flatten().filter(|f| f.did == Did::Answered);
         let answered = answered.filter_map(|f| if let Thing::Ask(q) = &f.thing { Some(q.clone()) } else { None });
         let answered: BTreeSet<String> = answered.collect();
         add("questions".into(), questions);
         add("waits".into(), read("waits.jsonl").map(|raw| crate::waits::facts(&raw)));
-        match read("sessions.jsonl").map(|raw| crate::session::desks(&raw)) {
-            // 知らせは、メインエージェントに届いたものだけ(ほかのセッションどうしのものは、人に向けたものでない)
-            Ok(desks) => {
-                for id in names(&data.join("inbox"), ".jsonl").into_iter().filter(|n| desks.contains(n)) {
-                    let got = read(&format!("inbox/{id}.jsonl")).map(|raw| crate::store::facts(&id, &raw, &answered));
-                    add(format!("inbox/{id}"), got);
-                }
-            }
-            Err(e) => add("sessions".into(), Err(e)),
+        // 知らせは、メインエージェントに、その役のあいだに届いたものだけ(ほかは、人に向けたものでない)
+        let mut lost = Vec::new();
+        let desks = read("sessions.jsonl").map(|raw| crate::session::desks(&raw, &mut lost));
+        add("sessions".into(), desks.as_ref().map(|_| lost).map_err(|e| anyhow::anyhow!("{e:#}")));
+        for (id, times) in desks.unwrap_or_default() {
+            let raw = read(&format!("inbox/{id}.jsonl"));
+            let got = raw.map(|raw| crate::store::facts(&id, &raw, &answered, &copies));
+            let mine = |f: &Fact| times.iter().any(|(from, to)| (*from..*to).contains(&f.at_ms));
+            add(format!("inbox/{id}"), got.map(|v| v.into_iter().filter(mine).collect()));
         }
         // CI と知らせの行には題が無いので、ほかの記録から足す
         for (_, f) in list.iter_mut().filter(|(_, f)| f.title.is_empty()) {
@@ -335,16 +349,45 @@ impl Titles {
     }
 }
 
+/// 知らせのうち、ほかの出来事の写しだと分かっているもの(宛て先と通し番号)
+pub(crate) type Copies = BTreeSet<(String, u64)>;
+
 /// フォルダの中のものの名前(`end` で終わるものから、`end` を取る)
-fn names(dir: &Path, end: &str) -> BTreeSet<String> {
-    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
-    all.filter_map(|e| e.file_name().to_str()?.strip_suffix(end).map(str::to_string)).collect()
+fn names(dir: &Path, end: &str) -> Result<BTreeSet<String>> {
+    let all = match std::fs::read_dir(dir) {
+        Ok(all) => all.collect::<std::io::Result<Vec<_>>>()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(all.iter().filter_map(|e| e.file_name().to_str()?.strip_suffix(end).map(str::to_string)).collect())
 }
 
-/// 記録の行(番号と中身)。読めない行は飛ばすが、番号は数える
-pub(crate) fn rows<T: serde::de::DeserializeOwned>(raw: &[u8]) -> impl Iterator<Item = (u64, T)> + '_ {
-    let lines = raw.split(|&c| c == b'\n').zip(0..);
-    lines.filter_map(|(l, i)| Some((i, serde_json::from_slice(l).ok()?)))
+/// 記録 `file` の行(番号と中身)。版が `version` でない行と読めない行は、[`Did::Unreadable`] として `lost` に足す
+pub(crate) fn rows<T: serde::de::DeserializeOwned>(
+    file: &str,
+    raw: &[u8],
+    version: u32,
+    lost: &mut Vec<Fact>,
+) -> Vec<(u64, T)> {
+    let (mut out, mut last) = (Vec::new(), 0);
+    for (l, line) in raw.split(|&c| c == b'\n').zip(0..).filter(|(l, _)| !l.is_empty()) {
+        // 時刻も読めなければ、前の行と同じとする
+        let v: serde_json::Value = serde_json::from_slice(l).unwrap_or_default();
+        last = v["at_ms"].as_u64().unwrap_or(last);
+        let known = v["v"] == version;
+        match serde_json::from_slice(l).ok().filter(|_| known) {
+            Some(one) => out.push((line, one)),
+            None => lost.push(Fact {
+                line,
+                at_ms: last,
+                thing: Thing::Row(format!("{file}:{line}")),
+                did: Did::Unreadable,
+                title: String::new(),
+                note: None,
+            }),
+        }
+    }
+    out
 }
 
 /// まだ読んでいない出来事。印がまだ無ければ、いまあるものは全部読んだとして始める(これまでの全部が、一度に出ないように)
@@ -534,6 +577,81 @@ mod tests {
         // 印のファイルが壊れていれば、書き直さずに断る
         std::fs::write(d.join(FILE), "{").unwrap();
         assert!(look(&d).is_err() && std::fs::read_to_string(d.join(FILE)).unwrap() == "{");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 役 `role`(無しなら外す)を付けた行
+    fn role(at_ms: u64, id: &str, role: serde_json::Value) -> serde_json::Value {
+        json!({"v": 1, "at_ms": at_ms, "t": "role", "id": id, "role": role})
+    }
+
+    fn notice(seq: u64, at_ms: u64, from: &str, body: &str) -> serde_json::Value {
+        json!({"v": 1, "t": "notice", "seq": seq, "from": from, "kind": "info", "body": body, "at_ms": at_ms})
+    }
+
+    #[test]
+    fn only_notices_that_came_while_it_was_the_main_agent_count() {
+        let d = tmp("roles");
+        std::fs::create_dir_all(d.join("inbox")).unwrap();
+        let desk = json!("desk");
+        let rows = [
+            role(10, "a", desk.clone()),
+            role(20, "b", json!("lead")),
+            role(30, "b", desk),
+            role(50, "c", json!("lead")),
+        ];
+        add(&d, "sessions.jsonl", &rows);
+        let told =
+            |at: &[u64]| -> Vec<_> { at.iter().zip(0..).map(|(at, i)| notice(i, *at, "x", "済んだ")).collect() };
+        add(&d, "inbox/a.jsonl", &told(&[5, 15, 35]));
+        add(&d, "inbox/b.jsonl", &told(&[15, 25, 35, 55]));
+        add(&d, "inbox/c.jsonl", &told(&[55]));
+        let got = All::load(&d).since(&Marks::default());
+        assert_eq!(
+            got.unread.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["inbox/a:1.0", "inbox/b:2.0", "inbox/b:3.0"]
+        );
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_line_this_version_cannot_read_is_told_once() {
+        let d = tmp("newer");
+        sample(&d);
+        look(&d).unwrap();
+        let newer =
+            [json!({"v": 1, "at_ms": 30, "t": "from_the_future"}), json!({"v": 99, "at_ms": 31, "t": "waiting"})];
+        add(&d, "waits.jsonl", &newer);
+        let s = look(&d).unwrap();
+        assert_eq!(seen(&s), [(30, Did::Unreadable), (31, Did::Unreadable)]);
+        assert_eq!(mark(&d, &MarkAct::ReadTo { key: s.unread[1].key.clone() }).unwrap().unread, []);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_answer_and_its_copy_are_one_event() {
+        let d = tmp("copy");
+        std::fs::create_dir_all(d.join("inbox")).unwrap();
+        add(&d, "sessions.jsonl", &[role(1, "a", json!("desk"))]);
+        let ask = |id: &str| json!({"v": 1, "at_ms": 2, "t": "asked", "id": id, "by": "a", "question": "どちら", "choices": []});
+        let answer = |id: &str| {
+            json!({"v": 1, "at_ms": 3, "t": "answered", "id": id,
+                "answer": {"ask": id, "question": "どちら", "choice": "1", "label": "あ", "screen": true}})
+        };
+        let told = json!({"v": 1, "at_ms": 4, "t": "told", "id": "q-1", "told": {"to": "a", "upto": 1}});
+        add(&d, "questions.jsonl", &[ask("q-1"), ask("q-2"), answer("q-1"), answer("q-2"), told]);
+        // 0 は、伝えたと記録にある写し。1 は、文で分かる写し。2 は、答えていない質問の名前を書いただけの、別の知らせ
+        let body = |id: &str| format!("聞いたこと({id})に、人が答えた。\n…");
+        let rows = [
+            notice(0, 4, "garenne:task", "人が画面で答えた"),
+            notice(1, 5, "human", &body("q-2")),
+            notice(2, 6, "human", &body("q-3")),
+        ];
+        add(&d, "inbox/a.jsonl", &rows);
+        let got = All::load(&d).since(&Marks::default());
+        let kinds: Vec<Did> = got.unread.iter().map(|e| e.did).collect();
+        assert_eq!(kinds, [Did::Asked, Did::Asked, Did::Answered, Did::Answered, Did::Noticed]);
+        assert_eq!(got.unread[4].key, "inbox/a:2.0");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

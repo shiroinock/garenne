@@ -100,14 +100,14 @@ pub enum CiEnd {
 pub fn last_ends(data: &Path) -> Result<HashMap<String, String>> {
     let text = crate::store::read_only(&data.join("waits.jsonl"))?.unwrap_or_default();
     let ended = |l: Line| if let Event::CiEnded { url, mark, .. } = l.ev { Some((url, mark)) } else { None };
-    Ok(crate::since::rows::<Line>(&text).filter_map(|(_, l)| ended(l)).collect())
+    Ok(text.split(|&c| c == b'\n').filter_map(|l| ended(serde_json::from_slice(l).ok()?)).collect())
 }
 
 /// 記録から、CI の終わりを読み出す([`crate::since`])
 pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
     use crate::since::{Did, Fact, Thing};
     let mut out = Vec::new();
-    for (line, l) in crate::since::rows::<Line>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+    for (line, l) in crate::since::rows::<Line>("waits", raw, LINE_VERSION, &mut out) {
         let (url, end) = match l.ev {
             Event::CiEnded { url, end, .. } => (url, end),
             // `Ready` は、同じことの、マージできるようになった側の記録

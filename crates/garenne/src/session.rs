@@ -216,14 +216,30 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
-/// メインエージェントの役を持ったことのあるセッション
-pub(crate) fn desks(raw: &[u8]) -> std::collections::BTreeSet<String> {
-    let desk = |l: Line| match l.ev {
-        Event::Started(r) => (r.role == Some(Role::Desk)).then_some(r.id),
-        Event::Role { id, role } => (role == Some(Role::Desk)).then_some(id),
-        _ => None,
-    };
-    crate::since::rows::<Line>(raw).filter_map(|(_, l)| desk(l)).collect()
+/// メインエージェントの役を持ったことのあるセッションと、持っていたあいだ(始まりから、終わりの前まで)。止まっただけでは終わりと
+/// しない(止まったあとに届いた知らせも、人に向けたものなので)。ほかのセッションに移すか、役を付け替えたら終わる
+pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<String, Vec<(u64, u64)>> {
+    let mut out: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut now: Option<(String, u64)> = None;
+    for (_, l) in crate::since::rows::<Line>("sessions", raw, LINE_VERSION, lost) {
+        let (id, role) = match l.ev {
+            // 立て直しの行には役が無いことがあり、あとで付け直す。役が無いだけでは終わりとしない
+            Event::Started(r) if r.role.is_some() => (r.id, r.role),
+            Event::Role { id, role } => (id, role),
+            _ => continue,
+        };
+        let (desk, mine) = (role == Some(Role::Desk), now.as_ref().is_some_and(|(n, _)| *n == id));
+        if desk != mine {
+            if let Some((was, from)) = now.take() {
+                out.entry(was).or_default().push((from, l.at_ms));
+            }
+            now = desk.then_some((id, l.at_ms));
+        }
+    }
+    if let Some((id, from)) = now {
+        out.entry(id).or_default().push((from, u64::MAX));
+    }
+    out
 }
 
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す

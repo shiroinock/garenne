@@ -48,17 +48,23 @@ enum Event {
     },
 }
 
-/// メインエージェント `to` の箱から、届いた知らせを読み出す([`crate::since`])。`answered` は、答えた出来事のある質問
-pub(crate) fn facts(to: &str, raw: &[u8], answered: &BTreeSet<String>) -> Vec<crate::since::Fact> {
+/// メインエージェント `to` の箱から、届いた知らせを読み出す([`crate::since`])。`answered` は、答えた出来事のある質問、`copies` は、
+/// 答えを伝えたと記録にある知らせ
+pub(crate) fn facts(
+    to: &str,
+    raw: &[u8],
+    answered: &BTreeSet<String>,
+    copies: &crate::since::Copies,
+) -> Vec<crate::since::Fact> {
     use crate::since::{Did, Fact, Thing};
     let mut out = Vec::new();
-    for (line, l) in crate::since::rows::<Line>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+    for (line, l) in crate::since::rows::<Line>(&format!("inbox/{to}"), raw, LINE_VERSION, &mut out) {
         let Event::Notice(n) = l.ev else { continue };
         // 人の答えの写しは、質問の記録にもとがある。エージェントを起こすだけのもの(`wake`)は、もとのチケットの出来事がある。
         // 2度数えない
         let copy =
             n.from == crate::HUMAN && crate::question::answered_in(&n.body).is_some_and(|q| answered.contains(q));
-        if copy || n.echo || n.wake {
+        if copy || copies.contains(&(to.to_string(), n.seq)) || n.echo || n.wake {
             continue;
         }
         let thing = match n.ticket {

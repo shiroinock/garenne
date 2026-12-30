@@ -43,7 +43,7 @@ type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 type Kept = HashMap<String, (u64, BTreeSet<On>, Option<Next>)>;
 
 /// PR の URL ごとの、head と、その CI の終わり方(終わっていなければ無し)。もう開いていなければ、その様子
-type Ends = HashMap<String, Result<(String, Option<End>), PrState>>;
+type Ends = HashMap<String, Result<(String, Option<End>, crate::gate::Ran), PrState>>;
 
 /// CI の終わり方
 enum End {
@@ -95,7 +95,7 @@ impl End {
         }
     }
 
-    /// commit `head` の、どの回の終わりか
+    /// commit `head` の、どの終わりを知らせたかの印
     fn mark(&self, head: &str) -> Result<String> {
         Ok(match self {
             End::Passed => format!("{head} ok"),
@@ -209,7 +209,7 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<(
                     ("merged".into(), "がマージされた")
                 }
                 (PrState::Open, Some(Err(_))) => ("closed".into(), "が、マージされずに閉じられた"),
-                (PrState::Open, Some(Ok((head, Some(e))))) => (e.mark(head)?, e.text()),
+                (PrState::Open, Some(Ok((head, Some(e), _)))) => (e.mark(head)?, e.text()),
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
@@ -355,19 +355,32 @@ async fn take_in_lower(
     Ok(())
 }
 
+/// 記録した終わり `m` と、いまの終わりが同じ回か。落ちたものは、検査が足されただけなら同じ。通ったものは、足された検査も通って
+/// 初めてマージできるので、別に数える
+fn same_end(m: &str, now: &str) -> bool {
+    type Mark = (String, crate::waits::CiEnd, crate::gate::Ran);
+    let read = |s: &str| serde_json::from_str::<Mark>(s).ok();
+    match (read(m), read(now)) {
+        (Some((a, was, before)), Some((b, end, after))) if was == end && end == crate::waits::CiEnd::Failed => {
+            a == b && crate::gate::same_run(&before, &after)
+        }
+        _ => m == now,
+    }
+}
+
 /// CI が終わったのを見た PR を、同じ回は1度だけ記録する(落ちたことも。タスクリードに知らせられたかには寄らない)
 async fn keep_ends(core: &Arc<Core>, ends: &Ends, kept: &mut HashMap<String, String>) -> Result<()> {
     for (url, end) in ends {
-        let Ok((head, Some(end))) = end else { continue };
-        let mark = end.mark(head)?;
-        if kept.get(url).is_some_and(|m| same_mark(m, &mark)) {
+        let Ok((head, Some(end), ran)) = end else { continue };
+        let (how, ran) = match end {
+            End::Passed => (crate::waits::CiEnd::Passed, ran),
+            End::Blocked => (crate::waits::CiEnd::Blocked, ran),
+            End::Failed(ran) => (crate::waits::CiEnd::Failed, ran),
+        };
+        let mark = serde_json::to_string(&(head, how, ran))?;
+        if kept.get(url).is_some_and(|m| same_end(m, &mark)) {
             continue;
         }
-        let how = match end {
-            End::Passed => crate::waits::CiEnd::Passed,
-            End::Blocked => crate::waits::CiEnd::Blocked,
-            End::Failed(_) => crate::waits::CiEnd::Failed,
-        };
         // 書けなければ、次の回に書き直す
         if save(core, Event::CiEnded { url: url.clone(), end: how, mark: mark.clone() }).await {
             kept.insert(url.clone(), mark);
@@ -576,7 +589,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             _ => Pr::Checking,
         };
         let end = match seen.state {
-            PrState::Open => Ok((seen.head.clone(), End::of(&seen))),
+            PrState::Open => Ok((seen.head.clone(), End::of(&seen), crate::gate::ran(&seen))),
             over => Err(over),
         };
         ends.insert(url.clone(), end);
@@ -643,6 +656,25 @@ async fn save(core: &Arc<Core>, ev: Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rerun_that_passes_again_is_a_new_end() {
+        use crate::waits::CiEnd::*;
+        let mark = |head: &str, end, ran: &[(&str, &str)]| {
+            let ran: Vec<_> = ran.iter().map(|(n, at)| (n.to_string(), Some(at.to_string()))).collect();
+            serde_json::to_string(&(head, end, ran)).unwrap()
+        };
+        let first = mark("a", Passed, &[("linux", "1")]);
+        assert!(same_end(&first, &first));
+        // 流し直して通った・下書きを外して検査が増えた・別の commit は、別の終わり
+        assert!(!same_end(&first, &mark("a", Passed, &[("linux", "2")])));
+        assert!(!same_end(&first, &mark("a", Passed, &[("linux", "1"), ("mac", "2")])));
+        assert!(!same_end(&first, &mark("b", Passed, &[("linux", "1")])));
+        // 落ちたものは、残りの検査が付いただけなら同じ
+        let bad = mark("a", Failed, &[("linux", "1")]);
+        assert!(same_end(&bad, &mark("a", Failed, &[("linux", "1"), ("mac", "2")])));
+        assert!(!same_end(&bad, &mark("a", Failed, &[("linux", "3")])));
+    }
 
     /// 知らせかけて落ちたあと、同じことなら同じ回の印を使い、開き直されていれば使わない
     #[test]
