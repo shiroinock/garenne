@@ -82,7 +82,7 @@ pub struct Flow {
     /// 窓口がマージしてよいと決めた commit。人の許しと取り違えないよう、`consents` とは分ける(前の版の CLI は、知らない許しが
     /// 混ざると、一覧ごと読めなくなる)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub desk_ok: Vec<String>,
+    pub desk_ok: Vec<DeskOk>,
     /// 動かした段(動かした順)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs: Vec<StepRun>,
@@ -136,6 +136,15 @@ pub enum RunResult {
     Skipped,
     /// 上限のあとや、動かして確かめられなかったときに、人がこのまま進めると決めた(通ったのではない。効くのは、記録した commit だけ)
     Waived,
+}
+
+/// 窓口が、マージしてよいと決めたこと。効くのは、窓口に見せた中身のままのときだけ(同じ commit でも、あとで CI が落ちるなど
+/// すれば、聞き直す)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeskOk {
+    pub on: String,
+    /// 窓口に見せた、マージしてよいとみるわけ
+    pub seen: String,
 }
 
 /// 段を進める前に、人に許してもらうこと
@@ -524,6 +533,8 @@ pub enum FlowEvent {
     /// 窓口が、commit `on` をマージしてよいと決めた。今の段を、はじめから流し直す
     DeskConsented {
         on: String,
+        /// 窓口に見せたわけ
+        seen: String,
     },
     /// 人が許した。今の段を、はじめから流し直す
     Consented {
@@ -783,8 +794,8 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.pr = Some(url);
         }
         FlowEvent::MergeSent { n, head, why } => (f.sent, f.sent_why) = (Some((n, head)), why),
-        FlowEvent::DeskConsented { on } => {
-            f.desk_ok.push(on);
+        FlowEvent::DeskConsented { on, seen } => {
+            f.desk_ok.push(DeskOk { on, seen });
             f.cut = 0;
             f.status = FlowStatus::Ready;
         }
@@ -933,8 +944,13 @@ impl Flow {
         matches!(self.status, FlowStatus::Asking { consent: Some(_), .. })
     }
 
-    /// マージしてよいかを、窓口に聞いているか
+    /// マージしてよいかを、窓口に聞いているか(人に上げたら、人が決める)
     pub fn desk_decides(&self) -> bool {
+        self.left_to_desk() && self.raised.is_none()
+    }
+
+    /// 窓口に任せてあったマージの質問か(人に上げたものも)
+    pub fn left_to_desk(&self) -> bool {
         matches!(self.status, FlowStatus::Asking { consent: Some(Consent::Merge), desk: true, .. })
     }
 

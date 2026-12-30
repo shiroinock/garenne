@@ -1661,6 +1661,73 @@ fn what_the_human_stopped_is_not_merged_without_the_human() {
     }
 }
 
+/// 窓口が人に上げたマージは、人の画面に出て、窓口だけでは決められない
+#[test]
+fn the_desk_can_hand_the_merge_to_the_human() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let (id, _, dir) = merge_task(&l, DESK);
+    let f = wait_flow(&l, &id, |f| f["status"]["desk"] == true && f["status"]["told"] == true);
+    let ask = format!("{id}/flow-{}", f["asked"]);
+    let run = |args: &[&str]| l.cli_as(Some(&desk), args);
+    assert!(ok(&run(&["inbox"])).contains(&format!("garenne task raise {ask}")));
+    assert!(shown(&l).is_empty());
+    ok(&run(&["task", "word", &ask, "一覧が速くなる直しを、入れてよいですか?", "見送った指摘を見てください。"]));
+    ok(&run(&["task", "raise", &ask, "見送ったわけに、自信が無い"]));
+    let a = shown(&l);
+    assert!(a.len() == 1 && a[0]["id"] == ask.as_str() && a[0]["human"] == true, "{a:?}");
+    assert!(!run(&["answer", &ask, "allow"]).status.success());
+    assert_eq!(lines(dir.join("merges")), 0);
+    ok(&run(&["answer", &ask, "allow", "--human", "入れて"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// 窓口が見たあとに、同じ commit の様子が変わったら(必須でない CI が落ちた、など)、前の許しでは進めず、聞き直す
+#[test]
+fn what_the_desk_did_not_see_is_asked_again() {
+    let l = Launcher::with_env(FAST);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let required = ci("COMPLETED", "SUCCESS").replace(r#""isRequired":false"#, r#""isRequired":true"#);
+    let lint = |how: &str| format!("{required},{}", ci("COMPLETED", how).replace("nix", "lint"));
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let (id, _, _) = merge_task_after(&l, DESK, |_, _| {
+        std::fs::write(dir.join("ci"), lint("SUCCESS")).unwrap();
+        std::fs::write(dir.join("config/garenne/scope.toml"), "[all]\nmerge_other = \"tell\"\n").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["scope", "--json"]))).unwrap();
+        ok(&l.cli(&["scope", "accept", v["pending"]["mark"].as_str().unwrap()]));
+    });
+    let f = wait_flow(&l, &id, |f| f["status"]["desk"] == true);
+    std::fs::write(dir.join("ci"), lint("FAILURE")).unwrap();
+    ok(&l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    let f = wait_flow(&l, &id, |f| f["asked"].as_u64() >= Some(2) && f["status"]["desk"] == true);
+    assert!(f["status"]["reason"].as_str().unwrap().contains("CI が通っていない: lint"), "{f}");
+    assert_eq!(lines(dir.join("merges")), 0);
+    ok(&l.cli_as(Some(&desk), &["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
+/// 小さい指摘を issue に書くのを、表で人に聞くことにしてあれば、本体が黙って書かない
+#[test]
+fn nits_are_not_written_when_the_table_says_to_ask() {
+    let l = Launcher::with_env(FAST);
+    ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let (id, _, _) = merge_task_after(&l, DESK, |_, _| {
+        std::fs::write(dir.join("config/garenne/scope.toml"), "[all]\nnits = \"ask\"\n").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["scope", "--json"]))).unwrap();
+        ok(&l.cli(&["scope", "accept", v["pending"]["mark"].as_str().unwrap()]));
+    });
+    let f = wait_flow(&l, &id, |f| !f["status"]["consent"].is_null());
+    assert!(f["status"]["desk"].is_null() && f["status"]["reason"].as_str().unwrap().contains("書き残されない"), "{f}");
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    let last = f["runs"].as_array().unwrap().last().unwrap().clone();
+    assert!(last["result"] == "skipped" && last["note"].as_str().unwrap().contains("人に聞くことにしてある"), "{last}");
+    assert!(!std::fs::read_to_string(dir.join("gh.calls")).unwrap().contains("comments -f"), "issue に書いた");
+}
+
 /// 窓口がいなければ、画面にも、窓口を待っているとは見せない
 #[test]
 fn a_missing_desk_is_not_waited_for_on_the_screen() {
@@ -1765,7 +1832,7 @@ fn an_unkept_nit_is_asked_and_a_rejected_finding_is_shown_to_the_desk() {
         assert!(f["status"]["consent"] == "merge" && f["status"]["desk"].is_null(), "{f}");
         assert!(f["status"]["reason"].as_str().unwrap().contains(want), "{f}");
     };
-    asked("小さい指摘 1 件を書く issue が決まっていない");
+    asked("小さい指摘 1 件が、issue に書き残されない");
     ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
     std::fs::write(dir.join("config/garenne/merge.toml"), DESK).unwrap();
     answer_review(&l, &[("important", "空の一覧で落ちる")]);

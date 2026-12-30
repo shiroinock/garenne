@@ -137,7 +137,7 @@ pub(super) async fn flow_act(
             with_tasks(core, move |t| {
                 let f = t.get(&id).and_then(|t| t.flow.as_ref()).context("ワークフローを進めていない")?;
                 // 効くのは、聞いたもの(commit か、リポジトリ)だけ。段は、はじめから確かめ直す
-                let FlowStatus::Asking { consent: Some(consent), on: Some(on), .. } = &f.status else {
+                let FlowStatus::Asking { consent: Some(consent), on: Some(on), reason, .. } = &f.status else {
                     bail!("人の許しを待っているワークフローが無い")
                 };
                 access::allow(&me, *consent, f.desk_decides())?;
@@ -149,7 +149,7 @@ pub(super) async fn flow_act(
                     bail!("人が「{w}」と答えているので、窓口だけではマージを決められない。人が決めたら、その言葉を `--human` に添える");
                 }
                 let ev = match f.desk_decides() && !human {
-                    true => FlowEvent::DeskConsented { on: on.clone() },
+                    true => FlowEvent::DeskConsented { on: on.clone(), seen: reason.clone() },
                     false => FlowEvent::Consented {
                         consent: *consent,
                         on: on.clone(),
@@ -199,7 +199,7 @@ pub(super) async fn flow_act(
                     ),
                     Some(f) if raises(t, f) => Ok(Some(FlowEvent::Raised { note, head })),
                     _ => {
-                        bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、人が文で答えたものだけ")
+                        bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、窓口に任せたマージと、人が文で答えたものだけ")
                     }
                 })
             })
@@ -212,15 +212,19 @@ pub(super) async fn flow_act(
                     return t.answer_flow(&id, who, "stop", FlowEvent::Stopped);
                 }
                 let human = who.by.is_none() || who.screen || who.said.is_some();
-                let rec = t.flow(&id, |t| match &t.flow {
+                // 先に書く(あいだで本体が落ちても、人がやめたことを失わない)
+                let stops = t.get(&id).and_then(|t| t.flow.as_ref()).is_some_and(|f| f.active() && !f.merging());
+                if human && stops {
+                    t.stop_by_human(&id)?;
+                }
+                t.flow(&id, |t| match &t.flow {
                     // 送ったものは取り消せないので、結果を記録してからにする
                     Some(f) if f.merging() => {
                         bail!("いま GitHub にマージを頼んでいる。結果が出てから(ふつうは数秒)、もう一度頼む")
                     }
                     Some(f) if f.active() => Ok(Some(FlowEvent::Stopped)),
                     _ => bail!("進めているワークフローが無い"),
-                })?;
-                if human { t.stop_by_human(&id) } else { Ok(rec) }
+                })
             })
             .await
         }
@@ -373,7 +377,8 @@ pub(super) fn flow_notice(
                 (Some(why), _) if why == crate::ask::DESK && no_desk => {
                     "\n窓口がいないので、人にも出す。決めるのは人(か、戻ってきた窓口)で、リードは決められない。".into()
                 }
-                (Some(why), _) if why == crate::ask::DESK => "\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、人に聞く。".into(),
+                (Some(why), _) if why == crate::ask::DESK => format!("\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、人に聞く:{}、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる(上げたら、人が決める)。",
+ crate::ask::how_to_word(&aid)),
                 (Some(why), false) if why == crate::ask::LEAD => format!(
                     "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、{}、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる。だれも動かないまま長くなれば、人にも出る。",
                     crate::ask::how_to_word(&aid)
@@ -498,9 +503,9 @@ async fn flow_contact(core: &Arc<Core>, t: &crate::task::TaskRec) -> Option<Stri
     contact(core, t).await
 }
 
-/// 人に上げられるか:リードに渡されて止まっているか、人が文で答えて、返事を待っている
+/// 人に上げられるか:リードに渡されて止まっているか、窓口に任せたマージか、人が文で答えて、返事を待っている
 fn raises(t: &crate::task::TaskRec, f: &crate::flow::Flow) -> bool {
-    f.lead_can_fix() || f.at_limit() || t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some()
+    f.lead_can_fix() || f.at_limit() || f.left_to_desk() || t.heard_on(&crate::ask::flow_id(&t.id, f.asked)).is_some()
 }
 
 /// 上限まで落ちた段を、窓口が人に聞かずにやり直してよいか(窓口からの頼みか)

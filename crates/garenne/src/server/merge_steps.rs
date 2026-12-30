@@ -36,8 +36,8 @@ enum Ready {
     Desk(String, String),
 }
 
-/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`other` は、ふつうの条件から外れるもの(`merge_other`)
-fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) -> Result<Ready> {
+/// `level` は、任せる範囲の表で、マージをどこまで任せてあるか。`write` は、小さい指摘を issue に書くのを。`other` は、ふつうの条件から外れるもの(`merge_other`)
+fn ready(t: &TaskRec, head: &str, level: Level, other: Level, write: Level, waited: Waited) -> Result<Ready> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let wf = crate::workflow::parse(&f.def)?;
     let i = wf.steps.iter().position(|s| s.id == f.at).context("定義に今の段が無い")?;
@@ -84,7 +84,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
     let merge::Setting { merge: set, nits } = merge::setting(&at)?;
     let writes =
         |s: &crate::workflow::Step| matches!(&s.kind, StepKind::Script { script: Script::Builtin(Builtin::Nits), .. });
-    let nits_kept = nits.is_some() && wf.steps[i..].iter().any(writes);
+    let nits_kept = nits.is_some() && write != Level::Ask && wf.steps[i..].iter().any(writes);
     // 任せてあるのは、ユーザーのリポジトリと、設定で名指ししたものだけ
     let ours = || Ok::<_, anyhow::Error>(github::login(Path::new(&t.worktree), &at)?.eq_ignore_ascii_case(&at.owner));
     let level = match set {
@@ -122,7 +122,7 @@ fn ready(t: &TaskRec, head: &str, level: Level, other: Level, waited: Waited) ->
         Judged::Human(odd) => Ready::Ask(Consent::Merge, head.to_string(), with(&odd)),
         Judged::Left(l) => {
             let (desk, why) = (l.asks_desk(), format!("{}\n{}", with(l.odd()), findings(f)));
-            match l.permit(f, t.open_holds().next().is_some()) {
+            match l.permit(f, t.open_holds().next().is_some(), &why) {
                 Some(permit) => Ready::Go { at, url, base, permit },
                 None if desk => Ready::Desk(head.to_string(), why),
                 // 待つことが残っているので、聞かずに進めることにしてあっても、人に聞く
@@ -155,10 +155,11 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
         let table = table_of(s.core).await?;
         let level = scope_of(s.core, Kind::Merge, &t.repo).await?;
         let other = scope_of(s.core, Kind::MergeOther, &t.repo).await?;
+        let write = scope_of(s.core, Kind::Nits, &t.repo).await?;
         // 確かめたときの積み順(確かめているあいだに積んだと書かれたら、確かめ直す)
         let stack = |t: &TaskRec| t.prs.iter().map(|p| (p.n, p.on)).collect::<Vec<_>>();
         let seen = stack(&t);
-        let wait = match blocking(move || ready(&t, &h, level, other, Waited { push: late, ci: late })).await {
+        let wait = match blocking(move || ready(&t, &h, level, other, write, Waited { push: late, ci: late })).await {
             Ok(Ready::Go { at, url, base, permit }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに待つことが付いていたら、書かずに確かめ直す(聞く側に回る)
@@ -324,7 +325,16 @@ pub(super) async fn nits_step(s: &StepCtx<'_>) -> Result<bool> {
     }
     let (core, id) = (s.core.clone(), s.t.id.clone());
     let going = move || running(core.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&id), n);
-    let (result, note) = match blocking(move || leave(&t, &going)).await {
+    // 書くのも、任せる範囲の表に従う(残した指摘は、タスクの記録で見られる)
+    let level = scope_of(s.core, Kind::Nits, &t.repo).await?;
+    let nits = t.flow.as_ref().map_or(0, |f| merge::nits(f).len());
+    let left = match level == Level::Ask && nits > 0 {
+        true => Ok(Left::Skipped(format!(
+            "小さい指摘 {nits} 件は、任せる範囲の表で人に聞くことにしてあるので、書いていない"
+        ))),
+        false => blocking(move || leave(&t, &going)).await,
+    };
+    let (result, note) = match left {
         Ok(Left::Skipped(why)) => (RunResult::Skipped, why),
         Ok(Left::Wrote(what)) => (RunResult::Passed, what),
         Ok(Left::Stopped) => return Ok(true),

@@ -81,11 +81,12 @@ impl Left {
         &self.odd
     }
 
-    /// 頼んでよいか。待つこと(`held`)が残っているあいだは、任せてあっても進めない
-    pub fn permit(self, f: &Flow, held: bool) -> Option<Permit> {
+    /// 頼んでよいか。待つこと(`held`)が残っているあいだは、任せてあっても進めない。`why` は、いま窓口に見せるわけ(窓口が
+    /// 決めたときに見せたものと違えば、その許しは使わない)
+    pub fn permit(self, f: &Flow, held: bool, why: &str) -> Option<Permit> {
         let ok = match self.level {
             Level::Go => true,
-            Level::Tell => f.desk_ok.contains(&self.head),
+            Level::Tell => f.desk_ok.iter().any(|d| d.on == self.head && d.seen == why),
             Level::Ask => false,
         };
         let who = match self.level {
@@ -164,7 +165,9 @@ fn odd(x: &Facts) -> Vec<String> {
     // 残した小さい指摘は、忘れないように書き残せる
     let nits = crate::merge::nits(x.flow).len();
     if nits > 0 && !x.nits_kept {
-        out.push(format!("小さい指摘 {nits} 件を書く issue が決まっていない(merge.toml の nits)"));
+        out.push(format!(
+            "小さい指摘 {nits} 件が、issue に書き残されない(書く先が決まっていないか、表で人に聞くことにしてある)"
+        ));
     }
     // 守り
     match x.files {
@@ -339,7 +342,7 @@ mod tests {
                                         Judged::Left(l) => {
                                             assert!(want && merge != Level::Ask, "{what}: 任せてしまう");
                                             // 窓口が決めるまでは、許しにならない
-                                            let got = l.permit(&flow, false).is_some();
+                                            let got = l.permit(&flow, false, "").is_some();
                                             assert_eq!(got, merge == Level::Go, "{what}");
                                         }
                                     }
