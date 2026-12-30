@@ -8,7 +8,7 @@ struct GarenneApp: App {
     @State private var board: Board
 
     init() {
-        let mac = Mac(keep: KeychainKeep())
+        let mac = Mac(keep: KeychainKeep(), seal: Seal.make)
         _mac = State(initialValue: mac)
         _round = State(initialValue: Round(mac: mac))
         _board = State(initialValue: Board(mac: mac))
