@@ -2,7 +2,7 @@
 
 use crate::access;
 use crate::process::{group_alive, proc_gone, process_start};
-use crate::proto::{self, Op, Request, Response, Status};
+use crate::proto::{self, Op, Request, Response, STOPPING, Status};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::os::fd::AsRawFd;
@@ -467,9 +467,6 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         });
     }
 }
-
-/// 終わろうとしているときの断り
-pub(crate) const STOPPING: &str = "本体を入れ替えている。少し待って呼び直す";
 
 tokio::task_local! {
     /// いま扱っている頼みの、呼び手の作業フォルダ
