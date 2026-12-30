@@ -239,47 +239,43 @@ fn a_person_can_reorder_take_back_and_stop_from_the_screen() {
     assert!(told.contains("「echo one」を取り下げた") && told.contains("途中で止める"), "{told}");
 }
 
-/// 入れ子で流しているとき、片方を止めても、もう片方を、落ちたことにしない。止めるときは、後始末をする間を置く
+/// 止めると、後始末の間を置き、中から流していたものにも、親と離れて残ったものにも届く。どれも、落ちたのでなく止めたことにする
 #[test]
-fn stopping_one_of_a_nested_pair_leaves_no_failure() {
+fn stopping_reaches_everything_inside_and_lets_it_clean_up() {
     let l = Launcher::new();
     let mut screen = Screen::subscribed(&l.core.dir);
     let me = env!("CARGO_BIN_EXE_garenne");
-    let cleaned = l.core.dir.join("cleaned");
-    let ended = || -> Vec<serde_json::Value> {
-        let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
-        log.lines()
-            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
-            .filter(|e| e["t"] == "ended")
-            .collect()
+    let at = |n: &str| l.core.dir.join(n).display().to_string();
+    // 後始末は、少しかかる外のコマンド。シグナルを受けて 0 で終わっても、通ったことにしない
+    let script = format!(
+        "trap 'sleep 0.5; touch {}; exit 0' TERM; (sleep 607 & echo $! > {}); {me} queue run -- sleep 606 & wait",
+        at("cleaned"),
+        at("orphan"),
+    );
+    let mut outer = queue_command(&l, None, &["--weight", "light", "--", "sh", "-c", &script]);
+    // 対話シェルのジョブのように、グループの頭にする
+    let mut outer = std::os::unix::process::CommandExt::process_group(&mut outer, 0).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    let q: serde_json::Value = loop {
+        let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
+        if q["running"].as_array().unwrap().len() == 2 {
+            break q;
+        }
+        assert!(Instant::now() < until, "{q}");
+        std::thread::sleep(Duration::from_millis(50));
     };
-    let mut seen = 0;
-    // 外側を止める・内側を止める。シグナルを受けて 0 で終わるものも、止めたのなら、通ったことにしない
-    for (stop, script) in [
-        ("light", format!("trap 'echo x > {}; exit 0' TERM; {me} queue run -- sleep 606 & wait", cleaned.display())),
-        ("heavy", format!("{me} queue run -- sleep 606")),
-    ] {
-        let mut outer =
-            queue_command(&l, None, &["--weight", "light", "--", "sh", "-c", &format!("{script}; exit $?")]);
-        // 対話シェルのジョブのように、グループの頭にする
-        let mut outer = std::os::unix::process::CommandExt::process_group(&mut outer, 0).spawn().unwrap();
-        let until = Instant::now() + Duration::from_secs(20);
-        let q: serde_json::Value = loop {
-            let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
-            if q["running"].as_array().unwrap().len() == 2 {
-                break q;
-            }
-            assert!(Instant::now() < until, "{q}");
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        let j = q["running"].as_array().unwrap().iter().find(|j| j["weight"] == stop).unwrap();
-        let got = screen.ask(serde_json::json!({"op": "queue_stop", "job": j["id"], "queued_ms": j["queued_ms"]}));
-        assert_eq!(got["ok"], true, "{got}");
-        outer.wait().unwrap();
-        wait_queue(&l, &[], &[]);
-        let all = ended();
-        assert!(all.len() == seen + 2 && all[seen..].iter().all(|e| e["stopped"] == true), "{stop}: {all:?}");
-        seen = all.len();
-    }
-    assert!(cleaned.exists());
+    let j = q["running"].as_array().unwrap().iter().find(|j| j["weight"] == "light").unwrap();
+    // 見届けないと、終わったものが残って見える
+    let wait = std::thread::spawn(move || outer.wait().unwrap());
+    let got = screen.ask(serde_json::json!({"op": "queue_stop", "job": j["id"], "queued_ms": j["queued_ms"]}));
+    assert_eq!(got["ok"], true, "{got}");
+    wait.join().unwrap();
+    wait_queue(&l, &[], &[]);
+    let log = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
+    let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+    let ended: Vec<serde_json::Value> = lines.filter(|e| e["t"] == "ended").collect();
+    assert!(ended.len() == 2 && ended.iter().all(|e| e["stopped"] == true), "{log}");
+    assert!(l.core.dir.join("cleaned").exists());
+    let orphan: i32 = std::fs::read_to_string(at("orphan")).unwrap().trim().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(orphan, 0) }, -1);
 }

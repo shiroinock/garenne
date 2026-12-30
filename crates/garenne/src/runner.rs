@@ -6,7 +6,7 @@
 //! 子は別のプロセスグループに移ることがある(Claude Code は、コマンドを1つずつ別のグループで立てる)ので、グループの
 //! ほかに、子孫をたどって止める([`Family`])。
 
-use crate::process::{Family, MARK_ENV, process_start};
+use crate::process::{Family, MARK_ENV, group_alive, process_start};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -27,6 +27,8 @@ const LOOK: u32 = 5;
 
 /// 残った子孫を止め切るのを待つ長さ
 const STOPPING: Duration = Duration::from_secs(2);
+/// 人が止めたものが、自分で後始末をして終わるのを待つ長さ
+const CLEANING: Duration = Duration::from_secs(3);
 
 /// 見張り役に止めさせるのを待つ長さ。過ぎたら、本体が直に止める
 const GRACE: Duration = Duration::from_secs(5);
@@ -380,12 +382,25 @@ pub(crate) fn stop_left(
     family.stop(STOPPING)
 }
 
-/// 人が止めると決めたコマンドと、その子孫を止め、止め切れなかったものを返す。後始末(一時フォルダやロックを消す、など)をして
-/// 自分で終わるのを、長めの時間の半分まで待つ
+/// 人が止めると決めたコマンドを、その子孫と一緒に止め、止め切れなかったものを返す。初めに1度だけ終わるよう頼み、後始末(一時フォルダや
+/// ロックを消す、など)をして自分で終わるのを `CLEANING` まで待つ。そのあいだに始まったもの(後始末のコマンド)には、手を出さない。
+/// 親と離れて残ったものは、コマンドがグループの頭なら、同じグループから見つけて止める(頭でなければ、見つけられない)
 pub(crate) fn stop_asked(command: (u32, u64)) -> Vec<(u32, u64)> {
     let mut family = Family::new(Some(command), None);
     family.look_all();
-    family.stop(STOPPING * 5 / 2)
+    let head = i32::try_from(command.0).ok().filter(|p| *p > 1 && unsafe { libc::getpgid(*p) } == *p);
+    family.ask();
+    if let Some(p) = head {
+        unsafe { libc::kill(-p, libc::SIGTERM) };
+    }
+    let begin = Instant::now();
+    while begin.elapsed() < CLEANING && (family.left() || head.is_some_and(|_| group_alive(command.0))) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if head.is_some() && group_alive(command.0) {
+        kill_group(command.0);
+    }
+    family.stop(STOPPING)
 }
 
 /// プロセスグループごと止める

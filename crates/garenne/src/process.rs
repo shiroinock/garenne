@@ -386,6 +386,21 @@ impl Family {
         self.seen.extend(all.iter().filter(marked).map(|p| (p.pid, p.start)));
     }
 
+    /// 覚えたものに、終わるよう1度だけ頼む
+    pub fn ask(&mut self) {
+        for (pid, start) in self.parents_first(&running()) {
+            if pid > 1 && process_start(pid) == Some(start) && self.asked.insert((pid, start)) {
+                unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            }
+        }
+    }
+
+    /// 子孫(いま増えたものも)が、まだ残っているか
+    pub fn left(&mut self) -> bool {
+        self.look();
+        !self.seen.is_empty()
+    }
+
     /// 残っているものを全部止める。止めるあいだに増えたものも止め、`wait` のうちに止め切れなかったものの PID と立った時刻を返す
     /// (いなくなれば空)。
     /// 半分の時間までは、自分で後始末をして終わるのを待つ(git が裏で流す掃除などが、ロックのファイルを残さないように)

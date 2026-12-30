@@ -131,8 +131,12 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
             // 止める前に伝える(あとだと、シグナルで落ちたのを先に見て、流し直してしまう)
             tell_asker(core, &job, "を、流している途中で止める。流し直してよいかは、人に確かめる").await;
             if let Err(e) = with_queue(core, move |q| q.stopping(w)).await? {
-                tell_asker(core, &job, "を止めようとしたが、その前に自分で終わっていた。結果はそのまま使ってよい")
-                    .await;
+                tell_asker(
+                    core,
+                    &job,
+                    "は、止める前に終わっていた。結果を見て、途中で止まっていれば、流し直してよいかを人に確かめる",
+                )
+                .await;
                 return Err(e);
             }
             let Some(proc) = job.proc else { return Ok(()) };
