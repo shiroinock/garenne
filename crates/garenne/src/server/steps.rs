@@ -432,10 +432,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     // あとに仕事をしたものを見る
     let made = match s.f.maker(&head) {
         Some(a) => Some(a),
-        None => {
-            let since = s.f.last_made().and_then(|r| r.ended_ms).unwrap_or(s.f.started_ms);
-            made_by(s.core, s.t, since).await?.map(|s| s.agent)
-        }
+        None => made_by(s.core, s.t, s.f.made_since(&head)).await?.map(|s| s.agent),
     };
     let looks = looks(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {

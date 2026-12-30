@@ -498,9 +498,12 @@ impl Records {
                 let Some(at) = f.runs.iter().position(|r| r.n == n).filter(|_| ended || judged) else { continue };
                 let r = &f.runs[at];
                 // いま見られている変更を作ったもの
-                // 担当の記録が無いものが、そのあとに作っていれば、分からない
+                // 担当の記録が無いものが、そのあとに作っていれば、分からない。段の外で直したもの(中身が違う)も
                 let made = |r: &&crate::flow::StepRun| f.runs.iter().any(|o| o.step == r.step && making(&o));
-                let maker = f.runs[..at].iter().rfind(made).and_then(key);
+                let last = f.runs[..at].iter().rfind(made).filter(|m| m.head == r.head);
+                // 中身を変えずに終えた段は、作ったのではない
+                let first = |m: &crate::flow::StepRun| f.runs[..at].iter().filter(made).find(|o| o.head == m.head);
+                let maker = last.and_then(first).and_then(key);
                 if let Some(k) = maker.clone().filter(|_| back && r.result == Some(RunResult::Failed)) {
                     all.entry(k).or_default().m.redone += 1;
                 }
@@ -1424,14 +1427,15 @@ mod tests {
         assert_eq!((m.unknown, m.model.as_deref(), m.ran.total_ms), (true, None, 35));
 
         // 担当の記録を書けなかった直しのあとの指摘は、前に作ったものに付けない。流さずに終えた実機チェックは数えない
+        let on = |at: u64, n: u32| flow(at, json!({ "k": "run", "n": n, "head": "h2" }));
         let events = vec![
             flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
             run(T, 1),
             made(T + 5, 1, Some("claude-a"), "claude", "m"),
             to(T + 5, 1, "impl"),
-            run(T + 5, 2),
+            on(T + 5, 2),
             to(T + 9, 2, "eye"),
-            run(T + 9, 3),
+            on(T + 9, 3),
             made(T + 9, 3, None, "codex", "x"),
             flow(
                 T + 12,
@@ -1441,7 +1445,7 @@ mod tests {
                 T + 13,
                 json!({ "k": "judged", "n": 3, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "check" } }),
             ),
-            run(T + 13, 4),
+            on(T + 13, 4),
             made(T + 13, 4, None, "claude", "v"),
             flow(T + 20, json!({ "k": "ended", "n": 4, "result": "void", "next": { "to": "ask", "reason": "x" } })),
         ];
@@ -1450,6 +1454,33 @@ mod tests {
         assert_eq!(by("m").map(|m| (m.ran.count, m.redone, m.findings)), Some((1, 0, 0)));
         assert_eq!(by("x").map(|m| m.findings), Some(1));
         assert!(by("v").is_none());
+
+        // 段の外で直したものへの指摘も、前に作ったものに付けない。中身を変えずに終えた段は、作ったものに数えない
+        let judged = |head: &str| {
+            let events = vec![
+                flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+                run(T, 1),
+                made(T + 5, 1, Some("claude-a"), "claude", "m"),
+                to(T + 5, 1, "impl"),
+                run(T + 5, 2),
+                made(T + 6, 2, Some("codex-b"), "codex", "n"),
+                to(T + 6, 2, "eye"),
+                flow(T + 9, json!({ "k": "run", "n": 3, "head": head })),
+                made(T + 9, 3, None, "codex", "x"),
+                flow(
+                    T + 12,
+                    json!({ "k": "reviewed", "n": 3, "review": { "agent": "codex", "tier": "heavy", "findings": [finding("important")] } }),
+                ),
+                flow(
+                    T + 13,
+                    json!({ "k": "judged", "n": 3, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
+                ),
+            ];
+            let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+            let of = |m: &str| models.iter().find(|x| x.model.as_deref() == Some(m)).map(|m| m.findings);
+            (of("m"), of("n"))
+        };
+        assert_eq!((judged("h"), judged("h2")), ((Some(1), Some(0)), (Some(0), Some(0))));
 
         // 前の版の、見る段の結果だけの記録も数える
         let old = json!({ "agent": "codex", "model": "o", "tier": "heavy", "findings": [], "usage": { "total": 7 } });
