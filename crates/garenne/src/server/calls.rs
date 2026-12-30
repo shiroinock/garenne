@@ -18,6 +18,7 @@ impl Call {
         }
         let op = match &req.op {
             Op::Ask { .. } => "ask",
+            Op::AskPermit { .. } => "ask_permit",
             Op::NotifyUp { .. } | Op::NotifyRole { .. } | Op::Notify { .. } => "notify",
             Op::Inbox => "inbox",
             Op::Peek { .. } if req.via == Via::Mcp => "inbox",

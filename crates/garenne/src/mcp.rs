@@ -28,6 +28,36 @@ struct Ask {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Permission {
+    /// PR の URL・チケットの ID・文。PR の題や検査の結果は本体が書く
+    target: String,
+    /// すること1つを1行で
+    what: String,
+    /// 聞く理由
+    #[schemars(schema_with = "reasons")]
+    reasons: Vec<String>,
+    /// 「いいよ」なら起きること
+    if_yes: String,
+    /// 「だめ」なら起きること
+    if_no: String,
+    /// 答えが無いまま:wait(待ち続ける)か、取り下げる時刻(18:00 か 2027-01-02 09:00 の形)
+    silence: String,
+    /// 変わること
+    change: String,
+    /// 悪くなること。無ければ「無い」
+    harm: String,
+    /// 担当しているチケットが複数ならチケット ID
+    ticket: Option<String>,
+}
+
+/// 任せる範囲の決まりの名前。いまの表で人に聞くものか・対象に当たるかは、本体が確かめる
+fn reasons(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let names: Vec<_> = crate::scope::RULES.iter().map(|r| r.name).collect();
+    schemars::json_schema!({"type":"array", "minItems":1, "items":{"type":"string", "enum":names}})
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Notify {
     /// info は返事の要らない知らせ、report は完了・マージできる報告、question は任せる範囲の相談
     kind: Kind,
@@ -132,6 +162,7 @@ struct Step {
 // ticket show・list は、CLI と同じく本体から一覧を受けて必要な行だけを返す
 enum Query {
     Send(Box<Op>),
+    Permission(Box<Op>),
     Inbox(Inbox),
     Show(String),
     List(bool),
@@ -177,7 +208,24 @@ fn tools() -> Vec<Tool> {
                 }))
             },
         ),
-        // 許しを聞く ask_permission は専用の頼みが入ってからここに足す
+        tool(
+            "ask_permission",
+            "人に許しを聞く。返る text の全部を、変えずに返事に貼る。答えは後で受信箱に届く。",
+            true,
+            |a: Permission| {
+                let draft = crate::permission::Draft {
+                    target: a.target,
+                    what: a.what,
+                    reasons: a.reasons,
+                    yes: a.if_yes,
+                    no: a.if_no,
+                    silence: a.silence,
+                    change: a.change,
+                    harm: a.harm,
+                };
+                Ok(Query::Permission(Box::new(Op::AskPermit { draft, ticket: a.ticket })))
+            },
+        ),
         tool(
             "notify_desk",
             "上の相手（タスクリードかメインエージェント）に知らせる、報告する、質問する。",
@@ -314,6 +362,13 @@ async fn call(sock: &Path, tools: &[Tool], params: &Value) -> Result<String> {
     let query = (tool.decode)(args)?;
     match query {
         Query::Send(op) => return Ok(serde_json::to_string(&client::request_tool(sock, *op).await?)?),
+        Query::Permission(op) => {
+            let res = client::request_tool(sock, *op).await?;
+            // 貼る文と、答えるときの ID だけ(質問の中身は、貼る文と同じ)
+            let text = res.text.context("本体が、質問の文を返さなかった")?;
+            let ask = res.asks.and_then(|a| a.into_iter().next()).map(|a| a.id);
+            return Ok(json!({"text":crate::visible(&text), "ask":ask, "hint":res.hint}).to_string());
+        }
         Query::Inbox(args) => return inbox(sock, args).await,
         _ => {}
     }
