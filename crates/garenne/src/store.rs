@@ -28,7 +28,7 @@ enum Event {
     Notice(Notice),
     /// ここより前を済んだとした
     /// (`shown` は、mod が窓口に中身を渡し始めた知らせの、`given` は、渡し終えた知らせの通し番号。別の出来事にすると、
-    /// 前の版の本体が記録ごと読めなくなる)
+    /// 知らない行を飛ばさない 2026-12-30 までの版の本体が、記録ごと読めなくなる)
     Read {
         upto: u64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -441,7 +441,8 @@ pub(crate) fn append_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 fn load(path: PathBuf) -> Result<Inbox> {
     // 無ければ空(状態を見るだけで、ファイルを作らない)
     let buf = read_repaired(&path)?.unwrap_or_default();
-    parse(path, &buf)
+    let shown = path.display().to_string();
+    parse(path, &buf, |line, why| eprintln!("garenne: {shown} の {line} 行目を飛ばす: {why}"))
 }
 
 /// 1行が `T` として読め、版が `version` か(版の無い記録なら None)。読めなければ、そのわけ
@@ -455,12 +456,21 @@ pub(crate) fn check_line<T: serde::de::DeserializeOwned>(raw: &[u8], version: Op
     serde_json::from_slice::<T>(raw).map(drop).map_err(|e| format!("知らない形({e})"))
 }
 
-/// 受け取り箱の記録が読めるか(1行でも読めなければ、箱ごと使えない)
-pub(crate) fn check_inbox(path: &Path, buf: &[u8]) -> Result<()> {
-    parse(path.to_path_buf(), buf).map(drop)
+/// 受け取り箱の記録が読めるか。飛ばす行を、番号(1 から)とわけで `skipped` に渡す。箱ごと使えなければ Err
+pub(crate) fn check_inbox(path: &Path, buf: &[u8], skipped: impl FnMut(usize, String)) -> Result<()> {
+    parse(path.to_path_buf(), buf, skipped).map(drop)
 }
 
-fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
+/// 形の分からない知らせの代わり(`seq` 番目)。飛ばすと、届いたことに誰も気付かず、後ろの通し番号もずれるので、読める分だけを残す
+fn stand_in(v: &serde_json::Value, seq: u64) -> Notice {
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let body = format!("(新しい版の garenne が書いた知らせで、この版では形が分からない)\n{}", text("body"));
+    let from = Some(text("from")).filter(|f| !f.is_empty()).unwrap_or_else(|| crate::TASK_SENDER.to_string());
+    Notice { seq, at_ms: v["at_ms"].as_u64().unwrap_or(0), ..draft(&from, Kind::Info, body) }
+}
+
+/// 知らない行(新しい版の本体が書いた出来事など)は飛ばす。前の版に戻したときに、箱ごと読めなくならないように
+fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> Result<Inbox> {
     let mut b = Inbox {
         path: path.clone(),
         notices: Vec::new(),
@@ -471,12 +481,17 @@ fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
         given: BTreeSet::new(),
     };
     for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
-        let line: Line =
+        // JSON でもない行は、新しい版のものでなく、壊れたもの。何が抜けたか分からないので、箱ごと使わない
+        let v: serde_json::Value =
             serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
-        if line.v != LINE_VERSION {
-            bail!("{} の {} 行目の版が違う: {}", path.display(), i + 1, line.v);
+        if let Err(why) = check_line::<Line>(raw, Some(LINE_VERSION)) {
+            skipped(i + 1, why);
+            if v["t"] == "notice" && v["seq"].as_u64() == Some(b.notices.len() as u64) {
+                b.notices.push(stand_in(&v, b.notices.len() as u64));
+            }
+            continue;
         }
-        match line.ev {
+        match serde_json::from_slice::<Line>(raw)?.ev {
             Event::Notice(n) => {
                 if n.seq != b.notices.len() as u64 {
                     bail!("{} の {} 行目の通し番号が飛んでいる", path.display(), i + 1);
@@ -498,6 +513,29 @@ fn parse(path: PathBuf, buf: &[u8]) -> Result<Inbox> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_of_a_newer_version_are_skipped() {
+        let line = |s: &str| format!("{s}\n");
+        let mut text = line(r#"{"v":1,"t":"notice","seq":0,"from":"claude-a","kind":"info","body":"一","at_ms":1}"#);
+        // 知らない出来事・版の違う行・知らない種類の知らせ
+        text += &line(r#"{"v":1,"t":"starred","upto":1}"#);
+        text += &line(r#"{"v":2,"t":"read","upto":1}"#);
+        text += &line(r#"{"v":1,"t":"notice","seq":1,"from":"claude-b","kind":"alarm","body":"二","at_ms":2}"#);
+        text +=
+            &line(r#"{"v":1,"t":"notice","seq":2,"from":"claude-a","kind":"report","body":"三","at_ms":3,"new":1}"#);
+        text += &line(r#"{"v":1,"t":"read","upto":1}"#);
+        let mut lines = Vec::new();
+        let b = parse("x.jsonl".into(), text.as_bytes(), |n, _| lines.push(n)).unwrap();
+        assert_eq!(lines, [2, 3, 4]);
+        let got: Vec<_> = b.unread().iter().map(|n| (n.seq, n.from.clone(), n.kind)).collect();
+        assert_eq!(got, [(1, "claude-b".into(), Kind::Info), (2, "claude-a".into(), Kind::Report)]);
+        assert!(b.notices[1].body.ends_with("\n二") && b.notices[1].at_ms == 2);
+        // 壊れたもの(JSON でない・通し番号が飛んでいる)は、箱ごと使わない
+        for bad in ["{\"v\":1,", r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"info","body":"","at_ms":1}"#] {
+            assert!(parse("x.jsonl".into(), format!("{text}{bad}\n").as_bytes(), |_, _| {}).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn unread_notices_the_desk_should_have_read_are_marked() {
