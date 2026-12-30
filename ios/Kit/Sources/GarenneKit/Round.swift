@@ -149,9 +149,37 @@ final class Round {
     /// 本体と同じ数え方の長さ(見た目の1字が、いくつかに数えられることがある)
     static func length(_ text: String) -> Int { text.unicodeScalars.count }
 
-    /// 本体は1行の文だけを受け付けるので、改行は空白にする
+    /// 本体は1行の文だけを受け付けるので、改行は空白にする。続いている引用(`> `)は、どこまでかが分かるように、1つの「」でくくる
     static func line(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
+        var out: [String] = [], quoted: [String] = []
+        func close() {
+            if !quoted.isEmpty { out.append("「\(quoted.joined(separator: " "))」") }
+            quoted = []
+        }
+        for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let l = raw.trimmingCharacters(in: .whitespaces)
+            if l == ">" { continue }
+            if l.hasPrefix("> ") {
+                quoted.append(l.dropFirst(2).trimmingCharacters(in: .whitespaces))
+            } else {
+                close()
+                if !l.isEmpty { out.append(l) }
+            }
+        }
+        close()
+        return out.joined(separator: " ")
+    }
+
+    /// 選んだ文を、引用の形で、書きかけの続きに足す。そのあとに続きを書ける
+    func quote(_ picked: String, for ask: AskShown) {
+        let lines = picked.split(whereSeparator: \.isNewline)
+            .map { $0.replacing("\t", with: " ").trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if lines.isEmpty { return }
+        var draft = drafts[ask.id] ?? ""
+        while draft.last?.isWhitespace == true { draft.removeLast() }
+        // 続けて足した引用がくっつかないように、1行空ける
+        if !draft.isEmpty { draft += "\n\n" }
+        drafts[ask.id] = draft + lines.map { "> \($0)\n" }.joined()
     }
 
     /// 払っているあいだ、呼び続ける。払った指が選択肢の上で離れても答えにならないように、すぐあとの答えを受けない
