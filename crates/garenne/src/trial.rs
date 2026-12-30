@@ -109,7 +109,7 @@ fn read(root: &Path, p: &Path) -> Option<Trial> {
 }
 
 /// 動いているプロセスの、コマンドの行と、作業フォルダ(置き場の中で組み立てているだけのものは、コマンドに場所が出ない)
-fn commands() -> Result<String> {
+pub(crate) fn commands() -> Result<String> {
     let all = crate::process::traces();
     // 自分がいるはずなので、空なら読めていない
     if all.is_empty() {
@@ -133,14 +133,14 @@ fn alive(p: &Path, running: &str) -> bool {
 }
 
 /// フォルダの中の、ディスクで使っている大きさ(リンクはたどらない)
-fn bytes(p: &Path) -> u64 {
+pub(crate) fn bytes(p: &Path) -> u64 {
     let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
     let inner = m.is_dir().then(|| std::fs::read_dir(p).ok()).flatten();
     m.blocks() * 512 + inner.into_iter().flatten().flatten().map(|e| bytes(&e.path())).sum::<u64>()
 }
 
 /// 組み立てたもののフォルダか(cargo は印のファイルを置く。swift build は `.build`)
-fn is_built(p: &Path) -> bool {
+pub(crate) fn is_built(p: &Path) -> bool {
     p.join("CACHEDIR.TAG").is_file() || p.file_name().is_some_and(|n| n == ".build")
 }
 
@@ -274,7 +274,7 @@ fn linked(p: &Path) -> Option<PathBuf> {
 }
 
 /// 読むだけにしてあるフォルダ(証拠の写しなど)も消す
-fn remove(p: &Path) -> Result<()> {
+pub(crate) fn remove(p: &Path) -> Result<()> {
     fn open(p: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let Ok(m) = std::fs::symlink_metadata(p) else { return };

@@ -234,6 +234,8 @@ impl<'a> StepCtx<'a> {
         })
         .await?;
         drop(turn);
+        // 終わった Claude の一時フォルダも片付ける(段は待たせない)
+        tokio::spawn(tidy_claude(self.core.clone()));
         got
     }
 
@@ -405,6 +407,29 @@ struct Prepared {
     reviewer: crate::review::Reviewer,
     tier: crate::workflow::Tier,
     aspects: Vec<String>,
+}
+
+/// 本体が立てた Claude のうち、もう動いていないものの一時フォルダを片付ける。動いているか分からないものには触らない
+async fn tidy_claude(core: Arc<Core>) {
+    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_one) = ONE.try_lock() else { return };
+    let mine = |r: &&crate::session::SessionRec| crate::claude_tmp::of(&r.id, None).is_some();
+    let Ok(all) = with_sessions(&core, move |s, _| Ok(s.all().filter(mine).cloned().collect::<Vec<_>>())).await else {
+        return;
+    };
+    let mut ended = std::collections::BTreeSet::new();
+    for r in &all {
+        if matches!(agent_running(&core, r).await, Ok(false)) {
+            ended.insert(r.id.clone());
+        }
+    }
+    let got = with_tasks(&core, move |t| Ok((t.finished(&ended), ended))).await;
+    if let Ok((done, ended)) = got {
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done });
+        })
+        .await;
+    }
 }
 
 /// `since` のあとに、タスク `t` の仕事を実際に進めたセッション。受け取り箱を読めないセッションは、立てた時刻だけで見る
