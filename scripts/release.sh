@@ -20,24 +20,25 @@ build() {
   [ -d "$share/ghostty/themes" ] || die "Ghostty のテーマなどが無い: $share"
   mkdir -p "$out"
   [ -z "$(ls -A "$out")" ] || die "空のフォルダを渡す: $out"
-  work="$(mktemp -d)/garenne"
-  mkdir "$work"
   store="$(cd "$root" && nix build .#garenne-portable --no-link --print-build-logs --print-out-paths)"
-  cp -R "$store" "$work/core"
-  chmod -R u+w "$work/core"
   version="$(cat "$store/share/garenne/version")"
   id="$(cat "$store/share/garenne/build")"
+  # 版ごとに別のフォルダになるようにする。同じ場所に広げると、動いている前の本体と見分けられない
+  work="$(mktemp -d)/garenne-$id"
+  mkdir "$work"
+  cp -R "$store" "$work/core"
+  chmod -R u+w "$work/core"
   commit="$(git -C "$root" rev-parse HEAD)"
   case "$version" in *"(${commit:0:7}"*) ;; *) die "版が commit と合わない: $version $commit" ;; esac
   (cd "$root/app" && swift build -c release)
   bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
   "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" \
     --licenses "$store/share/garenne/third-party-licenses.txt" --links --ghostty "$share"
-  inspect "$work"
   own_core "$work"
+  inspect "$work"
   name="garenne-$id-${commit:0:8}-arm64.tar.gz"
   # 人の名前と、拡張属性を入れない
-  COPYFILE_DISABLE=1 tar -C "$(dirname "$work")" --uid 0 --gid 0 --uname '' --gname '' --no-xattrs -czf "$out/$name" garenne
+  COPYFILE_DISABLE=1 tar -C "$(dirname "$work")" --uid 0 --gid 0 --uname '' --gname '' --no-xattrs -czf "$out/$name" "garenne-$id"
   python3 -I - "$out" "$name" "$commit" "$version" "$id" <<'PY'
 import hashlib, json, os, sys
 out, name, commit, version, build = sys.argv[1:]

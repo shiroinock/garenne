@@ -14,7 +14,7 @@ import re, subprocess, sys
 root, since, commit, name = sys.argv[1:]
 git = lambda *a: subprocess.run(["git", "-C", root, *a], check=True, capture_output=True, text=True).stdout
 # 使う人に届くもの。試験だけの変更は、届かない
-SHIPS = re.compile(r"^(app/(Sources/(?!trialwatch/|Backstage/)|Icon/|Package\.)|crates/[^/]+/(src|Cargo)|mods/|Cargo\.lock$)")
+SHIPS = re.compile(r"^(app/(Sources/(?!trialwatch/|Backstage/)|Icon/|Package\.)|crates/|mods/|Cargo\.|flake\.|scripts/(ghosttykit|app-bundle)\.sh$)")
 TESTS = re.compile(r"(Test|Tests|SelfTest\w*)\.swift$|(^|/)tests?(/|\.rs$)")
 shown, rest = [], []
 if since:
@@ -45,13 +45,14 @@ Apple シリコンの Mac(macOS 26 から)だけで動く。`git` と `gh` が�
 
 ```sh
 gh release download build-{name.split('-')[1]} --repo shiroinock/garenne --pattern '{name}' &&
+gh api 'repos/shiroinock/garenne/compare/main...{commit}' --jq .status | grep -qxE 'behind|identical' &&
 gh attestation verify {name} --repo shiroinock/garenne \\
   --signer-workflow shiroinock/garenne/.github/workflows/release.yml --source-digest {commit} --deny-self-hosted-runners &&
 tar -xzf {name}
 ```
 
-2行めは、この版が、このリポジトリの上の commit から、GitHub の Mac で組み立てられたことを確かめる。通らなければ、広げない。
-できたフォルダの `Garenne.app` を開く(同じフォルダの `core` と離さない)。
+2行めと3行めは、この版が、main に入っている commit から、GitHub の Mac で組み立てられたことを確かめる。通らなければ、広げない。
+できた `garenne-{name.split('-')[1]}` フォルダの `Garenne.app` を開く。同じフォルダの `core` と離さない。置き場所はホームの下(`~/Applications` など)にする(`/Applications` では、動いている前の版の本体から切り替わらない)。
 
 Apple の開発者の署名はまだ付いていない。ブラウザで落とすと、macOS が開くのを止めるので、上のように `gh` で落とす。
 
