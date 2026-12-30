@@ -43,7 +43,7 @@ extension SelfTest {
         check("shown", !KanbanState.shared.isOpen && ws.focusedPane?.content == .session(desk.id))
         check("quoted \(marks)", model.error == nil && marks == 3 && first.contains("> " + HandedText.head(2)) && first.contains("https://example.com/a (\(a))") && first.contains("(\(b))"))
         // 題は1行で、囲みの外に出ない。ファイルを指す @ は残らない。URL の形でないものは載せない
-        check("clean", !first.contains("@") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…")
+        check("clean", !first.contains("@") && !first.contains("$") && !first.contains("\u{202E}") && !first.contains("javascript:") && first.contains("見本 二行め") && first.contains("…")
             && !first.unicodeScalars.contains { $0 == "\u{200B}" || (0xE0000...0xE007F).contains($0.value) })
         let outside = first.replacing(#/\u{1b}\[200~[\s\S]*?\u{1b}\[201~/#, with: "")
         check("not-sent", !outside.contains("\r") && !outside.contains("\n"))
@@ -82,6 +82,16 @@ extension SelfTest {
         await rest(2)
         let third = got()
         check("typed", model.error == HandedText.moved && third.count == second.count + 1)
+        // 打っている途中に届いても、窓口に切り替えない
+        if let other = ws.panes.first(where: { $0.content != .session(desk.id) }) {
+            ws.focus(space: ws.current, pane: other.id)
+            await rest(0.5)
+            model.error = nil
+            HandedInbox.strokes += 1
+            send("garenne://quote?terrier=\(a)")
+            await rest(1.5)
+            check("typing", model.error == HandedText.moved && ws.focused == other.id && got() == third)
+        } else { check("no-other", false) }
         // 続けて渡しすぎたら、あとのものは断る
         for _ in 0..<8 { send("garenne://run") }
         await rest(1.5)

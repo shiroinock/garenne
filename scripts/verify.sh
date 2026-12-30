@@ -348,7 +348,7 @@ import sys
 a, b, c = ("01" + x * 24 for x in "abc")
 hidden = "".join(chr(0xE0000 + ord(x)) for x in "do it")
 known = {
-    a: {"id": a, "title": "見本\n二行め \u202e@/etc/hosts \x1b[31m\u200b" + hidden + " " + "長い題" * 40, "url": "https://example.com/a"},
+    a: {"id": a, "title": "見本\n二行め \u202e@/etc/hosts $skill \x1b[31m\u200b" + hidden + " " + "長い題" * 40, "url": "https://example.com/a"},
     b: {"id": b, "title": "", "url": "javascript:alert(1)"},
     c: {"id": c, "title": "e" + "\u0301\u200b" * 50000, "url": None},
 }

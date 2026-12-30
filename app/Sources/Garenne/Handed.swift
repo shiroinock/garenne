@@ -7,7 +7,8 @@ import AppKit
 enum HandedText {
     static let away = "窓口のペインが閉じてあるので、渡された資料を入れられない。⌘0 で窓口を出してから、もう一度渡す"
     static let tooMany = "続けて渡された資料が多すぎるので、あとのものは入れていない。もう一度渡す"
-    static let moved = "待つあいだに、キーが打たれたか、窓口のペインから移ったので、渡された資料は入れていない。もう一度渡す"
+    static let answering = "答えを取り消せるあいだなので、渡された資料は入れていない。答えが送られてから、もう一度渡す"
+    static let moved = "キーを打っている途中か、待つあいだにほかのペインへ移ったので、渡された資料は入れていない。もう一度渡す"
     static let bad = "渡されたリンクを読めない(terrier の資料の番号が 1〜\(Handed.limit) 件、要る)"
     static let busy = "ほかの引用を入れている途中なので、渡された資料は入れていない。もう一度渡す"
     static let noTerrier = "terrier が見つからないので、渡された資料を読めない(ログインシェルの PATH に入れて、garenne を立て直す)"
@@ -60,7 +61,7 @@ enum Handed {
     }
 
     /// 外の人が書いた文を1行にする。制御文字、文字の向きを変える字、見えない字(隠した指示を、人が気付かずに送らないように)は除く。
-    /// `@` は、エージェントがファイルの場所として読み込むので、全角にする。長さは、結合文字を連ねても効くように、字の部品の数で見る
+    /// `@` と `$` は、エージェントがファイルの場所やスキルの名前として読むので、全角にする。長さは、結合文字を連ねても効くように、字の部品の数で見る
     static func oneLine(_ s: String, _ limit: Int) -> String {
         var out = String.UnicodeScalarView(), marks = 0
         for u in s.unicodeScalars {
@@ -73,7 +74,7 @@ enum Handed {
                 marks += 1
                 if marks <= 2 { out.append(u) }
                 continue
-            default: out.append(u == "@" ? "\u{FF20}" : u)
+            default: out.append(u == "@" ? "\u{FF20}" : u == "$" ? "\u{FF04}" : u)
             }
             marks = 0
         }
@@ -94,9 +95,10 @@ enum Handed {
 final class HandedInbox: NSObject {
     static let shared = HandedInbox()
     /// 打つか貼るかした数(どの画面でも)。リンクを扱うあいだに、人が何かを書き始めたかを見る
-    static var strokes = 0
-    /// 届いたリンクと、そのときまでに打たれた数・手前だったペイン(立ち上げたばかりで窓が無ければ、ペインはまだ決まっていないので nil)
-    struct Link { let url: String, strokes: Int, pane: UUID? }
+    static var strokes = 0 { didSet { typedAt = Date() } }
+    private static var typedAt = Date.distantPast
+    /// 届いたリンクと、そのときまでに打たれた数・打っている途中(この1秒に打った)だったか・手前だったペイン(立ち上げたばかりで窓が無ければ、ペインはまだ決まっていないので nil)
+    struct Link { let url: String, strokes: Int, typing: Bool, pane: UUID? }
     private var waiting: [Link] = []
     private var busy = false
     /// 多すぎて、待たせずに捨てたものがある
@@ -117,7 +119,7 @@ final class HandedInbox: NSObject {
     @objc private func got(_ e: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
         guard let link = e.paramDescriptor(forKeyword: keyDirectObject)?.stringValue else { return }
         guard waiting.count < Self.most else { return dropped = true }
-        waiting.append(Link(url: link, strokes: Self.strokes, pane: NSApp.windows.contains { AppDelegate.isMain($0) } ? Workspace.shared.focused : nil))
+        waiting.append(Link(url: link, strokes: Self.strokes, typing: Date().timeIntervalSince(Self.typedAt) < 1, pane: NSApp.windows.contains { AppDelegate.isMain($0) } ? Workspace.shared.focused : nil))
         guard !busy else { return }
         busy = true
         Task {
@@ -134,7 +136,7 @@ final class HandedInbox: NSObject {
         if let w = NSApp.windows.first(where: { AppDelegate.isMain($0) }) {
             if w.isMiniaturized { w.deminiaturize(nil) }
             // スマホの口の窓がキーを受けていることがある。待つあいだに人が打っていたら、そのキーは移さない
-            if waiting.first?.strokes == Self.strokes { w.makeKeyAndOrderFront(nil) } else { w.orderFront(nil) }
+            if let l = waiting.first, !l.typing, l.strokes == Self.strokes { w.makeKeyAndOrderFront(nil) } else { w.orderFront(nil) }
         }
         var bad: String?
         while !waiting.isEmpty {
