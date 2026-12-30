@@ -64,6 +64,9 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
     assert!(!s.contains(&k), "{s}");
     assert!(l.out_of("claude", &desk).join("\n").contains("1通だけで決められる"));
 
+    // 人が立てただけで、役もタスクも無いものには、窓口への報告を求めない
+    let person = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    assert_eq!(claude(&l, Some(&person), "compact"), "");
     // 新しい会話・人が消した会話・garenne の外では、何も足さない
     for (me, source) in
         [(Some(&lead[..]), "startup"), (Some(&lead), "clear"), (None, "compact"), (Some("claude-zzzzzz"), "compact")]

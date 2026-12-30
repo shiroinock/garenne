@@ -28,10 +28,18 @@ pub(super) async fn remind(core: &Arc<Core>, source: Source, from: Option<String
         Some(Role::Review) => return Ok(Response { ok: true, ..Default::default() }),
         Some(Role::Implement) | None => &OTHERS,
     };
+    // 人が自分で立てて直に使っているもの。頼んだのは目の前の人なので、窓口に報告させない
+    let id = me.clone();
+    if role.is_none() && with_tasks(core, move |ts| Ok(ts.held(&id).is_empty())).await? {
+        return Ok(Response { ok: true, ..Default::default() });
+    }
     let desk = holder_of(core, Role::Desk).await.ok().filter(|d| *d != me);
     let now = Now { role: named(role).into(), facts: facts(core, &me, role, desk).await? };
     let text = short(&now, duties, source);
-    keep(&core.data_dir, &me, source, &text)?;
+    // 残せなくても、足し直す
+    if let Err(e) = keep(&core.data_dir, &me, source, &text) {
+        eprintln!("garenne: 決まりを足し直したことを記録できない: {e:#}");
+    }
     Ok(Response { ok: true, text: Some(text), ..Default::default() })
 }
 
@@ -59,6 +67,10 @@ async fn facts(core: &Arc<Core>, me: &str, role: Option<Role>, desk: Option<Stri
             Ok(ids.iter().flat_map(|t| ts.held(t)).map(|t| (t.id.clone(), t.title.clone())).collect::<Vec<_>>())
         });
         out.extend(held.await?.iter().map(|(id, t)| format!("担当しているチケット:{id} {}", title(t))));
+    }
+    if role == Some(Role::Lead) {
+        let asks = tasks.iter().flat_map(|t| t.asks());
+        out.extend(asks.map(|a| format!("このタスクで答えを待っていること:{} {}", a.id, title(&a.question))));
     }
     let by = me.to_string();
     let asked = with_questions_read(core, move |q| {

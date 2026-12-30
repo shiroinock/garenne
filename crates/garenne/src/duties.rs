@@ -82,7 +82,7 @@ pub const LEAD: [Duty; 10] = [
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
          `garenne task done`。前の PR の上に積むなら `--on <下の番号>` を足す。下がマージされたら、本体が取り込みを GitHub に頼み、\
          知らせる。\n",
-        short: "出す PR は `garenne task pr plan <題>` で予定に足し、作ったら `garenne task pr link` で結び付ける。全部がマージされたら `garenne task clean`。",
+        short: "出す PR は `garenne task pr plan <題>` で予定に足し、作ったら `garenne task pr link` で結び付ける(タスクを2つ持つなら、どちらにも `--task <ID>`)。全部がマージされたら `garenne task clean`。",
     },
 ];
 
@@ -136,8 +136,8 @@ pub fn short(now: &Now, all: &[Duty], source: Source) -> String {
     );
     let rules = all.iter().map(|d| format!("- {}", d.short)).collect::<Vec<_>>().join("\n");
     let tail = format!(
-        "\n決まり:\n{rules}\n- 聞かずに進めてよい範囲は `garenne scope` で見る。\n- 始めの頼みの全文は、タスクなら `garenne task show <ID>`、\
-         チケットなら `garenne ticket show <ID>`。使い方は `garenne <名前> --help`。"
+        "\n決まり:\n{rules}\n- 聞かずに進めてよい範囲は `garenne scope` で見る。\n- 仕事の説明は `garenne task show <ID>` と \
+         `garenne ticket show <ID>` で読み直す。使い方は `garenne <名前> --help`。"
     );
     let count = |s: &str| s.chars().count();
     let mut room = MAX.saturating_sub(count(&head) + count(&tail) + 12);
