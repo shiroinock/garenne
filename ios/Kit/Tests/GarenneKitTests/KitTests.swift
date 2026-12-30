@@ -540,12 +540,12 @@ struct SwipeTests {
     @Test func theFingerThatPickedNeverSwipes() {
         var s = Swipe()
         let at = CGPoint(x: 9, y: 9)
-        #expect(s.moved(from: at, by: left, .init()))
+        #expect(s.moved(from: at, by: left, .init()) && s.pull == -80)
         #expect(!s.moved(from: at, by: left, .init(picking: true)) && s.pull == 0)
         // 選んだところが途中で外れても、離すまでは動かない
         #expect(!s.moved(from: at, by: left, .init()) && s.pull == 0)
         s.lifted()
-        #expect(s.moved(from: at, by: left, .init()))
+        #expect(s.moved(from: at, by: left, .init()) && s.pull == -80)
     }
 }
 
