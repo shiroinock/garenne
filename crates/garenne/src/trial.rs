@@ -205,6 +205,10 @@ pub fn tidy() {
 }
 
 fn tidy_in(root: &Path, now: u64, max: u64) -> Result<()> {
+    // 前に、消している途中で本体が終わったもの
+    if let Ok(real) = std::fs::canonicalize(root) {
+        discard::resume(&real, |p| commands().map(|now| now.contains(&format!("{}/", p.display()))))?;
+    }
     sweep_in(root, now.saturating_sub(KEEP_MS))?;
     // 中身のあるものだけ(ほとんどは、もう片付いている)
     let left = |t: &Trial| {
@@ -244,7 +248,7 @@ fn drop_place(root: &Path, t: &Trial) -> Result<()> {
     if let Some(w) = linked(&t.path) {
         bail!("git の作業場所がある: {}", w.display());
     }
-    discard::own(&std::fs::canonicalize(root)?, &t.path, Own::Trial)?;
+    discard::own(root, &root.join(t.path.file_name().context("名前が無い")?), Own::Trial)?;
     note(root, &t.path, false, t.bytes);
     Ok(())
 }
@@ -385,5 +389,27 @@ mod tests {
         assert!(!p.join("base/target").exists() && p.join("shots/1.png").exists());
         assert!(list_in(&d.join("none"), false).unwrap().is_empty());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// 消している途中で本体が終わっても、次の回に片付く。管理下のフォルダが、別の名前の場所へのリンクでも消せる
+    #[test]
+    fn leftovers_and_linked_roots_are_cleaned_too() {
+        let d = dir("left");
+        let p = place(&d, "aaaaaa", "", 24);
+        // 脇に置いただけのものと、消すと決めたもの
+        std::fs::rename(p.join("base/target"), d.join(".held-x")).unwrap();
+        std::os::unix::fs::symlink(p.join("base/target"), d.join(".held-x.from")).unwrap();
+        std::fs::create_dir_all(d.join(".gone-y/in")).unwrap();
+        tidy_in(&d, crate::store::now_ms(), u64::MAX).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(!names.iter().any(|n| n.to_str().unwrap().starts_with('.')), "{names:?}");
+        assert!(p.join("shots/1.png").exists() && !p.join("base/target").exists());
+
+        let to = d.parent().unwrap().parent().unwrap().join("elsewhere");
+        std::fs::rename(d.parent().unwrap(), &to).unwrap();
+        std::os::unix::fs::symlink(&to, d.parent().unwrap()).unwrap();
+        tidy_in(&d, crate::store::now_ms() + KEEP_MS, u64::MAX).unwrap();
+        assert!(!to.join("trials/aaaaaa").exists());
+        std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap()).unwrap();
     }
 }

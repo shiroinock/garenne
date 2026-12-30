@@ -104,8 +104,16 @@ impl Own {
 /// 本体が管理する場所 `root` の中の、決まった名前のもの `p` を消す。中の作業は見ないので、動いているか・外のリポジトリの作業場所が
 /// 無いかは、呼ぶ側が先に見る
 pub fn own(root: &Path, p: &Path, what: Own) -> Result<()> {
-    inside(root, p)?;
     ensure!(what.fits(p), "{what:?} の場所でない: {}", p.display());
+    let up = p.parent().context("親が無い")?;
+    if up != root {
+        inside(root, up)?;
+    }
+    // リンクに替えられていれば、リンクだけを外す(先のものには触らない)
+    if std::fs::symlink_metadata(p)?.is_symlink() {
+        return std::fs::remove_file(p).with_context(|| format!("消せない: {}", p.display()));
+    }
+    inside(root, p)?;
     remove(p)
 }
 
@@ -596,6 +604,11 @@ mod tests {
             assert!(own(&make("elsewhere"), &at, what).is_err() && own(&at, &at, what).is_err());
             own(&d, &at, what).unwrap();
             assert!(!at.exists());
+            // リンクに替えられていれば、先のものは残す
+            let far = make("far");
+            std::os::unix::fs::symlink(&far, &at).unwrap();
+            own(&d, &at, what).unwrap();
+            assert!(std::fs::symlink_metadata(&at).is_err() && far.join("in").exists());
         }
         std::fs::remove_dir_all(&d).unwrap();
     }
