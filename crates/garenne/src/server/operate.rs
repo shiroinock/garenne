@@ -139,6 +139,10 @@ struct Session {
     busy: Option<Busy>,
     /// 画面に見せている番号
     shown: u64,
+    /// 触らないと終わる時刻
+    until: Mutex<Until>,
+    /// 端末へ送っている途中か
+    sending: std::sync::atomic::AtomicBool,
 }
 
 impl Session {
@@ -148,7 +152,37 @@ impl Session {
         eprintln!("garenne: {} からの操作が始まった", device.name);
         let shown = core.phone.operating.add(&device);
         core.touch();
-        Ok(Session { core, device, why: "口が切れた", busy: Some(busy), shown })
+        let until = Mutex::new(Until::after(idle()));
+        Ok(Session {
+            core, device, why: "口が切れた", busy: Some(busy), shown, until, sending: Default::default()
+        })
+    }
+
+    /// 人が触った(もう時間が過ぎていれば、延ばさない)
+    fn touched(&self) {
+        let mut until = self.until.lock().unwrap_or_else(|e| e.into_inner());
+        if !until.passed() {
+            *until = Until::after(idle());
+        }
+    }
+
+    fn late(&self) -> bool {
+        self.until.lock().unwrap_or_else(|e| e.into_inner()).passed()
+    }
+
+    /// 触らないまま時間がたつまで待つ(送るのが詰まっているあいだも、眠っていたあとも、これで終わる)
+    async fn expired(&self) {
+        while !self.late() {
+            tokio::time::sleep(idle().min(Duration::from_secs(1))).await;
+        }
+    }
+
+    /// 送る。途中でやめられたら、`sending` が立ったままになる
+    async fn push(&self, ws: &mut Ws, m: Message) -> Result<(), &'static str> {
+        self.sending.store(true, std::sync::atomic::Ordering::SeqCst);
+        push(ws, m).await?;
+        self.sending.store(false, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// 開いているターミナルを、Mac の画面に見せる
@@ -215,11 +249,16 @@ pub(super) async fn run(core: Arc<Core>, s: Start) {
     let why = tokio::select! {
         biased;
         why = cut_off(&mut cut, &s.device.id) => why,
+        () = session.expired() => LATE,
         why = serve(&mut ws, &session) => why,
     };
     session.why = why;
+    // 送りかけのターミナルの中身が残っていれば、閉じる知らせを送らずに捨てる(知らせより先に、その中身が送られてしまうので)
+    let clean = !session.sending.load(std::sync::atomic::Ordering::SeqCst);
     drop(session);
-    close(ws, why).await;
+    if clean {
+        close(ws, why).await;
+    }
 }
 
 /// 端末 `id` を切る知らせが来るまで待ち、わけを返す(取りこぼしたら、切れたとみなす)
@@ -275,49 +314,96 @@ async fn prove(core: &Arc<Core>, ws: &mut Ws, d: &Device, at: &str) -> Result<()
 
 const LATE: &str = "触らないまま時間がたった";
 
-/// 開いているターミナル。捨てると、持ち手から離れる(中のものは動き続け、大きさは、残った画面のものに戻る)
+fn idle() -> Duration {
+    shorter("GARENNE_OPERATE_IDLE_MS", IDLE)
+}
+
+/// 持ち手がまだ受け取っていない、打ったものの上限。中のプログラムが読まずに詰まったとき、際限なく溜めないように
+const MAX_TYPED: usize = 1 << 20;
+
+/// 開いているターミナル。捨てると、まだ渡していないものごと、すぐに持ち手から離れる(中のものは動き続け、大きさは、残った画面の
+/// ものに戻る)
 struct Terminal {
-    to: tokio::io::WriteHalf<BufReader<UnixStream>>,
+    to: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// まだ持ち手に渡していないバイト数
+    typed: Arc<std::sync::atomic::AtomicUsize>,
     from: tokio::sync::mpsc::Receiver<(u8, Vec<u8>)>,
     reader: tokio::task::JoinHandle<()>,
+    writer: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.reader.abort();
+        self.writer.iter().for_each(|t| t.abort());
     }
 }
 
 impl Terminal {
     async fn open(core: &Arc<Core>, id: &str, size: (u16, u16)) -> Result<(Terminal, (u16, u16))> {
+        use std::sync::atomic::Ordering::SeqCst;
         let want = id.to_string();
         let rec = with_sessions(core, move |s, _| Ok(s.get(&want).cloned())).await?.context("そのセッションは無い")?;
+        // エージェントが終わるか止まるかすると、ターミナルにはシェルが残り、エージェントに打ったつもりの文がシェルで動く
+        if rec.pane {
+            bail!("シェルのペインで立てたセッションは、まだスマホから開けない");
+        }
         if !agent_running(core, &rec).await? {
             bail!("そのセッションは、もう動いていない");
         }
         let (cols, rows) = size;
-        let op = garenne_pty::proto::Op::Attach { id: rec.pty.clone(), cols, rows, follow: true };
+        let op = garenne_pty::proto::Op::Attach { id: rec.pty, cols, rows, follow: true };
         let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), op);
         let (res, stream) =
             tokio::time::timeout(Duration::from_secs(10), ask).await.context("ターミナルの持ち手が答えない")??;
-        let (mut rd, to) = tokio::io::split(stream);
+        let (mut rd, mut wr) = tokio::io::split(stream);
         let (tx, from) = tokio::sync::mpsc::channel(8);
-        // 枠の途中で読むのをやめないように、読むのは別の作業にする
+        // 枠の途中で読み書きをやめないように、別の作業にする。離れるときは、残りを渡し終えるまで、出力を読み捨てる
         let reader = tokio::spawn(async move {
             while let Ok(Some(f)) = garenne_pty::client::read_frame(&mut rd).await {
-                if tx.send(f).await.is_err() {
-                    return;
-                }
+                let _ = tx.send(f).await;
             }
         });
-        Ok((Terminal { to, from, reader }, res.size.unwrap_or(size)))
+        let (to, mut queue) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let typed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let left = typed.clone();
+        let writer = tokio::spawn(async move {
+            while let Some(b) = queue.recv().await {
+                if wr.write_all(&b).await.is_err() {
+                    return;
+                }
+                left.fetch_sub(b.len(), SeqCst);
+            }
+        });
+        Ok((Terminal { to: Some(to), typed, from, reader, writer: Some(writer) }, res.size.unwrap_or(size)))
     }
 
-    async fn send(&mut self, kind: u8, body: &[u8]) -> Result<()> {
+    /// 持ち手へ送る(もう切れていれば、読むほうで分かる)。溜まりすぎていれば、送らずに false
+    fn send(&self, kind: u8, body: &[u8]) -> bool {
         let frame = garenne_pty::proto::encode_frame(kind, body);
-        // 中のプログラムが読まずに詰まっていても、つなぎごと止まらないように
-        tokio::time::timeout(Duration::from_secs(5), self.to.write_all(&frame)).await??;
-        Ok(())
+        let n = frame.len();
+        if self.typed.fetch_add(n, std::sync::atomic::Ordering::SeqCst) + n > MAX_TYPED {
+            self.typed.fetch_sub(n, std::sync::atomic::Ordering::SeqCst);
+            return false;
+        }
+        if let Some(to) = &self.to {
+            let _ = to.send(frame);
+        }
+        true
+    }
+
+    /// 人が閉じた:打ってあったものを、渡し終えてから離れる(詰まっていれば、少しであきらめる)
+    fn finish(mut self) {
+        self.to = None;
+        let writer = self.writer.take();
+        tokio::spawn(async move {
+            if let Some(mut w) = writer
+                && tokio::time::timeout(Duration::from_secs(5), &mut w).await.is_err()
+            {
+                w.abort();
+            }
+            drop(self);
+        });
     }
 }
 
@@ -336,7 +422,7 @@ async fn list(core: &Arc<Core>) -> Result<OperateOut> {
         state: s.activity.map(|a| a.state),
         id: s.rec.id,
     };
-    let all = views(core).await?.into_iter().filter(|s| s.state == "running");
+    let all = views(core).await?.into_iter().filter(|s| s.state == "running" && !s.rec.pane);
     Ok(OperateOut::Sessions { sessions: all.map(of).collect() })
 }
 
@@ -345,104 +431,135 @@ fn fits(cols: u16, rows: u16) -> bool {
     (2..=500).contains(&cols) && (1..=300).contains(&rows)
 }
 
-/// 確かめを通ったつなぎ。終わったわけを返す
+/// 圏外になった・アプリが止められたとみなすまでの間
+const LOST: Duration = Duration::from_secs(30);
+
+/// つなぎで起きたこと
+enum Got {
+    Said(Option<Result<Message, tokio_tungstenite::tungstenite::Error>>),
+    Look,
+    Frame(Option<(u8, Vec<u8>)>),
+}
+
+/// 確かめを通ったつなぎ。終わったわけを返す(触らないことと、切ることは、呼び手が見る)
 async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
+    use garenne_pty::proto::{FRAME_INPUT, FRAME_OWN, FRAME_RESIZE, OUT_DATA, OUT_EXIT, OUT_SIZE, resize_payload};
+    const GONE: &str = "端末が切った";
     let core = &session.core;
     if let Err(why) = send(ws, &OperateOut::Ready).await {
         return why;
     }
-    let idle = shorter("GARENNE_OPERATE_IDLE_MS", IDLE);
-    let mut until = Until::after(idle);
-    let mut look = tokio::time::interval(idle.min(Duration::from_secs(5)));
+    let lost = shorter("GARENNE_OPERATE_LOST_MS", LOST);
+    let mut look = tokio::time::interval(lost / 6);
+    let mut heard = tokio::time::Instant::now();
     let mut term: Option<Terminal> = None;
     loop {
-        // 端末の頼みと時間切れを、流れ続ける出力より先に見る
-        let out = tokio::select! {
+        // 端末から届いているものを、流れ続ける出力と、黙っているかを見るのより先に読む
+        let got = tokio::select! {
             biased;
-            _ = look.tick() => if until.passed() { return LATE } else { continue },
-            m = ws.next() => {
-                // 眠っていたあとは、期限を先に見る
-                if until.passed() {
-                    return LATE;
+            m = ws.next() => Got::Said(m),
+            _ = look.tick() => Got::Look,
+            f = frame(&mut term) => Got::Frame(f),
+        };
+        // 眠っていたあとは、時間切れを待つほうが目を覚ますより先に、ここに来ることがある
+        if session.late() {
+            return LATE;
+        }
+        let out = match got {
+            Got::Look => {
+                if heard.elapsed() > lost {
+                    return GONE;
                 }
-                match m {
+                if let Err(why) = session.push(ws, Message::Ping(Default::default())).await {
+                    return why;
+                }
+                continue;
+            }
+            Got::Said(m) => {
+                heard = tokio::time::Instant::now();
+                let ask = match m {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    None | Some(Err(_) | Ok(Message::Close(_) | Message::Frame(_))) => return "端末が切った",
-                    Some(Ok(Message::Binary(b))) => {
-                        let Some(t) = &mut term else { continue };
-                        match t.send(garenne_pty::proto::FRAME_INPUT, &b).await {
-                            Ok(()) => continue,
-                            Err(_) => lost(&mut term, session, None),
+                    None | Some(Err(_) | Ok(Message::Close(_) | Message::Frame(_))) => {
+                        term.take().into_iter().for_each(Terminal::finish);
+                        return GONE;
+                    }
+                    Some(Ok(Message::Binary(b))) => match &term {
+                        Some(t) if !t.send(FRAME_INPUT, &b) => Err(OperateOut::Refused {
+                            error: "中のプログラムが読まないので、打ったものを渡せない".into(),
+                        }),
+                        _ => continue,
+                    },
+                    Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(&text)),
+                };
+                match ask {
+                    Err(out) => out,
+                    Ok(Ok(OperateIn::Touch)) => {
+                        session.touched();
+                        if let Some(t) = &term {
+                            t.send(FRAME_OWN, &[]);
+                        }
+                        continue;
+                    }
+                    Ok(Ok(OperateIn::List)) => list(core).await.unwrap_or_else(|e| refused(&e)),
+                    Ok(Ok(OperateIn::Open { session: id, cols, rows })) => {
+                        session.touched();
+                        // 開けなければ、前のものを開いたままにする
+                        match open(session, &id, (cols, rows)).await {
+                            Ok((t, (cols, rows))) => {
+                                term.replace(t).into_iter().for_each(Terminal::finish);
+                                session.show(Some(&id));
+                                OperateOut::Opened { session: id, cols, rows }
+                            }
+                            Err(e) => refused(&e),
                         }
                     }
-                    Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
-                        Ok(OperateIn::Touch) => {
-                            until = Until::after(idle);
-                            let Some(t) = &mut term else { continue };
-                            match t.send(garenne_pty::proto::FRAME_OWN, &[]).await {
-                                Ok(()) => continue,
-                                Err(_) => lost(&mut term, session, None),
-                            }
+                    Ok(Ok(OperateIn::Resize { cols, rows })) => {
+                        if let Some(t) = term.as_ref().filter(|_| fits(cols, rows)) {
+                            t.send(FRAME_RESIZE, &resize_payload(cols, rows));
                         }
-                        Ok(OperateIn::List) => list(core).await.unwrap_or_else(|e| refused(&e)),
-                        Ok(OperateIn::Open { session: id, cols, rows }) => {
-                            until = Until::after(idle);
-                            if term.take().is_some() {
-                                session.show(None);
-                            }
-                            match open(session, &id, (cols, rows)).await {
-                                Ok((t, (cols, rows))) => {
-                                    term = Some(t);
-                                    session.show(Some(&id));
-                                    OperateOut::Opened { session: id, cols, rows }
-                                }
-                                Err(e) => refused(&e),
-                            }
-                        }
-                        Ok(OperateIn::Resize { cols, rows }) => match &mut term {
-                            Some(t) if fits(cols, rows) => {
-                                let size = garenne_pty::proto::resize_payload(cols, rows);
-                                match t.send(garenne_pty::proto::FRAME_RESIZE, &size).await {
-                                    Ok(()) => continue,
-                                    Err(_) => lost(&mut term, session, None),
-                                }
-                            }
-                            _ => continue,
-                        },
-                        Ok(OperateIn::Close) => lost(&mut term, session, None),
-                        // 確かめは1度きり。知らない頼みは、後の版のアプリのものかもしれないので、断るだけにする
-                        Ok(OperateIn::Proof { .. }) | Err(_) => OperateOut::Refused { error: "この版の本体は、その頼みを知らない".into() },
-                    },
+                        continue;
+                    }
+                    Ok(Ok(OperateIn::Close)) => {
+                        term.take().into_iter().for_each(Terminal::finish);
+                        leave(&mut term, session, None)
+                    }
+                    // 確かめは1度きり。知らない頼みは、後の版のアプリのものかもしれないので、断るだけにする
+                    Ok(Ok(OperateIn::Proof { .. }) | Err(_)) => {
+                        OperateOut::Refused { error: "この版の本体は、その頼みを知らない".into() }
+                    }
                 }
-            },
-            f = frame(&mut term) => match f {
-                Some((garenne_pty::proto::OUT_DATA, b)) => {
-                    if let Err(why) = push(ws, Message::binary(b)).await {
+            }
+            Got::Frame(f) => match f {
+                Some((OUT_DATA, b)) => {
+                    if let Err(why) = session.push(ws, Message::binary(b)).await {
                         return why;
                     }
+                    // 送れたのは、端末が受け取っているから(遅い回線で長い履歴を流しているあいだは、返事が届かない)
+                    heard = tokio::time::Instant::now();
                     continue;
                 }
-                Some((garenne_pty::proto::OUT_SIZE, b)) if b.len() == 5 => OperateOut::Size {
+                Some((OUT_SIZE, b)) if b.len() == 5 => OperateOut::Size {
                     cols: u16::from_be_bytes([b[0], b[1]]),
                     rows: u16::from_be_bytes([b[2], b[3]]),
                     mine: b[4] == 1,
                 },
-                Some((garenne_pty::proto::OUT_EXIT, b)) => {
+                Some((OUT_EXIT, b)) => {
                     let code = <[u8; 4]>::try_from(b.as_slice()).ok().map(u32::from_be_bytes);
-                    lost(&mut term, session, code)
+                    leave(&mut term, session, code)
                 }
                 Some(_) => continue,
-                None => lost(&mut term, session, None),
+                None => leave(&mut term, session, None),
             },
         };
-        if let Err(why) = send(ws, &out).await {
+        let Ok(text) = serde_json::to_string(&out) else { return "本体の中で失敗した" };
+        if let Err(why) = session.push(ws, Message::text(text)).await {
             return why;
         }
     }
 }
 
 /// 開いていたターミナルを離す
-fn lost(term: &mut Option<Terminal>, session: &Session, code: Option<u32>) -> OperateOut {
+fn leave(term: &mut Option<Terminal>, session: &Session, code: Option<u32>) -> OperateOut {
     *term = None;
     session.show(None);
     OperateOut::Closed { code }
@@ -462,4 +579,15 @@ async fn open(session: &Session, id: &str, size: (u16, u16)) -> Result<(Terminal
     let write = move || core.phone.stages().record(Event::Opened { device, session: name });
     tokio::task::spawn_blocking(write).await?.context("開いたことを記録に書けないので、開かない")?;
     Ok(got)
+}
+
+/// Mac の画面に見せる、いま操作しているつなぎ(無ければ無し)
+pub(super) async fn shown(core: &Arc<Core>) -> Result<Option<Vec<crate::screen::OperatingView>>> {
+    let mut all = core.phone.operating.view();
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let names = super::board::Names::load(core).await?;
+    all.iter_mut().for_each(|o| o.who = o.session.as_deref().map(|id| names.who(Some(id))));
+    Ok(Some(all))
 }

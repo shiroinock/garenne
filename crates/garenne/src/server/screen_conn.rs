@@ -357,6 +357,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                 sessions,
                 asks: asks(&core).await?.0,
                 tasks: task_views(&core, ids).await?,
+                operating: super::operate::shown(&core).await?,
                 queue: Some(with_queue(&core, |q| q.count()).await?),
                 // routine の設定が読めないときも、ほかの一覧は流す
                 board: board_mark(&core)
@@ -365,7 +366,6 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                     .ok(),
                 usage: Some(core.usage.lock().unwrap_or_else(|e| e.into_inner()).all()),
                 paces: Some(core.paces.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-                operating: Some(core.phone.operating.view()).filter(|v| !v.is_empty()),
             })
         };
         match made.await {
