@@ -461,12 +461,21 @@ pub(crate) fn check_inbox(path: &Path, buf: &[u8], skipped: impl FnMut(usize, St
     parse(path.to_path_buf(), buf, skipped).map(drop)
 }
 
-/// 形の分からない知らせの代わり(`seq` 番目)。飛ばすと、届いたことに誰も気付かず、後ろの通し番号もずれるので、読める分だけを残す
-fn stand_in(v: &serde_json::Value, seq: u64) -> Notice {
-    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    let body = format!("(新しい版の garenne が書いた知らせで、この版では形が分からない)\n{}", text("body"));
-    let from = Some(text("from")).filter(|f| !f.is_empty()).unwrap_or_else(|| crate::TASK_SENDER.to_string());
-    Notice { seq, at_ms: v["at_ms"].as_u64().unwrap_or(0), ..draft(&from, Kind::Info, body) }
+/// 形の分からない知らせの代わり(`seq` 番目)。飛ばすと、届いたことに誰も気付かず、後ろの通し番号もずれるので、読める欄だけを拾って残す
+fn stand_in(v: &serde_json::Value, seq: u64) -> Result<Notice> {
+    let base = Notice { seq, at_ms: 0, ..draft(crate::TASK_SENDER, Kind::Info, String::new()) };
+    let mut out = serde_json::to_value(base)?;
+    for (k, x) in v.as_object().into_iter().flatten().filter(|(k, _)| *k != "seq") {
+        let mut with = out.clone();
+        with[k] = x.clone();
+        // その欄だけが読めない形なら、入れない
+        if serde_json::from_value::<Notice>(with.clone()).is_ok() {
+            out = with;
+        }
+    }
+    let n: Notice = serde_json::from_value(out)?;
+    let body = format!("(新しい版の garenne が書いた知らせで、この版には読めない所がある)\n{}", n.body);
+    Ok(Notice { body, ..n })
 }
 
 /// 知らない行(新しい版の本体が書いた出来事など)は飛ばす。前の版に戻したときに、箱ごと読めなくならないように
@@ -485,9 +494,22 @@ fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> R
         let v: serde_json::Value =
             serde_json::from_slice(raw).with_context(|| format!("{} の {} 行目が読めない", path.display(), i + 1))?;
         if let Err(why) = check_line::<Line>(raw, Some(LINE_VERSION)) {
+            // 版と種類の無い行も、壊れたもの
+            if !v["v"].is_u64() || !v["t"].is_string() {
+                bail!("{} の {} 行目が読めない: {why}", path.display(), i + 1);
+            }
             skipped(i + 1, why);
-            if v["t"] == "notice" && v["seq"].as_u64() == Some(b.notices.len() as u64) {
-                b.notices.push(stand_in(&v, b.notices.len() as u64));
+            let seq = b.notices.len() as u64;
+            if v["seq"].as_u64() == Some(seq) {
+                // 種類の名前が変わっていても、次の通し番号を持つものは知らせ
+                b.notices.push(stand_in(&v, seq)?);
+            } else if v["t"] == "read" {
+                // 済んだものが、また届いたことにならないように
+                let list =
+                    |k: &str| v[k].as_array().into_iter().flatten().filter_map(|n| n.as_u64()).collect::<Vec<_>>();
+                b.read = b.read.max(v["upto"].as_u64().unwrap_or(0).min(seq));
+                b.shown.extend(list("shown"));
+                b.given.extend(list("given"));
             }
             continue;
         }
@@ -516,23 +538,30 @@ mod tests {
 
     #[test]
     fn lines_of_a_newer_version_are_skipped() {
-        let line = |s: &str| format!("{s}\n");
-        let mut text = line(r#"{"v":1,"t":"notice","seq":0,"from":"claude-a","kind":"info","body":"一","at_ms":1}"#);
-        // 知らない出来事・版の違う行・知らない種類の知らせ
-        text += &line(r#"{"v":1,"t":"starred","upto":1}"#);
-        text += &line(r#"{"v":2,"t":"read","upto":1}"#);
-        text += &line(r#"{"v":1,"t":"notice","seq":1,"from":"claude-b","kind":"alarm","body":"二","at_ms":2}"#);
-        text +=
-            &line(r#"{"v":1,"t":"notice","seq":2,"from":"claude-a","kind":"report","body":"三","at_ms":3,"new":1}"#);
-        text += &line(r#"{"v":1,"t":"read","upto":1}"#);
-        let mut lines = Vec::new();
-        let b = parse("x.jsonl".into(), text.as_bytes(), |n, _| lines.push(n)).unwrap();
-        assert_eq!(lines, [2, 3, 4]);
-        let got: Vec<_> = b.unread().iter().map(|n| (n.seq, n.from.clone(), n.kind)).collect();
-        assert_eq!(got, [(1, "claude-b".into(), Kind::Info), (2, "claude-a".into(), Kind::Report)]);
-        assert!(b.notices[1].body.ends_with("\n二") && b.notices[1].at_ms == 2);
-        // 壊れたもの(JSON でない・通し番号が飛んでいる)は、箱ごと使わない
-        for bad in ["{\"v\":1,", r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"info","body":"","at_ms":1}"#] {
+        let lines = [
+            r#"{"v":1,"t":"notice","seq":0,"from":"claude-a","kind":"info","body":"一","at_ms":1}"#,
+            // 知らない出来事
+            r#"{"v":1,"t":"starred","upto":1}"#,
+            // 版の違う行でも、済んだところは拾う
+            r#"{"v":2,"t":"read","upto":1,"shown":[2]}"#,
+            // 知らない種類・知らない名前・読めない欄のある知らせ
+            r#"{"v":1,"t":"notice","seq":1,"from":"human","kind":"alarm","body":"二","at_ms":2,"answer":"q-1"}"#,
+            r#"{"v":1,"t":"notice_v2","seq":2,"from":"claude-b","kind":"report","body":"三","at_ms":3,"ticket":{"id":"x"}}"#,
+            r#"{"v":1,"t":"notice","seq":3,"from":"claude-a","kind":"report","body":"四","at_ms":4,"new":1}"#,
+        ];
+        let text = lines.map(|l| format!("{l}\n")).concat();
+        let mut skipped = Vec::new();
+        let b = parse("x.jsonl".into(), text.as_bytes(), |n, _| skipped.push(n)).unwrap();
+        assert_eq!(skipped, [2, 3, 4, 5]);
+        assert_eq!((b.read, b.shown.iter().copied().collect::<Vec<_>>()), (1, vec![2]));
+        let got: Vec<_> = b.unread().iter().map(|n| (n.seq, n.from.clone(), n.kind, n.at_ms)).collect();
+        let want = [(1, "human", Kind::Info, 2), (2, "claude-b", Kind::Report, 3), (3, "claude-a", Kind::Report, 4)];
+        assert_eq!(got, want.map(|(s, f, k, t)| (s, f.to_string(), k, t)));
+        assert_eq!((b.notices[1].answer.as_deref(), b.notices[2].ticket.as_deref()), (Some("q-1"), None));
+        assert!(b.notices[1].body.ends_with("\n二") && b.notices[3].body == "四");
+        // 壊れたもの(JSON でない・版と種類が無い・通し番号が飛んでいる)は、箱ごと使わない
+        let far = r#"{"v":1,"t":"notice","seq":9,"from":"a","kind":"info","body":"","at_ms":1}"#;
+        for bad in ["{\"v\":1,", "{}", "null", "0", far] {
             assert!(parse("x.jsonl".into(), format!("{text}{bad}\n").as_bytes(), |_, _| {}).is_err(), "{bad}");
         }
     }
