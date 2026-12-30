@@ -19,7 +19,8 @@ const GIT_WITH_VALUE: &[&str] =
     &["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source"];
 
 /// 値を次の語に取る、`git config` の指定
-const CONFIG_WITH_VALUE: &[&str] = &["-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"];
+const CONFIG_WITH_VALUE: &[&str] =
+    &["-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value", "--url"];
 
 /// `git config` の、書き込む指定(前の書き方)。git は、頭だけでも受ける
 const CONFIG_WRITES: &[&str] =
@@ -38,6 +39,8 @@ struct Write {
     what: String,
     /// 書く先のファイルを指したもの(無ければ、リポジトリの共用の設定)
     file: Option<OsString>,
+    /// `git config` か(環境変数 `GIT_CONFIG` で書く先が変わるのは、これだけ)
+    config: bool,
 }
 
 /// 共用でも、書いてよいもの:ブランチごとの追跡と、git-lfs・gh が自分で書く印
@@ -70,7 +73,11 @@ fn writes(rest: &[OsString]) -> Option<Write> {
             let word = words.iter().find(|w| !w.starts_with('-'))?;
             let name = words.iter().skip_while(|w| *w != word).skip(1).find(|w| !w.starts_with('-'));
             let what = format!("remote {word} {}", name.map_or("", |n| n));
-            REMOTE_WRITES.contains(&word.as_str()).then(|| Write { what: what.trim_end().into(), file: None })
+            REMOTE_WRITES.contains(&word.as_str()).then(|| Write {
+                what: what.trim_end().into(),
+                file: None,
+                config: false,
+            })
         }
         "config" => config(words, &rest[1..]),
         _ => None,
@@ -96,7 +103,8 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
             "-e" => write = true,
             "-f" | "--file" => file = raw.get(at).cloned(),
             _ => {
-                if let Some(f) = w.strip_prefix("--file=") {
+                // 値をくっつけた形(`--file=x`・`-fx`)
+                if let Some(f) = w.strip_prefix("--file=").or_else(|| w.strip_prefix("-f")) {
                     file = Some(f.into());
                 } else if w.len() > 3 && CONFIG_WRITES.iter().any(|o| o.starts_with(w.as_str())) {
                     write = true;
@@ -119,18 +127,22 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
         _ => return None,
     };
     // 節ごと消す・名前を替えるとき(`branch.x`)も、同じ見方でよい
-    (!harmless(key)).then(|| Write { what: format!("config {key}").trim_end().into(), file })
+    (!harmless(key)).then(|| Write { what: format!("config {key}").trim_end().into(), file, config: true })
 }
 
-/// `common`(共用の `.git`)のリポジトリが、枠の置き場 `root` の下に worktree を持つか
+/// `common`(共用の `.git`)のリポジトリが、枠の置き場 `root` に枠(`<リポジトリ>/slot-<N>`)を持つか。枠の中で作った試しの
+/// リポジトリの worktree は、枠でない
 fn shared(common: &Path, root: &Path) -> bool {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let root = real(root);
     let Ok(list) = std::fs::read_dir(common.join("worktrees")) else { return false };
     list.flatten().any(|d| {
         let Ok(at) = std::fs::read_to_string(d.path().join("gitdir")) else { return false };
-        let at = PathBuf::from(at.trim_end());
-        at.starts_with(&root) || at.parent().is_some_and(|p| real(p).starts_with(&root))
+        // `worktree.useRelativePaths` なら、このフォルダからの相対で書いてある
+        let at = d.path().join(at.trim_end());
+        let Some(slot) = at.parent().map(real) else { return false };
+        let Ok(rest) = slot.strip_prefix(&root) else { return false };
+        rest.components().count() == 2 && rest.file_name().is_some_and(|n| n.to_string_lossy().starts_with("slot-"))
     })
 }
 
@@ -150,7 +162,7 @@ fn base(globals: &[OsString]) -> PathBuf {
 
 /// 書く先の、共用の `.git`
 fn target(git: &OsStr, globals: &[OsString], w: &Write) -> Option<PathBuf> {
-    if let Some(f) = w.file.clone().or_else(|| std::env::var_os("GIT_CONFIG")) {
+    if let Some(f) = w.file.clone().or_else(|| std::env::var_os("GIT_CONFIG").filter(|_| w.config)) {
         let f = base(globals).join(f);
         return (f.file_name()? == "config").then(|| f.parent().map(Path::to_path_buf))?;
     }
@@ -181,6 +193,23 @@ pub fn gate(args: &[OsString], data: &Path) -> ! {
         crate::visible_line(&common.join("config").to_string_lossy()),
     );
     std::process::exit(REFUSED);
+}
+
+/// 枠の置き場を書いておくファイル(`<データの置き場>/` の中)
+const ROOT_FILE: &str = "slots-root";
+
+/// 本体が立つときに、枠の置き場を書いておく。包みは CLI が書くこともあり(`garenne review` など)、エージェントが試しのために
+/// 環境変数を変えていると、守るリポジトリが変わってしまうため
+pub(crate) fn keep_root(data: &Path) -> anyhow::Result<()> {
+    let root = crate::worktree::root()?;
+    let root = root.to_str().ok_or_else(|| anyhow::anyhow!("枠の置き場が UTF-8 でない"))?;
+    crate::wrap::write_if_changed(&data.join(ROOT_FILE), root, 0o600)
+}
+
+/// 守る枠の置き場。本体がまだ書いていなければ、いまの環境から決める
+pub(crate) fn root(data: &Path) -> Option<PathBuf> {
+    let kept = std::fs::read_to_string(data.join(ROOT_FILE)).ok().map(PathBuf::from).filter(|p| p.is_absolute());
+    kept.or_else(|| crate::worktree::root().ok())
 }
 
 /// 包みの文。`exe` は garenne を呼ぶシェルの文。何度も呼ばれるので、関わりのないものは、garenne を立てずにそのまま流す
@@ -236,6 +265,8 @@ mod tests {
             ("config unset user.name", "config user.name"),
             ("config --remove-section remote.origin", "config remote.origin"),
             ("config --type path core.hooksPath x", "config core.hooksPath"),
+            ("config -t bool core.bare true", "config core.bare"),
+            ("config -f/r/.git/config user.name t", "config user.name"),
             ("config -e", "config"),
             ("config edit", "config"),
         ] {
@@ -255,6 +286,7 @@ mod tests {
             "config get user.name",
             "config --list --show-origin",
             "config --type bool core.bare",
+            "config -t bool core.bare",
             "config --default x user.name",
             "config --worktree user.name t",
             "config --global user.name t",
@@ -269,5 +301,28 @@ mod tests {
         ] {
             assert_eq!(wrote(line), None, "{line}");
         }
+    }
+
+    #[test]
+    fn only_repositories_with_slots_are_guarded() {
+        let d = std::env::temp_dir().join(format!("garenne git gate {}", std::process::id()));
+        let root = d.join("wt");
+        std::fs::create_dir_all(root.join("proj/slot-1/tmp/toy-wt")).unwrap();
+        let has = |gitdir: &str| {
+            let one = d.join("r/.git/worktrees/one");
+            std::fs::create_dir_all(&one).unwrap();
+            std::fs::write(one.join("gitdir"), format!("{gitdir}\n")).unwrap();
+            shared(&d.join("r/.git"), &root)
+        };
+        let at = |p: &str| root.join(p).display().to_string();
+        assert!(has(&at("proj/slot-1/.git")));
+        assert!(has("../../../../wt/proj/slot-1/.git"), "相対で書いてあっても");
+        assert!(!has(&at("proj/slot-1/tmp/toy-wt/.git")), "枠の中の、試しのもの");
+        assert!(!has("/elsewhere/proj/slot-1/.git"));
+        assert!(!shared(&d.join("none/.git"), &root));
+        // 本体が書いておいた置き場が、環境変数より勝つ
+        std::fs::write(d.join(ROOT_FILE), root.to_str().unwrap()).unwrap();
+        assert_eq!(super::root(&d), Some(root.clone()));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

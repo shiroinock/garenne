@@ -242,6 +242,8 @@ fn git_run_by_agents_keeps_the_shared_settings() {
         "git config user.email t@example.com",
         "git config core.hooksPath hooks",
         "git remote add other /tmp/x",
+        "GIT_CONFIG=/dev/null git remote set-url origin /tmp/x",
+        "cd / && git config -f\"$REPO/.git/config\" user.name t",
         "git config --file \"$REPO/.git/config\" user.name t",
         "cd / && git -C \"$REPO\" config --unset remote.origin.url",
     ] {
@@ -256,6 +258,8 @@ fn git_run_by_agents_keeps_the_shared_settings() {
         "git push -q -u origin work && git fetch -q origin && git config branch.work.description d",
         "git -C \"$TOY\" remote add origin /tmp/x && git -C \"$TOY\" config user.name t",
         "cd \"$TOY\" && git -C '' remote set-url origin /tmp/y",
+        "git config -f\"$TOY/x.cfg\" user.name t && test \"$(git config -t bool core.bare)\" = false",
+        "GIT_CONFIG=\"$TOY/y.cfg\" git config user.name t",
         "printf 'a b\\n' | git hash-object --stdin | grep -q .",
     ] {
         ok(&run(&slot, good));
@@ -263,7 +267,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     assert!(config().contains("[branch \"work\"]"), "{}", config());
     assert_eq!(git_in(&toy, &["remote", "get-url", "origin"]), "/tmp/y");
     let kept = std::fs::read_to_string(l.core.data().join("window-gates.jsonl")).unwrap();
-    assert!(kept.lines().count() == 7 && !kept.contains("/tmp/x"), "{kept}");
+    assert!(kept.lines().count() == 9 && !kept.contains("/tmp/x"), "{kept}");
     // 本物の終わり方を、そのまま返す
     assert_eq!(run(&slot, "git rev-parse --verify -q nothing").status.code(), Some(1));
     // 包みを知らない前の版に戻しても、止まらない

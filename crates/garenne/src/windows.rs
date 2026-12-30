@@ -406,7 +406,7 @@ const SHIM: &str = "garenne-headless.cjs";
 
 /// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(`codex` と `git` の包みのほかは、macOS だけ)
 /// 包みは `garenne`(シェルの文。無ければ、同じフォルダのもの)を呼ぶ
-pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
+pub(crate) fn write_gates(data: &Path, dir: &Path, garenne: Option<&Path>) -> Result<()> {
     let exe = match garenne {
         Some(g) => crate::wrap::sh_quote(g.to_str().context("garenne の場所が UTF-8 でない")?),
         None => "\"$(dirname \"$0\")/garenne\"".into(),
@@ -420,8 +420,7 @@ pub(crate) fn write_gates(dir: &Path, garenne: Option<&Path>) -> Result<()> {
     );
     crate::wrap::write_if_changed(&dir.join("codex"), &codex, 0o755)?;
     crate::wrap::write_if_changed(&dir.join(GATES_MARK), MARKED, 0o644)?;
-    // 枠の置き場は、いま書いておく(エージェントが、試しのために環境変数を変えても、守るリポジトリが変わらないように)
-    if let Some(git) = crate::worktree::root().ok().and_then(|r| crate::git_gate::script(&exe, &r)) {
+    if let Some(git) = crate::git_gate::root(data).and_then(|r| crate::git_gate::script(&exe, &r)) {
         crate::wrap::write_if_changed(&dir.join("git"), &git, 0o755)?;
     }
     if !cfg!(target_os = "macos") {
@@ -562,7 +561,7 @@ pub(crate) fn step_env(
     let dir = data.join("bin/steps");
     garenne_pty::create_private_dir(&data.join("bin"))?;
     garenne_pty::create_private_dir(&dir)?;
-    write_gates(&dir, Some(exe))?;
+    write_gates(data, &dir, Some(exe))?;
     let mut env = quiet_env(&dir, node);
     env.push(("PATH", format!("{}:{}", dir.display(), path.unwrap_or("/usr/bin:/bin"))));
     Ok(env)
