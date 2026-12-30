@@ -24,6 +24,20 @@ pub struct Words {
     pub proceed: String,
 }
 
+/// 前に止まったわけの長さの上限(文字)
+const MAX_STOP: usize = 120;
+
+/// 長い文を、読める切れ目で短くする(言葉の途中で切ると、何のことか分からなくなる)
+fn shorten(s: &str) -> String {
+    let Some((end, _)) = s.char_indices().nth(MAX_STOP) else { return s.into() };
+    let head = &s[..end];
+    // 切れ目が前のほうにしか無ければ、わけが残らないので、長さで切る
+    match head.rfind(['。', '、']).filter(|i| *i > end / 2) {
+        Some(i) => format!("{}…", &head[..i]),
+        None => format!("{head}…"),
+    }
+}
+
 /// 「〈作業の題〉」。長ければ途中で切る
 pub fn work(name: &str) -> String {
     match name.chars().count() > MAX_WORK {
@@ -154,10 +168,7 @@ pub fn failed_at(f: &Flow) -> String {
     let note = r.note.clone().filter(|n| !n.is_empty());
     let what = check.or(review).or(note).or(exit).unwrap_or_default();
     let what = what.lines().next().unwrap_or_default().trim();
-    match what.chars().count() > MAX_WORK {
-        true => format!("{}…", what.chars().take(MAX_WORK).collect::<String>()),
-        false => what.into(),
-    }
+    shorten(what)
 }
 
 /// 同じ仕事で前にも止まっていれば、何回目で、前とどう違うか。止まるたびに、同じことを聞かれているように見えるので
@@ -388,10 +399,43 @@ fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
     if bad.is_empty() { vec![format!("{}(人が、このまま進めると決めた)", name(s))] } else { bad }
 }
 
+/// いちばん新しく見たレビューが、いまの中身 `now` を見て、通っているか
+fn saw_now(f: &Flow, s: &Step, now: &str) -> bool {
+    let last = f.runs.iter().rev().find(|r| r.step == s.id && r.review.is_some());
+    last.is_some_and(|r| r.head == now && r.result == Some(RunResult::Passed))
+}
+
+/// いちばん新しく見たレビューが、いまの中身 `now` に、直すと決めた重い指摘を残しているか
+fn left_now(f: &Flow, s: &Step, now: &str) -> bool {
+    let last = f.runs.iter().rev().find(|r| r.step == s.id && r.review.is_some());
+    last.filter(|r| r.head == now)
+        .and_then(|r| r.review.as_ref())
+        .is_some_and(|v| v.accepted_important().next().is_some())
+}
+
+/// 前の中身だけを見たレビュー。何回見て、出たものをどうしたかを、記録から数える
+fn seen_before(f: &Flow, s: &Step) -> Option<String> {
+    let runs: Vec<_> = f.runs.iter().filter(|r| r.step == s.id).filter_map(|r| r.review.as_ref()).collect();
+    if runs.is_empty() {
+        return None;
+    }
+    let accepted: usize = runs.iter().map(|r| r.accepted_important().count()).sum();
+    // 直ったかどうかは、このレビューでは見直していないので、言い切らない
+    let what = match accepted {
+        0 => "直すと決めた重い指摘は無かった".into(),
+        n => format!("重い指摘 {n} 件を直すと決めた"),
+    };
+    Some(format!(
+        "{}:前の中身を {} 回見て、{what}。そのあとに変えたところ(直したところも)は、見ていない",
+        name(s),
+        runs.len()
+    ))
+}
+
 /// マージの前に、通ったものと、通っていないのに進めたもの
 fn passed(f: &Flow) -> String {
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
-    let (mut ok, mut not) = (Vec::new(), Vec::new());
+    let (mut ok, mut not, mut before) = (Vec::new(), Vec::new(), Vec::new());
     let now = f.runs.last().map_or("", |r| r.head.as_str());
     // 方針の承認は、関門がほかの条件(CI も)を全部見たあとに聞く
     let policy = matches!(&f.status, FlowStatus::Asking { consent: Some(Consent::Policy), .. });
@@ -409,6 +453,15 @@ fn passed(f: &Flow) -> String {
             StepKind::Verify { .. }
             | StepKind::Review { .. }
             | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
+                // 決めた回数を見たあとに省いたが、いまの中身を見て通っている(CI だけを流し直した、など)
+                RunResult::Skipped if saw_now(f, s, now) => ok.push(name(s)),
+                RunResult::Skipped if left_now(f, s, now) => {
+                    not.push(format!("{}(いまの中身に、直すと決めた重い指摘が残っている)", name(s)));
+                }
+                // 決めた回数を見たあとなので、直したところは見せていない。落ちたのではない
+                RunResult::Skipped if matches!(s.kind, StepKind::Review { .. }) && seen_before(f, s).is_some() => {
+                    before.extend(seen_before(f, s));
+                }
                 _ if r.head != now => not.push(format!("{}(そのあとに変えたところは、見ていない)", name(s))),
                 RunResult::Passed => ok.push(name(s)),
                 RunResult::Waived => not.extend(waived(f, s, &r.head)),
@@ -422,7 +475,8 @@ fn passed(f: &Flow) -> String {
     }
     let ok = if ok.is_empty() { String::new() } else { format!("通ったもの:{}", ok.join("・")) };
     let not = list("通っていないもの", not.into_iter());
-    format!("{ok}{not}").trim().to_string()
+    let before = list("前の中身だけを見たもの", before.into_iter());
+    format!("{ok}{not}{before}").trim().to_string()
 }
 
 #[cfg(test)]
@@ -706,5 +760,53 @@ mod tests {
         assert!(!got.contains("通ったもの"), "{got}");
         f.consents.clear();
         assert!(passed(&f).starts_with("通ったもの:CI"));
+    }
+
+    #[test]
+    fn a_long_reason_is_cut_where_it_can_be_read() {
+        assert_eq!(shorten("短い。"), "短い。");
+        let long = format!("人が答えたあと、{}", "あ".repeat(130));
+        assert_eq!(shorten(&long).chars().count(), MAX_STOP + 1);
+        let long = format!("{}、{}", "い".repeat(80), "あ".repeat(130));
+        assert_eq!(shorten(&long), format!("{}…", "い".repeat(80)));
+        assert_eq!(shorten(&"あ".repeat(121)), format!("{}…", "あ".repeat(120)));
+    }
+
+    /// 決めた回数を見たあとのレビューを、落ちたように見せない
+    #[test]
+    fn what_was_not_seen_again_is_told() {
+        use serde_json::json;
+        let def = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/workflows/change.toml")).unwrap();
+        let run = |n: u32, step: &str, head: &str, result: &str, more: serde_json::Value| {
+            let mut r = json!({"n": n, "step": step, "head": head, "started_ms": 1, "ended_ms": 1, "result": result});
+            r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            r
+        };
+        let review = json!({"review": {"agent": "codex", "tier": "heavy", "judgements": [{"finding": 1, "accept": true}],
+            "findings": [{"severity": "important", "file": "a.rs", "summary": "x", "scenario": "y"}]}});
+        let verify = json!({"verify": {"agent": "claude", "tier": "light", "procedures": ["a.md"], "checks": [
+            {"procedure": 1, "did": "a", "result": "passed"},
+            {"procedure": 1, "did": "b", "result": "noticed", "plain":
+                {"tried": "画面で表を変えようとした", "expected": "e", "actual": "まだ入り口が無い", "effect": "f"}}]}});
+        let f: Flow =
+            serde_json::from_value(json!({"name": "change", "at": "merge", "base": 0, "def": def, "asked": 1,
+            "status": {"state": "asking", "limit": false, "told": true, "reason": "x", "consent": "merge", "on": "new"},
+            "runs": [run(1, "second-eye", "old", "failed", review), run(2, "verify", "new", "passed", verify),
+                run(3, "second-eye", "new", "skipped", json!({})), run(4, "merge", "new", "void", json!({}))]}))
+            .unwrap();
+        let got = passed(&f);
+        assert!(
+            got.contains("前の中身を 1 回見て、重い指摘 1 件を直すと決めた") && !got.contains("通っていないもの"),
+            "{got}"
+        );
+        let mut left = f.clone();
+        left.runs[0].head = "new".into();
+        let got = passed(&left);
+        assert!(got.contains("直すと決めた重い指摘が残っている") && !got.contains("前の中身だけ"), "{got}");
+        let mut same = f.clone();
+        same.runs[0].review.as_mut().unwrap().judgements.clear();
+        (same.runs[0].head, same.runs[0].result) = ("new".into(), Some(RunResult::Passed));
+        let got = passed(&same);
+        assert!(got.starts_with("通ったもの:") && !got.contains("前の中身だけ"), "{got}");
     }
 }
