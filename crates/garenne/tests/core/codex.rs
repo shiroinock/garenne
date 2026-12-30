@@ -156,7 +156,7 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
 fn after_a_request_reviewed_by(reviewer: &str) -> serde_json::Value {
     let l = Launcher::new();
     let log = l.core.dir.join("rollout.jsonl");
-    let ctx = serde_json::json!({"type": "turn_context", "payload": {"turn_id": "t", "approvals_reviewer": reviewer}});
+    let ctx = serde_json::json!({"type": "turn_context", "payload": {"turn_id": "t", "approval_policy": "on-request", "approvals_reviewer": reviewer}});
     std::fs::write(&log, format!("{ctx}\n")).unwrap();
     let input = serde_json::json!({
         "hook_event_name": "PermissionRequest", "turn_id": "t", "transcript_path": log,

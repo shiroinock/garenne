@@ -100,42 +100,57 @@ pub enum Reviewer {
 }
 
 /// PermissionRequest の hook の入力から、だれが審査するか。hook は審査の前に来て、入力に審査する側は入っていないので
-/// (0.180.0 で確かめた)、Codex が会話の記録(`transcript_path`)に書く、そのとき効いている設定を読む。セッションの途中で切り替えた
-/// ものも、そこに出る。記録から分からなければ `$CODEX_HOME/config.toml` を見て、それでも分からなければ人とする(人を待っているのに
-/// 黙っているより、待っていないのに言うほうがよい)
+/// (0.180.0 で確かめた)、Codex が会話の記録(`transcript_path`)に書く、そのとき効いている設定を読む。記録から分からなければ
+/// `$CODEX_HOME/config.toml` を見て、それでも分からなければ人とする(人を待っているのに黙っているより、待っていないのに言うほうがよい)
 pub fn reviewer(input: &serde_json::Value, home: Option<&Path>) -> Reviewer {
     let path = input.get("transcript_path").and_then(|v| v.as_str()).map(Path::new);
-    let said = path.and_then(reviewer_in).or_else(|| {
+    let auto = path.and_then(|p| auto_in(p, input["turn_id"].as_str())).or_else(|| {
         let text = std::fs::read_to_string(home?.join("config.toml")).ok()?;
         let table: toml::Table = toml::from_str(&text).ok()?;
-        Some(table.get("approvals_reviewer")?.as_str()?.to_string())
+        Some(is_auto(&serde_json::to_value(table).ok()?))
     });
-    // 前の名前(guardian_subagent)も、同じ自動の審査
-    if matches!(said.as_deref(), Some("auto_review" | "guardian_subagent")) { Reviewer::Auto } else { Reviewer::Person }
+    if auto == Some(true) { Reviewer::Auto } else { Reviewer::Person }
 }
 
-/// 会話の記録の中で、最後に書かれた審査する側。ターンの始まり(`turn_context`)と、設定が変わったとき
-/// (`thread_settings_applied`)に書かれる。ほかの行(会話の中身)は読み解かない
-fn reviewer_in(path: &Path) -> Option<String> {
+/// 設定 `v` で、権限の要る操作が自動の審査に回るか。`approvals_reviewer` のほかに、承認の方針も要る(`untrusted` などでは、
+/// 自動の審査を指していても、人に聞く)
+fn is_auto(v: &serde_json::Value) -> bool {
+    // 前の名前(guardian_subagent)も、同じ自動の審査
+    let reviewer = matches!(v["approvals_reviewer"].as_str(), Some("auto_review" | "guardian_subagent"));
+    let policy = &v["approval_policy"];
+    reviewer && (policy == "on-request" || policy["granular"].is_object())
+}
+
+/// 会話の記録から、ターン `turn` の操作が自動の審査に回るか。ターンの始まり(`turn_context`)と、そのあとの設定の変更
+/// (`thread_settings_applied`)の、どちらかでも人なら人とする(途中の変更が、いまのターンから効くかは分からないので)。
+/// 会話の中身は読み解かない
+fn auto_in(path: &Path, turn: Option<&str>) -> Option<bool> {
     use std::io::BufRead;
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let (mut line, mut last) = (Vec::new(), None);
+    let (mut line, mut auto, mut found) = (Vec::new(), None, false);
     while file.read_until(b'\n', &mut line).ok()? > 0 {
         let has = |w: &[u8]| line.windows(w.len()).any(|x| x == w);
         if has(b"\"approvals_reviewer\"")
             && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line)
         {
             let p = &v["payload"];
-            let at = match (v["type"].as_str(), p["type"].as_str()) {
-                (Some("turn_context"), _) => &p["approvals_reviewer"],
-                (Some("event_msg"), Some("thread_settings_applied")) => &p["thread_settings"]["approvals_reviewer"],
-                _ => &serde_json::Value::Null,
-            };
-            last = at.as_str().map(str::to_string).or(last);
+            match (v["type"].as_str(), p["type"].as_str()) {
+                // このターンのもの。無ければ、最後のターンのもの
+                (Some("turn_context"), _) => {
+                    let this = turn.is_some() && p["turn_id"].as_str() == turn;
+                    if this || !found {
+                        (auto, found) = (Some(is_auto(p)), this);
+                    }
+                }
+                (Some("event_msg"), Some("thread_settings_applied")) => {
+                    auto = auto.map(|a| a && is_auto(&p["thread_settings"]));
+                }
+                _ => {}
+            }
         }
         line.clear();
     }
-    last
+    auto
 }
 
 /// PermissionRequest の hook の入力から、承認を待つ説明を作る(道具の名前と、コマンドの1行目)
@@ -234,28 +249,40 @@ mod tests {
         let d = std::env::temp_dir().join(format!("garenne-reviewer-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let log = d.join("rollout.jsonl");
-        let input = json!({"transcript_path": log, "tool_name": "Bash"});
-        let ctx = |r: &str| json!({"type": "turn_context", "payload": {"turn_id": "t", "approvals_reviewer": r}});
-        let set = |r: &str| {
-            let to = json!({"approvals_reviewer": r, "requested_approvals_reviewer": "user"});
-            json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": to}})
+        let input = json!({"transcript_path": log, "turn_id": "t2", "tool_name": "Bash"});
+        let with = |r: &str, policy: serde_json::Value| json!({"approvals_reviewer": r, "approval_policy": policy});
+        let turn = |id: &str, mut set: serde_json::Value| {
+            set["turn_id"] = id.into();
+            json!({"type": "turn_context", "payload": set})
         };
+        let change = |set: serde_json::Value| json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": set}});
+        let (auto, person) = (with("auto_review", "on-request".into()), with("user", "on-request".into()));
         // 会話の中に、設定らしい文があっても数えない
         let talk = json!({"type": "response_item", "payload": {"text": "\"approvals_reviewer\"", "approvals_reviewer": "user"}});
-        let write = |lines: &[serde_json::Value]| {
+        let said = |lines: &[serde_json::Value]| {
             std::fs::write(&log, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            reviewer(&input, None)
         };
-        write(&[ctx("user"), set("auto_review"), ctx("auto_review"), talk.clone()]);
-        assert_eq!(reviewer(&input, None), Reviewer::Auto);
-        // 途中で人に戻した
-        write(&[ctx("auto_review"), set("user"), talk]);
-        assert_eq!(reviewer(&input, Some(&d)), Reviewer::Person);
+        let (a, p) = (Reviewer::Auto, Reviewer::Person);
+        assert_eq!(
+            said(&[turn("t1", person.clone()), change(auto.clone()), turn("t2", auto.clone()), talk.clone()]),
+            a
+        );
+        // ターンの途中の変更は、いまのターンに効くか分からないので、どちらかが人なら人
+        assert_eq!(said(&[turn("t2", person.clone()), change(auto.clone())]), p);
+        assert_eq!(said(&[turn("t2", auto.clone()), change(person.clone()), talk]), p);
+        // 自動の審査を指していても、承認の方針によっては、人に聞く
+        assert_eq!(said(&[turn("t2", with("auto_review", "untrusted".into()))]), p);
+        assert_eq!(said(&[turn("t2", with("auto_review", json!({"granular": {"rules": true}})))]), a);
+        // このターンの行がまだ無ければ、最後のターンのもの
+        assert_eq!(said(&[turn("t0", person), turn("t1", auto)]), a);
         // 記録から分からなければ設定から。どちらからも分からなければ人
         std::fs::remove_file(&log).unwrap();
-        assert_eq!(reviewer(&input, Some(&d)), Reviewer::Person);
-        std::fs::write(d.join("config.toml"), "approvals_reviewer = \"auto_review\"\n[a]\nb = 1\n").unwrap();
-        assert_eq!(reviewer(&input, Some(&d)), Reviewer::Auto);
-        assert_eq!(reviewer(&json!({}), None), Reviewer::Person);
+        assert_eq!(reviewer(&input, Some(&d)), p);
+        let config = "approval_policy = \"on-request\"\napprovals_reviewer = \"auto_review\"\n[a]\nb = 1\n";
+        std::fs::write(d.join("config.toml"), config).unwrap();
+        assert_eq!(reviewer(&input, Some(&d)), a);
+        assert_eq!(reviewer(&json!({}), None), p);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
