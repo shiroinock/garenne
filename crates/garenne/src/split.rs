@@ -54,7 +54,7 @@ impl Room {
             Ok(Look::Early { used, elapsed }) => Room {
                 used: Some(*used),
                 elapsed: Some(elapsed.round() as u32),
-                why: Some(format!("期間が始まったばかりなのに、もう {used}% を使ったので比べられない")),
+                why: Some(format!("週の {elapsed:.0}% しか過ぎていないのに、もう {used}% を使ったので比べられない")),
                 ..none
             },
             Err(why) => Room { why: Some(why.clone()), ..none },
@@ -115,8 +115,10 @@ fn better<'a>(all: &[(&'a Assignment, Look)]) -> Option<&'a Assignment> {
 pub fn text(rooms: &[Room]) -> String {
     let one = |r: &Room| {
         let of = match (r.used, r.elapsed, r.per_day) {
-            (Some(0), ..) if r.fresh => "枠が戻ったばかりで、まだ使っていない".into(),
-            (Some(u), ..) if r.fresh => format!("枠が戻ったばかりで、ほとんど使っていない({u}%)"),
+            (Some(0), Some(0), _) if r.fresh => "枠が戻ったばかりで、まだ使っていない".into(),
+            (Some(u), Some(e), _) if r.fresh => {
+                format!("枠が戻ったばかり(週の {e}% が過ぎた)で、{u}% しか使っていない")
+            }
             (Some(u), Some(e), Some(d)) => format!("週の {e}% が過ぎて {u}% を使った・残りは1日 {d}%"),
             _ => r.why.clone().unwrap_or_else(|| "分からない".into()),
         };
@@ -181,6 +183,11 @@ mod tests {
         assert_eq!(pick(half(42), fresh(2)), ("x".into(), true));
         assert_eq!(pick(half(10), fresh(0)), ("x".into(), true));
         assert_eq!(pick(Ok(Look::Early { used: 15, elapsed: 5.0 }), fresh(2)), ("x".into(), true));
+        // 画面に出す文に、判断に使った両方の割合が出る
+        let both = [a(Agent::Claude, "c"), a(Agent::Codex, "x")];
+        let early = |g| if g == Agent::Claude { Ok(Look::Early { used: 15, elapsed: 5.0 }) } else { fresh(2) };
+        let shown = text(&choose(&both, early).rooms);
+        assert!(shown.contains("5% しか過ぎていないのに、もう 15%") && shown.contains("週の 3%"), "{shown}");
         // 先頭もそうなら、先頭のまま
         assert_eq!(pick(fresh(9), fresh(0)), ("c1".into(), false));
         assert_eq!(pick(fresh(9), half(0)), ("c1".into(), false));
@@ -188,8 +195,8 @@ mod tests {
         assert_eq!(pick(Err("古い".into()), fresh(0)), ("c1".into(), false));
         let all = [a(Agent::Claude, "c"), a(Agent::Codex, "x")];
         let said = |used| text(&choose(&all, |g| if g == Agent::Claude { half(50) } else { fresh(used) }).rooms);
-        assert!(said(2).ends_with("codex は 枠が戻ったばかりで、ほとんど使っていない(2%)"), "{}", said(2));
-        assert!(said(0).ends_with("codex は 枠が戻ったばかりで、まだ使っていない"), "{}", said(0));
+        assert!(said(2).ends_with("codex は 枠が戻ったばかり(週の 3% が過ぎた)で、2% しか使っていない"), "{}", said(2));
+        assert!(said(0).ends_with("(週の 3% が過ぎた)で、0% しか使っていない"), "{}", said(0));
     }
 
     #[test]

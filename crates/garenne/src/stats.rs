@@ -99,9 +99,12 @@ pub struct Step {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Model {
     pub agent: String,
-    /// CLI の既定のものなら無し
+    /// CLI の既定のものか、分からなければ無し
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// どのモデルかの記録が無い(人がシェルで立てたもの・続きから立て直したもの・前の版が立てたもの)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unknown: bool,
     /// 見る段か
     pub checks: bool,
     /// 段の長さ(人や列を待った長さも入る)
@@ -465,7 +468,8 @@ impl Records {
 
     /// だれが進めたかの分かる段だけを数える。どれも、決まった時刻で期間に入れる(直しに戻った・指摘を採用したのは、判定したとき)
     fn models(&self, within: &impl Fn(u64) -> bool) -> Vec<Model> {
-        type Key = (&'static str, Option<String>, bool);
+        // エージェント・モデル・モデルの記録が無いか・見る段か
+        type Key = (&'static str, Option<String>, bool, bool);
         #[derive(Default)]
         struct Sum {
             ran: Vec<u64>,
@@ -474,7 +478,7 @@ impl Records {
         }
         fn key(r: &crate::flow::StepRun) -> Option<Key> {
             let m = r.made.as_ref()?;
-            Some((m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), m.session.is_none()))
+            Some((m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), m.pick.is_none(), m.session.is_none()))
         }
         let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
         for (_, task) in &self.tasks {
@@ -489,15 +493,16 @@ impl Records {
                 let open = flow.as_ref().is_some_and(Flow::active);
                 crate::flow::apply(&mut flow, at_ms, ev);
                 let Some(f) = flow.as_ref().filter(|_| within(at_ms)) else { continue };
-                let making = |r: &&crate::flow::StepRun| key(r).is_some_and(|k| !k.2);
+                let making = |r: &&crate::flow::StepRun| key(r).is_some_and(|k| !k.3);
                 if open && matches!(f.status, crate::flow::FlowStatus::Done { .. }) {
                     let mut made = f.runs.iter().filter(making);
                     // 作ったものが途中で替わっていれば、だれの長さとも言えない
                     if let Some(first) = made.next()
                         && made.all(|r| key(r) == key(first))
                     {
-                        let checked = f.runs.iter().filter(|r| r.review.is_some() || r.verify.is_some());
-                        let end = checked.filter_map(|r| r.ended_ms).max().unwrap_or(at_ms);
+                        // 最後の直しのあとのレビューを、流さずに進むこともある
+                        let worked = |r: &&crate::flow::StepRun| r.review.is_some() || r.verify.is_some() || making(r);
+                        let end = f.runs.iter().filter(worked).filter_map(|r| r.ended_ms).max().unwrap_or(at_ms);
                         let sum = all.entry(key(first).unwrap_or_default()).or_default();
                         sum.passed.push(end.saturating_sub(first.started_ms));
                     }
@@ -516,19 +521,23 @@ impl Records {
                     }
                 }
                 let Some(k) = key(r).filter(|_| ended && r.result != Some(RunResult::Skipped)) else { continue };
-                let (agent, checks) = (k.0, k.2);
+                let (agent, checks) = (k.0, k.3);
                 let sum = all.entry(k).or_default();
                 sum.m.redone += (checks && r.result == Some(RunResult::Void)) as usize;
                 sum.ran.push(at_ms.saturating_sub(r.started_ms));
                 let used = r.review.as_ref().map(|r| &r.usage).or(r.verify.as_ref().map(|v| &v.usage));
                 sum.m.tokens += used.and_then(Option::as_ref).map_or(0, |u| u.total);
-                let spent = crate::usage::spent(&self.usage, |at| (r.started_ms..=at_ms).contains(&at));
+                // 使った分は、終わったあとに、はじめて聞いた数字に出る
+                let seen = self.usage.iter().filter(|l| l.agent.name() == agent && !l.windows.is_empty());
+                let until = seen.map(|l| l.at_ms).find(|at| *at >= at_ms).unwrap_or(at_ms);
+                let spent = crate::usage::spent(&self.usage, |at| (r.started_ms..=until).contains(&at));
                 sum.m.week += spent.iter().find(|u| u.agent == agent && u.name == "週").map_or(0, |u| u.spent);
             }
         }
-        let of = |((agent, model, checks), sum): (Key, Sum)| Model {
+        let of = |((agent, model, unknown, checks), sum): (Key, Sum)| Model {
             agent: agent.into(),
             model,
+            unknown,
             checks,
             ran: Span::of(sum.ran),
             passed: Span::of(sum.passed),
@@ -889,7 +898,7 @@ const NOTES: [&str; 9] = [
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
     "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
-    "モデルごとの週の枠は目安。動いていたあいだに枠が増えた割合で、同じときに動いたほかの仕事の分も混ざる。だれが進めたかの記録が無い段は入っていない",
+    "モデルごとの週の枠は目安。始めてから、終わったあとにはじめて聞くまでに枠が増えた割合で、同じときに動いたほかの仕事の分も混ざる。だれが進めたかの記録が無い段は入っていない",
     "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
@@ -983,16 +992,26 @@ pub fn print(r: &Report) {
     println!(
         "\nモデルごと(だれ\t回数\t真ん中\t全部通るまでの真ん中\t直しに戻った・使えなかった\t採用した重い指摘\tトークン\t週の枠の目安)"
     );
-    let same = |a: &Model, b: &Model| (&a.agent, &a.model, a.checks) == (&b.agent, &b.model, b.checks);
+    let same =
+        |a: &Model, b: &Model| (&a.agent, &a.model, a.unknown, a.checks) == (&b.agent, &b.model, b.unknown, b.checks);
     let gone = b.models.iter().filter(|o| !n.models.iter().any(|m| same(m, o)));
-    let gone =
-        gone.map(|o| Model { agent: o.agent.clone(), model: o.model.clone(), checks: o.checks, ..Default::default() });
+    let gone = gone.map(|o| Model {
+        agent: o.agent.clone(),
+        model: o.model.clone(),
+        unknown: o.unknown,
+        checks: o.checks,
+        ..Default::default()
+    });
     for m in n.models.iter().cloned().chain(gone) {
         let old = b.models.iter().find(|o| same(o, &m)).cloned().unwrap_or_default();
         println!(
             "  {} {}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}%({}%)",
             m.agent,
-            crate::visible_line(m.model.as_deref().unwrap_or("既定のモデル")),
+            crate::visible_line(m.model.as_deref().unwrap_or(if m.unknown {
+                "モデルは分からない"
+            } else {
+                "既定のモデル"
+            })),
             if m.checks { "見る" } else { "作る" },
             m.ran.count,
             old.ran.count,
@@ -1393,8 +1412,9 @@ mod tests {
         let all = |agent, checks| got(T, T + 100, agent, checks);
         // 指摘を受けて直しに戻ったのは、はじめに作ったほう
         assert_eq!(all("claude", false), (15, 1, 1, 0, 0));
-        assert_eq!(all("codex", true), (27, 0, 1, 50, 2));
-        assert_eq!(all("codex", false), (15, 0, 0, 0, 0));
+        // 使った分は、終わったあとにはじめて聞いた数字まで見る
+        assert_eq!(all("codex", true), (27, 0, 1, 50, 10));
+        assert_eq!(all("codex", false), (15, 0, 0, 0, 16));
         assert_eq!(all("claude", true), (4, 0, 0, 0, 0));
         // 直しに戻ったのと指摘は、判定したときに数える(直し終わる前でも)
         assert_eq!(got(T, T + 31, "claude", false), (10, 0, 0, 0, 0));
@@ -1404,6 +1424,33 @@ mod tests {
         let models = r.period(T, T + 100).numbers.models;
         let passed: Vec<_> = models.iter().filter(|m| m.passed.count > 0).collect();
         assert_eq!((passed.len(), passed[0].agent.as_str(), passed[0].passed.total_ms), (1, "claude", 12));
+
+        // 最後の直しのあとのレビューを流さずに進んだら、直し終わるまで。モデルの記録が無いものは、既定のモデルと分ける
+        let bare = |at: u64, n: u32| {
+            flow(at, json!({ "k": "made", "n": n, "made": { "session": "claude-a", "agent": "claude" } }))
+        };
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            bare(T + 5, 1),
+            to(T + 5, 1, "eye"),
+            run(T + 5, 2),
+            made(T + 5, 2, None, "codex", "x"),
+            flow(
+                T + 9,
+                json!({ "k": "reviewed", "n": 2, "review": { "agent": "codex", "tier": "heavy", "findings": [finding("important")] } }),
+            ),
+            flow(
+                T + 10,
+                json!({ "k": "judged", "n": 2, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "impl" } }),
+            ),
+            run(T + 10, 3),
+            bare(T + 40, 3),
+            flow(T + 40, json!({ "k": "ended", "n": 3, "result": "passed", "next": { "to": "finish" } })),
+        ];
+        let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+        let m = models.iter().find(|m| !m.checks).unwrap();
+        assert_eq!((m.unknown, m.model.as_deref(), m.passed.total_ms), (true, None, 40));
     }
 
     #[test]

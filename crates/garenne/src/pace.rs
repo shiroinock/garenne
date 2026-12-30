@@ -383,6 +383,9 @@ mod tests {
         // 使い切ったあと
         let p = at(day(4), &[line(day(3), 100, END), line(day(4), 100, END)]).unwrap();
         assert_eq!((p.runs_out(), p.per_day()), ([Some(day(4)); 2], 0.0));
+        // 残り1日を切ったら、残っている量を超えない
+        let now = END - 12 * HOUR;
+        assert_eq!(at(now, &[line(now, 80, END)]).unwrap().per_day(), 20.0);
     }
 
     /// 枠が期間の途中で戻された3日間と同じ形の記録。渡し先は split.rs の `choose` が決める
