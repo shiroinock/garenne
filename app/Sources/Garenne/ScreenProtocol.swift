@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 31
+let screenRevision: UInt32 = 32
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -26,6 +26,8 @@ struct AgentUsage: Codable, Equatable, Sendable {
     var agent: Agent
     /// その数字を取った時刻
     var atMs: UInt64?
+    /// ためてあるリセット(答えに無ければ無し。0 件なら `count` が 0)
+    var banked: BankedResets?
     /// 最後に聞いたときに取れなかったわけ(取れたなら無し)
     var why: String?
     /// 最後に取れた数字(まだ取れたことが無ければ空)
@@ -34,6 +36,7 @@ struct AgentUsage: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case agent
         case atMs = "at_ms"
+        case banked
         case why
         case windows
     }
@@ -63,6 +66,18 @@ struct Ask: Codable, Equatable, Sendable {
     /// どのチケットのものか(分からなければ無し)
     var ticket: String?
     var title: String?
+}
+
+/// ためてあるリセットの、数と期限
+struct BankedResets: Codable, Equatable, Sendable {
+    var count: UInt32
+    /// 期限の分かっているものの、期限(早いものから)
+    var expiresMs: [UInt64]?
+
+    enum CodingKeys: String, CodingKey {
+        case count
+        case expiresMs = "expires_ms"
+    }
 }
 
 /// チケットと routine の一覧
@@ -1514,6 +1529,9 @@ struct TicketView: Codable, Equatable, Sendable {
 /// 画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる
 struct UsagePace: Codable, Equatable, Sendable {
     var agent: Agent
+    /// 使い切る見込みのときに、ためてあるリセットを使うと、いつまで持つか(それぞれの速さで。使えば使い切らないなら無し。版 32 から)
+    var bankedMeanMs: UInt64?
+    var bankedRecentMs: UInt64?
     /// 前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)
     var before: [PastRound]?
     /// 期間の平均の速さで、終わりに使っている見込み(%。100 を越えることもある)
@@ -1534,6 +1552,8 @@ struct UsagePace: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case agent
+        case bankedMeanMs = "banked_mean_ms"
+        case bankedRecentMs = "banked_recent_ms"
         case before
         case endMean = "end_mean"
         case endRecent = "end_recent"

@@ -6673,6 +6673,23 @@
             ],
             "type": "string"
           },
+          "Banked": {
+            "properties": {
+              "count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "credits": {
+                "items": true,
+                "type": "array"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
+          },
           "UsageWindow": {
             "properties": {
               "name": {
@@ -6707,6 +6724,22 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "banked": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Banked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unread": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "why": {
             "type": [
