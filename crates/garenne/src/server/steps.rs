@@ -14,9 +14,15 @@ pub(super) fn step_timeout() -> Duration {
     Duration::from_millis(ms)
 }
 
+/// 前に流したコマンドがいなくなるのを待つ長さ(`GARENNE_STEP_LEFT_MS`)
+fn left_wait() -> Duration {
+    let ms = std::env::var("GARENNE_STEP_LEFT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
+    Duration::from_millis(ms)
+}
+
 /// 前に流したコマンドが、子も含めていなくなるのを、少し待つ。いなくならなければ、残っているものの説明を返す
 pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let until = tokio::time::Instant::now() + left_wait();
     loop {
         // 前の本体がいなくなれば、見張り役がコマンドを止めて終わる
         let left = if !proc_gone(p.pid, p.start) {
