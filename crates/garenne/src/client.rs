@@ -133,6 +133,15 @@ pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> 
     Ok(true)
 }
 
+/// 動いている本体が、今の garenne のものか。動いていなければ、それでよい(次に呼ばれたときに、今の garenne で立つ)
+pub async fn runs_current(sock: &Path, data: &Path) -> Result<()> {
+    let current = crate::session::garenne_for_core(data).context("どれが今の garenne かが決まっていない")?;
+    if UnixStream::connect(sock).await.is_err() {
+        return Ok(());
+    }
+    server_runs(sock, &current).await.map_err(|why| anyhow::anyhow!("本体を替えなかった:{why}"))
+}
+
 /// 止めた本体(`pid`)が終わり、口と鍵を手放したか。
 ///
 /// プロセスが一覧から消えたかでは決めない。macOS は、終わるプロセスを先に一覧から消し、開いているファイルをそのあとで閉じるので、

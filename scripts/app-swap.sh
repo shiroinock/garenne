@@ -83,7 +83,8 @@ lock() {
   echo $$ > "$apps/.lock/pid"
 }
 
-# いまの版の garenne $1 が書いた記録を、前の版の garenne $2 が読めるか。わけを出し、終了コードで返す
+# いまの版の garenne $1 が書いた記録を、これから使う版の garenne $2 が読めるか。わけを出し、終了コードで返す。$3 が --ahead なら、
+# $2 は新しい版
 compare() {
   local code=0
   if [ ! -x "$1" ]; then
@@ -91,7 +92,8 @@ compare() {
     echo "- いまの版の garenne が無い: ${1:-(アプリから読めない)}"
     return 3
   fi
-  "$1" records --compare "$2" 2>/dev/null || code=$?
+  # shellcheck disable=SC2086
+  "$1" records --compare "$2" ${3:-} 2>/dev/null || code=$?
   case $code in 0 | 3 | 4) return $code ;; esac
   echo "前の版に戻せるか、分からない"
   echo "- いまの版の garenne が、比べられなかった(コード $code)"
@@ -112,7 +114,7 @@ nix_store() {
 
 # アプリ $1(印は $2)を残す。もうあれば、使った順だけを新しくする。残せなければ 1
 save() {
-  local app="$1" dir="$apps/$2" tmp="$apps/.new.$$" core
+  local app="$1" dir="$apps/$2" tmp="$apps/.new.$$" core new=""
   if [ ! -d "$dir/Garenne.app" ]; then
     rm -rf "$tmp"
     mkdir -p "$tmp" "$dir" || return 1
@@ -124,6 +126,7 @@ save() {
     # 本体(core)が先にあることがあるので、フォルダごとは替えない
     mv "$tmp/Garenne.app" "$dir/Garenne.app" || return 1
     rm -rf "$tmp"
+    new=1
   fi
   { wc -l < "$apps/log.jsonl" 2>/dev/null || echo 0; } | tr -d ' ' > "$dir/used"
   # この版で使っていた画面の並び(前の版が、新しい版の書いた並びを読めないとき、人が手で戻せるように)
@@ -135,6 +138,8 @@ save() {
       core="/nix/store/$(printf '%s' "${core#/nix/store/}" | cut -d/ -f1)"
       if [ "$(readlink "$dir/core" 2>/dev/null)" != "$core" ] && ! nix_store --realise "$core" --add-root "$dir/core" > /dev/null; then
         echo "本体を残せない(store の根を作れない): $core" >&2
+        # 本体の無い写しを残すと、戻せる版を押し出す
+        [ -z "$new" ] || rm -rf "$dir"
         return 1
       fi
       ;;
@@ -157,6 +162,11 @@ prune() {
   running="$(ps -axww -o comm= -o command=)" && [ -n "$running" ] || return 0
   for k in $(kept); do
     [ "$k" != "$1" ] || continue
+    # 本体が無くなった版には戻せないので、数えずに片付ける
+    if [ ! -x "$(core_of "$apps/$k/Garenne.app" || true)" ]; then
+      in_use "$k" || rm -rf "${apps:?}/$k"
+      continue
+    fi
     n=$((n + 1))
     if [ "$n" -gt "$keep" ] && ! in_use "$k"; then rm -rf "${apps:?}/$k"; fi
   done
@@ -177,9 +187,16 @@ place() {
   mv "$tmp" "$1" || { [ ! -e "$old" ] || mv "$old" "$1"; die "置けない: $1"; }
   if [ -n "${2:-}" ] && [ -e "$old" ]; then
     rm -rf "$apps/unsaved.app"
-    mv "$old" "$apps/unsaved.app" && echo "残せなかったアプリは、$apps/unsaved.app によけた" >&2
+    if mv "$old" "$apps/unsaved.app"; then
+      echo "残せなかったアプリは、$apps/unsaved.app によけた" >&2
+    else
+      # 残っているのはこれだけなので、消さない
+      rm -rf "$apps/unsaved.app"
+      echo "残せなかったアプリは、$old に置いたまま" >&2
+    fi
+  else
+    rm -rf "$old"
   fi
-  rm -rf "$old"
   # LaunchServices に、書き換えた Info.plist を読み直させる。lsregister は PATH に無く、macOS のこの場所にしか無い
   if [ -z "${GARENNE_SWAP_TEST:-}" ]; then
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$1" || true
@@ -199,15 +216,21 @@ gone() { # <PID> <待つ 0.1 秒の数>
 
 # アプリを閉じる。閉じないのは、送れていない答えを見せているのかもしれないので、--kill が無ければ、何も替えずに終わる
 quit() {
-  local pid
+  local pid born
   for pid in $(pids "$1"); do
+    # 1度断ったアプリは、2度目の頼みでは、送れていない答えがあっても閉じる(applicationShouldTerminate)ので、もう頼まない
+    born="$pid $(ps -o lstart= -p "$pid" || true)"
+    if [ -z "$kill_it" ] && [ "$(cat "$apps/refused" 2>/dev/null)" = "$born" ]; then
+      die "前に、閉じるのを断ったアプリが動いたまま(PID $pid)。画面で、送れていない答えを片付けてから自分で終えて(cmd+Q)、もう一度流す。答えを捨ててよければ --kill。まだ何も替えていない"
+    fi
     if [ -n "${GARENNE_SWAP_TEST:-}" ]; then
       kill -HUP "$pid" 2>/dev/null || true
     else
       osascript -l JavaScript -e "ObjC.import('AppKit'); const a = \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid); a.isNil() ? false : a.terminate" > /dev/null 2>&1 || true
     fi
     gone "$pid" "${GARENNE_SWAP_WAIT:-200}" && continue
-    [ -n "$kill_it" ] || die "アプリが閉じない(PID $pid)。送れていない答えが画面に出ていないか見て、固まっているだけなら --kill を付けて流し直す。まだ何も替えていない"
+    printf '%s\n' "$born" > "$apps/refused"
+    [ -n "$kill_it" ] || die "アプリが閉じない(PID $pid)。送れていない答えが画面に出ていないか見て、片付けたら自分で終えて(cmd+Q)流し直す。固まっているだけなら --kill を付ける。まだ何も替えていない"
     kill -TERM "$pid" 2>/dev/null || true
     gone "$pid" 50 || kill -KILL "$pid" 2>/dev/null || true
     gone "$pid" 50 || die "アプリを止められない(PID $pid)。まだ何も替えていない"
@@ -341,12 +364,9 @@ back() {
   if [ -e "$app" ]; then echo "いま: $(name_of "$app")"; fi
   echo "戻す先: $(name_of "$old")"
   cur="$(core_of "$app" || true)"
-  # 新しい版は、前の版が書いたものを読めるように作ってある。比べるのは、古いほうへ戻るときだけ
-  if [ -n "$now" ] && newer "$want" "$now"; then
-    echo "新しい版に進む(記録は、そのまま読める)"
-  else
-    compare "$cur" "$core" || code=$?
-  fi
+  local ahead=""
+  if [ -n "$now" ] && newer "$want" "$now"; then ahead=--ahead; fi
+  compare "$cur" "$core" $ahead || code=$?
   # 口の版が下がるときも、本体を替える。--newer-too を知らない版(口の版 5 まで)は、自分より新しい本体を止められない
   case "$("$core" restart-stale-core --help 2>/dev/null)" in
     *--newer-too*) more=(--newer-too) ;;

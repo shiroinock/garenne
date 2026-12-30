@@ -116,11 +116,11 @@ has unsure "$(cat "$g/out")" "--yes"
 is unsure-stays "$(now)" "見本 c"
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null
 is unsure-yes "$(now)" "見本 b"
-# 新しい版に進むだけなら、比べず、聞かない(いまの版が、比べられないものでも)
-out="$("$back" 20260102.80000 --no-open < /dev/null 2>&1)" || bad ahead "$out"
-has ahead "$out" "新しい版に進む"
-is ahead-now "$(now)" "見本 c"
 mv "$g/b/bin/garenne.real" "$g/b/bin/garenne"
+# 新しい版に進むだけなら、聞かない
+out="$("$back" 20260102.80000 --no-open < /dev/null 2>&1)" || bad ahead "$out"
+has ahead "$out" "新しい版に進める"
+is ahead-now "$(now)" "見本 c"
 
 # いまの garenne が壊れていても戻せる
 rm "$g/c/bin/garenne"
@@ -163,6 +163,7 @@ if "$swap" install "$g/b/Garenne.app" "$app" > "$g/out" 2>&1; then bad lost-inst
 has lost-install "$(cat "$g/out")" "GARENNE_NO_WAY_BACK=1"
 GARENNE_NO_WAY_BACK=1 "$swap" install "$g/b/Garenne.app" "$app" 2> /dev/null
 is lost-install-yes "$(now)" "見本 b"
+case "$(names)" in *lost*) bad lost-not-kept "$(names)" ;; *) ok lost-not-kept ;; esac
 
 # 写せないときは、アプリを閉じる前に終わり、何も替えない
 chmod 555 "$g/home/Applications"
@@ -184,6 +185,9 @@ if GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --no-open --app "$app/" < /dev/nu
 has stuck "$(cat "$g/out")" "--kill"
 kill -0 "$stuck" 2>/dev/null && ok stuck-alive || bad stuck-alive
 is stuck-stays "$(now)" "見本 b"
+# もう一度流しても、また頼んで閉じさせない
+if GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --no-open --app "$app" < /dev/null > "$g/out" 2>&1; then bad stuck-again; fi
+has stuck-again "$(cat "$g/out")" "前に、閉じるのを断った"
 GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --kill --no-open --app "$app/" < /dev/null > /dev/null 2>&1
 kill -0 "$stuck" 2>/dev/null && bad stuck-killed || ok stuck-killed
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1 || true
@@ -254,6 +258,9 @@ PY
 for _ in $(seq 50); do [ -f "$g/newer.pid" ] && break; sleep 0.1; done
 "$g/b/bin/garenne" restart-stale-core > /dev/null
 kill -0 "$(cat "$g/newer.pid")" 2>/dev/null && ok newer-stays || bad newer-stays
+# 替えられなかったのに、黙って 0 で終わらない(今の garenne の印が、ほかの版を指しているとき)
+if "$g/a/bin/garenne" restart-stale-core --newer-too > "$g/out" 2>&1; then bad declined; fi
+has declined "$(cat "$g/out")" "本体を替えなかった"
 "$g/b/bin/garenne" restart-stale-core --newer-too > /dev/null
 is newer-replaced "$(runs)" "$g/b/bin/garenne"
 
@@ -261,7 +268,7 @@ is agent-alive "$(ps -o ppid= -p "$agent" | tr -d ' ')" "$holder"
 has agent-listed "$("$g/a/bin/garenne-pty" list)" '"id"'
 
 # 本体が Nix の store にあれば、残した版と一緒に根を残し、古い版を消すと根も消える
-if core="$(command -v nix-store > /dev/null && printf 'garenne' > "$g/garenne" && nix-store --add "$g/garenne")"; then
+if core="$(command -v nix-store > /dev/null && mkdir -p "$g/garenne/bin" && printf '#!/bin/sh\n' > "$g/garenne/bin/garenne" && chmod 755 "$g/garenne/bin/garenne" && nix-store --add "$g/garenne")"; then
   make f 20260105.80000
   /usr/libexec/PlistBuddy -c "Set :GarenneGARENNE_BIN $core/bin/garenne" "$g/f/Garenne.app/Contents/Info.plist"
   "$swap" install "$g/f/Garenne.app" "$app"

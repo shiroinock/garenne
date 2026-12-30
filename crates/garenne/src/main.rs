@@ -250,6 +250,9 @@ enum Cmd {
     Records {
         #[arg(long, value_name = "前の版の garenne")]
         compare: Option<std::path::PathBuf>,
+        /// 比べる相手が、前の版でなく新しい版(その版が足したものは言わない)
+        #[arg(long, requires = "compare")]
+        ahead: bool,
         #[arg(long, requires = "compare")]
         json: bool,
     },
@@ -1412,8 +1415,8 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string(&garenne::records::shapes())?);
             return Ok(());
         }
-        Cmd::Records { compare: Some(old), json } => {
-            let a = garenne::records::ask(old);
+        Cmd::Records { compare: Some(old), ahead, json } => {
+            let a = garenne::records::ask(old, *ahead);
             // 読み手が途中で閉じても(`| head -1` など)、「戻せる」の 0 で終わらない
             if a.verdict.code() != 0 {
                 garenne_pty::fail_if_stdout_closes();
@@ -1421,7 +1424,7 @@ async fn run() -> Result<()> {
             if *json {
                 println!("{}", serde_json::to_string_pretty(&a)?);
             } else {
-                garenne::records::print(&a);
+                garenne::records::print(&a, *ahead);
             }
             std::process::exit(a.verdict.code());
         }
@@ -1523,7 +1526,13 @@ async fn run() -> Result<()> {
         Cmd::Profile { cmd } => return profile(cmd),
         Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
-            return match client::restart_stale_server(&sock, &data, *newer_too).await {
+            let done = client::restart_stale_server(&sock, &data, *newer_too).await;
+            // 前の版に戻すときは、黙って何もしないで終わると、戻したつもりで元の本体が動き続ける
+            let done = match done {
+                Ok(false) if *newer_too => client::runs_current(&sock, &data).await.map(|_| false),
+                d => d,
+            };
+            return match done {
                 Ok(true) => {
                     println!("立て直した");
                     Ok(())
