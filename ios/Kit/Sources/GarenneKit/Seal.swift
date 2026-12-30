@@ -13,12 +13,16 @@ struct Seal: Equatable, Sendable {
 
     /// 作れなければ nil(パスコードを決めていない、など)。そのときは、鍵の無い登録になり、答えるだけができる
     static func make() -> Seal? {
-        guard SecureEnclave.isAvailable,
-            let lock = SecAccessControlCreateWithFlags(
-                nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, [.privateKeyUsage, .userPresence], nil),
+        guard SecureEnclave.isAvailable, let lock = lock(),
             let key = try? SecureEnclave.P256.Signing.PrivateKey(accessControl: lock)
         else { return nil }
         return Seal(blob: key.dataRepresentation, open: key.publicKey.x963Representation)
+    }
+
+    /// 鍵の使い方の決まり。使う前の確かめでも、同じものを見せる
+    static func lock() -> SecAccessControl? {
+        SecAccessControlCreateWithFlags(
+            nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, [.privateKeyUsage, .userPresence], nil)
     }
 
     /// 署名する文。Mac の側(`crates/garenne/src/operate.rs`)と、1バイトも違わないようにする
