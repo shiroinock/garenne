@@ -77,6 +77,51 @@ fn usage_is_asked_shown_and_recorded() {
     assert_eq!(stats["now"]["usage"][0]["peak"], 13, "{stats}");
 }
 
+/// 期限の近いリセットは、窓口に1度だけ知らせる。使う操作はしない
+#[test]
+fn a_reset_about_to_expire_unused_is_told() {
+    let l = Launcher::with_env(&[("GARENNE_USAGE_POLL_MS", "300")]);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let answer = |credits: serde_json::Value| {
+        let limits =
+            serde_json::json!({"primary": {"usedPercent": 6, "windowDurationMins": 10080, "resetsAt": now + 400_000}});
+        let result = serde_json::json!({"rateLimits": limits,
+            "rateLimitResetCredits": {"availableCount": credits.as_array().unwrap().len(), "credits": credits}});
+        let script = format!(
+            "echo \"$*\" >> '{}'; read a; read b; read c; echo \"$c\" >> '{}'\necho '{}'\nexec sleep 600",
+            l.core.dir.join("codex.asked").display(),
+            l.core.dir.join("codex.asked").display(),
+            serde_json::json!({"id": 2, "result": result})
+        );
+        answering(&l, "codex", "*app-server*", &script);
+    };
+    let credit = |id: &str, at: u64| serde_json::json!({"id": id, "grantedAt": now, "expiresAt": at, "status": "available", "resetType": "codexRateLimits"});
+    let mut s = Screen::subscribed(&l.core.dir);
+    let told = || {
+        let text = ok(&l.cli(&["inbox", "--peek", "--session", &desk]));
+        text.matches("使わないままだと期限が切れる").count()
+    };
+    // まだ先のものは知らせない
+    answer(serde_json::json!([credit("a", now + 30 * 86400)]));
+    usage_until(&mut s, "ためたリセット", |_, x| x["banked"]["count"] == 1);
+    assert_eq!(told(), 0);
+    answer(serde_json::json!([credit("a", now + 30 * 86400), credit("b", now + 86400)]));
+    usage_until(&mut s, "期限の近いもの", |_, x| x["banked"]["count"] == 2);
+    let until = Instant::now() + Duration::from_secs(20);
+    while told() == 0 {
+        assert!(Instant::now() < until, "知らせない");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(told(), 1);
+    let asked = std::fs::read_to_string(l.core.dir.join("codex.asked")).unwrap();
+    assert!(
+        asked.contains("account/rateLimits/read") && !asked.contains("consume") && !asked.contains("redeem"),
+        "{asked}"
+    );
+}
+
 /// 使用量を聞かれたときだけ `answer` を流し、ほかは元の振りに任せる
 fn answering(l: &Launcher, name: &str, when: &str, answer: &str) {
     let dir = l.core.dir.join("core-bin");

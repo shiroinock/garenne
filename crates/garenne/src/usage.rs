@@ -8,7 +8,8 @@
 //! - Codex:`codex app-server` の `account/rateLimits/read`(experimental)。割合と時刻が数で返る。
 //!
 //! 形が変わって読めなければ「分からない」とする(0% とは見せない)。CLI の答えには残高なども入るので、答えそのものは記録にも
-//! エラーにも出さない。
+//! エラーにも出さない(ためてあるリセットの1件ごとの中身と、Claude の答えの、リセットのことを書いた読めない行だけは、形を知るために
+//! そのまま残す)。
 //!
 //! 記録は `<データの置き場>/usage.jsonl`。数字かわけが変わったときと、変わらなくても1時間ごとに、1行足す。
 
@@ -36,6 +37,46 @@ pub struct UsageWindow {
     pub resets_ms: Option<u64>,
 }
 
+/// ためてあるリセット(使うと、使った割合が 0% に戻る。使うのは人で、garenne からは使わない)。答えに入っていたとおりに残す
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]
+pub struct Banked {
+    /// 使える数。0 でも残す(取れなかったのと見分ける)
+    pub count: u32,
+    /// 1件ごとの中身。形が変わっても、来たものをそのまま残す。`count` より少ないことがある
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<Value>,
+}
+
+impl Banked {
+    fn view(&self) -> BankedResets {
+        let usable = |c: &&Value| c["status"].as_str().is_none_or(|s| s == "available");
+        let at = |c: &Value| c["expiresAt"].as_u64().and_then(|s| s.checked_mul(1000));
+        let mut expires_ms: Vec<u64> = self.credits.iter().filter(usable).filter_map(at).collect();
+        expires_ms.sort_unstable();
+        expires_ms.truncate(self.count as usize);
+        BankedResets { count: self.count, expires_ms }
+    }
+}
+
+/// ためてあるリセットの、数と期限
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]
+pub struct BankedResets {
+    pub count: u32,
+    /// 期限の分かっているものの、期限(早いものから)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expires_ms: Vec<u64>,
+}
+
+/// 期限がこれより近いのに使っていないリセットは、知らせる。時間で決めるわけ:期限そのものが時刻で、過ぎると使えなくなる
+pub const EXPIRES_SOON: u64 = 48 * HOUR;
+
+impl BankedResets {
+    /// もうすぐ期限の来るもの
+    pub fn expiring(&self, now: u64) -> impl Iterator<Item = u64> {
+        self.expires_ms.iter().copied().filter(move |at| *at > now && *at <= now + EXPIRES_SOON)
+    }
+}
+
 /// エージェントごとの使用量
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct AgentUsage {
@@ -48,6 +89,9 @@ pub struct AgentUsage {
     /// 最後に聞いたときに取れなかったわけ(取れたなら無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// ためてあるリセット(答えに無ければ無し。0 件なら `count` が 0)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banked: Option<BankedResets>,
 }
 
 /// 記録の1行
@@ -59,6 +103,11 @@ pub struct Line {
     pub windows: Vec<UsageWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banked: Option<Banked>,
+    /// リセットのことを書いているのに、読めなかった行(Claude にもためる仕組みができたら、形が分かるように)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
 }
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
@@ -119,11 +168,13 @@ impl Usage {
             windows: Vec::new(),
             at_ms: None,
             why: None,
+            banked: None,
         });
         a.why = l.why.clone();
         // 取れなかったときは、前の数字と、それを取った時刻を残す
         if l.why.is_none() {
             (a.windows, a.at_ms) = (l.windows.clone(), Some(l.at_ms));
+            a.banked = l.banked.as_ref().map(Banked::view);
         }
     }
 
@@ -142,7 +193,9 @@ impl Usage {
                     .iter()
                     .zip(&l.windows)
                     .all(|(a, b)| a.name == b.name && a.used == b.used && !later_round(a.resets_ms, b.resets_ms));
-            k.why == l.why && windows && l.at_ms.saturating_sub(k.at_ms) < HOUR
+            // 読めない行は、時刻などで毎回変わりうるので、はじめて出たかだけを見る
+            let read = k.banked == l.banked && k.unread.is_empty() == l.unread.is_empty();
+            k.why == l.why && windows && read && l.at_ms.saturating_sub(k.at_ms) < HOUR
         };
         if self.kept.get(l.agent.name()).is_some_and(same) {
             return false;
@@ -168,11 +221,16 @@ pub fn read(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path, now: u64) 
         Agent::Claude => claude(cmd, now),
         Agent::Codex => codex(cmd),
     };
-    let (windows, why) = match got {
-        Ok(w) => (w, None),
-        Err(why) => (Vec::new(), Some(why)),
-    };
-    Some(Line { at_ms: now, agent, windows, why })
+    let (got, why) = got.map_or_else(|why| (Answer::default(), Some(why)), |a| (a, None));
+    Some(Line { at_ms: now, agent, windows: got.windows, why, banked: got.banked, unread: got.unread })
+}
+
+/// CLI の答えから読んだもの
+#[derive(Default)]
+struct Answer {
+    windows: Vec<UsageWindow>,
+    banked: Option<Banked>,
+    unread: Vec<String>,
 }
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -180,17 +238,28 @@ const WAIT: Duration = Duration::from_secs(30);
 /// 人に見せる名前にしてよい長さ
 const MAX_NAME: usize = 40;
 
-fn claude(mut cmd: Command, now: u64) -> Result<Vec<UsageWindow>, String> {
+fn claude(mut cmd: Command, now: u64) -> Result<Answer, String> {
     // 会話の記録を残さず、人の設定・hook・MCP サーバーも読まない
     cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"]);
     cmd.args(["--setting-sources", "", "--strict-mcp-config"]).env("TZ", "UTC");
     let a = ask(cmd, Limit::new(WAIT))?;
     let v: Value = serde_json::from_slice(&a.out).map_err(|_| "claude の答えを読めない")?;
-    let windows = claude_windows(v["result"].as_str().unwrap_or(""), now);
+    let text = v["result"].as_str().unwrap_or("");
+    let windows = claude_windows(text, now);
     if !a.ok || windows.is_empty() {
         return Err("claude の答えに、使用量の行が無い".into());
     }
-    Ok(windows)
+    Ok(Answer { windows, banked: None, unread: unread(text, now) })
+}
+
+/// 残しておく、読めない行の数と長さ
+const MAX_UNREAD: (usize, usize) = (5, 200);
+
+/// リセットのことを書いているのに、枠として読めない行。ほかの行(使い方の内訳など)は残さない
+fn unread(text: &str, now: u64) -> Vec<String> {
+    let odd = |l: &&str| l.to_ascii_lowercase().contains("reset") && claude_windows(l, now).is_empty();
+    let cut = |l: &str| crate::visible_line(l.trim()).chars().take(MAX_UNREAD.1).collect();
+    text.lines().filter(odd).take(MAX_UNREAD.0).map(cut).collect()
 }
 
 /// `Current week (all models): 13% used · day 2 of 7 · resets Jan 1, 2027 at 2pm (UTC)` の形の行を読む
@@ -270,7 +339,7 @@ fn utc_time(s: &str, now: u64) -> Option<u64> {
     ms(t)
 }
 
-fn codex(mut cmd: Command) -> Result<Vec<UsageWindow>, String> {
+fn codex(mut cmd: Command) -> Result<Answer, String> {
     cmd.args(["-c", CODEX_PROVIDER, "app-server"]);
     let hello = json!({ "id": 1, "method": "initialize", "params": {
         "clientInfo": { "name": "garenne", "title": "garenne", "version": env!("CARGO_PKG_VERSION") } } });
@@ -280,7 +349,22 @@ fn codex(mut cmd: Command) -> Result<Vec<UsageWindow>, String> {
     if windows.is_empty() {
         return Err("codex の答えに、使用量が無い".into());
     }
-    Ok(windows)
+    Ok(Answer { windows, banked: codex_banked(&answer["result"]), unread: Vec::new() })
+}
+
+/// 残しておく、ためてあるリセットの数
+const MAX_CREDITS: usize = 50;
+
+/// ためてあるリセット。答えに無ければ無し(0 件とはしない)
+fn codex_banked(r: &Value) -> Option<Banked> {
+    let b = &r["rateLimitResetCredits"];
+    let credits: Vec<Value> = b["credits"].as_array().into_iter().flatten().take(MAX_CREDITS).cloned().collect();
+    let count = match b["availableCount"].as_u64() {
+        Some(n) => u32::try_from(n).unwrap_or(u32::MAX),
+        None if b["credits"].is_array() => credits.len() as u32,
+        None => return None,
+    };
+    Some(Banked { count, credits })
 }
 
 /// JSON の1行ずつでやりとりする相手に `say` を送り、`id` の答えを待つ。答えが来たら(来なくても)、相手を止める
@@ -457,6 +541,59 @@ mod tests {
         assert_eq!(codex_windows(&Value::Null), []);
     }
 
+    fn line_with(at_ms: u64, r: &Value) -> Line {
+        let windows = vec![w("週", 6, Some(9 * HOUR))];
+        Line { at_ms, agent: Agent::Codex, windows, why: None, banked: codex_banked(r), unread: Vec::new() }
+    }
+
+    #[test]
+    fn a_banked_reset_is_recorded_with_its_expiry() {
+        // Codex 0.180.0 の型(`codex app-server generate-json-schema`)のとおり
+        let credit = |id: &str, status: &str, at: Value| json!({ "id": id, "grantedAt": 1_798_300_000, "expiresAt": at, "resetType": "codexRateLimits", "status": status });
+        let all = [
+            credit("b", "available", json!(1_799_000_000)),
+            credit("a", "available", json!(1_798_500_000)),
+            credit("c", "available", Value::Null),
+            credit("d", "redeemed", json!(1_798_400_000)),
+        ];
+        let l = line_with(1, &json!({ "rateLimitResetCredits": { "availableCount": 3, "credits": all } }));
+        let back: Line = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        assert_eq!(back.banked.as_ref().unwrap().credits, all);
+        let mut u = Usage::default();
+        assert!(u.take(back));
+        let got = u.all()[0].banked.clone().unwrap();
+        // 期限の無いものと、使ったものは、期限に入れない
+        assert_eq!((got.count, got.expires_ms), (3, vec![1_798_500_000_000, 1_799_000_000_000]));
+    }
+
+    #[test]
+    fn zero_banked_resets_is_recorded_as_zero() {
+        let none = json!({ "rateLimitResetCredits": { "availableCount": 0, "credits": [] } });
+        let l = line_with(1, &none);
+        assert!(serde_json::to_string(&l).unwrap().contains(r#""banked":{"count":0}"#));
+        // 答えに無いのは、0 件とは違う。変われば、1時間たたなくても残す
+        assert_eq!(codex_banked(&json!({ "rateLimitResetCredits": null })), None);
+        let mut u = Usage::default();
+        assert!(u.take(line_with(0, &Value::Null)) && u.take(l) && !u.take(line_with(2, &none)));
+        assert_eq!(u.all()[0].banked, Some(BankedResets::default()));
+        // 中身の一覧が無くても、数は残す
+        let only = codex_banked(&json!({ "rateLimitResetCredits": { "availableCount": 2, "credits": null } }));
+        assert_eq!(only, Some(Banked { count: 2, credits: Vec::new() }));
+    }
+
+    #[test]
+    fn an_unknown_shape_of_a_reset_credit_is_kept_as_is() {
+        let odd = json!([{ "until": "soon", "n": [1, 2] }, "x"]);
+        let l = line_with(1, &json!({ "rateLimitResetCredits": { "credits": odd } }));
+        let b = l.banked.unwrap();
+        assert_eq!((b.count, Value::from(b.credits.clone())), (2, odd));
+        assert_eq!(b.view().expires_ms, [] as [u64; 0]);
+        // Claude の答えは、リセットのことを書いた、読めない行だけを残す
+        let text = "Current week (all models): 13% used · resets Jan 1, 2027 at 2pm (UTC)\n\
+            You have 2 banked resets\nLast 24h · 3287 requests\n";
+        assert_eq!(unread(text, NOW), ["You have 2 banked resets"]);
+    }
+
     #[test]
     fn a_failure_keeps_the_last_numbers_and_only_changes_are_recorded() {
         let mut u = Usage::default();
@@ -465,6 +602,8 @@ mod tests {
             agent: Agent::Claude,
             windows: if why.is_none() { vec![w("週", used, Some(9 * HOUR))] } else { Vec::new() },
             why: why.map(Into::into),
+            banked: None,
+            unread: Vec::new(),
         };
         assert!(u.take(line(0, 5, None)));
         assert!(!u.take(line(1, 5, None)));
@@ -488,6 +627,8 @@ mod tests {
             agent: Agent::Codex,
             windows: vec![w("週", used, Some(resets))],
             why: None,
+            banked: None,
+            unread: Vec::new(),
         };
         let (a, b) = (100 * HOUR, 268 * HOUR);
         let early = [line(1, 80, a), line(2, 3, a)];

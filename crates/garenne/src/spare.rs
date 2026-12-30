@@ -134,13 +134,19 @@ mod tests {
             UsageWindow { name: "5時間".into(), used: 99, resets_ms: None },
             UsageWindow { name: WEEKLY.into(), used, resets_ms: Some(END) },
         ];
-        Line { at_ms, agent: Agent::Codex, windows, why: None }
+        Line { at_ms, agent: Agent::Codex, windows, why: None, banked: None, unread: Vec::new() }
     }
 
     /// 最後の行を、いまの数字として見る
     fn at(now: u64, lines: &[Line]) -> Look {
         let l = lines.last().unwrap();
-        let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: l.why.clone() };
+        let u = AgentUsage {
+            agent: l.agent,
+            windows: l.windows.clone(),
+            at_ms: Some(l.at_ms),
+            why: l.why.clone(),
+            banked: None,
+        };
         look(Agent::Codex, 40, Some(&u), lines, now)
     }
 

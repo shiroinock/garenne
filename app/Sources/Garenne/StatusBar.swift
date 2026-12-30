@@ -86,7 +86,28 @@ extension AgentUsage {
         let all = live(now).map { w in
             "\(short(w)) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
         }
-        return all.isEmpty ? "不明" : all.joined(separator: "、") + (old(now).map { "、\($0)の数字" } ?? "")
+        return all.isEmpty ? "不明" : all.joined(separator: "、") + (stockText(now).map { "、\($0)" } ?? "") + (old(now).map { "、\($0)の数字" } ?? "")
+    }
+
+    /// ためてあるリセット(使うと 0% に戻る)。無ければ nil
+    var stock: BankedResets? { banked.flatMap { $0.count > 0 ? $0 : nil } }
+
+    /// 期限の近い(48時間より短い)リセットがあるか。サーバーの `usage.rs` の `EXPIRES_SOON` と同じ
+    func expiring(_ now: Date) -> Bool {
+        stock?.expiresMs?.contains { let left = Double($0) / 1000 - now.timeIntervalSince1970; return left > 0 && left <= 48 * 3600 } ?? false
+    }
+
+    /// 「リセット 2 回分(1/7 まで)」。期限が1つでも分かれば、いちばん早いものを書く
+    func stockText(_ now: Date) -> String? {
+        guard let stock else { return nil }
+        let first = stock.expiresMs?.first.map { ms in
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "ja_JP")
+            // 期限の近いものは、時刻まで書く
+            f.dateFormat = expiring(now) ? "M/d(E) H:mm" : "M/d"
+            return "(\(stock.count > 1 && (stock.expiresMs?.count ?? 0) > 1 ? "早いものは " : "")\(f.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))) まで)"
+        }
+        return "リセット \(stock.count) 回分" + (first ?? "")
     }
 
     /// いつ取った数字か(ポップオーバーに出す)
@@ -141,6 +162,14 @@ private struct UsageMeter: View {
                 }
             }
             if windows.isEmpty { Text("不明").foregroundStyle(.secondary) }
+            // ためてあるリセットは、あるときだけ。期限が近ければオレンジ
+            if !narrow, let stock = usage.stock {
+                HStack(spacing: 2) {
+                    Image(systemName: "arrow.counterclockwise")
+                    Text("\(stock.count)").monospacedDigit()
+                }
+                .font(.caption).foregroundStyle(usage.expiring(now) ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            }
         }
         .lineLimit(1).fixedSize(horizontal: !narrow, vertical: true)
         // 古い数字か、いま取れないときは、全体を薄くする(理由はポップオーバー)
@@ -205,10 +234,16 @@ private struct UsageDetail: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if let p = usage.pace(w, paces, now), w.name == UsagePace.week {
-                        PaceDetail(window: w, pace: p, now: now)
+                        PaceDetail(window: w, pace: p, banked: usage.stock != nil, now: now)
                     } else if w.name == UsagePace.week, !w.isOver(now), usage.stale(now) {
                         PaceUnknown(why: "使用量の数字が古いため")
                     }
+                }
+            }
+            if let text = usage.stockText(now) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(text, systemImage: "arrow.counterclockwise").foregroundStyle(usage.expiring(now) ? .orange : .primary)
+                    Text("使うと、使用率が 0% に戻る。使うときは、\(usage.name) のアプリの設定(Usage & billing)で操作する").font(.callout).foregroundStyle(.secondary)
                 }
             }
             if let why = usage.why {
@@ -234,12 +269,20 @@ extension UsagePace {
     /// 2つの速さのどちらかで、リセットの前に使い切りそうか
     var over: Bool { outMeanMs != nil || outRecentMs != nil }
 
+    /// ためてあるリセットを使った場合の見込み。使い切る速さのうち、1つでも足りなくなるなら、その時刻を書く
+    var withStock: String {
+        Self.span([outMeanMs == nil ? nil : bankedMeanMs, outRecentMs == nil ? nil : bankedRecentMs])
+            .map { "リセットを使うと、\($0)まで使える" } ?? "リセットを使えば、使い切らない"
+    }
+
     /// 使い切りそうな時刻。2つの速さで違えば「2/5(金) 13時ごろ〜2/6(土) 2時ごろ」
-    var out: String? {
+    var out: String? { Self.span([outMeanMs, outRecentMs]) }
+
+    private static func span(_ times: [UInt64?]) -> String? {
         let f = DateFormatter()
         f.locale = Locale(identifier: "ja_JP")
         f.dateFormat = "M/d(E) H時ごろ"
-        let at = [outMeanMs, outRecentMs].compactMap { $0 }.sorted().map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let at = times.compactMap { $0 }.sorted().map { Date(timeIntervalSince1970: Double($0) / 1000) }
         guard let first = at.first, let last = at.last else { return nil }
         let from = f.string(from: first)
         if from == f.string(from: last) { return from }
@@ -271,6 +314,8 @@ private struct PaceUnknown: View {
 private struct PaceDetail: View {
     let window: UsageWindow
     let pace: UsagePace
+    /// ためてあるリセットがあるか
+    let banked: Bool
     let now: Date
 
     var body: some View {
@@ -280,11 +325,13 @@ private struct PaceDetail: View {
             }
             if window.used >= 100 {
                 verdict("使い切った", over: true)
+                if banked { Text(pace.withStock).font(.callout) }
             } else if let why = pace.why {
                 PaceUnknown(why: why)
             } else if let out = pace.out {
                 verdict("このままだと、リセット前に使い切る", over: true)
                 Text("使い切るのは \(out)").font(.callout)
+                if banked { Text(pace.withStock).font(.callout) }
             } else {
                 verdict("このままだと、余る", over: false)
             }
@@ -451,6 +498,12 @@ extension SelfTest {
             v.cacheDisplay(in: v.bounds, to: r)
             return r.representation(using: .png, properties: [:])
         }
+        /// リセットを使えば足りるもの
+        func b0(_ p: UsagePace) -> UsagePace {
+            var p = p
+            (p.bankedMeanMs, p.bankedRecentMs) = (nil, nil)
+            return p
+        }
         var heights: [CGFloat] = []
         log("SELFTEST start")
         step(1.5) { bar.set(true, forKey: StatusBarState.key); size(1200); SelfTest.front(main()) }
@@ -476,6 +529,17 @@ extension SelfTest {
             check("a_narrow_bar_drops_the_least_used_first", u.live(now, keep: 2).map(\.name) == ["5時間", "週"] && u.live(now, keep: 1).map(\.name) == ["週"])
             let same = usage(.claude, [("5時間(Fable)", 1, 80), ("週(Fable)", 3, 5000)], at: -1)
             check("same_short_names_are_kept_apart", same.live(now).map(same.short) == ["5時間(Fable)", "週(Fable)"])
+            var rich = usage(.codex, [("週", 80, 3 * 1440)], at: -1)
+            rich.banked = BankedResets(count: 2, expiresMs: [ms(1440), ms(20 * 1440)])
+            var out = week(.codex, used: 80, past: 4.0 / 7, mean: 140, recent: 140, out: [1440, 1440])
+            (out.bankedMeanMs, out.bankedRecentMs) = (ms(11 * 1440), ms(11 * 1440))
+            var none = rich
+            none.banked = BankedResets(count: 0)
+            check("banked-text", rich.stockText(now)?.hasPrefix("リセット 2 回分(早いものは ") == true && rich.expiring(now) && none.stockText(now) == nil)
+            check("banked-pace", out.withStock.hasPrefix("リセットを使うと、") && b0(out).withStock == "リセットを使えば、使い切らない")
+            for (name, v) in [("16-banked", picture(UsageDetail(usage: rich, paces: [out], now: now))), ("17-banked-bar", picture(UsageMeter(usage: rich, paces: [out], now: now).padding(12)))] {
+                try? v?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
+            }
             // 描いた画像から文字を読んで確かめる
             let over = week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])
             @MainActor func words(_ v: some View) -> String {
@@ -553,7 +617,7 @@ extension SelfTest {
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
             }
-            // 三角の印は、使いすぎ気味の週だけに付く
+            // 三角の印は、使いすぎ気味の週だけに付く。ためてあるリセットは、あるときだけ出る
             (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)],
                                          [a, b, UsagePace(agent: .codex, name: "5時間", startMs: ms(-220))])
         }

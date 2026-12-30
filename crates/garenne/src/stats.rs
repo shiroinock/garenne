@@ -1545,7 +1545,14 @@ mod tests {
     fn work_started_on_spare_quota_is_followed_to_its_merge() {
         let week = |at_ms: u64, used: u32| {
             let windows = vec![crate::usage::UsageWindow { name: "週".into(), used, resets_ms: Some(T + 9 * DAY) }];
-            crate::usage::Line { at_ms, agent: crate::session::Agent::Codex, windows, why: None }
+            crate::usage::Line {
+                at_ms,
+                agent: crate::session::Agent::Codex,
+                windows,
+                why: None,
+                banked: None,
+                unread: Vec::new(),
+            }
         };
         let give = |at: u64, id: &str, task: &str| json!({ "t": "moved", "at_ms": at, "id": id, "moved": { "to": "assigned", "assignee": { "task": task } } });
         let r = Records {

@@ -4,7 +4,7 @@
 //! 当てにならないときは、数字を作らず、わけを返す。Claude の5時間の枠は、CLI の答えに出ないことがあるので見ない。
 
 use crate::session::Agent;
-use crate::usage::{AgentUsage, Line, UsageWindow, WOBBLE, later_round};
+use crate::usage::{AgentUsage, BankedResets, Line, UsageWindow, WOBBLE, later_round};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -190,6 +190,26 @@ impl Pace {
         })
     }
 
+    /// 同じ見込みで、使い切るたびに、ためてあるリセット `b` を使うと、いつまで持つか。リセットを使うと、そこから新しい週が始まると見る
+    /// (これまでの記録でも、枠が戻されると、戻る時刻も変わった)。使えば使い切らなくなるなら無し
+    pub fn runs_out_with(&self, b: &BankedResets) -> [Option<u64>; 2] {
+        let outs = self.runs_out();
+        [(outs[0], self.mean()), (outs[1], self.recent())].map(|(out, speed)| {
+            let (mut at, week) = (out?, 100.0 / speed.filter(|s| *s > 0.0)?);
+            for i in 0..b.count as usize {
+                // 使い切る前に期限の来るものは、使えない。期限の分からないものは、いつでも使えるとみなす
+                if b.expires_ms.get(i).is_some_and(|e| *e <= at) {
+                    continue;
+                }
+                if week >= WEEK as f64 {
+                    return None;
+                }
+                at += week as u64;
+            }
+            Some(at)
+        })
+    }
+
     /// 期間が始まったばかりで、割合がまだ大きく揺れるか
     pub fn early(&self) -> bool {
         self.week.elapsed < EARLY
@@ -226,6 +246,11 @@ pub struct UsagePace {
     pub out_mean_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_recent_ms: Option<u64>,
+    /// 使い切る見込みのときに、ためてあるリセットを使うと、いつまで持つか(それぞれの速さで。使えば使い切らないなら無し。版 31 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banked_mean_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banked_recent_ms: Option<u64>,
     /// 見込みがまだ分からないわけ(週の枠だけ)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -315,6 +340,8 @@ pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
             end_recent: None,
             out_mean_ms: None,
             out_recent_ms: None,
+            banked_mean_ms: None,
+            banked_recent_ms: None,
             why: None,
             points: Vec::new(),
             before: Vec::new(),
@@ -345,6 +372,9 @@ pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
         let round = |v: Option<f64>| v.map(|v| v.round() as u32);
         (p.end_mean, p.end_recent) = (round(got.end_mean()), round(got.end_recent()));
         [p.out_mean_ms, p.out_recent_ms] = got.runs_out();
+        if let Some(b) = usage.banked.as_ref().filter(|b| b.count > 0) {
+            [p.banked_mean_ms, p.banked_recent_ms] = got.runs_out_with(b);
+        }
         p.why = p.end_mean.is_none().then(|| "期間が始まったばかりのため".into());
         p
     };
@@ -360,13 +390,14 @@ mod tests {
 
     fn line(at_ms: u64, used: u32, resets: u64) -> Line {
         let windows = vec![UsageWindow { name: WEEKLY.into(), used, resets_ms: Some(resets) }];
-        Line { at_ms, agent: Agent::Codex, windows, why: None }
+        Line { at_ms, agent: Agent::Codex, windows, why: None, banked: None, unread: Vec::new() }
     }
 
     /// 最後の行を、いまの数字として見る
     fn at(now: u64, lines: &[Line]) -> Result<Pace, String> {
         let l = lines.last().unwrap();
-        let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+        let u =
+            AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None, banked: None };
         pace(Agent::Codex, Some(&u), lines, now)
     }
 
@@ -397,12 +428,46 @@ mod tests {
         assert_eq!(at(now, &[line(now, 80, END)]).unwrap().per_day(), 20.0);
     }
 
+    #[test]
+    fn the_pace_shows_both_with_and_without_the_banked_reset() {
+        let now = START + 4 * DAY;
+        let lines = [line(now - DAY, 60, END), line(now, 80, END)];
+        let of = |count, expires_ms: &[u64]| {
+            let banked = Some(BankedResets { count, expires_ms: expires_ms.to_vec() });
+            let windows = lines[1].windows.clone();
+            paces(&AgentUsage { agent: Agent::Codex, windows, at_ms: Some(now), why: None, banked }, &lines, now)
+                .remove(0)
+        };
+        // どちらの速さも1日 20%。あと1日で使い切り、リセットを1回使えば、そこから5日持つ
+        let one = of(1, &[]);
+        assert_eq!((one.out_mean_ms, one.banked_mean_ms), (Some(now + DAY), Some(now + 6 * DAY)));
+        assert_eq!((one.out_recent_ms, one.banked_recent_ms), (Some(now + DAY), Some(now + 6 * DAY)));
+        assert_eq!(of(2, &[now + 2 * DAY, now + 30 * DAY]).banked_mean_ms, Some(now + 11 * DAY));
+        // 使い切る前に期限の来るものは、数に入れない
+        assert_eq!(of(1, &[now + HOUR]).banked_mean_ms, Some(now + DAY));
+        let none = of(0, &[]);
+        assert_eq!((none.out_mean_ms, none.banked_mean_ms), (Some(now + DAY), None));
+        // 1週間に 100% より遅い速さなら、使えば使い切らない(いまの週は、早く使い始めた分だけ足りない)
+        let p = Pace {
+            day_ago: Some((now - DAY, 86)),
+            ..at(now, &[line(now - DAY, 86, END), line(now, 98, END)]).unwrap()
+        };
+        assert_eq!(p.runs_out_with(&BankedResets { count: 1, expires_ms: vec![] })[1], None);
+        assert!(p.runs_out()[1].is_some());
+    }
+
     /// 枠が期間の途中で戻された3日間と同じ形の記録。渡し先は split.rs の `choose` が決める
     #[test]
     fn a_window_put_back_midway_has_room_until_it_is_used() {
         let at = |lines: &[Line], now: u64| {
             let l = lines.last().unwrap();
-            let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+            let u = AgentUsage {
+                agent: l.agent,
+                windows: l.windows.clone(),
+                at_ms: Some(l.at_ms),
+                why: None,
+                banked: None,
+            };
             look(Agent::Codex, Some(&u), lines, now)
         };
         let fresh = |l: Result<Look, String>| match l {
@@ -449,7 +514,7 @@ mod tests {
             w("週(Fable)", 3, None),
             w("謎", 1, Some(END)),
         ];
-        let u = AgentUsage { agent: Agent::Codex, windows, at_ms: Some(now), why: None };
+        let u = AgentUsage { agent: Agent::Codex, windows, at_ms: Some(now), why: None, banked: None };
         let got = paces(&u, &lines, now);
         let starts: Vec<_> = got.iter().map(|p| p.start_ms).collect();
         assert_eq!(starts, [Some(START), Some(now - 4 * HOUR), None, None]);
@@ -469,7 +534,13 @@ mod tests {
     fn the_screen_sees_what_was_used_before_a_window_was_put_back() {
         let one = |lines: &[Line]| {
             let l = lines.last().unwrap();
-            let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+            let u = AgentUsage {
+                agent: l.agent,
+                windows: l.windows.clone(),
+                at_ms: Some(l.at_ms),
+                why: None,
+                banked: None,
+            };
             paces(&u, lines, l.at_ms).remove(0)
         };
         let ends = |p: &UsagePace| -> Vec<_> {

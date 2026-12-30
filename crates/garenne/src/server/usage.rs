@@ -88,4 +88,35 @@ pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
     if let Err(e) = done.await.map_err(Into::into).flatten() {
         eprintln!("garenne: {} の使用量を残せない: {e:#}", agent.name());
     }
+    tell_expiring(core, agent).await;
+}
+
+/// 期限が近いのに使っていないリセットを、窓口に1度だけ知らせる(使うのは人なので、窓口が人に伝える)
+async fn tell_expiring(core: &Arc<Core>, agent: Agent) {
+    let all = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
+    let Some(banked) = all.into_iter().find(|u| u.agent == agent && u.why.is_none()).and_then(|u| u.banked) else {
+        return;
+    };
+    let soon: Vec<u64> = banked.expiring(now()).collect();
+    let Some(&at) = soon.first() else { return };
+    // 伝える相手がいなければ、いるようになってから
+    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
+    let name = if agent == Agent::Codex { "Codex" } else { "Claude" };
+    let hours = at.saturating_sub(now()) / 3_600_000;
+    let body = format!(
+        "{name} の利用枠を 0% に戻せるリセットが {} 回分あり、そのうち {} 回分は、使わないままだと期限が切れる(早いものは、あと約 {hours} 時間)。\
+         使うかは人が決める。使う操作は、Codex のアプリの Settings > Usage & billing か、Web の設定で人がする。garenne からは使わない。",
+        banked.count,
+        soon.len()
+    );
+    // 期限が同じものは、聞くたびに知らせない
+    let once = Some(format!("reset-expiring:{}:{at}", agent.name()));
+    let kind = crate::proto::Kind::Report;
+    let op = Op::Notify { to: desk, kind, body, answer: None, ticket: None, about: None, once };
+    let from = Some(crate::TASK_SENDER.into());
+    let req = Request { v: proto::VERSION, from, data: None, from_dir: None, via: Default::default(), op };
+    let c = core.clone();
+    if let Err(e) = tokio::task::spawn_blocking(move || answer(&c, req)).await.map_err(Into::into).flatten() {
+        eprintln!("garenne: リセットの期限を、窓口に知らせられない: {e:#}");
+    }
 }
