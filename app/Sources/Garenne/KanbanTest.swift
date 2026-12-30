@@ -20,6 +20,11 @@ extension SelfTest {
         func check(_ name: String, _ ok: Bool) {
             log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) item=\(st.item ?? "-") shown=\(st.shown ?? "-") responder=\(responder())")
         }
+        /// 捨てずに残してある、看板の入れ物が隠れているか(外から順に。隠れていれば、押す・引く・Tab のどれも受けない)
+        func tucked() -> [Bool] {
+            func walk(_ v: NSView) -> [Bool] { (v is any TuckedHost ? [v.isHidden] : []) + v.subviews.flatMap(walk) }
+            return window()?.contentView.map(walk) ?? []
+        }
         func items() -> [KanbanItem] { KanbanItem.all(BoardState.shared.board, model) }
         func first(_ l: KanbanColumn.Lane, _ ok: (KanbanItem) -> Bool = { _ in true }) -> KanbanItem? { items().first { $0.lane == l && ok($0) } }
         func pick(_ prefix: String) async -> Bool {
@@ -34,8 +39,10 @@ extension SelfTest {
         size(1440, 900)
         SidebarState.shared.close()
         await rest(2)
+        check("tucked-before", tucked() == [true, false])
         key("j", 38, [.command, .shift])
         await rest(0.8)
+        check("untucked", tucked() == [false, false])
         log("SELFTEST lanes \(KanbanColumn.all.map { c in "\(c.name)=\(items().count { $0.lane == c.lane })" })")
         check("open", st.isOpen && responder() == "KeyView" && KanbanColumn.all.allSatisfy { first($0.lane) != nil })
         shot("1-board")
@@ -45,6 +52,14 @@ extension SelfTest {
             st.select(i.id)
             await rest(1.5)
             check("ask-first", st.shown == "ask-\(a.id)" && st.entries.count > 3)
+            // 詳細の後ろの札は、隠れている
+            check("tucked-behind", tucked() == [false, true])
+            // 閉じてすぐ同じものを開いても、詳細の中身を読み続ける
+            st.close()
+            await rest(0.1)
+            st.open(i.id)
+            await rest(0.5)
+            check("reopened-soon", st.item == i.id && TaskPageState.shared.watching && tucked() == [false, true])
             shot("2-ask")
             if let f = field() { window()?.makeFirstResponder(f) } else { check("no-field", false) }
             model.drafts[a.id] = AskDraft(choice: a.choices.first?.key, note: "看板から答えた")
@@ -72,7 +87,7 @@ extension SelfTest {
             await rest(0.3)
             key("\u{1b}", 53)
             await rest(0.3)
-            check("esc-again", !st.isOpen && responder() == "TerminalNSView")
+            check("esc-again", !st.isOpen && responder() == "TerminalNSView" && tucked().first == true)
             // 窓の上の題から
             if let t = i.task {
                 st.toggle(task: t)
