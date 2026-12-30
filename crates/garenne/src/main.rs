@@ -1004,6 +1004,8 @@ enum TurnEvent {
     Interrupted,
     /// 人が1行送った(割り込みの待ちを解く)
     HumanLine,
+    /// 最初の頼みを受け取った
+    Begun,
 }
 
 fn main() {
@@ -1684,6 +1686,15 @@ async fn run() -> Result<()> {
                 CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
             };
             garenne::status::send(st).await;
+            // 最初の頼みを受け取った(2回めからは、本体が何もしない)。頼みが1つだけのセッションでも届くように、道具が
+            // 済んだとき・ターンが終わったときにも送る
+            let begun =
+                matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
+            if begun && client::caller_session().is_some() {
+                let begun = client::request(&sock, Op::Begun);
+                // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;
+            }
             // 窓口なら、人の送信に、本体が作った要約(送り手・種類・件数。本文は入れない)を添える。窓口かと、前に
             // 添えたあと新しく届いたかは、本体が決める。聞けなければ添えない(hook の失敗で Codex を止めないように)
             if matches!(event, CodexHookEvent::UserPromptSubmit)
@@ -1786,6 +1797,9 @@ async fn run() -> Result<()> {
             };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
+            if let Some(s) = res.stage {
+                eprintln!("garenne: 知らせは置いたが、相手は{}。読まれるのは、始まってから", s.text());
+            }
             // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
                 println!("{id}");
@@ -1893,6 +1907,7 @@ async fn run() -> Result<()> {
             let op = match event {
                 TurnEvent::Interrupted => Op::Interrupted,
                 TurnEvent::HumanLine => Op::HumanLine,
+                TurnEvent::Begun => Op::Begun,
             };
             client::request(&sock, op).await?;
             Ok(())
@@ -2090,6 +2105,7 @@ async fn run() -> Result<()> {
                     let state = match (s.rec.stopped, s.state.as_str(), s.exit) {
                         (_, "exited", Some(c)) => format!("exited({c})"),
                         (true, "running", _) => "stopping".into(),
+                        (_, "running", _) if s.rec.stage.is_some() => "not-begun".into(),
                         (_, st, _) => st.into(),
                     };
                     let role = s.rec.role.map_or("-", |r| r.name());
@@ -2257,13 +2273,20 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Show { id, json } => {
             let (res, _) = client::request(sock, Op::Task { id }).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            let (res, _) = client::request(sock, Op::Sessions).await?;
+            let lead = res.sessions.unwrap_or_default().into_iter().find(|s| Some(&s.rec.id) == t.lead.as_ref());
+            let stage = lead.filter(|s| s.state == "running").and_then(|s| s.rec.stage);
             if json {
-                println!("{}", serde_json::to_string_pretty(&t)?);
+                let mut v = serde_json::to_value(&t)?;
+                if let (Some(s), Some(o)) = (stage, v.as_object_mut()) {
+                    o.insert("lead_stage".into(), serde_json::to_value(s)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
             }
             // 人に出しているかは、本体が決める(知らせる先がいるかも見るので)
             let (res, _) = client::request(sock, Op::Asks).await?;
-            print_task(&t, &res.quiet.unwrap_or_default());
+            print_task(&t, &res.quiet.unwrap_or_default(), stage);
             Ok(())
         }
         TaskCmd::Pr { cmd } => {
@@ -2512,7 +2535,7 @@ async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskA
     res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
 }
 
-fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
+fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet], stage: Option<garenne::session::Stage>) {
     println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
     println!("題: {}", visible(&t.title));
     if let Some(b) = &t.body {
@@ -2527,7 +2550,8 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
     if let Some(p) = &t.parent {
         println!("親のタスク: {p}");
     }
-    println!("リード: {}", t.lead.as_deref().unwrap_or("-"));
+    let at = stage.map_or(String::new(), |s| format!("({})", s.text()));
+    println!("リード: {}{at}", t.lead.as_deref().unwrap_or("-"));
     if !t.sessions.is_empty() {
         println!("セッション: {}", t.sessions.join(" "));
     }
