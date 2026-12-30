@@ -1,9 +1,10 @@
 name: CI
 
 on:
-  # ready_for_review: a draft runs x86_64-linux only, so everything runs when it stops being one.
+  # A draft runs x86_64-linux only, so everything runs when it stops being one (ready_for_review). Going back to draft
+  # (converted_to_draft) starts the short run again, which cancels the long one.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [main]
   # Once a week, everything is built without the cache.
