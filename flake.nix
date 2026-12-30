@@ -108,6 +108,8 @@
                 ./Cargo.lock
                 ./crates
                 ./schema
+                # 手で作る設定の手順は一覧から書き出したもので、書き出し忘れを試験で見る
+                (pkgs.lib.fileset.maybeMissing ./docs/setup)
                 # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
                 ./app/Sources/Garenne/ScreenProtocol.swift
                 ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift

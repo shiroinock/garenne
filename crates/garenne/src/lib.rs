@@ -51,6 +51,7 @@ pub mod scope;
 pub mod screen;
 pub mod server;
 pub mod session;
+pub mod setup;
 mod shared;
 pub mod spare;
 pub mod spent;

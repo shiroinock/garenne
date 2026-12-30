@@ -1247,6 +1247,14 @@ enum SelfTest {
             statusBar()
             return
         }
+        if mode == "prompt" {
+            Task { await prompt() }
+            return
+        }
+        if mode == "handed" {
+            Task { await handed() }
+            return
+        }
         if mode == "quote" {
             Task { await quote() }
             return

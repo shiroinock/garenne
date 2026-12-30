@@ -158,6 +158,11 @@ fn a_spare_routine_asks_again_when_time_jumps_while_it_asks_for_usage() {
     std::fs::write(conf.join("care.toml"), text).unwrap();
     set(T + 2 * DAY);
     ok(&l.cli(&["routine", "on", "care"]));
+    // 1日より前の数字(余りの見込みに要る)
+    let before = serde_json::json!({ "at_ms": T + 2 * DAY, "agent": "codex", "windows": [{ "name": "週", "used": 5, "resets_ms": resets * 1000 }] });
+    let usage = l.core.data().join("usage.jsonl");
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&usage).unwrap();
+    std::io::Write::write_all(&mut f, format!("{before}\n").as_bytes()).unwrap();
     let looked = || -> Vec<Value> {
         let text = std::fs::read_to_string(l.core.data().join("routines.jsonl")).unwrap();
         let all = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
@@ -174,6 +179,11 @@ fn a_spare_routine_asks_again_when_time_jumps_while_it_asks_for_usage() {
     let all = looked();
     assert!(all.len() == 1 && all[0]["t"] == "wrote" && tickets(&l).len() == 1, "{all:?}");
     assert!(all[0]["looks"][0]["used_ms"].as_u64().unwrap() >= T + 5 * DAY, "{all:?}");
+    // 時刻が進む前に聞き始めた答えは、いつの数字か分からないので、進む前の時刻のものとして残さない
+    let text = std::fs::read_to_string(usage).unwrap();
+    let mut lines = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+    let jumped = (T + 2 * DAY + 6 * HOUR)..(T + 5 * DAY);
+    assert!(!lines.any(|v| v["agent"] == "codex" && jumped.contains(&v["at_ms"].as_u64().unwrap())), "{text}");
     let _ = std::fs::remove_file(clock);
 }
 

@@ -336,7 +336,7 @@ async fn by_room(
     if choices.first().is_none_or(|a| a.agent != first.0 || Some(&a.model) != first.1.as_ref()) {
         return Ok((first, Vec::new()));
     }
-    let c = crate::split::choose(choices, paces(core).await);
+    let c = crate::split::choose(choices, looks(core).await);
     if !c.moved {
         return Ok((first, c.rooms));
     }
