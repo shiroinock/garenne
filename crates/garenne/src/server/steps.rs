@@ -418,17 +418,29 @@ async fn tidy_claude(core: Arc<Core>) {
         return;
     }
     *last = Some(tokio::time::Instant::now());
-    let mine = |r: &&crate::session::SessionRec| crate::claude_tmp::of(&r.id, None).is_some();
-    let Ok(all) = with_sessions(&core, move |s, _| Ok(s.all().filter(mine).cloned().collect::<Vec<_>>())).await else {
-        return;
-    };
-    let mut ended = std::collections::BTreeSet::new();
-    for r in &all {
-        if matches!(agent_running(&core, r).await, Ok(false)) {
-            ended.insert(r.id.clone());
+    // フォルダのあるセッションごとに、その会話の続きを開いて別の ID になったものも合わせて見る
+    let got = with_sessions(&core, move |s, _| {
+        let mine = s.all().filter(|r| crate::claude_tmp::of(&r.id, None).is_some());
+        let group = |r: &crate::session::SessionRec| {
+            let talks = crate::claude_tmp::talks(&r.id);
+            let same = |o: &&crate::session::SessionRec| {
+                o.id == r.id || o.conversation.as_ref().is_some_and(|c| talks.contains(c))
+            };
+            (r.id.clone(), s.all().filter(same).cloned().collect::<Vec<_>>())
+        };
+        Ok(mine.map(group).collect::<Vec<_>>())
+    });
+    let Ok(all) = got.await else { return };
+    let mut groups = std::collections::BTreeMap::new();
+    'next: for (id, recs) in all {
+        for r in &recs {
+            if !matches!(agent_running(&core, r).await, Ok(false)) {
+                continue 'next;
+            }
         }
+        groups.insert(id, recs.into_iter().map(|r| r.id).collect::<std::collections::BTreeSet<_>>());
     }
-    let got = with_tasks(&core, move |t| Ok((t.finished(&ended), ended))).await;
+    let got = with_tasks(&core, move |t| Ok((t.finished(&groups), groups.into_keys().collect()))).await;
     if let Ok((done, ended)) = got {
         let _ = tokio::task::spawn_blocking(move || {
             crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done });

@@ -718,10 +718,12 @@ impl Tasks {
         self.record(id, Event::Joined { session: lead.to_string(), lead: true })
     }
 
-    /// `ids` のうち、入っている仕事が全部閉じているもの(どの仕事にも入っていないものは含まない)
-    pub fn finished(&self, ids: &BTreeSet<String>) -> BTreeSet<String> {
-        let of = |id: &String, closed: bool| self.all().any(|t| t.closed == closed && t.sessions.contains(id));
-        ids.iter().filter(|id| of(id, true) && !of(id, false)).cloned().collect()
+    /// `groups`(同じ会話を続けたセッションの組)のうち、入っている仕事が全部閉じているもの(どの仕事にも入っていないものは含まない)
+    pub fn finished(&self, groups: &BTreeMap<String, BTreeSet<String>>) -> BTreeSet<String> {
+        let of = |ids: &BTreeSet<String>, closed: bool| {
+            self.all().any(|t| t.closed == closed && t.sessions.iter().any(|s| ids.contains(s)))
+        };
+        groups.iter().filter(|(_, ids)| of(ids, true) && !of(ids, false)).map(|(id, _)| id.clone()).collect()
     }
 
     /// どれかのタスクに入っている(入っていた)セッションの ID(新しいセッションに、同じ ID を使い回さないように)
