@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@@TITLE@@</title>
+<style>
+:root {
+  --paper: #f5eddb; --land: #fbf6ea; --road: #e9dcc0; --ink: #2b2a33; --soft: #66616a; --line: #8d8679;
+  --rust: #1f5fbf; --mac: #1a8f5a; --iphone: #9a3d8f; --test: #77716a; --tool: #3f3b44; --knot: #cf2f1f;
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --paper: #15212f; --land: #1b2a3b; --road: #26394e; --ink: #eef3f7; --soft: #a9b8c6; --line: #6d8297;
+  --rust: #4a86e0; --mac: #35a86b; --iphone: #b85ab0; --test: #93a1ae; --tool: #d5dee6; --knot: #e0523a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--paper); color: var(--ink); font: 14px/1.5 "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic", "IPAPGothic", sans-serif; }
+#sheet { position: relative; height: 100vh; min-height: 720px; padding: 14px; display: flex; flex-direction: column; }
+#frame { position: relative; flex: 1; border: 1.5px solid var(--ink); outline: 1px solid var(--line); outline-offset: 4px; min-height: 0; overflow: hidden; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#view:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--rust); outline-offset: 2px; }
+.box { position: absolute; background: var(--paper); border: 1px solid var(--ink); }
+#legend { left: -1px; top: -1px; width: 286px; padding: 10px 12px; }
+#legend h2, #block h2 { font-size: 14px; margin: 0 0 4px; }
+#legend ul { list-style: none; margin: 0; padding: 0; }
+#legend li { display: flex; gap: 9px; align-items: center; line-height: 1.35; padding: 2px 0; font-size: 13px; }
+#legend svg { flex: none; }
+#block { right: -1px; bottom: -1px; width: 392px; }
+#block h1 { font-size: 23px; line-height: 1.25; margin: 0; padding: 9px 12px 7px; border-bottom: 1px solid var(--ink); overflow-wrap: anywhere; }
+#block h1 small { display: block; font-size: 13px; font-weight: normal; color: var(--soft); }
+#block dl { display: grid; grid-template-columns: 1fr 1fr 1fr; margin: 0; border-bottom: 1px solid var(--ink); }
+#block dl div { padding: 4px 12px; border-right: 1px solid var(--line); }
+#block dl div:last-child { border: 0; }
+#block dt { font-size: 13px; color: var(--soft); }
+#block dd { margin: 0; font-size: 18px; font-variant-numeric: tabular-nums; }
+#marks { display: flex; }
+#marks > div { flex: 1; padding: 6px 12px; font-size: 13px; line-height: 1.35; }
+#marks svg { display: block; margin: 3px auto; }
+#marks > div + div { border-left: 1px solid var(--line); }
+#info { right: -1px; top: -1px; width: 344px; padding: 10px 14px 12px; font-size: 14px; }
+#info[hidden] { display: none; }
+#info h2 { margin: 0; font-size: 18px; overflow-wrap: anywhere; line-height: 1.3; }
+#info p { margin: 2px 0 6px; color: var(--soft); font-size: 13px; overflow-wrap: anywhere; line-height: 1.4; }
+#info table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+#info td { padding: 1px 0; border-top: 1px solid var(--line); }
+#info td:last-child { text-align: right; }
+#info ul { margin: 2px 0 0; padding-left: 1.2em; }
+#info h3 { font-size: 13px; margin: 8px 0 0; }
+#bar { display: flex; gap: 12px; align-items: center; padding: 14px 4px 0; flex-wrap: wrap; }
+#time { flex: 1 1 360px; min-width: 240px; }
+#time canvas { position: static; height: 34px; width: 100%; }
+#time input { width: 100%; margin: 0; display: block; accent-color: var(--ink); height: 20px; }
+#when { flex: 0 0 292px; width: 292px; min-width: 0; overflow: hidden; font-size: 13px; line-height: 1.4; font-variant-numeric: tabular-nums; }
+#when b { font-size: 15px; }
+#when span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); }
+button, select { font: inherit; color: var(--ink); background: var(--land); border: 1px solid var(--ink); border-radius: 0; padding: 5px 10px; min-height: 34px; }
+select { max-width: 230px; }
+#pick { width: 230px; }
+button { cursor: pointer; white-space: nowrap; }
+label { font-size: 13px; }
+#panels { display: grid; gap: 14px; padding: 14px; height: 100vh; }
+#panels figure { position: relative; margin: 0; border: 1px solid var(--ink); overflow: hidden; }
+#panels figcaption { position: absolute; left: 0; top: 0; padding: 8px 14px; background: var(--paper); border-right: 1px solid var(--ink); border-bottom: 1px solid var(--ink); font-size: 14px; line-height: 1.45; }
+#panels figcaption b { font-size: 19px; display: block; }
+.shot #bar button, .shot #bar select, .shot #bar label { display: none; }
+@media (max-width: 1080px) {
+  #sheet { height: auto; }
+  #frame { flex: none; height: auto; overflow: visible; }
+  #view { position: relative; height: 62vh; }
+  .box { position: static; width: auto !important; border-width: 1px 0 0; }
+}
+</style>
+</head>
+<body>
+<div id="sheet">
+  <div id="frame">
+    <canvas id="view" tabindex="0" role="application" aria-label="街の立体図。左右の矢印で時間、上下の矢印で建物、Esc で選ぶのをやめる" aria-describedby="block"></canvas>
+    <section class="box" id="legend" aria-label="凡例"></section>
+    <section class="box" id="info" aria-live="polite" hidden></section>
+    <section class="box" id="block" aria-label="題字欄"></section>
+  </div>
+  <div id="bar">
+    <button id="play" type="button">▶ 育つ様子</button>
+    <div id="time"><canvas id="graph" aria-hidden="true"></canvas><input id="slider" type="range" min="0" step="1" aria-label="時間"></div>
+    <div id="when"></div>
+    <label>建物 <select id="pick"></select></label>
+    <label id="wayLabel">並べ方 <select id="way"></select></label>
+    <button id="theme" type="button">暗い紙</button>
+  </div>
+</div>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>
+@@SCRIPT@@
+</script>
+</body>
+</html>
