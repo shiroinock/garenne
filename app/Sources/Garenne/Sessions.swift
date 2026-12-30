@@ -385,7 +385,9 @@ final class SessionsModel: ObservableObject {
     private(set) var answering: Set<String> = []
     private(set) var unanswered: [String: String] = [:]
     /// 答えが通っていないので、終わるのを一度やめたもの
-    var quitStopped: Set<String> = []
+    var quitStopped: Set<String> = [] {
+        didSet { if quitStopped.isEmpty != oldValue.isEmpty { Launch.noteQuitStopped(!quitStopped.isEmpty) } }
+    }
 
     /// つながり直したとき:切れているあいだに送れなかった答えがあれば、そう伝える(つながりの断りは、つながると消えるので)
     private func remindUnsent() {
