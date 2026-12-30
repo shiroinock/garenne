@@ -43,7 +43,7 @@ struct NoticeBody: View {
             if made == nil { made = NoticeText.make(text, cwd: cwd) }
             if expand == nil, pictured == nil { pictured = PicturedText.draft(text) }
         }
-        // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
+        // 重ねた画面の動きに乗せない(前の文と重なって見えるので)
         .animation(nil, value: made)
         // 同じ質問のまま、文が書き直された
         .onChange(of: text) {
@@ -55,7 +55,6 @@ struct NoticeBody: View {
             if pictured == nil { pictured = PicturedText.draft(text) }
             let t = text
             let got = await Task.detached(priority: .userInitiated) { PicturedText.make(t) }.value
-            await SidebarState.shared.rest()
             if Task.isCancelled { return }
             (pictured, looked) = (got, true)
         }
@@ -183,7 +182,7 @@ enum NoticeText {
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         guard let path = q.first(where: { $0.name == "p" })?.value else { return }
         // ビューワーは手前のペインの右に開くので、一覧に隠れないように閉じる
-        SidebarState.shared.yield(link: true)
+        Overlays.yield(link: true)
         Workspace.shared.openLink(path, in: q.first { $0.name == "in" }?.value ?? NSHomeDirectory())
     }
 }

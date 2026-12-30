@@ -37,7 +37,6 @@ extension SelfTest {
         log("SELFTEST start")
         await rest(1.5)
         size(1440, 900)
-        SidebarState.shared.close()
         await rest(2)
         check("tucked-before", tucked() == [true, false])
         key("j", 38, [.command, .shift])
@@ -61,6 +60,29 @@ extension SelfTest {
             await rest(0.5)
             check("reopened-soon", st.item == i.id && TaskPageState.shared.watching && tucked() == [false, true])
             shot("2-ask")
+            // 質問の説明の文を押して選び、⌘⇧C で引用する(このワークスペースにエージェントのペインが無いので、入れる先が無いと断る)
+            if let w = window() {
+                func mouse(_ t: NSEvent.EventType) -> NSEvent? {
+                    NSEvent.mouseEvent(with: t, location: NSPoint(x: 417, y: w.frame.height - 296), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                }
+                // 文は、押すと離すまで中で待つので、離すほうを先に列に入れておく
+                let up = mouse(.leftMouseUp), down = mouse(.leftMouseDown)
+                up.map { NSApp.postEvent($0, atStart: false) }
+                down.map(w.sendEvent)
+                await rest(0.3)
+                (w.firstResponder as? NSText)?.selectAll(nil)
+                await rest(0.2)
+                let picked = Quote.shared.picked
+                // 字から作ると「コピー」(⌘C)に当たるので、本物のキーと同じに、キーの番号から作る
+                if let c = CGEvent(keyboardEventSource: nil, virtualKey: 8, keyDown: true) {
+                    c.flags = [.maskCommand, .maskShift]
+                    if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD quote-menu") }
+                }
+                await rest(0.5)
+                check("quote-text picked=\(picked?.count ?? 0) error=\(model.error ?? "-")", picked?.contains("一覧が短くなる") == true && model.error?.contains("引用を入れるエージェント") == true)
+                model.error = nil
+            }
             if let f = field() { window()?.makeFirstResponder(f) } else { check("no-field", false) }
             model.drafts[a.id] = AskDraft(choice: a.choices.first?.key, note: "看板から答えた")
             model.answer(a)
@@ -99,6 +121,91 @@ extension SelfTest {
                 check("pane", !st.isOpen && ws.panes.contains { if case .viewer(let v) = $0.content { v.file?.hasSuffix(".md") ?? false } else { false } })
             }
         } else { check("no-ask", false) }
+        // 定期の作業:⌘⇧T で直に開き、↑↓ で選び、中身を読んでからオンにする。オフにし、esc で看板に戻る
+        func routines() -> [RoutineCard] { BoardState.shared.board?.routines ?? [] }
+        if routines().count >= 2 {
+            key("t", 17, [.command, .shift])
+            await rest(0.8)
+            check("routines", st.isOpen && st.routines && st.item == nil && tucked() == [false, true] && responder() == "KeyView")
+            shot("11-routines")
+            let was = st.pickedRoutine(routines())?.name
+            // はじめに見せたものが、選んだものになる(読めないものが先)
+            check("routine-first", was != nil && st.routine == was && routines().first { $0.name == was }?.trouble != nil)
+            key("", 125)
+            await rest(0.3)
+            if was == routines().last?.name { key("", 126); await rest(0.3) }
+            check("routine-picked", st.pickedRoutine(routines())?.name != was)
+            if let r = routines().first(where: { !$0.on && $0.config != nil }), let c = r.config {
+                st.routine = r.name
+                await rest(0.4)
+                BoardState.shared.turnOn(r, c)
+                await rest(1.5)
+                check("routine-on", routines().first { $0.name == r.name }?.on == true && BoardState.shared.errors[r.name] == nil)
+                shot("12-routine-on")
+                if let now = routines().first(where: { $0.name == r.name }) { BoardState.shared.turnOff(now) }
+                await rest(1.5)
+                check("routine-off", routines().first { $0.name == r.name }?.on == false)
+            } else { check("no-off-routine", false) }
+            // 長い中身を末尾まで読んでいるあいだに設定が変わったら、見せた中身ではオンにできず、読み直すと先頭から見せる
+            func scroll(_ v: NSView) -> NSScrollView? {
+                if v.isHidden { return nil }
+                if let s = v as? NSScrollView, let h = window()?.frame.height, s.convert(s.bounds, to: nil).contains(NSPoint(x: 700, y: h - 300)) { return s }
+                return v.subviews.lazy.compactMap(scroll).first
+            }
+            func place() -> CGFloat { window()?.contentView.flatMap(scroll)?.contentView.bounds.origin.y ?? -1 }
+            if let old = routines().first(where: { !$0.on && $0.config != nil }), let c = old.config, let home = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"] {
+                let file = "\(home)/garenne/routines/\(old.name).toml", text = (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
+                func write(_ first: String) {
+                    let goal = ([first] + (1...80).map { "見本の行 \($0)" }).joined(separator: "\\n")
+                    let lines = text.split(separator: "\n").map { $0.hasPrefix("goal") ? "goal = \"\(goal)\"" : String($0) }
+                    try? (lines.joined(separator: "\n") + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+                }
+                func now() -> RoutineCard? { routines().first { $0.name == old.name } }
+                write("前の中身")
+                // 見せた中身と違うので断られ、一覧が読み直される
+                BoardState.shared.turnOn(old, c)
+                await rest(1.5)
+                BoardState.shared.forget(old.name)
+                st.routine = routines().first { $0.name != old.name }?.name
+                await rest(0.3)
+                st.routine = old.name
+                await rest(0.5)
+                if let s = window()?.contentView.flatMap(scroll), let seen = now()?.config, let w = window() {
+                    s.contentView.scroll(to: NSPoint(x: 0, y: (s.documentView?.frame.height ?? 0) - s.contentView.bounds.height))
+                    s.reflectScrolledClipView(s.contentView)
+                    await rest(0.4)
+                    let down = place()
+                    write("変わった中身")
+                    BoardState.shared.turnOn(old, seen)
+                    await rest(1.5)
+                    let refused = now()?.on == false && BoardState.shared.errors[old.name] != nil && place() > 100
+                    shot("12-routine-changed")
+                    // 末尾の「変わった中身を見る」を、下から探して押す
+                    for y in stride(from: w.frame.height - 16, to: w.frame.height - 160, by: -10) where place() > 1 { await DragTest.click(w, CGPoint(x: 1120, y: y)); await rest(0.25) }
+                    check("routine-reread \(Int(down))→\(Int(place()))", down > 100 && refused && abs(place()) < 1 && now()?.on == false && BoardState.shared.errors[old.name] == nil
+                        && now()?.config?.goal.hasPrefix("変わった中身") == true)
+                    shot("12-routine-reread")
+                } else { check("no-detail", false) }
+            } else { check("no-long-routine", false) }
+            size(640, 600)
+            await rest(0.6); shot("13-routines-narrow")
+            size(1440, 900)
+            await rest(0.6)
+            key("\u{1b}", 53)
+            await rest(0.4)
+            check("routines-esc", st.isOpen && !st.routines && tucked() == [false, false])
+            st.showRoutines()
+            await rest(0.3)
+            key("t", 17, [.command, .shift])
+            await rest(0.5)
+            check("routines-closed", !st.isOpen)
+            // 閉じて開けば、看板から
+            st.open()
+            await rest(0.5)
+            check("routines-reset", st.isOpen && !st.routines)
+            st.close()
+            await rest(0.4)
+        } else { check("no-routines", false) }
         // チケット無しのタスクと、担当が2枚持つときの、分からないもの
         for (name, i) in [("6-loose", first(.doing) { $0.ticket == nil }), ("7-two", first(.doing) { $0.ticket != nil && $0.ticket?.sole != true })] {
             guard let i else { check("no-\(name)", false); continue }
@@ -200,11 +307,27 @@ extension SelfTest {
             st.escape()
             await rest(0.5)
         }
-        // サイドバーで書きかけていても、頼むまで書く窓は出ない
-        BoardState.shared.adding = true
-        await rest(0.5)
-        check("no-writing", !st.writing)
-        BoardState.shared.adding = false
+        // 取りやめる:確かめを出してから。詳細を離れると、確かめは引っ込む。取りやめたら、看板に戻る
+        if let i = items().last(where: { $0.lane == .candidate }), let t = i.ticket {
+            let board = BoardState.shared
+            st.select(i.id)
+            await rest(0.5)
+            board.cancelling = t
+            await rest(0.3); shot("14-cancel")
+            st.escape()
+            let left = board.cancelling == nil
+            // 定期の作業へ移っても、引っ込む
+            st.select(i.id)
+            board.cancelling = t
+            st.showRoutines()
+            check("cancel-left", left && board.cancelling == nil)
+            st.escape()
+            st.select(i.id)
+            await rest(0.4)
+            board.cancel(t)
+            await rest(1.5)
+            check("cancelled", st.isOpen && st.item == nil && !items().contains { $0.id == i.id } && board.errors[t.id] == nil)
+        } else { check("no-candidate", false) }
         st.writing = true
         await rest(0.8)
         BoardState.shared.draft.title = "看板から書いたもの"

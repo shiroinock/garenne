@@ -227,4 +227,33 @@ mod tests {
         assert_eq!(super::visible_output(out), "error: a\n\\u{1b}[2Jb\\u{7}\u{fffd}c\\u{1b}[");
         assert_eq!(super::visible_line("a\nok\tb\u{1b}"), "a\\nok\\tb\\u{1b}");
     }
+
+    /// `server` は、ほかの部品をまとめて使ういちばん上の層。部品のほうから使うと、全部が1つの循環になる。両方で使うものは、
+    /// `proto` などの下の部品に置く
+    #[test]
+    fn parts_do_not_use_the_server() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for f in std::fs::read_dir(src).unwrap().map(|f| f.unwrap().path()) {
+            let name = f.file_name().unwrap().to_str().unwrap().to_string();
+            // この試験のある lib.rs と、本体を立てる main.rs は除く
+            if !f.is_file() || ["server.rs", "lib.rs", "main.rs"].contains(&&*name) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&f).unwrap();
+            // `server`・`server::X`・`server as x`(`server_x` は別のもの)
+            let server = |t: &str| {
+                t.trim_start()
+                    .strip_prefix("server")
+                    .is_some_and(|t| !t.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+            };
+            let used = text.split("crate::").skip(1).any(|t| match t.strip_prefix('{') {
+                Some(group) => group.split(';').next().unwrap().split([',', '{', '}']).any(server),
+                None => server(t),
+            });
+            assert!(!used, "{name} が server を使っている");
+            seen += 1;
+        }
+        assert!(seen > 40, "{seen}");
+    }
 }
