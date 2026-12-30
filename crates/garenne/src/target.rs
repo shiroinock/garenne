@@ -6,22 +6,23 @@
 //!
 //! 置き場の並びは cargo の約束ではない。知っている並び(1.99 まで)でなければ、何も消さない。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// 同じ種類のうち、いつも残す世代の数(`cargo check` と `cargo build` は、同じ種類の別の世代になる)
-const UNITS: usize = 2;
+/// 同じ種類のうち、いつも残す世代の数。`cargo check`・`cargo clippy`・`cargo build`(と `test`)・機能の組み合わせの違いは、同じ種類の
+/// 別の世代になり、並べて使う。cargo は使っただけでは時刻を進めないので、いま使っているかは分からない。だから多めに残す
+const UNITS: usize = 4;
 
 /// 差分の組み立ての控えを、部品ごとに残す数。部品・本体・試験の見分けが付かないので、多めに残す
 const INCREMENTAL: usize = 8;
 
-/// これより新しいものは、数によらず残す(ブランチを行き来しているかもしれない)
+/// これより新しく組み立てたものは、数によらず残す(ブランチを行き来しているかもしれない)
 const RECENT: Duration = Duration::from_secs(6 * 3600);
 
 /// 1回で消したもの
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Swept {
     /// 途中のファイル(`.o`)
     pub objects: usize,
@@ -31,6 +32,20 @@ pub struct Swept {
     pub incremental: usize,
     /// 空いた量
     pub bytes: u64,
+    /// 消した世代と控えの、`target` からの場所。次のときに、また現れたか(消したせいで組み立て直したか)を数える
+    pub gone: Vec<PathBuf>,
+}
+
+/// 片付けた記録の1行
+#[derive(Debug, Serialize, Deserialize)]
+struct Line {
+    v: u32,
+    at_ms: u64,
+    took_ms: u64,
+    slot: PathBuf,
+    /// 前に消したもののうち、また組み立てられていた数。多ければ、消し方がきつすぎる
+    back: usize,
+    swept: Swept,
 }
 
 impl Swept {
@@ -41,22 +56,36 @@ impl Swept {
 
 /// 本体の枠 `slot` を片付けて、消したものがあれば `<data>/targets.jsonl` に1行残す。枠の置き場所の外(人のフォルダ)には触らない
 pub fn tidy(slot: &Path, data: &Path) {
-    if !crate::worktree::root().is_ok_and(|r| slot.starts_with(r)) {
+    // 途中にリンクがあっても、本当の場所どうしで比べる
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let root = crate::worktree::root().ok().and_then(|r| real(&r));
+    if !real(slot).zip(root).is_some_and(|(s, r)| s.starts_with(r)) {
         return;
     }
     let from = SystemTime::now();
-    let got = sweep(slot, from);
-    if !got.any() {
+    let file = data.join("targets.jsonl");
+    let back = back(slot, &file);
+    let swept = sweep(slot, from);
+    if !swept.any() && back == 0 {
         return;
     }
     let ms = |t: SystemTime| t.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    let line = serde_json::json!({"v": 1, "at_ms": ms(from), "took_ms": from.elapsed().unwrap_or_default().as_millis() as u64,
-        "slot": slot, "swept": got});
-    let file = std::fs::OpenOptions::new().append(true).create(true).open(data.join("targets.jsonl"));
+    let took_ms = from.elapsed().unwrap_or_default().as_millis() as u64;
+    let line = Line { v: 1, at_ms: ms(from), took_ms, slot: slot.into(), back, swept };
+    let Ok(line) = serde_json::to_string(&line) else { return };
+    let file = std::fs::OpenOptions::new().append(true).create(true).open(&file);
     let wrote = file.and_then(|mut f| std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes()));
     if let Err(e) = wrote {
         eprintln!("garenne: 片付けた記録を書けない: {e}");
     }
+}
+
+/// 枠 `slot` で前に消したもののうち、また現れたものの数
+fn back(slot: &Path, file: &Path) -> usize {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let mut lines = text.lines().rev().filter_map(|l| serde_json::from_str::<Line>(l).ok());
+    let last = lines.find(|l| l.slot == slot);
+    last.map_or(0, |l| l.swept.gone.iter().filter(|p| slot.join("target").join(p).exists()).count())
 }
 
 /// 枠 `slot` の `target` から、`now` に古いとみなすものを消す。組み立てているあいだは、触らない
@@ -64,12 +93,14 @@ pub fn sweep(slot: &Path, now: SystemTime) -> Swept {
     let target = slot.join("target");
     let mut got = Swept::default();
     // 枠の外を指すリンクや、cargo のものでない同じ名前のフォルダには、触らない
-    let real = std::fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir());
-    if !real || !target.join("CACHEDIR.TAG").is_file() {
+    if !real_dir(&target) || !target.join("CACHEDIR.TAG").is_file() {
         return got;
     }
-    for profile in entries(&target) {
-        let known = ["deps", ".fingerprint"].iter().all(|d| profile.join(d).is_dir());
+    // `target/debug` と、`--target` を付けたときの `target/<環境>/debug`
+    let top = entries(&target).into_iter().filter(|p| real_dir(p));
+    let all: Vec<_> = top.flat_map(|p| entries(&p).into_iter().chain([p])).filter(|p| real_dir(p)).collect();
+    for profile in all {
+        let known = ["deps", ".fingerprint"].iter().all(|d| real_dir(&profile.join(d)));
         if known && let Some(_held) = Held::take(&profile) {
             sweep_profile(slot, &profile, now, &mut got);
         }
@@ -108,14 +139,13 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
     let old = |t: SystemTime| now.duration_since(t).is_ok_and(|d| d > RECENT);
     let mut by: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for p in entries(&profile.join("deps")) {
-        // macOS の既定で、組み立てるたびに名前を変えて残る。行を引くのに使うだけなので、消しても組み立て直しは起きない
+        // macOS の既定で、組み立てるたびに名前を変えて残る。行を引くのに使うだけなので、消しても組み立て直しは起きない。いまの
+        // 実行ファイルが指すものは、差分の組み立ての控えと同じ実体(リンクが2つ以上)なので残す
         if p.extension().is_some_and(|e| e == "o") {
-            if old(changed(&p)) {
-                let size = size(&p);
-                if std::fs::remove_file(&p).is_ok() {
-                    got.objects += 1;
-                    got.bytes += size;
-                }
+            let size = size(&p);
+            if size > 0 && old(changed(&p)) && std::fs::remove_file(&p).is_ok() {
+                got.objects += 1;
+                got.bytes += size;
             }
         } else if let Some(h) = hash_of(&p) {
             by.entry(h).or_default().push(p);
@@ -140,10 +170,12 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
             files.iter().for_each(|p| _ = std::fs::remove_file(p));
             got.units += 1;
             got.bytes += sum;
+            got.gone.extend(under(slot, &f));
         }
     }
     let mut kept: BTreeMap<String, Vec<(SystemTime, PathBuf, Vec<PathBuf>)>> = BTreeMap::new();
-    for p in entries(&profile.join("incremental")) {
+    let incremental = Some(profile.join("incremental")).filter(|p| real_dir(p));
+    for p in incremental.iter().flat_map(|p| entries(p)) {
         let Some((name, _)) = file_name(&p).rsplit_once('-').map(|(a, b)| (a.to_string(), b)) else { continue };
         let at = entries(&p).iter().chain([&p]).map(|x| changed(x)).max().unwrap_or(now);
         kept.entry(name).or_default().push((at, p, Vec::new()));
@@ -153,6 +185,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
         if std::fs::remove_dir_all(&p).is_ok() {
             got.incremental += 1;
             got.bytes += size;
+            got.gone.extend(under(slot, &p));
         }
     }
 }
@@ -165,8 +198,17 @@ fn surplus(mut all: Vec<Made>, keep: usize, old: impl Fn(SystemTime) -> bool) ->
     all.into_iter().skip(keep).filter(|(at, ..)| old(*at)).collect()
 }
 
+/// リンクでない、本物のフォルダか(リンクの先は、枠の外かもしれない)
+fn real_dir(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
 fn entries(dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
+fn under(slot: &Path, p: &Path) -> Option<PathBuf> {
+    p.strip_prefix(slot.join("target")).ok().map(Into::into)
 }
 
 fn file_name(p: &Path) -> &str {
@@ -274,7 +316,10 @@ mod tests {
             }
             let files = entries(&self.at("debug/deps")).iter().filter(|p| file_name(p).ends_with(".rlib")).count();
             assert_eq!(files, v.len());
-            v.iter().map(|u| u.replace("-000000000000000", "-")).collect()
+            v.iter()
+                .map(|u| u.split_once('-').unwrap())
+                .map(|(n, h)| format!("{n}-{}", h.trim_start_matches('0')))
+                .collect()
         }
 
         fn sweep(&self) -> Swept {
@@ -282,36 +327,60 @@ mod tests {
         }
     }
 
-    /// 種類ごとに、新しい2世代と、最近のものを残す。外から取った依存と `build.rs` のものは、古くても残す
+    /// 種類ごとに、新しい4世代と、最近のものを残す。外から取った依存と `build.rs` のものは、古くても残す
     #[test]
     fn old_generations_of_each_kind_go() {
         let s = Slot::new("units");
         let src = "crates/a/src/lib.rs";
-        for (n, h) in [(1, 9), (2, 8), (3, 7), (4, 30)] {
+        for (n, h) in [(1, 9), (2, 8), (3, 7), (4, 30), (0xe, 10), (0xf, 11)] {
             s.unit("a", "lib-a", n, src, h);
         }
         // 同じ名前でも、種類が違えば別に数える
         s.unit("a", "test-lib-a", 5, src, 40);
         s.unit("a", "test-lib-a", 6, src, 50);
         // 最近のものは、数によらず残す
-        for n in 7..=9 {
-            s.unit("b", "lib-b", n, src, n - 5);
+        for (n, h) in [(0x11, 1), (0x12, 2), (0x13, 3), (0x14, 4), (0x15, 5)] {
+            s.unit("b", "lib-b", n, src, h);
         }
-        for n in 0xa..=0xd {
+        for n in 0x21..=0x25 {
             s.unit("syn", "lib-syn", n, "/home/.cargo/registry/src/syn/lib.rs", 90);
         }
         let got = s.sweep();
-        assert_eq!(s.units(), ["a-2", "a-3", "a-5", "a-6", "b-7", "b-8", "b-9", "syn-a", "syn-b", "syn-c", "syn-d"]);
+        assert_eq!(
+            s.units(),
+            [
+                "a-1", "a-2", "a-3", "a-5", "a-6", "a-e", "b-11", "b-12", "b-13", "b-14", "b-15", "syn-21", "syn-22",
+                "syn-23", "syn-24", "syn-25"
+            ]
+        );
         assert_eq!((got.units, got.objects, got.incremental), (2, 0, 0));
         assert!(got.bytes >= 100_000, "{got:?}");
         // もう1度流しても、減らない
         assert!(!s.sweep().any());
     }
 
+    /// 前に消したものがまた現れたら、組み立て直しとして数える
+    #[test]
+    fn what_comes_back_is_counted() {
+        let s = Slot::new("back");
+        let file = s.0.join("targets.jsonl");
+        for n in 1..=6 {
+            s.unit("a", "lib-a", n, "a.rs", 10 + n);
+        }
+        let swept = s.sweep();
+        assert_eq!(swept.gone.len(), 2);
+        let line = Line { v: 1, at_ms: 1, took_ms: 1, slot: s.0.clone(), back: 0, swept };
+        std::fs::write(&file, format!("{{broken\n{}\n", serde_json::to_string(&line).unwrap())).unwrap();
+        assert_eq!(back(&s.0, &file), 0);
+        s.unit("a", "lib-a", 6, "a.rs", 0);
+        assert_eq!(back(&s.0, &file), 1);
+        assert_eq!(back(Path::new("/other"), &file), 0);
+    }
+
     #[test]
     fn a_build_script_is_left_alone() {
         let s = Slot::new("script");
-        for n in 1..=4 {
+        for n in 1..=6 {
             s.unit("a", "build-script-build-script-build", n, "build.rs", 90);
         }
         assert!(!s.sweep().any());
@@ -323,6 +392,12 @@ mod tests {
         let s = Slot::new("inc");
         s.write("debug/deps/a-0000000000000001.x.rcgu.o", "x", 7);
         s.write("debug/deps/a-0000000000000002.x.rcgu.o", "x", 1);
+        // いまの実行ファイルが指すものは、控えと同じ実体
+        s.write("debug/deps/a-0000000000000003.x.rcgu.o", "x", 9);
+        std::fs::hard_link(s.at("debug/deps/a-0000000000000003.x.rcgu.o"), s.at("debug/linked")).unwrap();
+        s.write("aarch64-apple-darwin/debug/.cargo-lock", "", 0);
+        s.write("aarch64-apple-darwin/debug/.fingerprint/x", "", 0);
+        s.write("aarch64-apple-darwin/debug/deps/a-0000000000000004.x.rcgu.o", "x", 9);
         for n in 0..10 {
             s.write(&format!("debug/incremental/a-{n}/s-1/x.bin"), "x", 0);
             let at = SystemTime::now() - Duration::from_secs((20 + n) * 3600);
@@ -332,8 +407,8 @@ mod tests {
             }
         }
         let got = s.sweep();
-        assert_eq!((got.objects, got.incremental), (1, 2));
-        assert!(s.at("debug/deps/a-0000000000000002.x.rcgu.o").exists());
+        assert_eq!((got.objects, got.incremental), (2, 2));
+        assert!([2, 3].iter().all(|n| s.at(&format!("debug/deps/a-000000000000000{n}.x.rcgu.o")).exists()));
         assert!(s.at("debug/incremental/a-7").exists() && !s.at("debug/incremental/a-8").exists());
     }
 
@@ -356,6 +431,13 @@ mod tests {
         std::fs::remove_dir_all(link.at("")).unwrap();
         std::os::unix::fs::symlink(s.at(""), link.0.join("target")).unwrap();
         assert!(!link.sweep().any());
+        // `target` は本物で、中がリンク
+        for inner in ["debug", "debug/deps", "debug/.fingerprint"] {
+            let link = Slot::new("safe-inner");
+            let _ = std::fs::remove_dir_all(link.at(inner));
+            std::os::unix::fs::symlink(s.at(inner), link.at(inner)).unwrap();
+            assert!(!link.sweep().any(), "{inner}");
+        }
         assert_eq!(s.sweep().objects, 1);
     }
 }
