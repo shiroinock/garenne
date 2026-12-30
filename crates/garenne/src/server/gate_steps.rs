@@ -291,7 +291,7 @@ fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<(Verdict, Vec<S
     // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
     let Change { effects, .. } = change(Since::Main)?;
     let on_ci = crate::review::each(&effects, |e| &e.ci);
-    if let Some(why) = crate::gate::dropped(f, &on_ci) {
+    if let Some(why) = crate::gate::dropped(f, &on_ci, head) {
         return Ok((Verdict::Moved(why), Vec::new()));
     }
     if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Since::Start(&t.start))?.effects) {

@@ -390,7 +390,7 @@ impl StepRun {
         match self.result {
             _ if self.on_ci.is_empty() => "",
             Some(RunResult::Skipped) => "(GitHub で見る)",
-            Some(RunResult::Passed) => "(GitHub でも見る)",
+            Some(RunResult::Passed) => "(手元の分。GitHub でも見る)",
             _ => "",
         }
     }

@@ -158,10 +158,9 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
         // 同じ名前の検査が2つ以上あれば、その全部
         let shown = crate::github::one_line(name);
         // 検査の名前は、見せる形に切り詰めて持っている。長い名前は、末尾だけ違う別の検査と見分けられない
-        if shown != *name || name.chars().count() >= crate::github::NAME_MAX {
+        if shown != *name {
             return Verdict::Stuck(format!(
-                "方針が GitHub で見るとした検査「{shown}」は、名前が長すぎるか、見えない文字があって、見分けられない({} 字まで)",
-                crate::github::NAME_MAX - 1
+                "方針が GitHub で見るとした検査「{shown}」は、名前が長すぎるか、見えない文字があって、見分けられない(100 字まで)"
             ));
         }
         let same: Vec<_> = pr.checks.iter().filter(|c| c.name == shown).collect();
@@ -192,14 +191,15 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
 
 /// GitHub で見るとした検査のうち、今の方針 `on_ci` には無いもの。手元でも GitHub でも見ないまま、見たことに
 /// しないように、検査の段からやり直す
-pub fn dropped(f: &Flow, on_ci: &[String]) -> Option<String> {
+pub fn dropped(f: &Flow, on_ci: &[String], head: &str) -> Option<String> {
     use crate::workflow::{Builtin, Script, StepKind};
     let wf = crate::workflow::parse(&f.def).ok()?;
     let checks =
         wf.steps.iter().filter(|s| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Checks), .. }));
     let last = checks.filter_map(|s| f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()));
     let done = [Some(RunResult::Skipped), Some(RunResult::Passed)];
-    let mut left = last.filter(|r| done.contains(&r.result)).flat_map(|r| &r.on_ci);
+    // 前の commit で決めたことは、今の中身には関わらない
+    let mut left = last.filter(|r| r.head == head && done.contains(&r.result)).flat_map(|r| &r.on_ci);
     let gone = left.find(|name| !on_ci.contains(name))?;
     Some(format!("GitHub で見るとした検査「{}」が、今の方針には無い", crate::github::one_line(gone)))
 }
@@ -374,9 +374,10 @@ mod tests {
         // 切り詰めると同じになる名前は、ほかの検査の結果で通さない
         let long = "x".repeat(100);
         let seen = Seen { checks: vec![check(&long, Some(true), false)], ..pr(&[]) };
-        for name in [long.clone(), format!("{long}-a")] {
-            assert!(matches!(on_ci(&[name], &seen, DONE), Verdict::Stuck(w) if w.contains("長すぎる")));
-        }
+        assert!(matches!(on_ci(&[format!("{long}-a")], &seen, DONE), Verdict::Stuck(w) if w.contains("長すぎる")));
+        assert_eq!(on_ci(&[long], &seen, DONE), Verdict::Pass);
+        let odd = Seen { checks: vec![check("nix x…", Some(true), false)], ..pr(&[]) };
+        assert!(matches!(on_ci(&["nix x".into()], &odd, DONE), Verdict::Stuck(_)));
         // 方針に何も無ければ、見ない
         assert_eq!(on_ci(&[], &pr(&[]), DONE), Verdict::Pass);
     }
@@ -389,7 +390,8 @@ mod tests {
             let mut f = flow(&[("checks", "h", result)]);
             f.def = def.into();
             f.runs[0].on_ci = names(left);
-            dropped(&f, &names(now))
+            assert_eq!(dropped(&f, &names(now), "new"), None);
+            dropped(&f, &names(now), "h")
         };
         let skipped = RunResult::Skipped;
         assert_eq!(of(skipped, &["test"], &["test", "lint"]), None);
