@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 
 const LINE_VERSION: u32 = 1;
 
+/// 前の版の本体への印。クラウドに頼んだものの「先に済ませるもの」の終わりに、記録の上でだけ足す。前の版は、クラウドに頼んだという行を
+/// 読めずに飛ばすが、無いチケットは「まだ済んでいない」とみなすので、手元のリードに渡さない(断る文に、このまま出る)。
+/// この版は、読むときに外す
+const ASKED: &str = "クラウドに依頼済み";
+
 /// チケットの ID の頭
 const PREFIX: &str = "tk-";
 
@@ -702,6 +707,8 @@ pub struct Tickets {
     last_once: Option<String>,
     /// 窓口に知らせた、クラウドに出す番のもの(出す番になったときと、時間を過ぎたときの、1度ずつ)
     told_turns: std::collections::BTreeSet<Turn>,
+    /// 前の版への印([`ASKED`])を付けてあるもの
+    marked: std::collections::BTreeSet<String>,
     /// 試験で、あと何回書いたら、書けなくするか
     #[cfg(test)]
     fail_after: Option<u32>,
@@ -765,7 +772,7 @@ impl Tickets {
                 }
                 if let Some(v) = edit.short {
                     if v.is_empty() {
-                        *self.again.entry(id).or_default() += 1;
+                        *self.again.entry(id.clone()).or_default() += 1;
                     }
                     (t.short, t.short_auto) = (Some(v).filter(|s| !s.is_empty()), false);
                 }
@@ -778,7 +785,13 @@ impl Tickets {
                 if let Some(v) = edit.priority {
                     t.priority = v;
                 }
-                if let Some(v) = edit.after {
+                if let Some(mut v) = edit.after {
+                    if v.iter().any(|a| a == ASKED) {
+                        self.marked.insert(id);
+                    } else {
+                        self.marked.remove(&id);
+                    }
+                    v.retain(|a| a != ASKED);
                     t.after = v;
                 }
                 if let Some(v) = edit.place {
@@ -921,6 +934,28 @@ impl Tickets {
         v
     }
 
+    /// 前の版への印を、付けるか外す
+    fn mark(&mut self, id: &str, on: bool) -> Result<()> {
+        if self.marked.contains(id) == on {
+            return Ok(());
+        }
+        let mut after = self.get(id)?.after.clone();
+        after.extend(on.then(|| ASKED.to_string()));
+        self.write(Event::Edited { id: id.into(), edit: Edit { after: Some(after), ..Default::default() } })
+    }
+
+    /// 前の版への印を、いまの様子に合わせる。書けなくても、この版では困らないので、次に見直すときに回す
+    fn fix_marks(&mut self) {
+        let asked = |t: &Ticket| !t.state.closed() && t.cloud.as_ref().is_some_and(|o| !o.turn());
+        let off = self.list.values().filter(|t| asked(t) != self.marked.contains(&t.id));
+        for (id, on) in off.map(|t| (t.id.clone(), asked(t))).collect::<Vec<_>>() {
+            if let Err(e) = self.mark(&id, on) {
+                eprintln!("garenne: チケット {id} に、前の版への印を書けない: {e:#}");
+                return;
+            }
+        }
+    }
+
     fn cloud(&mut self, id: &str, did: Did) -> Result<Ticket> {
         self.record(id, Event::Cloud { id: id.into(), did })
     }
@@ -1030,6 +1065,7 @@ impl Tickets {
 
     /// クラウドに出すかを、並んでいる順に決めて残す。`public` は、リポジトリごとの、公開か(確かめられなければ、そのわけ)
     pub fn place(&mut self, public: &BTreeMap<String, Result<bool, String>>, max: usize) -> Result<()> {
+        self.fix_marks();
         self.drop_turns(public, Some(max))?;
         for id in self.placeable().into_iter().map(|t| t.id.clone()).collect::<Vec<_>>() {
             let t = self.get(&id)?;
@@ -1058,13 +1094,17 @@ impl Tickets {
     ) -> Result<Ticket> {
         // 公開かと上限は、呼び手が先に確かめる([`Tickets::askable`])。ここでは、取りやめを記録しそびれたものを断る
         self.askable(id, Ok(true), usize::MAX)?;
+        // 頼んだのに、前の版が渡せるときを作らないように、先に印を付ける
+        self.mark(id, true)?;
         self.cloud(id, Did::Sent { by, session, branch, said })
     }
 
     /// 人か窓口が、クラウドに出すのを取りやめて、手元に戻す
     pub fn bring_back(&mut self, id: &str, by: Option<String>, why: String) -> Result<Ticket> {
         self.in_cloud(id)?;
-        self.cloud(id, Did::Back { by, why, keep: true })
+        let t = self.cloud(id, Did::Back { by, why, keep: true })?;
+        self.fix_marks();
+        Ok(t)
     }
 
     /// タスク `task` が抱えているもの
@@ -1115,7 +1155,10 @@ impl Tickets {
             Some(b) => Some(check_body(Some(b))?.unwrap_or_default()),
             None => None,
         };
-        let after = edit.after.map(|a| self.check_after(Some(id), a)).transpose()?;
+        let mut after = edit.after.map(|a| self.check_after(Some(id), a)).transpose()?;
+        if let Some(a) = after.as_mut().filter(|_| self.marked.contains(id)) {
+            a.push(ASKED.into());
+        }
         self.write(Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })?;
         // 直して当てはまらなくなったものを、窓口が頼む前に取りやめる
         self.drop_turns(&BTreeMap::new(), None)
@@ -1156,7 +1199,9 @@ impl Tickets {
             let why = format!("チケットが「{}」になった", moved.to.label());
             self.cloud(id, Did::Back { by: moved.by.clone(), why, keep: false })?;
         }
-        self.record(id, Event::Moved { id: id.into(), moved })
+        let t = self.record(id, Event::Moved { id: id.into(), moved })?;
+        self.fix_marks();
+        Ok(t)
     }
 
     /// 前の版では、窓口が書いたものは人の言葉が無くても未着手だった。まだ知らせ終えていなければ、それを候補に移す
@@ -1462,6 +1507,61 @@ mod tests {
         // 次の見直しで、取りやめる
         t.place(&BTreeMap::new(), 3).unwrap();
         assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, StayKind::NeedsMac);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 前の版の本体が読んだときの、渡せるもの(`cloud` の行は読めずに飛ばす。無いチケットを待つものは、渡さない)
+    fn ready_in_the_old_core(dir: &Path) -> Vec<String> {
+        let mut all: BTreeMap<String, (Vec<String>, String)> = BTreeMap::new();
+        let text = std::fs::read_to_string(dir.join("tickets.jsonl")).unwrap();
+        for v in text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()) {
+            let list = |v: &serde_json::Value| serde_json::from_value::<Vec<String>>(v.clone()).ok();
+            let word = |v: &serde_json::Value| v.as_str().unwrap().to_string();
+            match v["t"].as_str().unwrap() {
+                "created" => {
+                    let t = &v["ticket"];
+                    all.insert(word(&t["id"]), (list(&t["after"]).unwrap_or_default(), word(&t["state"])));
+                }
+                "edited" => {
+                    if let Some(after) = list(&v["edit"]["after"]) {
+                        all.get_mut(v["id"].as_str().unwrap()).unwrap().0 = after;
+                    }
+                }
+                "moved" => all.get_mut(v["id"].as_str().unwrap()).unwrap().1 = word(&v["moved"]["to"]),
+                _ => {}
+            }
+        }
+        let closed = |id: &String| all.get(id).is_some_and(|t| t.1 == "done" || t.1 == "cancelled");
+        let ready = all.iter().filter(|(_, (after, state))| state == "todo" && after.iter().all(closed));
+        ready.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// 指摘 10
+    #[test]
+    fn the_previous_core_does_not_hand_out_what_the_cloud_was_asked_to_do() {
+        let (dir, mut t, a) = with_turn("old-core");
+        let first = t.add(ticket("first", Priority::Normal, &[])).unwrap().id;
+        let mine = std::slice::from_ref(&a);
+        assert!(ready_in_the_old_core(&dir).contains(&a));
+        t.sent(&a, None, "s".into(), "b".into(), None).unwrap();
+        assert!(!ready_in_the_old_core(&dir).contains(&a), "前の版が、頼んだものを手元に渡す");
+        // この版では、先に済ませるものに見えない。直しても、前の版への印は残る
+        assert!(t.get(&a).unwrap().after.is_empty() && t.waiting(t.get(&a).unwrap()).is_empty());
+        t.edit(&a, Edit { after: Some(vec![first.clone()]), ..Default::default() }).unwrap();
+        t.shift(&first, to(State::Done, None)).unwrap();
+        assert_eq!(t.get(&a).unwrap().after, [first]);
+        assert!(ready_in_the_old_core(&dir).is_empty());
+        assert_eq!(Tickets::load(&dir).unwrap().list, t.list);
+        // 手元に戻せば、前の版でも渡せる
+        t.bring_back(&a, None, "x".into()).unwrap();
+        assert_eq!(ready_in_the_old_core(&dir), mine);
+        // 済んだものを戻したときも、同じ
+        t.edit(&a, Edit { place: Some(Where::Anywhere), ..Default::default() }).unwrap();
+        t.place(&BTreeMap::from([("/r".to_string(), Ok(true))]), 3).unwrap();
+        t.sent(&a, None, "s".into(), "b".into(), None).unwrap();
+        t.shift(&a, to(State::Done, None)).unwrap();
+        t.shift(&a, to(State::Todo, None)).unwrap();
+        assert_eq!(ready_in_the_old_core(&dir), mine);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
