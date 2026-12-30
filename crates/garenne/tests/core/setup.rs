@@ -69,6 +69,7 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     let keys: Vec<String> =
         left()[0]["left"].as_array().unwrap().iter().map(|m| m["key"].as_str().unwrap().to_string()).collect();
     assert!(!l.cli(&["setup", "done", "push", "x"]).status.success());
+    assert!(!l.cli(&["setup", "done", "push", &keys[1]]).status.success(), "順番を飛ばせない");
     for (i, k) in keys.iter().enumerate() {
         assert_eq!(left()[0]["left"].as_array().unwrap().len(), keys.len() - i);
         assert!(!kept().contains("hidden"), "{}", kept());

@@ -72,6 +72,12 @@ pub fn setup() -> Feature {
             ),
             made("1password", "鍵を入れたアイテム", "1Password", "鍵を無効にしたあとで、アイテムを消す。"),
             made(
+                "op",
+                "`op` を呼ぶスクリプトと、サービスアカウントのトークン",
+                "push.toml に書いた場所と、トークンの置き場(キーチェーンなど)",
+                "通知のためだけに作ったものなら、1Password のサイトでサービスアカウントを消し、トークンとスクリプトも消す。ほかでも使っているなら、そのままでよい。",
+            ),
+            made(
                 "p8",
                 "落とした鍵のファイル(.p8)",
                 "落とした Mac の「ダウンロード」など",
@@ -104,10 +110,7 @@ pub const STEPS: &[Step] = &[
         makes: &["apple-key", "p8"],
         how: "Apple の開発者サイトの Keys で、APNs の鍵(Sandbox、このアプリだけ)を作り、鍵のファイル(`.p8`)を落とす。落とせるのは1回だけ。",
     },
-    Step {
-        makes: &["1password"],
-        how: "1Password に、鍵のファイルと、鍵の ID・Team ID を入れる。",
-    },
+    Step { makes: &["1password"], how: "1Password に、鍵のファイルと、鍵の ID・Team ID を入れる。" },
     Step {
         makes: &["push.env.tpl"],
         how: "`~/.config/garenne/push.env.tpl` に、鍵の場所を書く。値そのものを書くと断る。
@@ -119,8 +122,12 @@ GARENNE_APNS_TEAM_ID=op://<ボルト>/<アイテム>/team_id
 ```",
     },
     Step {
+        makes: &["op"],
+        how: "1Password の `op` を、確かめを出さずにサービスアカウントで動かすスクリプトを用意する(もうあれば、それを使う)。トークンをキーチェーンなどから取り出して、本物の `op` に渡す。シェルの環境にだけ入れても、もう動いている本体には渡らない。人のサインインは使わない。",
+    },
+    Step {
         makes: &["push.toml"],
-        how: "`~/.config/garenne/push.toml` に、`op` の場所を書く。garenne から呼んで、確かめを出さずに、サービスアカウントで読めるものにする(人のサインインは使わない)。トークンをシェルの環境にだけ入れても、もう動いている本体には渡らない。トークンをキーチェーンなどから取り出して本物の `op` に渡す、小さいスクリプトを置き、その場所を書く。
+        how: "`~/.config/garenne/push.toml` に、そのスクリプトの場所を書く。
 
 ```toml
 op = \"/opt/bin/op\"
@@ -138,16 +145,24 @@ pub fn unused(data_dir: &Path, r: &Rec, now: u64) -> Option<String> {
     if crate::phone::devices(data_dir) == Some(0) {
         return Some("登録したスマホが1台も無い".into());
     }
-    // すぐには言わない(つながらないだけのことがある)
-    if r.bad_ms.is_some_and(|t| old(t, 1)) {
+    // 1度しくじっただけなら言わない(つながらなかっただけのことがある)。もう呼ばないと決めたあとは、やり直さないので、日がたったかで見る
+    if r.bad_ms.is_some_and(|(first, last)| last - first >= DAY || (old(first, 1) && stopped(data_dir).is_some())) {
         return Some("鍵を読めないまま、1日たった".into());
     }
     old(r.used_ms.unwrap_or(r.first_ms), 30).then(|| "30 日のあいだ、1通も送っていない".into())
 }
 
-/// 鍵を読めたかを、使っているかの記録に残す
+/// 鍵を読めたかを、使っているかの記録に残す(読めないほうは、数秒おきに来るので、1時間に1度だけ書く)
 pub fn note_key(data_dir: &Path, ok: bool) {
-    crate::setup::note(data_dir, SETUP, |r| r.bad_ms = if ok { None } else { r.bad_ms.or(Some(now_ms())) });
+    crate::setup::note(data_dir, SETUP, |r| {
+        let now = now_ms();
+        r.bad_ms = match r.bad_ms {
+            _ if ok => None,
+            None => Some((now, now)),
+            Some((first, last)) if now.saturating_sub(last) >= 3600 * 1000 => Some((first, now)),
+            same => same,
+        };
+    });
 }
 
 /// 端末ごとの、通知の届け先

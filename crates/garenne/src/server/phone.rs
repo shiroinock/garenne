@@ -812,7 +812,12 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
     if !with_push(core, move |p| p.keep(&alive)).await? || !on {
         return Ok(false);
     }
-    let Some(settings) = tokio::task::spawn_blocking(crate::push::Settings::load).await?? else { return Ok(false) };
+    let data = core.data_dir.clone();
+    let load = move || {
+        // 設定の形が違うときも、鍵を読めないのと同じ
+        crate::push::Settings::load().inspect_err(|_| crate::push::note_key(&data, false))
+    };
+    let Some(settings) = tokio::task::spawn_blocking(load).await?? else { return Ok(false) };
     if !see_asks(core).await? || !send {
         return Ok(false);
     }

@@ -70,9 +70,12 @@ pub struct Rec {
     /// 最後に働いた時刻
     #[serde(default)]
     pub used_ms: Option<u64>,
-    /// 鍵を読めなくなった時刻(読めたら消す)
+    /// 続けて鍵を読めないあいだの、初めと最後の時刻(読めたら消す)
     #[serde(default)]
-    pub bad_ms: Option<u64>,
+    pub bad_ms: Option<(u64, u64)>,
+    /// 設定を外してある
+    #[serde(default)]
+    off: bool,
     /// 使わなくなったと分かった時刻
     #[serde(default)]
     unused_ms: Option<u64>,
@@ -95,7 +98,7 @@ pub struct Unused {
     pub id: String,
     pub name: String,
     pub why: String,
-    /// 残っている設定のファイル
+    /// この Mac に残っている、設定のファイルと記録
     pub files: Vec<PathBuf>,
     /// 人が片付けるもの(順番どおり。済んだものは入れない)
     pub left: Vec<Made>,
@@ -146,7 +149,9 @@ fn files(config: Option<&Path>, f: &Feature) -> Result<Vec<PathBuf>> {
         let name = e.file_name().to_string_lossy().into_owned();
         // `push.toml` は `push.toml.off` に当たり、`push.tomlx` には当たらない
         let ours = |f: &String| {
-            name.strip_prefix(f.as_str())
+            // 大文字と小文字を区別しないボリュームでは、違う書き方でも本体が読む
+            name.to_ascii_lowercase()
+                .strip_prefix(f.as_str())
                 .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         };
         if f.files.iter().any(ours) && !e.file_type()?.is_dir() {
@@ -155,6 +160,11 @@ fn files(config: Option<&Path>, f: &Feature) -> Result<Vec<PathBuf>> {
     }
     out.sort();
     Ok(out)
+}
+
+/// 残っている、データの置き場の記録
+fn records(data: &Path, f: &Feature) -> Vec<PathBuf> {
+    f.data.iter().filter(|n| !n.contains('/')).map(|n| data.join(n)).filter(|p| p.exists()).collect()
 }
 
 /// いまの様子に合わせ、使っていないものを返す。片付け終えたものは、記録から消す
@@ -177,6 +187,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             first_ms: now,
             used_ms: None,
             bad_ms: None,
+            off: false,
             unused_ms: None,
             told: false,
             done: BTreeMap::new(),
@@ -184,15 +195,18 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
         });
         rec.feature = feature;
         let main = rec.feature.files.first().cloned().unwrap_or_default();
-        let on = files.iter().any(|p| p.file_name().is_some_and(|n| n == main.as_str()));
+        let on = files.iter().any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(&main)));
+        if on && rec.off {
+            // また使い始めた。前に使っていたころの時刻と、片付けた印・残す印は、当てにならない
+            (rec.first_ms, rec.used_ms, rec.bad_ms, rec.unused_ms) = (now, None, None, None);
+            (rec.told, rec.kept) = (false, None);
+            rec.done.clear();
+        }
+        rec.off = !on;
         let why = match k {
             None => Some("この版の garenne には、もう無い機能".into()),
             Some(_) if !on => Some(format!("設定({main})を外してある")),
-            Some((k, _)) => {
-                // また使い始めたなら、作り直しているので、前に片付けた印は当てにならない
-                rec.done.clear();
-                (k.unused)(data, rec, now)
-            }
+            Some((k, _)) => (k.unused)(data, rec, now),
         };
         let Some(why) = why else {
             (rec.unused_ms, rec.told, rec.kept) = (None, false, None);
@@ -204,6 +218,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             book.remove(&id);
             continue;
         }
+        let files = files.into_iter().chain(records(data, &rec.feature)).collect();
         out.push(Unused { id, name: rec.feature.name.clone(), why, files, left, kept: rec.kept.clone() });
     }
     Ok(out)
@@ -303,8 +318,8 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
         // 使っているかを決める始めの1つから消す(途中でしくじっても、機能は止まっている)
         let mut all = files(config.as_deref(), &f)?;
         let main = f.files.first().cloned().unwrap_or_default();
-        all.sort_by_key(|p| p.file_name().is_none_or(|n| n != main.as_str()));
-        all.extend(f.data.iter().filter(|n| !n.contains('/')).map(|n| data.join(n)).filter(|p| p.exists()));
+        all.sort_by_key(|p| p.file_name().is_none_or(|n| !n.eq_ignore_ascii_case(&main)));
+        all.extend(records(data, &f));
         let names: String = all.iter().map(|p| format!("  {}\n", p.display())).collect();
         if !yes {
             return Ok(if all.is_empty() {
@@ -324,7 +339,12 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
         let rest: Vec<String> = rest.iter().filter(|u| u.id == id).flat_map(lines).map(|l| l + "\n").collect();
         Ok(format!("消した:\n{names}{}", rest.concat()))
     };
-    if yes { edit(data, run) } else { run(&mut read(data)?) }
+    if !yes {
+        return run(&mut read(data)?);
+    }
+    // 消している途中で落ちても、人が片付けるものの一覧を失わないように、先に記録だけを書く
+    edit(data, |book| refresh(book, config.as_deref(), data, now_ms()).map(drop))?;
+    edit(data, run)
 }
 
 /// `garenne setup keep` と `drop`:止めているが残す、という人の決めごとを書く(`why`)か、外す(None)。また使い始めたら、自分で外れる
@@ -358,6 +378,10 @@ pub fn done(data: &Path, id: &str, key: &str) -> Result<String> {
         };
         if !files(config.as_deref(), &r.feature)?.is_empty() {
             bail!("先に、この Mac の設定のファイルを片付ける(`garenne setup remove {id}`)");
+        }
+        // 順番を守る(鍵を無効にする前に、鍵の写しを消したことにしない、など)
+        if let Some(first) = r.feature.made.iter().take_while(|m| m.key != key).find(|m| !r.done.contains_key(&m.key)) {
+            bail!("先に「{}」を片付ける(`garenne setup done {id} {}`)", first.what, first.key);
         }
         let said = format!("片付けた: {}\n", m.what);
         r.done.insert(key.into(), now);
@@ -416,7 +440,8 @@ mod tests {
             names.insert(format!("{}.md", f.id));
         }
         let dir = format!("{}/../../docs/setup", env!("CARGO_MANIFEST_DIR"));
-        for e in std::fs::read_dir(dir).unwrap() {
+        // 最後の機能を消したあとは、フォルダごと無い
+        for e in std::fs::read_dir(dir).into_iter().flatten() {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
             assert!(
                 names.contains(&name),
@@ -497,9 +522,6 @@ mod tests {
         }
         let listed = FEATURES.iter().flat_map(|k| (k.feature)().files);
         let known: BTreeSet<String> = PLAIN.iter().map(|s| s.to_string()).chain(listed).collect();
-        // lib.rs は、フォルダそのものを決めるところ
-        read.remove(".config");
-        read.remove("garenne");
         assert_eq!(
             read, known,
             "設定のフォルダから読むものが増えたか減った。人が外に作るもの(鍵・アイテムなど)が要るなら、片付け方の一覧を書いて FEATURES に足す。\
@@ -526,8 +548,13 @@ mod tests {
         assert_eq!(why(day, &|_| {}), None);
         assert!(why(32 * day, &|_| {}).unwrap().contains("30 日"));
         assert_eq!(why(32 * day, &|r| r.used_ms = Some(31 * day)), None);
-        assert_eq!(why(32 * day, &|r| r.bad_ms = Some(32 * day - 1)), None, "つながらないだけかもしれない");
-        assert!(why(33 * day, &|_| {}).unwrap().contains("鍵"));
+        assert_eq!(why(33 * day, &|r| r.bad_ms = Some((32 * day, 32 * day + 1))), None, "1度しくじっただけ");
+        assert!(why(33 * day, &|r| r.bad_ms = Some((32 * day, 33 * day))).unwrap().contains("鍵"));
+        std::fs::write(d.join("push.stopped"), "told\n").unwrap();
+        assert!(
+            why(33 * day, &|r| r.bad_ms = Some((32 * day, 32 * day))).unwrap().contains("鍵"),
+            "もう呼ばないので、やり直さない"
+        );
         assert_eq!(why(33 * day, &|r| r.bad_ms = None), None);
         // 登録の記録が読めなければ、登録が無いとは言わない
         std::fs::write(d.join("phone.jsonl"), "{\"v\":9}\n").unwrap();
@@ -535,7 +562,14 @@ mod tests {
         std::fs::rename(c.join("push.toml"), c.join("push.toml.off")).unwrap();
         assert!(why(33 * day, &|_| {}).unwrap().contains("外して"));
         let u = refresh(&mut book, Some(&c), &d, 33 * day).unwrap().pop().unwrap();
-        assert_eq!(u.files, [c.join("push.env.tpl"), c.join("push.toml.off")]);
+        assert_eq!(u.files, [c.join("push.env.tpl"), c.join("push.toml.off"), d.join("push.stopped")]);
+        // 長く止めてから戻したら、使い始めたばかりとして数え直し、残す印も外れる
+        std::fs::remove_file(d.join("push.stopped")).unwrap();
+        book.values_mut().for_each(|r| r.kept = Some("のちに使う".into()));
+        assert!(refresh(&mut book, Some(&c), &d, 90 * day).unwrap()[0].kept.is_some());
+        std::fs::rename(c.join("push.toml.off"), c.join("push.toml")).unwrap();
+        assert!(refresh(&mut book, Some(&c), &d, 99 * day).unwrap().is_empty());
+        assert!(book["push"].kept.is_none() && book["push"].first_ms == 99 * day);
     }
 
     /// 機能のコードが先に消えても、写しておいた一覧から出し続け、片付けられる
@@ -555,6 +589,7 @@ mod tests {
             first_ms: 1,
             used_ms: Some(1),
             bad_ms: None,
+            off: false,
             unused_ms: None,
             told: false,
             done: BTreeMap::new(),
