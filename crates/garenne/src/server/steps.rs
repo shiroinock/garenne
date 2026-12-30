@@ -428,7 +428,11 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
-    let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
+    // はじめに作ったものと、直したものが違うことがあるので、最後に作った段の記録を先に見る
+    let made = match s.f.maker() {
+        Some(a) => Some(a),
+        None => made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent),
+    };
     let looks = looks(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));

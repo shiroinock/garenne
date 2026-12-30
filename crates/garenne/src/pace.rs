@@ -59,14 +59,14 @@ pub fn weekly(windows: &[UsageWindow]) -> Option<&UsageWindow> {
 }
 
 /// いまの週を読む。Err は、当てにならないわけ
-pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, String> {
+pub fn week(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Week, String> {
     let usage = usage.ok_or("使用量がまだ取れていない")?;
     if let Some(why) = &usage.why {
         return Err(format!("使用量を取れない:{why}"));
     }
     let at_ms = usage.at_ms.filter(|at| now.saturating_sub(*at) <= FRESH).ok_or("使用量の数字が古い")?;
     let w = weekly(&usage.windows).ok_or("週の枠の数字が無い")?;
-    if idle(agent, w, now) {
+    if idle(agent, w, lines, now) {
         return Err("この週は、まだ使い始めていない".into());
     }
     let resets_ms = w.resets_ms.filter(|r| *r > now && *r <= now + WEEK).ok_or("週の枠が戻る時刻が分からない")?;
@@ -75,8 +75,14 @@ pub fn week(agent: Agent, usage: Option<&AgentUsage>, now: u64) -> Result<Week, 
 }
 
 /// 枠が戻ったまま、まだ使い始めていないか
-fn idle(agent: Agent, w: &UsageWindow, now: u64) -> bool {
-    agent == Agent::Codex && w.used == 0 && w.resets_ms.is_some_and(|r| r > now + IDLE)
+fn idle(agent: Agent, w: &UsageWindow, lines: &[Line], now: u64) -> bool {
+    // 戻る時刻が同じまま、割合だけが下がったのなら、違う
+    let fell = || {
+        let near = lines.iter().filter(|l| l.agent == agent && now.saturating_sub(l.at_ms) < WEEK);
+        near.filter_map(|l| weekly(&l.windows))
+            .any(|b| b.used > WOBBLE && b.resets_ms.is_some() && !later_round(b.resets_ms, w.resets_ms))
+    };
+    agent == Agent::Codex && w.used == 0 && w.resets_ms.is_some_and(|r| r > now + IDLE) && !fell()
 }
 
 /// 仕事を振り分けるときに見る、週の枠の様子
@@ -104,16 +110,7 @@ impl From<Pace> for Look {
 /// `agent` の週の枠の様子。Err は、当てにならないわけ
 pub fn look(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Look, String> {
     let fresh = |u: &&AgentUsage| u.why.is_none() && u.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH);
-    if usage.filter(fresh).and_then(|u| weekly(&u.windows)).is_some_and(|w| idle(agent, w, now)) {
-        // 戻る時刻が同じまま割合だけ下がったのなら、まだ使い始めていないのではない
-        let w = usage.and_then(|u| weekly(&u.windows));
-        let same = |l: &&Line| l.agent == agent && now.saturating_sub(l.at_ms) < WEEK;
-        let used = lines.iter().filter(same).filter_map(|l| weekly(&l.windows)).any(|b| {
-            b.used > WOBBLE && b.resets_ms.is_some() && !later_round(b.resets_ms, w.and_then(|w| w.resets_ms))
-        });
-        if used {
-            return Err(PUT_BACK.into());
-        }
+    if usage.filter(fresh).and_then(|u| weekly(&u.windows)).is_some_and(|w| idle(agent, w, lines, now)) {
         return Ok(Look::Fresh { used: 0, elapsed: 0.0 });
     }
     pace(agent, usage, lines, now).map(Look::from)
@@ -132,7 +129,7 @@ fn round(agent: Agent, week: &Week, lines: &[Line], now: u64) -> Vec<(u64, u32)>
 
 /// `agent` の週の枠のペース。`usage` はいまの数字、`lines` は使用量の記録(古いものから)。Err は、当てにならないわけ
 pub fn pace(agent: Agent, usage: Option<&AgentUsage>, lines: &[Line], now: u64) -> Result<Pace, String> {
-    let week = week(agent, usage, now)?;
+    let week = week(agent, usage, lines, now)?;
     let round = round(agent, &week, lines, now);
     // いまの数字とだけ比べる(戻されたあとで前の割合を越えると、分からなくなる)。これまでの記録では、枠が戻されるとリセットの
     // 時刻も変わり、別の週として扱える。途中の下がりを全部見ると、答えの誤りが1つ混ざるだけで、週の終わりまで見込みが止まる
@@ -327,11 +324,11 @@ pub fn paces(usage: &AgentUsage, lines: &[Line], now: u64) -> Vec<UsagePace> {
             p.start_ms = resets.zip(span(&w.name)).and_then(|(r, s)| r.checked_sub(s)).filter(|s| *s <= now);
             return p;
         }
-        let week = match week(usage.agent, Some(usage), now) {
+        let week = match week(usage.agent, Some(usage), lines, now) {
             Ok(w) => w,
             Err(why) => {
                 // まだ使い始めていなければ、期間はいまから
-                if usage.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH) && idle(usage.agent, w, now) {
+                if usage.at_ms.is_some_and(|at| now.saturating_sub(at) <= FRESH) && idle(usage.agent, w, lines, now) {
                     p.start_ms = Some(now);
                     p.before = before(usage.agent, lines, now, now);
                 }
@@ -492,6 +489,11 @@ mod tests {
         assert_eq!((p.start_ms, ends(&p)), (Some(began), vec![(6, back)]));
         assert_eq!(p.points.last().map(|p| p.used), Some(10));
         assert!(p.end_mean.is_none() && p.why.is_some());
+        // 始まって1時間のうちに、戻る時刻が同じまま下がったら、振り分けと同じく、使い始めていないとは見ない
+        let first = [line(START + 60_000, 8, END), line(START + 30 * 60_000, 0, END)];
+        let p = one(&first);
+        assert_eq!((p.start_ms, p.points.len()), (Some(START), 2));
+        assert!(p.why.unwrap().contains("途中で戻された"));
         // もう一度戻った
         let again = began + 11 * HOUR;
         lines.push(line(again, 0, again + WEEK));

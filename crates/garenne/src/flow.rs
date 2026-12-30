@@ -966,6 +966,15 @@ impl Flow {
         }
     }
 
+    /// いまの中身を最後に作ったエージェント(記録の無いものなら無し)
+    pub fn maker(&self) -> Option<crate::session::Agent> {
+        // 記録の無いものが、そのあとに直していれば、分からない
+        let wf = crate::workflow::parse(&self.def).ok()?;
+        let agents = |id: &str| wf.steps.iter().any(|s| s.id == id && matches!(s.kind, StepKind::Agent { .. }));
+        let last = self.runs.iter().rfind(|r| r.result == Some(RunResult::Passed) && agents(&r.step))?;
+        last.made.as_ref().map(|m| m.agent)
+    }
+
     /// このワークフローで、実装 `made` と別のエージェントが、commit `head` をもう見たか(直す前のものを見た回と、答えを使えなかった
     /// 回は数えない)
     pub fn seen_by_other(&self, made: crate::session::Agent, head: &str) -> bool {
@@ -1404,6 +1413,45 @@ mod tests {
         let next = if accept { s.f().after_accepting(&wf) } else { s.f().after(&wf, true) };
         let judgements = vec![Judgement { finding: 1, accept, reason: Some("r".into()) }];
         s.ev(FlowEvent::Judged { n, judgements, next });
+    }
+
+    /// はじめに作ったものと直したものが違えば、直したほうを、作ったものとみなす
+    #[test]
+    fn the_last_one_who_worked_is_the_maker() {
+        use crate::session::Agent;
+        let mut s = Sim(None);
+        s.ev(FlowEvent::Started {
+            name: "x".into(),
+            def: REVIEW.into(),
+            first: "impl".into(),
+            ticket: None,
+            work: None,
+            named: false,
+        });
+        let wf = crate::workflow::parse(REVIEW).unwrap();
+        let implement = |s: &mut Sim, agent: Option<Agent>| {
+            let n = s.run();
+            if let Some(agent) = agent {
+                s.ev(FlowEvent::Made { n, made: crate::pick::Made { session: Some("x".into()), agent, pick: None } });
+            }
+            let next = s.f().after(&wf, true);
+            s.ev(FlowEvent::ended(n, RunResult::Passed, String::new(), next));
+        };
+        assert_eq!(s.f().maker(), None);
+        implement(&mut s, Some(Agent::Codex));
+        assert_eq!(s.f().maker(), Some(Agent::Codex));
+        round(&mut s, true);
+        assert_eq!(s.f().maker(), Some(Agent::Codex));
+        implement(&mut s, Some(Agent::Claude));
+        assert_eq!(s.f().maker(), Some(Agent::Claude));
+        // 前の版の記録は、だれが直したか分からない
+        // 別の目のレビューは1回だけなので、流さずに次へ
+        let (n, head) = (s.f().next_run(), "h".to_string());
+        let next = s.f().after(&wf, true);
+        s.ev(FlowEvent::Passed { n, result: RunResult::Skipped, head, note: None, next });
+        round(&mut s, true);
+        implement(&mut s, None);
+        assert_eq!(s.f().maker(), None);
     }
 
     #[test]
