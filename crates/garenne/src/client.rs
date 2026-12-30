@@ -1,6 +1,6 @@
 //! 呼び手:本体に頼む。本体が動いていなければ立てる。
 
-use crate::proto::{self, Op, Request, Response};
+use crate::proto::{self, MAX_BODY, Op, Request, Response};
 use anyhow::{Context, Result, bail};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
@@ -15,6 +15,17 @@ pub fn caller_session() -> Option<String> {
     std::env::var(crate::SESSION_ENV).ok().filter(|s| !s.is_empty())
 }
 
+/// CLI と MCP のどちらも、送り先を決める前に空の本文と長すぎる本文を断る
+pub fn check_notice(body: &str) -> Result<()> {
+    if body.trim().is_empty() {
+        bail!("本文が空");
+    }
+    if body.len() > MAX_BODY {
+        bail!("本文が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を送る");
+    }
+    Ok(())
+}
+
 /// 頼みを送り、答えの行まで読んだソケットを返す
 pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
     request_as(sock, caller_session(), op).await
@@ -22,6 +33,16 @@ pub async fn request(sock: &Path, op: Op) -> Result<(Response, BufReader<UnixStr
 
 /// 呼び手のセッションの ID を決めて頼む(ラッパーが、自分の環境に無い ID で頼むため)
 pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
+    send(sock, from, op, false).await
+}
+
+/// MCP が CLI と同じ口で頼む。呼び手を道具の入力で指定させない
+pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
+    let from = caller_session().context("セッションの ID が無い")?;
+    Ok(send(sock, Some(from), op, true).await?.0)
+}
+
+async fn send(sock: &Path, from: Option<String>, op: Op, mcp: bool) -> Result<(Response, BufReader<UnixStream>)> {
     let stream = UnixStream::connect(sock).await.with_context(|| format!("本体につなげない: {}", sock.display()))?;
     match stream.peer_cred() {
         Ok(c) if c.uid() == unsafe { libc::getuid() } => {}
@@ -34,7 +55,7 @@ pub async fn request_as(sock: &Path, from: Option<String>, op: Op) -> Result<(Re
         .into_string()
         .map_err(|p| anyhow::anyhow!("UTF-8 でないデータの置き場は使えない: {}", p.to_string_lossy()))?;
     let from_dir = std::env::current_dir().ok().and_then(|d| d.into_os_string().into_string().ok());
-    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), from_dir, op })?;
+    let mut line = serde_json::to_string(&Request { v: proto::VERSION, from, data: Some(data), from_dir, mcp, op })?;
     line.push('\n');
     stream.get_mut().write_all(line.as_bytes()).await?;
     let mut answer = String::new();

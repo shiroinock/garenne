@@ -12,6 +12,7 @@ mod inbox;
 mod leftover;
 mod lifecycle;
 mod load;
+mod mcp;
 mod names;
 mod operate;
 mod phone;

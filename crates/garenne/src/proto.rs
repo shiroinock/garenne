@@ -70,6 +70,9 @@ pub struct Request {
     /// 呼び手の作業フォルダ。タスクを2つ持つセッションの頼みが、どちらのタスクのことかを決める(前の版の呼び手には無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_dir: Option<String>,
+    /// 集計用の印。権限の判定には使わない。前の版の CLI には無い
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp: bool,
     #[serde(flatten)]
     pub op: Op,
 }

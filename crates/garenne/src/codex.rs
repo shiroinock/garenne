@@ -137,6 +137,12 @@ pub fn args(exe: &Path, session: Option<&str>) -> Result<Vec<String>> {
     out.push("-c".into());
     out.push(format!("hooks.state={{{}}}", trusted.join(",")));
     if let Some(id) = session {
+        // MCP の子には環境がそのまま渡らない。つなぎ先も渡し、試しの本体と普段の本体を混ぜない。
+        let command = serde_json::to_string(exe)?;
+        out.push("-c".into());
+        out.push(format!(
+            r#"mcp_servers.garenne={{command={command},args=["mcp"],env_vars=["GARENNE_SESSION_ID","GARENNE_CORE_SOCK","GARENNE_DATA_DIR"]}}"#
+        ));
         out.push("-c".into());
         out.push(format!("shell_environment_policy.set.{}={}", crate::SESSION_ENV, serde_json::to_string(id)?));
     }

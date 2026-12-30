@@ -110,8 +110,9 @@ pub struct SessionRec {
 pub const READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
 
 /// 読むだけで立てる引数(Claude Code だけ)
-pub fn read_only_args() -> [String; 2] {
-    ["--tools".into(), READ_ONLY_TOOLS.into()]
+pub fn read_only_args() -> [String; 4] {
+    // --tools が絞るのは組み込みの道具だけ。plugin が渡す MCP の道具も外す
+    ["--tools", READ_ONLY_TOOLS, "--disallowedTools", "mcp__*"].map(String::from)
 }
 
 /// Codex が使う CODEX_HOME(`CODEX_HOME`、無ければ `$HOME/.codex`)

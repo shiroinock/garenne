@@ -35,6 +35,8 @@ enum SetupCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// エージェントの道具を標準入出力で提供する
+    Mcp,
     /// 本体を動かす(前に出たまま動く)
     Serve,
     /// セッションに知らせを置く。本文は引数、無いか `-` なら標準入力から
@@ -1330,6 +1332,7 @@ async fn run() -> Result<()> {
         Err(e) => e.exit(),
     };
     match &cli.cmd {
+        Cmd::Mcp => return garenne::mcp::serve(&sock).await,
         Cmd::Serve => return server::serve(&sock, data).await,
         // 手元だけで済むので、本体を立てない
         Cmd::Auth { cmd: AuthCmd::Check { agent, cwd } } => {
@@ -1619,6 +1622,7 @@ async fn run() -> Result<()> {
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
         Cmd::Serve
+        | Cmd::Mcp
         | Cmd::Auth { .. }
         | Cmd::Codex { .. }
         | Cmd::PtyServe
@@ -1647,12 +1651,7 @@ async fn run() -> Result<()> {
         Cmd::Notify { to, to_role, up, kind, ticket, body } => {
             let body = if body.is_empty() { "-".to_string() } else { body.join(" ") };
             let body = text_of(Some(body), "本文", MAX_BODY)?.unwrap_or_default();
-            if body.trim().is_empty() {
-                bail!("本文が空");
-            }
-            if body.len() > MAX_BODY {
-                bail!("本文が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を送る");
-            }
+            client::check_notice(&body)?;
             let wanted = ticket.clone();
             let op = match (to, to_role) {
                 (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket, about: None, once: None },
