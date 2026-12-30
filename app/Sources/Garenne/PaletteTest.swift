@@ -415,6 +415,21 @@ enum PaletteTest {
         check("exec-asks", window()?.attachedSheet != nil && StopAsk.shared.lines.first?.contains("sleep 602") == true)
         check("press", press("止めて閉じる"))
         await wait(800)
+        // デタッチしたターミナル(エージェントのいないもの)でも、動いていれば聞き、押すと止まる
+        ws.split(.horizontal)
+        await wait(3000)
+        if let p = ws.focusedPane, case .shell(let key) = p.content, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface {
+            "sleep 603\n".withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+            await wait(1000)
+            ws.closeFocused()
+            await wait(800)
+            StopAsk.shared.detached(key)
+            await wait(1000)
+            check("detached-shell-asks", window()?.attachedSheet != nil && ws.detached.contains(key) && StopAsk.shared.lines.first?.contains("sleep 603") == true)
+            check("press", press("止める"))
+            await wait(800)
+            check("detached-shell-stopped", !ws.detached.contains(key))
+        }
         // 引数に渡されたトークンなどは、一覧に出さない
         check("args", IdleTerminal.shown("/usr/bin/curl", ["-H", "Authorization: Bearer x"]) == "curl …"
             && IdleTerminal.shown("npm", ["run", "dev"]) == "npm run dev"

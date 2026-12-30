@@ -384,7 +384,7 @@ struct SwitcherOverlay: View {
                     }
                 }
                 .padding(.vertical, 4)
-                .contextMenu { Button("シェルを止める") { ws.stopDetached(key) } }
+                .contextMenu { Button("シェルを止める") { StopAsk.shared.detached(key) } }
             }
         }
         .pickerRow(id: item.id, selected: $state.selected, pointer: pointer) { pick(item) }
