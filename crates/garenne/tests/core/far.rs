@@ -316,7 +316,8 @@ fn the_queue_sends_what_cannot_run_here() {
     let places = "[place.here]\nconnect = \"local\"\nexcept = [\"build\"]\n\
                   [place.studio]\nconnect = \"ssh\"\nhost = \"ci@mini\"\ndata = \"private\"\n";
     let ssh = f.dir.join("ssh");
-    let l = Launcher::with_env(&[("GARENNE_SSH", ssh.to_str().unwrap())]);
+    // つながらないというわけは、送れなかったあと、相手に聞き直してから列に出る。その間を短くする
+    let l = Launcher::with_env(&[("GARENNE_SSH", ssh.to_str().unwrap()), ("GARENNE_SITE_DOWN_POLL_MS", "500")]);
     // 本体は、列を見るたびに設定を読む
     let config = l.core.dir.join("config");
     std::fs::create_dir_all(config.join("garenne")).unwrap();
