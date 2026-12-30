@@ -266,6 +266,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             let env =
                 std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
             let (cols, rows) = garenne_pty::client::terminal_size();
+            let named = Some(agent.is_some() || model.is_some());
             let agent = match agent {
                 Some(a) => a,
                 None => {
@@ -282,7 +283,8 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                     agent
                 }
             };
-            let act = TicketAct::Start { id, why, said: human, base, name, agent, model, effort, env, cols, rows };
+            let act =
+                TicketAct::Start { id, why, said: human, base, name, agent, named, model, effort, env, cols, rows };
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));

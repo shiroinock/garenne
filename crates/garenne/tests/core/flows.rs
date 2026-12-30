@@ -477,6 +477,19 @@ implement.light = { agent = "codex", model = "gpt-x" }
         .to_string();
     let out = l.out_of("codex", &s);
     assert!(out.contains(&format!("ENV GARENNE_TASK_ID={id}")) && out.contains(&format!("ENV PWD={cwd}")), "{out:?}");
+    // リードは、指したときだけ「名指し」と残る
+    let kept = |id: &str| {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let line =
+            log.lines().find(|r| r.contains(&format!("\"{id}\"")) && r.contains("\"pick\"")).unwrap().to_string();
+        line.contains(r#""by":"named""#)
+    };
+    assert!(!kept(&lead));
+    let slot = std::path::Path::new(cwd);
+    let named =
+        ok(&l.cli(&["task", "new", "--cwd", slot.to_str().unwrap(), "--agent", "claude", "--name", "named", "x"]));
+    let named = task_json(&l, named.trim())["lead"].as_str().unwrap().to_string();
+    assert!(kept(&named));
     // 段を終えると、だれが進めたかと、選んだわけが残る
     ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "running");
@@ -647,6 +660,11 @@ fn a_review_is_run_again_after_the_core_dies_and_asks_when_it_cannot_run() {
         // どれも回数に数えず、リードがやり直せる
         assert_eq!((&f["status"]["limit"], &f["runs"][runs - 1]["result"]), (&false.into(), &"void".into()), "{f}");
         assert!(f["rounds"].is_null() && f["failures"].is_null(), "{f}");
+        // 答えを使えなくても、どのエージェントに見せたかと、わけは残る(流す前に止めた回には無い)
+        let made = &f["runs"][runs - 1]["made"];
+        if runs < 6 {
+            assert!(made["agent"].is_string() && made["pick"]["why"]["by"] == "no_profile", "{f}");
+        }
         f["status"]["reason"].as_str().unwrap().to_string()
     };
     review(&l, "echo $$ > \"$cd/review.pid\"; sleep 600\n");
@@ -767,6 +785,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     flow(&["done", "3"]);
     let f = asked(4);
     assert_eq!((&f["status"]["limit"], &f["runs"][3]["result"]), (&false.into(), &"void".into()), "{f}");
+    assert_eq!(f["runs"][3]["made"]["pick"]["tier"], "light", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("a.log を受け取れない: ファイルが無い"), "{f}");
     let got = inbox();
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");

@@ -417,6 +417,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Ok(p) => p,
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
+    s.keep_picked(n, &p.reviewer, p.tier).await;
     let (reviewer, count, at) = (p.reviewer.clone(), p.aspects.len(), p.at.clone());
     let read = move |data: &Path, log: &Path| {
         // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
@@ -636,6 +637,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         }
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
+    s.keep_picked(n, &who, tier).await;
     let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
@@ -761,6 +763,14 @@ impl StepCtx<'_> {
     /// `n` 番のレビューを流せなかった。回数に数えずに聞く(直せば進むものなので、リードがやり直してよい)
     async fn unreviewed(&self, n: u32, why: String, output: Option<String>) -> Result<bool> {
         self.void(n, "のレビューを流せなかった", why, output, None).await
+    }
+
+    /// `n` 番で流すエージェントと、選んだわけを残す(書けなくても流す)
+    async fn keep_picked(&self, n: u32, who: &crate::review::Reviewer, tier: crate::workflow::Tier) {
+        let made = crate::pick::Made { session: None, agent: who.agent, pick: Some(who.pick(tier)) };
+        if let Err(e) = self.end(n, move |_| FlowEvent::Made { n, made }).await {
+            eprintln!("garenne: タスク {} の {n} 番に、選んだものを書けない: {e:#}", self.t.id);
+        }
     }
 
     /// `n` 番で動かして確かめる段を流せなかったか、答えが使えない。同じく、数えずに聞く

@@ -384,7 +384,7 @@ async fn keep_made(core: &Arc<Core>, t: &crate::task::TaskRec, run: u32) -> Resu
     let Some(f) = t.flow.as_ref().filter(|f| f.agent().is_some()) else { return Ok(()) };
     let Some(since) = f.runs.iter().find(|r| r.n == run).map(|r| r.started_ms) else { return Ok(()) };
     let Some(by) = super::steps::made_by(core, t, since).await? else { return Ok(()) };
-    let made = crate::pick::Made { session: by.id, agent: by.agent, pick: by.pick };
+    let made = crate::pick::Made { session: Some(by.id), agent: by.agent, pick: by.pick };
     let id = t.id.clone();
     with_tasks(core, move |t| {
         t.flow(&id, |t| {
