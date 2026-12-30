@@ -34,6 +34,7 @@ pub mod proto;
 pub mod push;
 pub mod question;
 pub mod queue;
+pub mod recall;
 pub mod request;
 pub mod review;
 pub mod review_cmd;

@@ -229,30 +229,14 @@ pub(super) async fn ticket_change(
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
     // 取りやめる・担当から外す・担当を替えると、その仕事にもらっていたマージの許しは取り消す
-    let off = match &act {
-        TicketAct::Cancel { id, .. } => Some((id, "取りやめた")),
-        TicketAct::Pick { id, .. } | TicketAct::Unpick { id, .. } => Some((id, "担当から外した")),
-        TicketAct::Give { id, .. } | TicketAct::Take { id, .. } | TicketAct::Start { id, .. } => {
-            Some((id, "ほかの担当に渡した"))
-        }
-        _ => None,
-    };
-    let off = match off {
+    let off = match crate::recall::ticket_off(&act) {
         Some((id, what)) => Some((get(core, id).await?, what)),
         None => None,
     };
     let res = change(core, act, from, who.clone(), screen).await;
-    // 断られたら取り消さない。途中まで進んでから失敗したものもあるので、返事でなく、チケットが動いたかで見る
-    if let Some((old, what)) = off
-        && get(core, &old.id).await?.moves.len() != old.moves.len()
-    {
-        let holder = old.assignee().map(|a| a.task.clone());
-        with_tasks(core, move |t| {
-            t.take_back(&format!("この仕事のチケットを、{what}"), |t| {
-                holder.as_ref() == Some(&t.id) || t.flow.iter().any(|f| f.ticket.as_ref() == Some(&old.id))
-            })
-        })
-        .await?;
+    if let Some((old, what)) = off {
+        let now = get(core, &old.id).await?;
+        with_tasks(core, move |t| crate::recall::by_ticket(t, &old, &now, what)).await?;
     }
     core.touch();
     let res = res?;
