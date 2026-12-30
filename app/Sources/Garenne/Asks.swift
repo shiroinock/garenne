@@ -51,6 +51,7 @@ struct AnsweredAsk: Identifiable, Equatable {
     static let kept = 5
     /// 質問の ID は、聞き直しで同じものになることがある
     let id = UUID()
+    let ask: String
     let question: String
     /// 選んだもの(文だけで答えたなら無し)
     let choice: String?
@@ -95,6 +96,13 @@ struct AskCard: View {
     let ask: Ask
     /// 選ぶところを、長い説明より先に出す(看板)
     var answersFirst = false
+    /// 質問のペインで、書いている欄を覚えておくところ。`writes` が増えたら、そこに受け手を移す
+    var memory: AskMemory?
+    var writes = 0
+    /// 「答える」を押したとき(無ければ、そのまま送る)
+    var send: (() -> Void)?
+    enum Field { case text, note }
+    @FocusState private var field: Field?
 
     var body: some View {
         let draft = Binding(get: { model.drafts[ask.id] ?? AskDraft() }, set: { model.drafts[ask.id] = $0 })
@@ -113,11 +121,12 @@ struct AskCard: View {
             .disabled(d.sending)
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
-                AskField(what, text: draft.text, locked: d.sending)
+                AskField(what, text: draft.text, locked: d.sending).focused($field, equals: .text)
             }
             HStack(alignment: .bottom) {
                 AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
-                Button(d.sending ? "送っている…" : "答える") { model.answer(ask) }.buttonStyle(.borderedProminent)
+                    .focused($field, equals: .note)
+                Button(d.sending ? "送っている…" : "答える") { if let send { send() } else { model.answer(ask) } }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {
@@ -127,6 +136,9 @@ struct AskCard: View {
             if answersFirst { background }
         }
         .card()
+        // 選んだばかりの欄が並んでから移る
+        .onChange(of: writes) { DispatchQueue.main.async { field = memory?.field } }
+        .onChange(of: field) { if let field { memory?.field = field } }
         .environment(\.openURL, OpenURLAction { url in
             NoticeText.open(url)
             return .handled

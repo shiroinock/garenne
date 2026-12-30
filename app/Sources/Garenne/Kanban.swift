@@ -648,7 +648,7 @@ private struct KanbanKeys: NSViewRepresentable {
                     DispatchQueue.main.async {
                         guard let self, KanbanState.shared.isOpen, let w = self.window else { return }
                         let r = w.firstResponder
-                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || ViewerView.contains(r) { w.makeFirstResponder(self) }
+                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
                     }
                 }
             }
