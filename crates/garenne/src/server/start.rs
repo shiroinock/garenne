@@ -171,7 +171,9 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // 窓口には、任せる範囲の表を渡す(リードには、タスクの頼みに入れてある)
     let rules = match role {
-        Some(session::Role::Desk) => Some(scope_text(core).await?),
+        Some(session::Role::Desk) => {
+            Some(format!("{}\n{}", scope_text(core).await?, crate::duties::long(&crate::duties::DESK)))
+        }
         _ => None,
     };
     let l = Launch {

@@ -88,6 +88,16 @@ fn core_starts_codex_with_hook_and_session_id() {
     let out = l.out("codex");
     assert!(out.iter().any(|a| a.starts_with("hooks.SessionStart=")), "{out:?}");
     assert!(out.contains(&format!("shell_environment_policy.set.GARENNE_SESSION_ID=\"{id}\"")), "{out:?}");
+    let config = out.iter().find(|a| a.starts_with("mcp_servers.garenne=")).unwrap();
+    let config: toml::Table = toml::from_str(config).unwrap();
+    let server = &config["mcp_servers"]["garenne"];
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_garenne")).unwrap();
+    assert_eq!(server["command"].as_str(), exe.to_str());
+    assert_eq!(server["args"][0].as_str(), Some("mcp"));
+    let vars = server["env_vars"].as_array().unwrap();
+    for name in ["GARENNE_SESSION_ID", "GARENNE_CORE_SOCK", "GARENNE_DATA_DIR"] {
+        assert!(vars.iter().any(|s| s.as_str() == Some(name)));
+    }
     assert!(out.contains(&"model_reasoning_effort=\"high\"".to_string()), "{out:?}");
     assert!(!out.contains(&"--".to_string()), "プロンプトが無いのに -- がある: {out:?}");
     ok(&l.cli(&["stop", &id]));

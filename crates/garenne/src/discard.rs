@@ -207,6 +207,8 @@ fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<b
     if busy(p)? {
         return Ok(false);
     }
+    // 済むまで、続きを片付けるもの([`resume`])に触らせない(本体が落ちれば、この鍵は外れる)
+    let _turn = Turn::with(root)?;
     let mark = crate::session::random_base36(8)?;
     let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
     // 確かめているあいだに本体が終わっても、次の回に戻せるように、元の場所を指すリンクを置いておく(ディスクが
@@ -230,9 +232,40 @@ fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<b
     used.map(|_| false)
 }
 
+/// フォルダ `root` の、片付けの順番(ほかの本体とも)。放すか、プロセスが終わるまで持つ
+struct Turn(std::fs::File);
+
+impl Turn {
+    /// 脇に置く側。同時に何人いてもよい
+    fn with(root: &Path) -> Result<Turn> {
+        let f = std::fs::File::open(root)?;
+        f.lock_shared()?;
+        Ok(Turn(f))
+    }
+
+    /// 続きを片付ける側。ほかにだれかいれば None
+    fn alone(root: &Path) -> Result<Option<Turn>> {
+        let f = std::fs::File::open(root)?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(Turn(f))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // 閉じるだけだと、ちょうど立てている途中の子が、鍵を持ったままになることがある
+        let _ = self.0.unlock();
+    }
+}
+
 /// 前に、消している途中で本体が終わったものを片付ける:脇に置いただけのものは元の場所に戻し(ふさがっていれば、触らない)、消すと決めた
 /// ものは消す。どちらも、脇に置いたときの印(元の場所を指すリンク)があるものだけ。`busy` は、いま使っているものか
 pub fn resume(root: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<()> {
+    // いま脇に置いているところのものは、途中で止まったものではない。次の回にする
+    let Some(_turn) = Turn::alone(root)? else { return Ok(()) };
     for from in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
         let name = from.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let Some(held) = name.strip_suffix(FROM).filter(|n| n.starts_with(HELD)).map(|n| root.join(n)) else {
@@ -489,6 +522,23 @@ mod tests {
         left.sort();
         assert_eq!(left, [".gone-backup"], "印の無いものを消したか、印のあるものが残った");
         assert!(d.join(".gone-backup/src.rs").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 脇に置いているあいだに、続きを片付けるものが流れても、途中で止まったものと間違えない
+    #[test]
+    fn a_removal_in_progress_is_not_taken_for_a_leftover() {
+        let d = dir("turn");
+        let p = d.join("slot");
+        std::fs::create_dir(&p).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let got = take(&d, &p, |_| {
+            asked.set(asked.get() + 1);
+            resume(&d, |_| Ok(false))?;
+            Ok(false)
+        });
+        assert_eq!((got.ok(), asked.get()), (Some(true), 2), "脇に置いたものを、続きの片付けが戻した");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

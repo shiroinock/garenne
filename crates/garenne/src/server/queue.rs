@@ -357,7 +357,7 @@ pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
         let full = crate::disk::short(&data);
         let no_room = || Some(format!("短いものを並べて流せない: {:#}", crate::room::Settings::load().err()?));
         let warning = warning.or_else(|| no_room().filter(|_| limits.short > 0));
-        let all: Vec<String> = full.iter().cloned().chain(warning).collect();
+        let all: Vec<String> = full.iter().cloned().chain(crate::disk::bad_config()).chain(warning).collect();
         let mut v = q.view(limits, &sites, (!all.is_empty()).then(|| all.join("\n")));
         // いつ空くかは分からないので、始まる見込みを出さない
         for j in v.waiting.iter_mut().filter(|j| full.is_some() && q.needs_disk(&j.job, &sites)) {

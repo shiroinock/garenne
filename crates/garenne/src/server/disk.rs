@@ -47,7 +47,7 @@ pub(super) async fn tighten(core: Arc<Core>) {
     let before = disk::least_free(&core.data_dir);
     let mut told = false;
     match run(&core, level.keep()).await {
-        Ok(slots) => match tell_low(&core, slots).await {
+        Ok(()) => match tell_low(&core).await {
             Ok(t) => told = t,
             Err(e) => eprintln!("garenne: ディスクの空きが足りないことを知らせられない: {e:#}"),
         },
@@ -58,10 +58,9 @@ pub(super) async fn tighten(core: Arc<Core>) {
     let _ = tokio::task::spawn_blocking(write).await;
 }
 
-/// 片付けて、見た枠を返す
-async fn run(core: &Arc<Core>, keep: Keep) -> Result<BTreeSet<PathBuf>> {
+async fn run(core: &Arc<Core>, keep: Keep) -> Result<()> {
     let raw = crate::worktree::root()?;
-    let Ok(root) = std::fs::canonicalize(&raw) else { return Ok(BTreeSet::new()) };
+    let Ok(root) = std::fs::canonicalize(&raw) else { return Ok(()) };
     // 仕事の記録にある枠だけ(人が置いたものと、ほかの置き場の garenne の枠には触らない)。途中がリンクなら、先は別の枠かもしれない
     let known: BTreeSet<PathBuf> =
         with_tasks(core, |t| Ok(t.all().map(|t| PathBuf::from(&t.worktree)).collect())).await?;
@@ -70,29 +69,27 @@ async fn run(core: &Arc<Core>, keep: Keep) -> Result<BTreeSet<PathBuf>> {
         std::fs::canonicalize(p).ok().filter(|r| *r == root.join(rel))
     };
     let known: BTreeSet<PathBuf> = known.iter().filter_map(real).collect();
-    let (data, all) = (core.data_dir.clone(), known.clone());
+    let data = core.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         crate::trial::tidy(keep);
-        all.iter().for_each(|s| crate::target::tidy(s, &data, keep));
+        known.iter().filter(|s| crate::worktree::still_a_slot(s)).for_each(|s| crate::target::tidy(s, &data, keep));
     })
     .await?;
     steps::tidy_claude(core.clone(), keep, true).await;
-    Ok(known)
+    Ok(())
 }
 
 /// 片付けても空きが足りなければ、使っていない枠の `target` の量を、窓口に知らせる(このあいだ知らせていれば、しない)。知らせたか
-async fn tell_low(core: &Arc<Core>, slots: BTreeSet<PathBuf>) -> Result<bool> {
+async fn tell_low(core: &Arc<Core>) -> Result<bool> {
     if disk::level_now(&core.data_dir) != Level::Low || disk::told_lately(&core.data_dir) {
         return Ok(false);
     }
     // 伝える相手がいなければ、いるようになってから
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(false) };
-    let real = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
-    let open: BTreeSet<PathBuf> = with_tasks(core, |t| Ok(t.used_worktrees())).await?.into_iter().map(real).collect();
     let data = core.data_dir.clone();
     let body = tokio::task::spawn_blocking(move || {
-        let idle = slots.difference(&open).map(|s| s.join("target")).filter(|t| t.is_dir());
-        let idle = idle.map(|t| (t.clone(), disk::size_of(&t))).collect();
+        // 使っているかもしれないものを挙げないように、点検(`garenne doctor`)と同じ確かめ方をする
+        let idle = tokio::runtime::Handle::current().block_on(crate::doctor::idle_targets(&data));
         Some(disk::low_text(idle, disk::least_free(&data)?, &disk::Limits::load().unwrap_or_default()))
     });
     let Some(body) = body.await? else { return Ok(false) };

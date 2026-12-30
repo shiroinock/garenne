@@ -92,12 +92,13 @@ impl Level {
     }
 }
 
-/// 線と、設定が読めないので既定にしたなら、そのわけ
-fn limits() -> (Limits, Option<String>) {
-    match Limits::load() {
-        Ok(l) => (l, None),
-        Err(e) => (Limits::default(), Some(crate::visible_line(&format!("{e:#}")))),
-    }
+/// 設定(`disk.toml`)が読めないわけ
+pub fn bad_config() -> Option<String> {
+    let e = Limits::load().err()?;
+    Some(format!(
+        "ディスクの線が分からないので、空きが足りなくても待たせず、片付けもきつくしない: {}",
+        crate::visible_line(&format!("{e:#}"))
+    ))
 }
 
 /// いまの具合。使っている量は、最後に量ったもの(古すぎれば使わない)、空きは、いまのもの
@@ -105,9 +106,26 @@ pub fn level_now(data: &Path) -> Level {
     if every().is_none() {
         return Level::Fine;
     }
-    let limits = limits().0;
     let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < 2 * EVERY_MS;
-    Level::of(last(data).filter(fresh).map(|l| l.used()), least_free(data), &limits)
+    judge(Limits::load(), last(data).filter(fresh).map(|l| l.used()), least_free(data))
+}
+
+/// 設定が読めなければ、越えていないとみなす(人の決めた線が分からないのに、きつく消さない。設定が無いのは、既定の線)
+fn judge(limits: Result<Limits>, used: Option<u64>, free: Option<u64>) -> Level {
+    match limits {
+        Ok(l) => Level::of(used, free, &l),
+        Err(e) => {
+            // 列が待つあいだ何度も見るので、同じわけは1度だけ書く
+            static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            let why = format!("{e:#}");
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if *said != why {
+                eprintln!("garenne: ディスクの線が分からないので、片付けをきつくしない: {why}");
+                *said = why;
+            }
+            Level::Fine
+        }
+    }
 }
 
 /// 空きが足りなければ、新しい重い仕事を待たせるわけ(あと何 GB 要るかを添える)
@@ -115,9 +133,7 @@ pub fn short(data: &Path) -> Option<String> {
     if level_now(data) != Level::Low {
         return None;
     }
-    let (limits, bad) = limits();
-    let bad = bad.map(|why| format!("。設定が使えないので、既定の線で見ている({why})")).unwrap_or_default();
-    Some(short_text(least_free(data)?, limits.free_gb) + &bad)
+    Some(short_text(least_free(data)?, Limits::load().ok()?.free_gb))
 }
 
 fn short_text(free: u64, free_gb: u64) -> String {
@@ -247,15 +263,18 @@ pub fn told_lately(data: &Path) -> bool {
     text.lines().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).any(|t| t.told && t.at_ms >= from)
 }
 
-/// 片付けても空きが足りないときの、知らせの文。`idle` は、使っていない枠の `target` と量
-pub fn low_text(mut idle: Vec<(PathBuf, u64)>, free: u64, limits: &Limits) -> String {
+/// 片付けても空きが足りないときの、知らせの文。`idle` は、使っていない枠の `target` と量(分からなければ None)
+pub fn low_text(idle: Option<Vec<(PathBuf, u64)>>, free: u64, limits: &Limits) -> String {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / GB as f64);
-    idle.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
     let mut out = format!(
         "ディスクの空きが足りない(空き {}。残しておく {} GB)。作り直せる古い組み立ては片付けたが、足りないまま。",
         gb(free),
         limits.free_gb
     );
+    let Some(mut idle) = idle else {
+        return out + "使っていない枠は、確かめられなかった(`garenne doctor` で見る)。";
+    };
+    idle.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
     if idle.is_empty() {
         return out + "使っていない枠の target は無い。";
     }
@@ -264,11 +283,6 @@ pub fn low_text(mut idle: Vec<(PathBuf, u64)>, free: u64, limits: &Limits) -> St
         out.push_str(&format!("\n- {}\t{}", gb(b), crate::visible_line(&p.to_string_lossy())));
     }
     out
-}
-
-/// フォルダの大きさ
-pub fn size_of(p: &Path) -> u64 {
-    size(p, &mut HashSet::new()).0
 }
 
 /// きつく片付けたあとに、量り直して、前後を残す
@@ -359,10 +373,16 @@ pub fn free(p: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-/// garenne の作業が書くところのうち、いちばん少ない空き(枠だけ別のディスクに置いてあることがある)
+/// garenne の作業が書くところのうち、いちばん少ない空き(枠だけ別のディスクに置いてあることがある)。1つでも分からなければ、None
 pub fn least_free(data: &Path) -> Option<u64> {
     let own = [crate::worktree::root().ok(), Some(crate::trial::root()), crate::claude_tmp::root()];
-    own.iter().flatten().map(PathBuf::as_path).chain([data]).filter_map(free).min()
+    least_of(own.iter().flatten().map(PathBuf::as_path).chain([data]))
+}
+
+fn least_of<'a>(all: impl Iterator<Item = &'a Path>) -> Option<u64> {
+    // まだ無いフォルダは、できるところのディスクで見る
+    let there = |p: &'a Path| p.ancestors().find(|p| !matches!(p.try_exists(), Ok(false)));
+    all.map(|p| free(there(p)?)).collect::<Option<Vec<_>>>()?.into_iter().min()
 }
 
 /// 量るところ(あるものだけ)。リンクなら、本当の場所
@@ -581,6 +601,24 @@ mod tests {
         // 記録を書けなくても、量ったものは返る
         assert_eq!(measure(&d.join("none")).v, 1);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 空きを1つでも取れなければ、分からないとする。まだ無いフォルダは、できるところのディスクで見る
+    #[test]
+    fn free_space_is_unknown_unless_every_place_answers() {
+        let d = dir("least");
+        let (new, bad) = (d.join("not/yet"), PathBuf::from("a\0b"));
+        assert!(least_of([d.as_path(), &new].into_iter()).is_some());
+        assert_eq!(least_of([d.as_path(), &bad].into_iter()), None, "分からない場所があるのに、空きを答えた");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 設定があるのに読めなければ、きつくしない
+    #[test]
+    fn an_unreadable_config_does_not_tighten() {
+        let low = |l| judge(l, Some(500 * GB), Some(GB));
+        assert_eq!(low(Limits::parse("")), Level::Low);
+        assert_eq!(low(Limits::parse("free_gb = \"10\"")), Level::Fine, "読めない設定で、きつくした");
     }
 
     /// 線ちょうどは越えていない。空きが足りないほうが先。分からなければ、きつくしない。きついほど、残すものが少ない
