@@ -63,135 +63,185 @@
     in
     {
       # 今は設計のモデルの検査(default)と、PTY の持ち手(garenne-pty)と、本体(garenne)を出す
-      packages = forAllSystems (pkgs: {
-        # 本体に、版(コミットの日とコミット)を添えたもの。版だけが変わったときに、本体の組み立てと試験をやり直さないよう、
-        # 版は組み立てに渡さず、できたものの隣のファイル(share/garenne/version)に書く。日は日本の時刻で数える
-        garenne =
-          let
-            built = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-unversioned;
-            rev = self.shortRev or self.dirtyShortRev or "コミット不明";
-          in
-          pkgs.runCommand "garenne"
-            {
-              nativeBuildInputs = [ pkgs.makeWrapper ];
-              inherit (built) meta;
-            }
-            ''
-              mkdir -p $out/bin
-              cp -r ${built}/share $out/share
-              cp ${built}/bin/* $out/bin/
-              chmod -R u+w $out
-              at() { TZ=JST-9 date -d @${toString (self.lastModified or 0)} "$1"; }
-              echo "$(at +%Y.%m.%d) (${rev})" > $out/share/garenne/version
-              # アプリの CFBundleVersion(数字とピリオドだけ)。同じ日のコミットも、時刻で見分ける
-              at +%Y%m%d.%-H%M%S > $out/share/garenne/build
-              # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
-              wrapProgram $out/bin/garenne --suffix PATH : ${
-                pkgs.lib.makeBinPath [
-                  pkgs.git
-                  pkgs.gh
-                  # iPhone への通知を送る
-                  pkgs.curl
-                ]
+      packages = forAllSystems (
+        pkgs:
+        pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          # GitHub のリリースで配る本体:Nix の無い Mac でも、どこに置いても動く。要る部品は、macOS のものか、隣(lib)に置いたもの。
+          # git と gh は入れない(人の PATH のものを使う)
+          garenne-portable =
+            let
+              garenne = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne;
+              built = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-unversioned;
+              vt = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+            in
+            pkgs.runCommand "garenne-portable"
+              {
+                nativeBuildInputs = [
+                  pkgs.darwin.cctools
+                  pkgs.darwin.sigtool
+                ];
+                # Nix の部品を1つでも指していれば、組み立てが落ちる
+                allowedReferences = [ ];
+                meta = built.meta // {
+                  description = "garenne の本体(Nix の無い Mac でも動く形)";
+                };
               }
-            '';
+              ''
+                mkdir -p $out/bin $out/lib
+                cp ${built}/bin/{garenne,garenne-pty,garenne-vt} $out/bin/
+                cp -r ${garenne}/share $out/share
+                chmod -R u+w $out
+                for f in $out/bin/*; do
+                  otool -L "$f" | awk '/^\t\/nix\/store\// { print $1 }' | while read -r lib; do
+                    name="''${lib##*/}"
+                    case "$name" in
+                    # macOS に同じものがある
+                    libiconv.2.dylib) install_name_tool -change "$lib" /usr/lib/libiconv.2.dylib "$f" ;;
+                    libghostty-vt.*.dylib)
+                      [ -e "$out/lib/$name" ] || cp -L "${vt}/$name" "$out/lib/$name"
+                      chmod u+w "$out/lib/$name"
+                      install_name_tool -change "$lib" "@loader_path/../lib/$name" "$f"
+                      ;;
+                    *) echo "配る本体に入れ方の決まっていない部品: $lib($f)" >&2; exit 1 ;;
+                    esac
+                  done
+                done
+                for f in $out/lib/*; do install_name_tool -id "@rpath/''${f##*/}" "$f"; done
+                # 中を書き換えると、署名が合わなくなる
+                for f in $out/lib/* $out/bin/*; do codesign -f -s - "$f"; done
+                ! otool -L $out/bin/* $out/lib/* | grep -P '^\t/nix/store/'
+              '';
+        }
+        // {
+          # 本体に、版(コミットの日とコミット)を添えたもの。版だけが変わったときに、本体の組み立てと試験をやり直さないよう、
+          # 版は組み立てに渡さず、できたものの隣のファイル(share/garenne/version)に書く。日は日本の時刻で数える
+          garenne =
+            let
+              built = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-unversioned;
+              rev = self.shortRev or self.dirtyShortRev or "コミット不明";
+            in
+            pkgs.runCommand "garenne"
+              {
+                nativeBuildInputs = [ pkgs.makeWrapper ];
+                inherit (built) meta;
+              }
+              ''
+                mkdir -p $out/bin
+                cp -r ${built}/share $out/share
+                cp ${built}/bin/* $out/bin/
+                chmod -R u+w $out
+                at() { TZ=JST-9 date -d @${toString (self.lastModified or 0)} "$1"; }
+                echo "$(at +%Y.%m.%d) (${rev})" > $out/share/garenne/version
+                # アプリの CFBundleVersion(数字とピリオドだけ)。同じ日のコミットも、時刻で見分ける
+                at +%Y%m%d.%-H%M%S > $out/share/garenne/build
+                # 人の git と gh(設定や認証の手助けを含む)を先に使い、無ければ Nix のものを使う
+                wrapProgram $out/bin/garenne --suffix PATH : ${
+                  pkgs.lib.makeBinPath [
+                    pkgs.git
+                    pkgs.gh
+                    # iPhone への通知を送る
+                    pkgs.curl
+                  ]
+                }
+              '';
 
-        # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
-        garenne-unversioned = (rust pkgs).craneLib.buildPackage (
-          (rust pkgs).common
-          // {
-            pname = "garenne";
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                ./schema
-                # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
-                ./app/Sources/Garenne/ScreenProtocol.swift
-                ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
-                # 自分の方針ファイルが読めることを、試験で見る
-                ./.garenne
-                ./mods/garenne-claude/.claude-plugin
-                ./mods/garenne-claude/hooks
-              ];
-            };
-            # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
-            nativeCheckInputs = [ pkgs.git ];
-            cargoExtraArgs = "--locked -p garenne -p garenne-pty -p garenne-vt";
-            # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
-            # 持ち手は、上で組み立てた配る物のほうを使う
-            checkPhaseCargoCommand = ''
-              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
-            '';
-            postInstall = ''
-              mkdir -p $out/share/garenne/mods
-              cp -r mods/garenne-claude $out/share/garenne/mods/
-              rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
-            '';
-            meta = {
-              description = "garenne の本体と CLI";
-              mainProgram = "garenne";
-            };
-          }
-        );
-
-        garenne-pty = (rust pkgs).craneLib.buildPackage (
-          (rust pkgs).common
-          // {
-            pname = "garenne-pty";
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-              ];
-            };
-            # 端末の状態を覚える子(garenne-vt)も、隣に置く
-            cargoExtraArgs = "--locked -p garenne-pty -p garenne-vt";
-            meta = {
-              description = "garenne の PTY の持ち手";
-              mainProgram = "garenne-pty";
-            };
-          }
-        );
-
-        # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
-        # これを組み立てると、下に書いたものが全部そろう
-        ci-deps =
-          let
-            vt = libghostty-vt pkgs;
-            inherit ((rust pkgs).common) cargoArtifacts;
-          in
-          pkgs.writeText "garenne-ci-deps" (
-            pkgs.lib.concatLines (
-              map (o: "${vt.${o}}") vt.outputs
-              ++ [
-                "${cargoArtifacts}"
-                "${cargoArtifacts.cargoVendorDir}"
-              ]
-            )
+          # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
+          garenne-unversioned = (rust pkgs).craneLib.buildPackage (
+            (rust pkgs).common
+            // {
+              pname = "garenne";
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./Cargo.toml
+                  ./Cargo.lock
+                  ./crates
+                  ./schema
+                  # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
+                  ./app/Sources/Garenne/ScreenProtocol.swift
+                  ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
+                  # 自分の方針ファイルが読めることを、試験で見る
+                  ./.garenne
+                  ./mods/garenne-claude/.claude-plugin
+                  ./mods/garenne-claude/hooks
+                ];
+              };
+              # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
+              nativeCheckInputs = [ pkgs.git ];
+              cargoExtraArgs = "--locked -p garenne -p garenne-pty -p garenne-vt";
+              # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
+              # 持ち手は、上で組み立てた配る物のほうを使う
+              checkPhaseCargoCommand = ''
+                GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+              '';
+              postInstall = ''
+                mkdir -p $out/share/garenne/mods
+                cp -r mods/garenne-claude $out/share/garenne/mods/
+                rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
+              '';
+              meta = {
+                description = "garenne の本体と CLI";
+                mainProgram = "garenne";
+              };
+            }
           );
 
-        default = pkgs.writeShellApplication {
-          name = "garenne-spec-check";
-          runtimeInputs = [
-            pkgs.quint
-            pkgs.alloy6
-            pkgs.jq
-            pkgs.gnugrep
-            pkgs.coreutils
-          ];
-          # 引数を省いたときは、この版のモデルを検査する(チェックアウトの外から nix run しても動く)
-          text = ''
-            : "''${GARENNE_SPEC_DIR:=${./spec}}"
-            export GARENNE_SPEC_DIR
-          ''
-          + builtins.readFile ./spec/check.sh;
-        };
-      });
+          garenne-pty = (rust pkgs).craneLib.buildPackage (
+            (rust pkgs).common
+            // {
+              pname = "garenne-pty";
+              src = pkgs.lib.fileset.toSource {
+                root = ./.;
+                fileset = pkgs.lib.fileset.unions [
+                  ./Cargo.toml
+                  ./Cargo.lock
+                  ./crates
+                ];
+              };
+              # 端末の状態を覚える子(garenne-vt)も、隣に置く
+              cargoExtraArgs = "--locked -p garenne-pty -p garenne-vt";
+              meta = {
+                description = "garenne の PTY の持ち手";
+                mainProgram = "garenne-pty";
+              };
+            }
+          );
+
+          # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
+          # これを組み立てると、下に書いたものが全部そろう
+          ci-deps =
+            let
+              vt = libghostty-vt pkgs;
+              inherit ((rust pkgs).common) cargoArtifacts;
+            in
+            pkgs.writeText "garenne-ci-deps" (
+              pkgs.lib.concatLines (
+                map (o: "${vt.${o}}") vt.outputs
+                ++ [
+                  "${cargoArtifacts}"
+                  "${cargoArtifacts.cargoVendorDir}"
+                ]
+              )
+            );
+
+          default = pkgs.writeShellApplication {
+            name = "garenne-spec-check";
+            runtimeInputs = [
+              pkgs.quint
+              pkgs.alloy6
+              pkgs.jq
+              pkgs.gnugrep
+              pkgs.coreutils
+            ];
+            # 引数を省いたときは、この版のモデルを検査する(チェックアウトの外から nix run しても動く)
+            text = ''
+              : "''${GARENNE_SPEC_DIR:=${./spec}}"
+              export GARENNE_SPEC_DIR
+            ''
+            + builtins.readFile ./spec/check.sh;
+          };
+        }
+      );
 
       apps = forAllSystems (pkgs: {
         garenne = {
