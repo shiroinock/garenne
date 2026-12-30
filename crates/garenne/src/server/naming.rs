@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::naming::{BATCH, Want};
+use crate::session::Agent;
 use std::collections::{BTreeSet, HashMap};
 
 /// 見る間(`GARENNE_NAMES_POLL_MS`。0 なら付けない)。書いてすぐ直すこともあるので、すぐには頼まない
@@ -14,45 +15,52 @@ pub(super) fn names_poll_interval() -> Option<Duration> {
 
 /// 1つのチケット(の、その題)に頼む回数。使えない名前しか返らないものを、頼み続けない
 const TRIES: u32 = 3;
-/// 続けて答えが取れないときに、次に頼むまでの間(見る間の倍数)。枠切れなどは、しばらく続く
-const REST: [u32; 3] = [4, 40, 240];
+/// 続けて答えが取れないときに、次に頼むまでの間(見る間の倍数。1分・10分・1時間・6時間)。枠切れなどは、しばらく続く
+const REST: [u32; 4] = [4, 40, 240, 1440];
 
 pub(super) async fn watch_names(core: Arc<Core>, every: Duration) {
-    // 題を直したら、また頼めるように、題と組で数える
+    // 題を直したら、また頼めるように、題と組で覚える。使えない名前しか返らなかった回数と、1つだけで頼んでも答えが取れなかった回数
     let mut tried: HashMap<(String, String), u32> = HashMap::new();
-    let (mut failed, mut rest) = (0usize, 0u32);
+    let mut broke: HashMap<(String, String), u32> = HashMap::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let (mut failed, mut rest, mut size) = (0usize, 0u32, BATCH);
     loop {
         tokio::time::sleep(every).await;
         if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        if rest > 0 {
-            rest -= 1;
-            continue;
-        }
+        rest = rest.saturating_sub(1);
         let Ok((all, taken)) = with_tickets(&core, |ts| Ok(ts.unnamed())).await else { continue };
-        tried.retain(|k, _| all.iter().any(|w| (&w.id, &w.title) == (&k.0, &k.1)));
         let key = |w: &Want| (w.id.clone(), w.title.clone());
-        let want: Vec<Want> =
-            all.into_iter().filter(|w| tried.get(&key(w)).is_none_or(|n| *n < TRIES)).take(BATCH).collect();
+        let now: BTreeSet<_> = all.iter().map(key).collect();
+        tried.retain(|k, _| now.contains(k));
+        broke.retain(|k, _| now.contains(k));
+        seen.retain(|k| now.contains(k));
+        // 間を置いているあいだは、まだ頼んだことの無いものだけ
+        let ask = |w: &Want| tried.get(&key(w)).is_none_or(|n| *n < TRIES) && (rest == 0 || !seen.contains(&key(w)));
+        let mut want: Vec<Want> = all.into_iter().filter(ask).collect();
+        // 取れなかったものは後に回す
+        want.sort_by_key(|w| broke.get(&key(w)).copied());
+        want.truncate(size);
         if want.is_empty() {
             continue;
         }
-        match name(&core, &want, taken).await {
-            // 答えが取れなかったのは、チケットのせいではないので、回数に数えない
-            Ok(false) => {
-                rest = REST[failed.min(REST.len() - 1)];
-                failed += 1;
+        seen.extend(want.iter().map(key));
+        let answered = name(&core, &want, taken).await.unwrap_or_else(|e| {
+            eprintln!("garenne: チケットの短い名前を付けられない: {e:#}");
+            false
+        });
+        if answered {
+            (failed, rest, size) = (0, 0, (size * 2).min(BATCH));
+            want.iter().for_each(|w| *tried.entry(key(w)).or_default() += 1);
+        } else {
+            // 中の1つのせいかもしれないので、分けて頼む(1つのために、ほかのものを止めないように)
+            if let [one] = &want[..] {
+                *broke.entry(key(one)).or_default() += 1;
             }
-            Ok(true) => {
-                failed = 0;
-                want.iter().for_each(|w| *tried.entry(key(w)).or_default() += 1);
-            }
-            Err(e) => {
-                eprintln!("garenne: チケットの短い名前を付けられない: {e:#}");
-                rest = REST[failed.min(REST.len() - 1)];
-                failed += 1;
-            }
+            rest = REST[failed.min(REST.len() - 1)];
+            failed += 1;
+            size = (want.len() / 2).max(1);
         }
     }
 }
@@ -61,11 +69,8 @@ pub(super) async fn watch_names(core: Arc<Core>, every: Duration) {
 async fn name(core: &Arc<Core>, want: &[Want], taken: BTreeSet<String>) -> Result<bool> {
     let (c, asked) = (core.clone(), want.to_vec());
     let work = move || -> Result<_> {
-        let env = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        let mut env = crate::session::clean_env(&env.collect());
-        env.insert("PWD".into(), c.data_dir.to_string_lossy().into_owned());
-        env.remove("OLDPWD");
-        let (names, log) = crate::naming::ask(&env, &c.data_dir, &asked, &taken, crate::store::now_ms());
+        let env = crate::auth::step_env(Agent::Claude, &c.data_dir.to_string_lossy()).map_err(|e| format!("{e:#}"));
+        let (names, log) = crate::naming::ask(env, &c.data_dir, &asked, &taken, crate::store::now_ms());
         crate::store::append_json(&crate::naming::file(&c.data_dir), &log)?;
         Ok((names, log.why.is_none()))
     };

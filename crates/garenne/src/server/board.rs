@@ -44,6 +44,11 @@ impl Names {
         Ok(Names { tasks, roles, given, shorts, stuck })
     }
 
+    /// セッション `id` は、タスク `task` の中のものか
+    pub(super) fn is_in(&self, id: &str, task: &str) -> bool {
+        self.tasks.get(task).is_some_and(|t| t.lead.as_deref() == Some(id) || t.sessions.iter().any(|s| s == id))
+    }
+
     /// タスクの呼び名(短い名前。無ければ題)
     fn name<'a>(&'a self, t: &'a TaskRec) -> &'a str {
         self.shorts.get(&t.id).unwrap_or(&t.title)

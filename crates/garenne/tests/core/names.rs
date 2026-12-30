@@ -3,11 +3,16 @@
 use crate::harness::*;
 use std::time::{Duration, Instant};
 
+/// `auth status` に、ほかの種類のログインと答えさせる
+const AUTH: &str = "d=$(dirname \"$0\"); if [ -e \"$d/api\" ]; then echo '{\"loggedIn\":true,\"authMethod\":\"console\",\"apiProvider\":\"firstParty\"}'; exit; fi";
+
 /// 本体の PATH の頭に置いた claude の振りを、`script` に替える
 fn fake(l: &Launcher, script: &str) {
     let p = l.core.dir.join("core-bin/claude");
     let tmp = p.with_extension("new");
-    std::fs::write(&tmp, format!("#!/bin/sh\n{script}\n")).unwrap();
+    let auth = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}"#;
+    let text = format!("#!/bin/sh\ncase \"$*\" in *'auth status') {AUTH}; echo '{auth}'; exit;; esac\n{script}\n");
+    std::fs::write(&tmp, text).unwrap();
     std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     std::fs::rename(tmp, p).unwrap();
 }
@@ -17,7 +22,7 @@ fn show(l: &Launcher, id: &str) -> serde_json::Value {
 }
 
 fn until(l: &Launcher, id: &str, short: serde_json::Value) {
-    let end = Instant::now() + Duration::from_secs(20);
+    let end = Instant::now() + Duration::from_secs(60);
     while show(l, id)["short"] != short {
         assert!(Instant::now() < end, "{short}: {}\n{}", show(l, id), l.log());
         std::thread::sleep(Duration::from_millis(50));
@@ -71,4 +76,39 @@ print(json.dumps(dict(result=json.dumps(dict(names=names)), usage=dict(input_tok
     let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!((&last["why"], &last["named"]), (&"枠を使い切った".into(), &0.into()), "{log}");
     assert!(log.contains("\"input\":7") && log.contains("\"output\":3"), "{log}");
+}
+
+/// サブスクリプションでなければ頼まない(API の請求にしない)。1つがいつも失敗しても、ほかには付ける
+#[test]
+fn names_are_asked_only_on_a_subscription_and_one_bad_ticket_does_not_stop_the_rest() {
+    let l = Launcher::with_env(&[("GARENNE_NAMES_POLL_MS", "100")]);
+    let (dir, repo) = (l.core.dir.clone(), repo_with_origin(&l.core.dir));
+    let api = dir.join("core-bin/api");
+    std::fs::write(&api, "").unwrap();
+    // 人が verbose を有効にしていると、途中のものも入った並びで返る
+    fake(
+        &l,
+        &format!(
+            r#"cat > '{0}/names.in'; touch '{0}/asked'
+if grep -q だめ '{0}/names.in'; then exit 1; fi
+python3 -c '
+import json
+q = json.load(open("{0}/names.in"))
+names = [dict(id=t["id"], short="よい名前") for t in q["tickets"]]
+print(json.dumps([dict(type="system"), dict(type="result", result=json.dumps(dict(names=names)))]))'"#,
+            dir.display()
+        ),
+    );
+    let add = |t: &str| ok(&l.cli(&["ticket", "add", t, "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let (bad, good) = (add("だめなもの"), add("よいもの"));
+    let log = || std::fs::read_to_string(l.core.data().join("names.jsonl")).unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(20);
+    while !log().contains("認証の種類") {
+        assert!(Instant::now() < end, "{}\n{}", log(), l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!dir.join("asked").exists());
+    std::fs::remove_file(&api).unwrap();
+    until(&l, &good, "よい名前".into());
+    assert_eq!(show(&l, &bad)["short"], serde_json::Value::Null);
 }

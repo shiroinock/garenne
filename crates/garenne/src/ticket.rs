@@ -822,12 +822,11 @@ impl Tickets {
 
     /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
     pub fn task_names(&self) -> BTreeMap<String, String> {
-        let first = |t: &Ticket| t.moves.iter().filter_map(|m| m.assignee.as_ref()).next().map(|a| a.task.clone());
         let mut out = BTreeMap::new();
         for t in self.all() {
-            if let Some(task) = first(t).filter(|k| t.made(k)) {
-                out.insert(task, t.label());
-            }
+            // 担当を外して、また別のタスクで始めることもある
+            let made = t.moves.iter().filter_map(|m| m.assignee.as_ref()).filter(|a| !a.added);
+            out.extend(made.map(|a| (a.task.clone(), t.label())));
         }
         out
     }

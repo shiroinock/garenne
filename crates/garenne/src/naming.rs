@@ -6,7 +6,6 @@
 use crate::auth::Limit;
 use crate::session::Agent;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,9 +69,10 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     serde_json::from_slice::<Asked>(raw).map(drop).map_err(|e| e.to_string())
 }
 
-/// 頼んで、使える名前だけを返す。`taken` は、もう使われている名前
+/// 頼んで、使える名前だけを返す。`taken` は、もう使われている名前。`env` は、認証がサブスクリプションだと確かめた環境
+/// (`crate::auth::step_env`。確かめられなければ、そのわけ。API の請求にしないように、頼まずに記録だけを返す)
 pub fn ask(
-    env: &BTreeMap<String, String>,
+    env: Result<BTreeMap<String, String>, String>,
     data: &Path,
     want: &[Want],
     taken: &BTreeSet<String>,
@@ -80,7 +80,7 @@ pub fn ask(
 ) -> (BTreeMap<String, String>, Asked) {
     let begin = std::time::Instant::now();
     let mut log = Asked { at_ms: now, asked: want.len(), ..Default::default() };
-    let got = run(env, data, want, taken, &mut log);
+    let got = env.and_then(|env| run(&env, data, want, taken, &mut log));
     log.ran_ms = begin.elapsed().as_millis() as u64;
     let names = match got {
         Ok(text) => pick(&text, want, taken, &mut log.refused),
@@ -109,11 +109,11 @@ fn run(
     cmd.args(["--tools", "", "--model", MODEL, "--output-format", "json", "--system-prompt", RULES]);
     let input = serde_json::json!({ "taken": taken, "tickets": want }).to_string();
     let a = crate::auth::ask_with(cmd, input.as_bytes(), data, Limit::new(WAIT))?;
-    let v: Value = serde_json::from_slice(&a.out).map_err(|_| "claude の答えを読めない")?;
+    let v = crate::review::claude_result(&a.out).ok_or("claude の答えを読めない")?;
     let n = |k: &str| v["usage"][k].as_u64().unwrap_or(0);
     log.input = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
     log.output = n("output_tokens");
-    let text = v["result"].as_str().unwrap_or("");
+    let text = v["result"].as_str().ok_or("claude の答えに文が無い")?;
     if !a.ok || v["is_error"] == true {
         // 枠切れなどのわけは、答えの文に入っている
         return Err(crate::visible_line(text).chars().take(200).collect());
