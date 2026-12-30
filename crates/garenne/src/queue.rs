@@ -346,6 +346,8 @@ pub struct Queue {
     withdrawn: BTreeSet<u64>,
     /// 人が止めているもの
     stopped: BTreeSet<u64>,
+    /// 長引いて、人が止めたコマンド。あとこの回数を流し終えるまで、短いものとは見なさない
+    hung: HashMap<(String, String), usize>,
     /// 人が先頭に出した、待っているもののプロセスと、押した時刻
     firsts: HashMap<(u32, u64), u64>,
 }
@@ -366,6 +368,7 @@ impl Queue {
             done: VecDeque::new(),
             withdrawn: BTreeSet::new(),
             stopped: BTreeSet::new(),
+            hung: HashMap::new(),
             firsts: HashMap::new(),
         };
         let Some(buf) = read_repaired(&q.path)? else { return Ok(q) };
@@ -409,8 +412,18 @@ impl Queue {
                     while self.done.front().is_some_and(|d| d.end_ms + 2 * crate::monitor::SPAN_MS < at_ms) {
                         self.done.pop_front();
                     }
+                    let key = (job.place.clone(), job.cmd.clone());
                     if stopped {
+                        if ms > SHORT_MS {
+                            self.hung.insert(key, SHORT_PAST);
+                        }
                         return;
+                    }
+                    if let Some(n) = self.hung.get_mut(&key) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.hung.remove(&key);
+                        }
                     }
                     let past = self.past.entry((job.place, job.cmd)).or_default();
                     past.push_back((ms, exit.map(|c| c == 0).or(signal.map(|_| false))));
@@ -652,7 +665,9 @@ impl Queue {
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
         let status = self.exits.remove(&id).filter(|_| now.is_some()).and_then(|w| w.status());
-        let stopped = self.stopped.remove(&id);
+        // 止める前に、自分で通って終わっていたものは、止めたことにしない(シグナルで止めたなら 0 にはならない)
+        let passed = status.is_some_and(|s| s.code() == Some(0));
+        let stopped = self.stopped.remove(&id) && !passed;
         self.record(Event::Ended {
             waited_ms: started.saturating_sub(job.queued_ms),
             ran_ms: now.map(|n| n.saturating_sub(started)),
@@ -721,6 +736,9 @@ impl Queue {
 
     /// 重いもののうち、いつも短いか。初めてのもの・回数の少ないもの・長いことがあったものは、短いとみなさない
     fn is_short(&self, j: &Job) -> bool {
+        if self.hung.contains_key(&(j.place.clone(), j.cmd.clone())) {
+            return false;
+        }
         let Some(past) = self.past.get(&(j.place.clone(), j.cmd.clone())) else { return false };
         let now = now_ms();
         let long_now = |r: &Job| (&r.place, &r.cmd) == (&j.place, &j.cmd) && r.is_long(now);
@@ -1085,6 +1103,20 @@ mod tests {
         assert_eq!(q.stop(now).unwrap().cmd, "now");
         q.finish(now.id);
         assert!(q.past.is_empty() && q.ran.is_empty() && q.done.len() == 1);
+        // 長引いて止めたものは、いつも短くても、しばらく短いものと見なさない
+        let short = || job("short", Weight::Heavy, Priority::Normal, 0);
+        let end = |q: &mut Queue, ms, stopped| {
+            let (exit, signal) = if stopped { (None, Some(9)) } else { (Some(0), None) };
+            q.apply(0, Event::Ended { job: short(), waited_ms: 0, ran_ms: Some(ms), exit, signal, head: None, stopped })
+        };
+        (0..SHORT_PAST).for_each(|_| end(&mut q, 1000, false));
+        assert!(q.is_short(&short()));
+        end(&mut q, 1000, true);
+        assert!(q.is_short(&short()));
+        end(&mut q, SHORT_MS + 1, true);
+        assert!(!q.is_short(&short()) && q.usual(&short()) == Some(1000));
+        (0..SHORT_PAST).for_each(|_| end(&mut q, 1000, false));
+        assert!(q.is_short(&short()) && q.hung.is_empty());
         assert!(Queue::load(&dir).unwrap().past.is_empty());
         // もう終わっているのに、本体がまだ気付いていないもの
         q.running.push(Job {

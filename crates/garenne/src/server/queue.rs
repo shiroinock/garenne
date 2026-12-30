@@ -115,7 +115,7 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
         }
         QueueAct::Withdraw => {
             let job = with_queue(core, move |q| q.withdraw(w)).await??;
-            tell_asker(core, &job, "取り下げた(まだ流していない)").await;
+            tell_asker(core, &job, "を取り下げた(まだ流していない)。流し直してよいかは、人に確かめる").await;
             // 頼んだ側が受け取って終わるまで待つ。その前に本体が入れ替わると、次の本体に並び直して流れてしまう
             // (この頼みが終わるまで、本体は入れ替わらない)
             let gone = || job.proc.is_none_or(|(pid, start)| proc_gone(pid, start));
@@ -129,7 +129,12 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
         QueueAct::Stop => {
             let job = with_queue(core, move |q| q.stop(w)).await??;
             // 止める前に伝える(あとだと、シグナルで落ちたのを先に見て、流し直してしまう)
-            tell_asker(core, &job, "流している途中で止める").await;
+            tell_asker(core, &job, "を、流している途中で止める。流し直してよいかは、人に確かめる").await;
+            if job.proc.is_some_and(|(pid, start)| proc_gone(pid, start)) {
+                tell_asker(core, &job, "を止めようとしたが、その前に自分で終わっていた。結果はそのまま使ってよい")
+                    .await;
+                anyhow::bail!("もう終わっている");
+            }
             let proc = job.proc;
             let stop = move || crate::runner::stop_left(proc, &[], None, false);
             let left = tokio::task::spawn_blocking(stop).await?;
@@ -153,7 +158,7 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
 async fn tell_asker(core: &Arc<Core>, job: &Job, what: &str) {
     let Some(by) = job.by.clone() else { return };
     let cmd: String = crate::visible_line(&job.cmd).chars().take(200).collect();
-    let body = format!("人が、重い処理の列の「{cmd}」を{what}。流し直してよいかは、人に確かめる。");
+    let body = format!("人が、重い処理の列の「{cmd}」{what}。");
     if let Err(e) = core_notify(core, by, crate::proto::Kind::Info, body).await {
         eprintln!("garenne: 列から外したことを、頼んだセッションに伝えられない: {e:#}");
     }
