@@ -43,6 +43,7 @@ struct RootView: View {
         }
         .onChange(of: mac.registration) {
             round.reset()
+            board.reset()
             if mac.registration == nil { bell.stop() }
         }
         .onChange(of: mac.state) { round.tidy() }

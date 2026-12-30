@@ -30,11 +30,6 @@ struct AsksView: View {
                     case .candidate(let id): CandidateView(id: id, board: board, mac: mac)
                     }
                 }
-                // 候補を見ているあいだだけ、看板を読む
-                .task(id: Reading(on: phase == .active && path.contains(.candidates), registration: mac.registration)) {
-                    guard phase == .active, path.contains(.candidates) else { return }
-                    await board.watch()
-                }
                 // 取り消すと、答えた質問に戻る
                 .onChange(of: round.current?.id) { if round.current != nil, path.isEmpty { path = [.run] } }
                 .onChange(of: path) { if path.isEmpty { round.leave() } }
@@ -61,6 +56,11 @@ struct AsksView: View {
                     }
                 }
                 #endif
+        }
+        // 候補を見ているあいだだけ、看板を読む。中の画面に付けると、次の画面に隠れたときに止まるので、外に付ける
+        .task(id: Reading(on: phase == .active && path.contains(.candidates), registration: mac.registration)) {
+            guard phase == .active, path.contains(.candidates) else { return }
+            await board.watch()
         }
         .confirmationDialog("この iPhone の登録を外す?", isPresented: $parting, titleVisibility: .visible) {
             Button("登録を外す", role: .destructive) {

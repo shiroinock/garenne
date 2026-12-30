@@ -219,7 +219,6 @@ let listJSON = """
         #expect(!Tailnet.holds(interface: "pdp_ip0", ip: 0x6440_0001) && !Tailnet.holds(interface: "utun4", ip: 0x6480_0000))
     }
 
-    /// 先に頼んだものの答えが遅れて届いても、新しい一覧を戻さない
     @Test func candidatesArePickedOnce() async throws {
         let keep = MemoryKeep()
         keep.save(Registration(at: at, token: "t"))
@@ -261,10 +260,11 @@ let listJSON = """
         #expect(board.picks["b"] == nil)
         // 登録を外したら、残さない
         try mac.part()
-        await board.refresh()
-        #expect(board.candidates == nil)
+        board.reset()
+        #expect(board.candidates == nil && board.picks.isEmpty)
     }
 
+    /// 先に頼んだものの答えが遅れて届いても、新しい一覧を戻さない
     @Test func lateAnswersAreDropped() async {
         let turn = Mutex(0)
         FakeDoor.answer { _ in

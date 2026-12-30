@@ -76,7 +76,7 @@ final class Board {
             result = .done
         } catch {
             switch error {
-            case .unreachable, .mismatch: result = .failed("届いたか分からない。まだ候補に残っていれば、もう一度押す。")
+            case .unreachable, .mismatch: result = .failed("届いたか分からない。\(error.hint)まだ候補に残っていれば、もう一度押す。")
             default: result = .failed([error.title, error.hint].filter { !$0.isEmpty }.joined(separator: "。"))
             }
         }
@@ -92,7 +92,8 @@ final class Board {
         await mac.refresh()
     }
 
-    private func reset() {
+    /// 登録が替わったか外れた。前の Mac の中身を残さない
+    func reset() {
         candidates = nil
         trouble = nil
         picks = [:]
