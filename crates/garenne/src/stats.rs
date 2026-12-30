@@ -498,7 +498,9 @@ impl Records {
                 let Some(at) = f.runs.iter().position(|r| r.n == n).filter(|_| ended || judged) else { continue };
                 let r = &f.runs[at];
                 // いま見られている変更を作ったもの
-                let maker = f.runs[..at].iter().rfind(making).and_then(key);
+                // 担当の記録が無いものが、そのあとに作っていれば、分からない
+                let made = |r: &&crate::flow::StepRun| f.runs.iter().any(|o| o.step == r.step && making(&o));
+                let maker = f.runs[..at].iter().rfind(made).and_then(key);
                 if let Some(k) = maker.clone().filter(|_| back && r.result == Some(RunResult::Failed)) {
                     all.entry(k).or_default().m.redone += 1;
                 }
@@ -508,7 +510,10 @@ impl Records {
                         all.entry(k).or_default().m.findings += heavy;
                     }
                 }
-                let Some(k) = key(r).filter(|_| ended && r.result != Some(RunResult::Skipped)) else { continue };
+                // 順番を待つあいだに中身が変わった、などで、流さずに終えた
+                let unstarted = r.result == Some(RunResult::Void) && r.output.is_none() && r.verify.is_none();
+                let ran = ended && r.result != Some(RunResult::Skipped) && !unstarted;
+                let Some(k) = key(r).filter(|_| ran) else { continue };
                 let checks = k.3;
                 let sum = all.entry(k).or_default();
                 sum.m.redone += (checks && r.result == Some(RunResult::Void)) as usize;
@@ -1417,6 +1422,34 @@ mod tests {
         let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
         let m = models.iter().find(|m| !m.checks).unwrap();
         assert_eq!((m.unknown, m.model.as_deref(), m.ran.total_ms), (true, None, 35));
+
+        // 担当の記録を書けなかった直しのあとの指摘は、前に作ったものに付けない。流さずに終えた実機チェックは数えない
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            made(T + 5, 1, Some("claude-a"), "claude", "m"),
+            to(T + 5, 1, "impl"),
+            run(T + 5, 2),
+            to(T + 9, 2, "eye"),
+            run(T + 9, 3),
+            made(T + 9, 3, None, "codex", "x"),
+            flow(
+                T + 12,
+                json!({ "k": "reviewed", "n": 3, "review": { "agent": "codex", "tier": "heavy", "findings": [finding("important")] } }),
+            ),
+            flow(
+                T + 13,
+                json!({ "k": "judged", "n": 3, "judgements": [{ "finding": 1, "accept": true }], "next": { "to": "step", "step": "check" } }),
+            ),
+            run(T + 13, 4),
+            made(T + 13, 4, None, "claude", "v"),
+            flow(T + 20, json!({ "k": "ended", "n": 4, "result": "void", "next": { "to": "ask", "reason": "x" } })),
+        ];
+        let models = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.models;
+        let by = |m: &str| models.iter().find(|x| x.model.as_deref() == Some(m));
+        assert_eq!(by("m").map(|m| (m.ran.count, m.redone, m.findings)), Some((1, 0, 0)));
+        assert_eq!(by("x").map(|m| m.findings), Some(1));
+        assert!(by("v").is_none());
 
         // 前の版の、見る段の結果だけの記録も数える
         let old = json!({ "agent": "codex", "model": "o", "tier": "heavy", "findings": [], "usage": { "total": 7 } });
