@@ -6855,12 +6855,10 @@
     },
     {
       "label": "手で作った設定の台帳",
-      "light": [
-        "*"
-      ],
+      "light": [],
       "line": 0,
       "name": "setup.json",
-      "on_unknown": "skip",
+      "on_unknown": "halt",
       "reads": {
         "$defs": {
           "Feature": {

@@ -114,7 +114,6 @@ const LIGHT: &[(&str, &[&str])] = &[
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
     ("subagents.jsonl", &["*"]),
-    ("setup.json", &["*"]),
 ];
 
 pub fn shapes() -> Shapes {
@@ -146,7 +145,7 @@ pub fn shapes() -> Shapes {
         one("scope.jsonl", "任せる範囲の表", Careful, crate::scope::shape()),
         one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
-        one("setup.json", "手で作った設定の台帳", Skip, crate::setup::shape()),
+        one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
@@ -987,6 +986,8 @@ mod tests {
         let mut more = new.clone();
         more.records.push(Shape { name: "gone.jsonl".into(), ..new.records[0].clone() });
         assert_eq!(compare(&more, &new).verdict, Verdict::Loses);
+        // 1つのファイルを丸ごと読むものに、飛ばせる行は無い
+        assert!(new.records.iter().all(|r| !(r.rewritten && r.on_unknown == OnUnknown::Skip)));
         // 書いてある種類が、いまもあるか
         for r in new.records.iter().filter(|r| r.light != ["*"]) {
             for l in &r.light {
