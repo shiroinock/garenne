@@ -139,6 +139,35 @@ let listJSON = """
         #expect(seen[1].request.value(forHTTPHeaderField: "Authorization") == "Bearer t0")
     }
 
+    /// 鍵を知らない版のアプリが残した登録で、答える・候補を選ぶ・通知の届け先を渡すが、登録し直さずに動く
+    @Test func anOldRegistrationKeepsWorking() async throws {
+        let keep = MemoryKeep()
+        let old = try JSONDecoder().decode(Registration.self, from: Data(#"{"at":"100.100.1.2:47826","token":"t"}"#.utf8))
+        keep.save(old)
+        let session = FakeDoor.session
+        let mac = Mac(keep: keep, seal: { Issue.record("登録のほかで、鍵を作った"); return nil }, door: { Door(at: $0, session: session, tailnet: { true }) })
+        FakeDoor.answer { r in
+            switch r.url!.path {
+            case "/api/state": .success((200, [:], listJSON))
+            case "/api/board": .success((200, [:], #"{"stamp":"0a","state":{"tickets":[{"id":"a","title":"a","state":"candidate","waiting":[],"steps":[],"moved_ms":1}],"loose":[]}}"#))
+            default: .success((200, [:], #"{"ok":true}"#))
+            }
+        }
+        await mac.refresh()
+        #expect(mac.asks.count == 1 && mac.trouble == nil)
+        try await mac.answer(AnswerReq(ask: "q-1", choice: "1", note: nil, text: nil), to: old)
+        #expect(await mac.tell(PushReq(token: "ab12", topic: "dev.garenne.phone")))
+        let board = Board(mac: mac)
+        await board.refresh()
+        await board.pick("a")
+        #expect(board.picks["a"] == .done)
+        let seen = FakeDoor.seen
+        #expect(Set(seen.compactMap { $0.request.url?.path }) == ["/api/state", "/api/answer", "/api/push", "/api/board", "/api/pick"])
+        #expect(seen.allSatisfy { $0.request.value(forHTTPHeaderField: "Authorization") == "Bearer t" })
+        // 登録は、書き換わりも外れもしない
+        #expect(mac.registration == old && keep.load() == old)
+    }
+
     @Test func theKeyIsGivenOnlyWhenPairing() async throws {
         let seal = Seal(blob: Data([1, 2]), open: Data([4, 5]))
         let session = FakeDoor.session
