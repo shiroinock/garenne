@@ -456,6 +456,57 @@ mod tests {
         std::fs::write(data.join("phone.jsonl"), format!("{line}\n")).unwrap();
     }
 
+    /// 設定のフォルダから読むもののうち、人の好みを書くだけのもの(外に作るものは無く、消せば既定に戻る)
+    const PLAIN: [&str; 8] = [
+        "merge.toml",
+        "policy.toml",
+        "profiles.toml",
+        "queue.toml",
+        "routines",
+        "scope.toml",
+        "tickets.toml",
+        "workflows",
+    ];
+
+    /// 設定のフォルダから読むファイルは、どれも、上の「好みを書くだけのもの」か、片付け方の一覧(`FEATURES`)のどちらかに入っている。
+    /// 設定のファイルを使わずに外のものを要る機能は、見つけられない
+    #[test]
+    fn every_setting_is_either_plain_or_listed() {
+        let mut read = BTreeSet::new();
+        let mut dirs = vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/src"))];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+                if e.is_dir() {
+                    dirs.push(e);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&e).unwrap();
+                let code = text.split("#[cfg(test)]").next().unwrap();
+                if e.ends_with("setup.rs") || !code.contains("config_dir()") {
+                    continue;
+                }
+                for l in code.lines() {
+                    let names = l.split(".join(\"").skip(1).filter_map(|r| r.split_once('"').map(|(n, _)| n));
+                    read.extend(
+                        names
+                            .filter(|n| l.contains("config_dir()") || n.ends_with(".toml") || n.ends_with(".tpl"))
+                            .map(String::from),
+                    );
+                }
+            }
+        }
+        let listed = FEATURES.iter().flat_map(|k| (k.feature)().files);
+        let known: BTreeSet<String> = PLAIN.iter().map(|s| s.to_string()).chain(listed).collect();
+        // lib.rs は、フォルダそのものを決めるところ
+        read.remove(".config");
+        read.remove("garenne");
+        assert_eq!(
+            read, known,
+            "設定のフォルダから読むものが増えたか減った。人が外に作るもの(鍵・アイテムなど)が要るなら、片付け方の一覧を書いて FEATURES に足す。\
+             好みを書くだけなら、PLAIN に足す"
+        );
+    }
+
     /// 使っているあいだは出ず、使わなくなったわけのどれかで出る
     #[test]
     fn a_setup_is_unused_only_for_a_reason() {

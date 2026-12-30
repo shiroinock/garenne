@@ -15,7 +15,7 @@
    GARENNE_APNS_KEY_ID=op://<ボルト>/<アイテム>/key_id
    GARENNE_APNS_TEAM_ID=op://<ボルト>/<アイテム>/team_id
    ```
-6. `~/.config/garenne/push.toml` に、`op` の場所を書く。garenne から呼んで、確かめを出さずに読めるもの(サービスアカウントなど)にする。
+6. `~/.config/garenne/push.toml` に、`op` の場所を書く。garenne から呼んで、確かめを出さずに、サービスアカウントで読めるものにする(人のサインインは使わない)。トークンをシェルの環境にだけ入れても、もう動いている本体には渡らない。トークンをキーチェーンなどから取り出して本物の `op` に渡す、小さいスクリプトを置き、その場所を書く。
 
    ```toml
    op = "/opt/bin/op"
@@ -24,7 +24,7 @@
 
 ## 片付け
 
-使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。
+使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep push "<わけ>"` で、残すと書いておく。
 
 1. `garenne setup remove push` で、この Mac から消すもの(`push.toml`・`push.env.tpl`・`push.json`・`push.stopped`)を見て、`--yes` を付けて消す。
 2. **APNs の鍵**(Apple の開発者サイトの Keys):鍵を開いて Revoke を押す(戻せない。ほかで使っていないかを、先に確かめる)。 済んだら `garenne setup done push apple-key`。
