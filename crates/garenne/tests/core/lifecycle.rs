@@ -153,6 +153,9 @@ fn stale_core_is_restarted_with_the_current_garenne() {
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env_remove("GARENNE_SESSION_ID")
+            // 立て直した本体に、本物の CLI で使用量を聞かせない(本体を止めても、聞いている子が残る)
+            .env("GARENNE_USAGE_POLL_MS", "0")
+            .env("GARENNE_NAMES_POLL_MS", "0")
             .output()
             .unwrap()
     };
