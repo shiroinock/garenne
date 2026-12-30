@@ -1462,6 +1462,26 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
+/// GitHub の結果を見る段が無いワークフローでは、見ないまま済んだことにしない
+#[test]
+fn checks_left_to_github_need_someone_to_see_them() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let conf = fake_github(&l, &slot).join("config/garenne/policy.toml");
+    // 手元で流す検査が別にあっても同じ
+    for (n, more) in [(1, ""), (3, "checks = [\"true\"]\n")] {
+        std::fs::write(&conf, format!("[[rule]]\npaths = [\"**\"]\nci = [\"test\"]\n{more}")).unwrap();
+        commit(&slot, &format!("{n}.txt"));
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));
+        wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &n.to_string(), "--task", &id]));
+        let f = wait_flow(&l, &id, |f| f["at"] == "checks" && f["status"]["state"] == "asking");
+        assert!(f["status"]["reason"].as_str().unwrap().contains("このワークフローは見ない"), "{f}");
+        ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    }
+}
+
 /// 方針が求める承認は、人が自分で答えたときだけ効く。待つあいだに手でマージされたら、答えを待たずに終わる
 #[test]
 fn approval_at_the_gate_is_only_taken_from_the_human() {

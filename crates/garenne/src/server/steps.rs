@@ -279,6 +279,12 @@ fn failed_check(file: &Path) -> Option<usize> {
     text.trim_end().lines().last()?.strip_prefix("garenne: 検査 ")?.strip_suffix(" が落ちた")?.parse().ok()
 }
 
+/// 今の段よりあとに、PR の検査を見る段(関門かマージ)があるか
+fn guarded(f: &Flow) -> Result<bool> {
+    let wf = crate::workflow::parse(&f.def)?;
+    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::guards))
+}
+
 /// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
 pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
@@ -291,6 +297,14 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
                 crate::review::checks_and_ci(&d, &h, crate::policy::user_file().as_deref())
             });
             match checks.await? {
+                // 済んだあとに、だれも GitHub の結果を見ないまま終わらないように
+                Ok((_, on_ci)) if !on_ci.is_empty() && !guarded(s.f)? => {
+                    let why = format!(
+                        "方針が GitHub で見るとした検査({})を、このワークフローは見ない。このあとに gate か merge の段を足す",
+                        on_ci.join("・")
+                    );
+                    return s.void(n, "を流せない", why, None, None).await;
+                }
                 Ok((c, on_ci)) if c.is_empty() => return s.no_checks(n, on_ci).await,
                 Ok((c, on_ci)) => {
                     let name = c.join(" && ");
