@@ -125,13 +125,14 @@ impl<'a> StepCtx<'a> {
     /// `n` 番のコマンドを見張り役で流し、終わり方と、出力を読んだ `read` の結果を返す。やめられたら止める。
     /// 止め切れないものが残ったら、そのわけを Err で返す
     ///
-    /// `before` があれば、流し始める直前の、worktree で共用しているものの様子を入れる(流さなければ、入れない)
+    /// `before` があれば、流し始める直前の、worktree で共用しているものの様子を入れる(流さなければ、入れない。読めなければ
+    /// `Some(None)`)
     async fn command<T: Send + 'static>(
         &self,
         n: u32,
         head: &str,
         run: Run,
-        before: Option<&mut Option<crate::shared::Shared>>,
+        before: Option<&mut Option<Option<crate::shared::Shared>>>,
         read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
     ) -> Result<(Result<Ended>, T)> {
         // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたか、worktree が
@@ -148,7 +149,7 @@ impl<'a> StepCtx<'a> {
             };
         }
         if let Some(b) = before.filter(|_| skip.is_none()) {
-            *b = self.shared(None).await.map(|(s, _)| s);
+            *b = Some(self.shared(None).await.map(|(s, _)| s));
         }
         let (c, id, dir) = (self.core.clone(), self.t.id.clone(), self.dir());
         let got = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -690,7 +691,10 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Some(what) => Some(s.tell_changed(&what).await),
         None => None,
     };
-    let (ended, (answer, kept, usage, spent)) = got?;
+    let (ended, (answer, kept, usage, spent)) = got.map_err(|e| match &changed {
+        Some(what) => e.context(what.clone()),
+        None => e,
+    })?;
     if let Some(spent) = spent {
         // 書けなくても、確かめた結果は使う
         if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {
@@ -783,9 +787,12 @@ impl StepCtx<'_> {
             .ok()
     }
 
-    /// `before` から変わったもの(変わっていなければ None)
-    async fn shared_changed(&self, before: Option<crate::shared::Shared>) -> Option<Vec<String>> {
-        let Some((now, Some(before))) = self.shared(Some(before?)).await else {
+    /// `before` から変わったもの(変わっていないか、流していなければ None)
+    async fn shared_changed(&self, before: Option<Option<crate::shared::Shared>>) -> Option<Vec<String>> {
+        let Some(before) = before? else {
+            return Some(vec!["分からない(流す前の共用の設定を読めなかった)".into()]);
+        };
+        let Some((now, Some(before))) = self.shared(Some(before)).await else {
             return Some(vec!["共用の設定が読めなくなった".into()]);
         };
         let d = self.dir();
@@ -803,10 +810,8 @@ impl StepCtx<'_> {
             .await
             .ok()
             .map(|d| (d, "窓口に伝えた。戻すかが決まるまで、流し直さない"));
-        let lead = self
-            .t
-            .lead
-            .clone()
+        let lead = contact_lead(self.core, self.t)
+            .await
             .map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝え、戻すかが決まるまで、流し直さない"));
         for (to, said) in desk.into_iter().chain(lead) {
             let kind = crate::proto::Kind::Report;
