@@ -152,8 +152,8 @@ pub enum Did {
     },
 }
 
-/// 公開のリポジトリなら、いまの origin の `持ち主/名前`。確かめられなければ、そのわけ
-pub type Public = Result<Option<String>, String>;
+/// 公開のリポジトリなら、いまの origin。確かめられなければ、そのわけ
+pub type Public = Result<Option<crate::github::Hub>, String>;
 
 /// 振り分けに使うもの
 pub struct Look<'a> {

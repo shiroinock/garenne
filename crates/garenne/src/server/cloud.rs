@@ -15,8 +15,9 @@ pub(super) type Asked = BTreeMap<String, (u64, Public)>;
 async fn look_public(core: &Arc<Core>, repo: &str) -> Result<Public> {
     let dir = PathBuf::from(repo);
     let ask = move || {
-        let at = crate::github::on_github(&dir)?;
-        anyhow::Ok(crate::github::public(&dir, &at)?.then_some(at))
+        let name = crate::github::on_github(&dir)?;
+        let (id, public) = crate::github::identify(&dir, &name)?;
+        anyhow::Ok(public.then_some(crate::github::Hub { name, id }))
     };
     let got = tokio::task::spawn_blocking(ask).await?;
     // 記録に残し、人にも見せるので、1行にする
@@ -65,7 +66,8 @@ pub(super) async fn ask_cloud(
     may_ask(core, &from, &id, said.as_deref()).await?;
     let dir = PathBuf::from(&repo);
     let now = tokio::task::spawn_blocking(move || crate::github::on_github(&dir).ok()).await?;
-    if public.as_ref().is_ok_and(|at| at.is_some() && *at != now) {
+    let name = public.as_ref().ok().and_then(|at| at.as_ref()).map(|at| at.name.clone());
+    if name.is_some() && name != now {
         bail!("確かめているあいだに origin が変わった。もう一度頼む");
     }
     let max = crate::cloud::Limits::load().context("クラウドに頼む数の上限が分からないので、頼めない")?.max;
@@ -86,7 +88,8 @@ pub(super) async fn ask_cloud(
         }
     };
     let Some((session, branch)) = sent else {
-        let repo = t.github.as_deref().context("GitHub のリポジトリが、記録に無い")?;
+        // 改名していれば、記録の名前でなく、いま確かめた名前
+        let repo = name.as_deref().context("GitHub のリポジトリが分からない")?;
         let branch = format!("{}/cloud-{}", repo.split('/').next().unwrap_or(repo).to_lowercase(), t.id);
         let text = crate::cloud::prompt(&t, repo, &branch);
         return Ok(Response { ok: true, text: Some(text), ..Default::default() });

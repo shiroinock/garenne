@@ -167,6 +167,9 @@ pub struct Ticket {
     /// 「どこでも」を付けたときの、origin の GitHub の `持ち主/名前`(同じ場所に別のリポジトリが置かれても、取り違えないように)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<String>,
+    /// そのリポジトリの、GitHub の番号([`crate::github::Hub`]。照合は、名前でなく、これでする)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_id: Option<u64>,
     /// クラウドに未依頼か、出してある(手元のリードには渡さない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Out>,
@@ -369,6 +372,9 @@ pub struct Edit {
     /// [`Ticket::github`]。`place` を付けるときに、本体が入れる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<String>,
+    /// [`Ticket::github_id`]。同じ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_id: Option<u64>,
 }
 
 /// チケットに頼むこと
@@ -803,7 +809,7 @@ impl Tickets {
                     t.after = v;
                 }
                 if let Some(v) = edit.place {
-                    (t.place, t.github, t.returned) = (v, edit.github, false);
+                    (t.place, t.github, t.github_id, t.returned) = (v, edit.github, edit.github_id, false);
                 }
                 match cloud {
                     None => {}
@@ -982,15 +988,17 @@ impl Tickets {
 
     /// `public` は、いまの origin のこと。無ければ、見ない
     fn look(&self, t: &Ticket, public: Option<&Public>, out: usize, max: usize) -> Result<crate::places::Ran, Stay> {
-        let public = match (public.cloned(), &t.github) {
+        let public = match (public.cloned(), t.github.as_deref().zip(t.github_id)) {
             (None, _) => Ok(true),
             (Some(Err(why)), _) => Err(why),
             (Some(Ok(None)), _) => Ok(false),
-            (Some(Ok(Some(now))), Some(was)) if !was.eq_ignore_ascii_case(&now) => {
-                Err(format!("origin が、「どこでも」を付けたときの {was} でなく {now} になっている"))
-            }
+            // 名前は、改名したあとに、別のリポジトリにも付けられる
+            (Some(Ok(Some(now))), Some((was, id))) if id != now.id => Err(format!(
+                "origin が、「どこでも」を付けたときの {was}(番号 {id})でなく {}(番号 {})になっている",
+                now.name, now.id
+            )),
             (Some(Ok(Some(_))), None) if t.place == Where::Anywhere => {
-                Err("「どこでも」を付けたときの GitHub のリポジトリが、記録に無い。付け直す".into())
+                Err("「どこでも」を付けたときの GitHub のリポジトリの番号が、記録に無い。付け直す".into())
             }
             _ => Ok(true),
         };
@@ -1268,6 +1276,7 @@ mod tests {
             spare: None,
             place: Default::default(),
             github: None,
+            github_id: None,
             cloud: None,
             stay: None,
             returned: false,
@@ -1281,11 +1290,11 @@ mod tests {
 
     /// 公開の o/r だという答えと、「どこでも」の付け直し
     fn shown() -> Public {
-        Ok(Some("o/r".into()))
+        Ok(Some(crate::github::Hub { name: "o/r".into(), id: 1 }))
     }
 
     fn anywhere() -> Edit {
-        Edit { place: Some(Where::Anywhere), github: Some("o/r".into()), ..Default::default() }
+        Edit { place: Some(Where::Anywhere), github: Some("o/r".into()), github_id: Some(1), ..Default::default() }
     }
 
     fn to(state: State, assignee: Option<Assignee>) -> Move {
@@ -1437,6 +1446,7 @@ mod tests {
         let any = |title: &str| Ticket {
             place: Where::Anywhere,
             github: Some("o/r".into()),
+            github_id: Some(1),
             ..ticket(title, Priority::Normal, &[])
         };
         let public = BTreeMap::from([("/r".to_string(), shown())]);
@@ -1513,7 +1523,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut t = Tickets::load(&dir).unwrap();
-        let any = Ticket { place: Where::Anywhere, github: Some("o/r".into()), ..ticket("a", Priority::Normal, &[]) };
+        let any = Ticket {
+            place: Where::Anywhere,
+            github: Some("o/r".into()),
+            github_id: Some(1),
+            ..ticket("a", Priority::Normal, &[])
+        };
         let a = t.add(any).unwrap().id;
         t.place(&BTreeMap::from([("/r".to_string(), shown())]), 3).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn());

@@ -144,15 +144,26 @@ pub fn on_github(dir: &Path) -> Result<String> {
     Ok(format!("{}/{}", at.owner, at.repo))
 }
 
-/// github.com の `repo`(`持ち主/名前`)が、公開か。確かめられなければ Err
-pub fn public(dir: &Path, repo: &str) -> Result<bool> {
-    let at = format!("github.com/{repo}");
-    let seen = gh(dir, &["repo", "view", &at, "--json", "visibility", "--jq", ".visibility"])?;
-    match seen.trim() {
-        "PUBLIC" => Ok(true),
-        "PRIVATE" | "INTERNAL" => Ok(false),
+/// github.com のリポジトリ
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hub {
+    /// `持ち主/名前`(改名すると変わり、空いた名前は、別のリポジトリにも付けられる)
+    pub name: String,
+    /// GitHub の付けた番号(改名しても変わらず、使い回されない)
+    pub id: u64,
+}
+
+/// github.com の `repo`(`持ち主/名前`)の番号と、公開か。確かめられなければ Err
+pub fn identify(dir: &Path, repo: &str) -> Result<(u64, bool)> {
+    let at = format!("repos/{repo}");
+    let seen = gh(dir, &["api", "--hostname=github.com", &at, "--jq", r#""\(.id) \(.visibility)""#])?;
+    let (id, seen) = seen.trim().split_once(' ').context("gh の答えが読めない")?;
+    let public = match seen.to_ascii_lowercase().as_str() {
+        "public" => true,
+        "private" | "internal" => false,
         _ => bail!("gh の答えが読めない"),
-    }
+    };
+    Ok((id.parse().context("gh の答えの番号が読めない")?, public))
 }
 
 #[derive(Debug, Clone, Deserialize)]

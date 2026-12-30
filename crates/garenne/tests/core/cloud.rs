@@ -473,3 +473,39 @@ fn a_withdrawal_is_told_when_the_last_notice_is_unread() {
     let got = lab.read_wake("渡せるチケットが");
     assert!(got.contains(&a) && got.contains("取りやめ"), "{got}");
 }
+
+/// 3回目の指摘 1:改名したあとに、同じ名前で別のリポジトリが作られた
+#[test]
+fn a_repository_recreated_under_the_same_name_is_not_the_same() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let id = |n: &str| std::fs::write(lab.dir.join("gh-prs/pub.id"), format!("{n}\n")).unwrap();
+    id("101");
+    let a = lab.add_turn(&repo, "Alpha");
+    id("202");
+    lab.not_sent(&a, "番号 202");
+    // 付け直せば、いまのリポジトリの仕事になる
+    ok(&lab.desk(&["edit", &a, "--place", "anywhere"]));
+    lab.until("番にならない", || lab.turn(&a));
+    ok(&lab.desk(&["cloud", &a]));
+    // 名前が変わっても、番号が同じなら、同じリポジトリ
+    let b = lab.add_turn(&repo, "Beta");
+    std::fs::write(lab.dir.join("gh-prs/renamed.id"), "202\n").unwrap();
+    lab.seen("renamed", "PUBLIC");
+    git_in(repo.as_ref(), &["remote", "set-url", "origin", "https://github.com/o/renamed.git"]);
+    assert!(ok(&lab.desk(&["cloud", &b])).contains("リポジトリ o/renamed で"));
+}
+
+/// 3回目の指摘 1:本体が、別のリポジトリを指す GIT_DIR を引き継いでいる
+#[test]
+fn an_inherited_git_dir_does_not_change_the_repository() {
+    let mut lab = Lab::new(&[]);
+    let (secret, open) = (lab.repo("secret", "PRIVATE"), lab.repo("open", "PUBLIC"));
+    lab.l.crash();
+    lab.env.push(("GIT_DIR", format!("{open}/.git").leak()));
+    lab.restart();
+    let a = lab.add(&secret, &["Alpha", "--place", "anywhere", "--body", "秘密の本文"]);
+    lab.until("決めない", || lab.turn(&a) || lab.kind(&a).is_some());
+    let t = lab.ticket(&a);
+    assert_eq!((t["repo"].as_str(), t["stay"]["kind"].as_str()), (Some(secret.as_str()), Some("private")), "{t}");
+}

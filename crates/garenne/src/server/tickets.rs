@@ -171,7 +171,7 @@ pub(super) async fn ticket_op(
     screen: bool,
 ) -> Result<Response> {
     if matches!(act, TicketAct::List | TicketAct::Leads) {
-        return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
+        return change(core, act, from.clone(), caller(core, &from).await?, screen, Origin::default()).await;
     }
     let act = match act {
         TicketAct::CloudPrompt { id, said } => return ask_cloud(core, id, said, None, from).await,
@@ -212,17 +212,22 @@ pub(super) async fn ticket_op(
         (TicketAct::DoneByPr { id, .. }, Some(pr)) => TicketAct::DoneByPr { id, pr },
         (act, _) => act,
     };
+    let origin = github_for(core, &act, &from).await?;
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
-    ticket_change(core, act, from, screen).await
+    ticket_change(core, act, from, screen, origin).await
 }
 
-/// チケットを変える(`giving` の鍵を持って呼ぶ)
+/// 「どこでも」を付けるときに残す、origin の GitHub の名前と番号(分からなければ無し)
+pub(super) type Origin = (Option<String>, Option<u64>);
+
+/// チケットを変える(`giving` の鍵を持って呼ぶ)。`origin` は、鍵の外で先に聞いたもの([`github_for`])
 pub(super) async fn ticket_change(
     core: &Arc<Core>,
     act: TicketAct,
     from: Option<String>,
     screen: bool,
+    origin: Origin,
 ) -> Result<Response> {
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
     let who = caller(core, &from).await?;
@@ -237,7 +242,7 @@ pub(super) async fn ticket_change(
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
     let by = taker(&who, &from);
-    let res = change(core, act, from, who.clone(), screen).await;
+    let res = change(core, act, from, who.clone(), screen, origin).await;
     if res.is_ok() {
         // 当てはまらなくなった未依頼のものを、窓口が出す前に取りやめる。新しく出すかは、裏で決める
         if let Err(e) = with_tickets(core, move |ts| ts.drop_turns(&by, &Default::default(), None)).await {
@@ -267,6 +272,7 @@ async fn change(
     from: Option<String>,
     who: access::Caller,
     screen: bool,
+    origin: Origin,
 ) -> Result<Response> {
     let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     match act {
@@ -300,7 +306,6 @@ async fn change(
             }
             let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(Path::new(&cwd))).await??;
             let repo = repo.top.to_string_lossy().into_owned();
-            let github = github_for(place, &repo).await?;
             let t = Ticket {
                 id: String::new(),
                 title,
@@ -317,7 +322,8 @@ async fn change(
                 routine: None,
                 spare: None,
                 place,
-                github,
+                github: origin.0,
+                github_id: origin.1,
                 cloud: None,
                 stay: None,
                 returned: false,
@@ -338,7 +344,7 @@ async fn change(
                 .map(|c| if c.trim().is_empty() { Ok(String::new()) } else { check_title(&c, CHANGE) })
                 .transpose()?;
             let taker = taker(&who, &from);
-            edit.github = github_for(edit.place.unwrap_or_default(), &get(core, &id).await?.repo).await?;
+            (edit.github, edit.github_id) = origin;
             let t = with_tickets(core, move |ts| {
                 access::edit_ticket(&who, ts.get(&id)?)?;
                 edit.place.map(|p| access::place_ticket(&who, p)).transpose()?;
@@ -699,13 +705,22 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
     .await?
 }
 
-/// 「どこでも」を付けるときに、チケットに残す GitHub のリポジトリ(github.com のものでなければ無し。クラウドには頼まない)
-async fn github_for(place: crate::cloud::Where, repo: &str) -> Result<Option<String>> {
-    if place != crate::cloud::Where::Anywhere {
-        return Ok(None);
-    }
-    let dir = PathBuf::from(repo);
-    Ok(tokio::task::spawn_blocking(move || crate::github::on_github(&dir).ok()).await?)
+/// 「どこでも」を付ける頼み `act` で、チケットに残す GitHub のリポジトリ(github.com のものでないか、聞けなければ無し。付け直すまで、クラウドには
+/// 頼まない)
+async fn github_for(core: &Arc<Core>, act: &TicketAct, from: &Option<String>) -> Result<Origin> {
+    use crate::cloud::Where::Anywhere;
+    let dir = match act {
+        TicketAct::Add { cwd, place: Anywhere, .. } => PathBuf::from(cwd),
+        TicketAct::Edit { id, edit } if edit.place == Some(Anywhere) => PathBuf::from(get(core, id).await?.repo),
+        _ => return Ok(Origin::default()),
+    };
+    access::place_ticket(&caller(core, from).await?, Anywhere)?;
+    let look = move || {
+        let name = crate::github::on_github(&dir).ok();
+        let id = name.as_deref().and_then(|n| Some(crate::github::identify(&dir, n).ok()?.0));
+        (name, id)
+    };
+    Ok(tokio::task::spawn_blocking(look).await?)
 }
 
 /// `Ticket::change` の、断るときの呼び名

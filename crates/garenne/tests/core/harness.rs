@@ -265,12 +265,14 @@ impl Launcher {
             );
         }
         // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す。
-        // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる
+        // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる。
+        // `gh api --hostname=<所> repos/<持ち主>/<名前>` には、リポジトリの番号(gh-prs/<名前>.id。無ければ、名前ごとに決まる数)も付けて返す
         std::fs::create_dir(dir.join("gh-prs")).unwrap();
         exe(
             &dir.join("gh"),
             format!(
-                "#!/bin/sh\nf='{}'/\"$(basename -- \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\ncat \"$f\"\n",
+                "#!/bin/sh\nf='{}'/\"$(basename -- \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\n\
+                 case \"$1 $3\" in 'api repos/'*) if [ -f \"$f.id\" ]; then cat \"$f.id\"; else printf %s \"$3\" | cksum | cut -d' ' -f1; fi | tr '\\n' ' ';; esac\ncat \"$f\"\n",
                 dir.join("gh-prs").display()
             ),
         );

@@ -3405,6 +3405,14 @@
                   "null"
                 ]
               },
+              "github_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "place": {
                 "anyOf": [
                   {
@@ -3689,6 +3697,14 @@
               "github": {
                 "type": [
                   "string",
+                  "null"
+                ]
+              },
+              "github_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
                   "null"
                 ]
               },

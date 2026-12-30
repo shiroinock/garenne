@@ -586,6 +586,7 @@ mod tests {
             spare: None,
             place: Default::default(),
             github: None,
+            github_id: None,
             cloud: None,
             stay: None,
             returned: false,

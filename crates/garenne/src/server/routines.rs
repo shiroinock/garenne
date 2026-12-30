@@ -291,6 +291,7 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         spare: spare.map(|l| l.agent),
         place: Default::default(),
         github: None,
+        github_id: None,
         cloud: None,
         stay: None,
         returned: false,

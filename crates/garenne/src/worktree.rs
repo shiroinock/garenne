@@ -236,6 +236,10 @@ fn git_cmd(bin: &std::ffi::OsStr, dir: &Path, args: &[&str]) -> Command {
         .env("LC_ALL", "C")
         // 認証を対話で聞かない(本体は端末を持たないので、聞かれると止まる)
         .env("GIT_TERMINAL_PROMPT", "0");
+    // 本体や CLI が引き継いでいると、-C より優先されて、別のリポジトリを見る
+    for k in GIT_REPO_VARS {
+        cmd.env_remove(k);
+    }
     cmd
 }
 
