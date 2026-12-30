@@ -546,8 +546,13 @@ fn the_notice_goes_away_when_everything_is_answered() {
     let c = ask("3つ目");
     until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1"]);
     assert_eq!(site.get("/api/state", &token).status, 200);
+    let e = ask("4つ目");
+    let so_far = ["ring 1", "replace 2", "replace 1", "clear 0", "ring 1", "badge 2"];
+    until(&so_far);
     answer(&c);
-    until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1", "badge 0"]);
+    until(&[&so_far[..], &["badge 1"]].concat());
+    answer(&e);
+    until(&[&so_far[..], &["badge 1", "clear 0"]].concat());
 }
 
 /// 設定が無いあいだは、届け先と答え待ちがあっても、鍵を取り出さず、何も送らない

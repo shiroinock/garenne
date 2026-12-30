@@ -78,8 +78,13 @@ pub struct Told {
     /// いまの答え待ちについて、もう鳴らした
     pub rang: bool,
     /// 出したままの通知に書いてある件数(0 なら、出ていない)
-    #[serde(default)]
+    #[serde(default = "unknown")]
     pub shown: u32,
+}
+
+/// 前の版の本体が書いた行には無い(読んだあとで、鳴らしたかから決める)
+fn unknown() -> u32 {
+    u32::MAX
 }
 
 /// 1回の知らせ
@@ -108,9 +113,9 @@ impl Told {
     /// 0 件から増えたら1回だけ鳴らす。Mac を触っているあいだは鳴らさず、離れたときにまだ残っていれば鳴らす
     pub fn next(self, count: u32, away: bool) -> Option<Note> {
         let act = match count {
-            0 if self.shown > 0 => Act::Clear,
-            0 if self.count == 0 => return None,
-            0 => Act::Badge,
+            0 if self.count == 0 && self.shown == 0 => return None,
+            // 出ていないつもりでも、残っていることがある(開いたが、片付ける前に閉じた、など)
+            0 => Act::Clear,
             _ if !self.rang && away => Act::Ring,
             _ if self.shown > 0 && self.shown != count => Act::Replace,
             _ if self.count != count => Act::Badge,
@@ -161,6 +166,9 @@ impl Push {
         let path = data_dir.join("push.json");
         let mut p: Push = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         p.devices.retain(|_, e| e.to.check().is_ok());
+        for e in p.devices.values_mut().filter(|e| e.told.shown == unknown()) {
+            e.told.shown = if e.told.rang { e.told.count } else { 0 };
+        }
         Push { path, ..p }
     }
 
@@ -251,13 +259,17 @@ impl Push {
         self.devices.iter().filter_map(|(id, e)| Some((id.clone(), e.told.next(count, away)?))).collect()
     }
 
-    /// 送る前に、伝えたと書く(送っている途中で本体が替わっても、2度鳴らさない)。返すのは、届け先と、前の様子
+    /// 伝えたことにする。鳴らすものは、送る前に書く(送っている途中で本体が替わっても、2度鳴らさない)。ほかは、何度送っても
+    /// 同じなので、送り終えてから書く(次に見回ったとき。`settle`)。返すのは、届け先と、前の様子
     pub fn begin(&mut self, device: &str, n: Note) -> Result<Option<(Address, Told)>> {
         let Some(e) = self.devices.get_mut(device) else { return Ok(None) };
         let old = e.told;
         e.told = old.after(n);
         let to = e.to.clone();
-        if let Err(e) = self.save() {
+        self.unsaved = true;
+        if n.act == Act::Ring
+            && let Err(e) = self.save()
+        {
             self.undo(device, old);
             return Err(e);
         }
@@ -649,7 +661,7 @@ mod tests {
         assert_eq!(go(0, false), note(0, Clear));
         // 触っているあいだに答え終われば、通知は1度も出ない
         assert_eq!(go(1, false), note(1, Badge));
-        assert_eq!(go(0, true), note(0, Badge));
+        assert_eq!(go(0, true), note(0, Clear));
     }
 
     /// 決まりの表と、全部の場合を突き合わせる
@@ -661,8 +673,7 @@ mod tests {
             let (rang, away) = (bits / 27 % 2 == 1, bits / 54 == 1);
             let got = Told { count: was, rang, shown }.next(count, away).map(|n| n.act);
             let want = match (count > 0, shown > 0) {
-                (false, true) => Some(Clear),
-                (false, false) => (was > 0).then_some(Badge),
+                (false, _) => (was > 0 || shown > 0).then_some(Clear),
                 (true, _) if away && !rang => Some(Ring),
                 (true, true) if shown != count => Some(Replace),
                 (true, _) => (was != count).then_some(Badge),
@@ -713,6 +724,18 @@ mod tests {
         see(&mut p, &["3", "4"]);
         let two = |act| Note { count: 2, act };
         assert_eq!(p.due(|| true), [("a".to_string(), two(Act::Badge)), ("b".into(), two(Act::Replace))]);
+        // 書き替えを送っている途中で本体が落ちたら、立ち上がってから送り直す
+        p.save().unwrap();
+        p.begin("b", two(Act::Replace)).unwrap();
+        assert_eq!(Push::load(&d).due(|| true).len(), 2);
+        // 前の版が鳴らしたものも、出ているとみなす
+        let old = std::fs::read_to_string(d.join("push.json"))
+            .unwrap()
+            .replace(r#","shown":1"#, "")
+            .replace(r#","shown":0"#, "");
+        assert!(!old.contains("shown"));
+        std::fs::write(d.join("push.json"), old).unwrap();
+        assert!(Push::load(&d).due(|| true).iter().all(|(_, n)| n.act == Act::Replace));
         see(&mut p, &[]);
         assert!(p.keep(&["a".into()]).unwrap() && p.devices.len() == 1);
         assert!(!p.keep(&[]).unwrap());

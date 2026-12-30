@@ -55,13 +55,15 @@ final class Bell: NSObject, UIApplicationDelegate {
         _: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
         fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void
     ) {
-        let clears = Notice.clears(info)
-        if clears {
-            let center = UNUserNotificationCenter.current()
-            center.setBadgeCount(0)
-            center.removeAllDeliveredNotifications()
+        guard Notice.clears(info) else { return done(.noData) }
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        Task {
+            // 消すのは頼むだけなので、次の頼みの答えが返るまで、アプリを止めさせない
+            try? await center.setBadgeCount(0)
+            _ = await center.deliveredNotifications().count
+            done(.newData)
         }
-        done(clears ? .newData : .noData)
     }
 
     // 番号をもらえなければ(ネットにつながっていない、など)、前に渡したものを、そのままにする
