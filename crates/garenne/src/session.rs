@@ -85,6 +85,10 @@ pub struct SessionRec {
     /// garenne の ID を引き直すのに使う
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// この起動で持ったことのある会話(ほかのセッションに引き継がれたものも)
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[schemars(extend("x-record-only" = true))]
+    pub talks: std::collections::BTreeSet<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_role: Option<Role>,
@@ -198,9 +202,7 @@ pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeM
             continue;
         }
         match line.ev {
-            Event::Started(r) => {
-                list.insert(r.id.clone(), r);
-            }
+            Event::Started(r) => put(&mut list, r),
             Event::Stopped { id } => {
                 if let Some(r) = list.get_mut(&id) {
                     stop(r);
@@ -278,7 +280,7 @@ impl Sessions {
         self.reserved.remove(&rec.id);
         let id = rec.id.clone();
         append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Started(rec.clone()) })?;
-        self.list.insert(rec.id.clone(), rec);
+        put(&mut self.list, rec);
         self.revision += 1;
         if let Some(conv) = self.pending_conversation.remove(&id) {
             self.set_conversation(&id, &conv)?;
@@ -369,6 +371,15 @@ impl Sessions {
     }
 }
 
+/// 立てた記録を入れる。同じ起動の書き直し(読むだけの道具にした、など)なら、持ったことのある会話を引き継ぐ
+fn put(list: &mut BTreeMap<String, SessionRec>, mut r: SessionRec) {
+    if let Some(old) = list.get(&r.id).filter(|o| o.pty == r.pty && o.pty_sock == r.pty_sock) {
+        r.talks.extend(old.talks.iter().cloned());
+    }
+    r.talks.extend(r.conversation.clone());
+    list.insert(r.id.clone(), r);
+}
+
 /// 会話を `id` に結び付ける。同じエージェントのほかのセッションからは外す(会話を最後に持っていたものだけを、resume で
 /// 引き継ぐように)
 fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conversation: &str) {
@@ -376,6 +387,7 @@ fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conver
     for r in list.values_mut() {
         if r.id == id {
             r.conversation = Some(conversation.to_string());
+            r.talks.insert(conversation.to_string());
         } else if r.agent == agent && r.conversation.as_deref() == Some(conversation) {
             r.conversation = None;
         }
@@ -611,14 +623,14 @@ pub fn claim_garenne(data: &Path, exe: &Path) -> Result<()> {
     let target = target.to_str().context("garenne の場所が UTF-8 でない")?;
     garenne_pty::create_private_dir(data)?;
     let tmp = data.join(format!(".{CURRENT_GARENNE}.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         writeln!(f, "{}\n{target}", crate::proto::VERSION)?;
     }
-    std::fs::rename(&tmp, data.join(CURRENT_GARENNE))?;
+    crate::discard::swap(&tmp, &data.join(CURRENT_GARENNE))?;
     Ok(())
 }
 
@@ -721,9 +733,9 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     }
     let dir = link.parent().context("リンクの置き場が無い")?;
     let tmp = dir.join(format!(".garenne.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     std::os::unix::fs::symlink(target, &tmp)?;
-    std::fs::rename(&tmp, link)?;
+    crate::discard::swap(&tmp, link)?;
     Ok(())
 }
 
@@ -905,6 +917,7 @@ mod tests {
             wrapper_start: None,
             role: None,
             conversation: None,
+            talks: Default::default(),
             last_role: None,
             relaunchable: false,
             read_only: false,
@@ -995,6 +1008,26 @@ mod tests {
         s.set_conversation(&other, "t-2").unwrap();
         s.release(&other);
         assert!(s.set_conversation(&other, "t-2").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_conversation_of_a_run_is_remembered_after_reload() {
+        let dir = tmp("talks");
+        let mut s = Sessions::load(&dir).unwrap();
+        s.started(rec("a")).unwrap();
+        s.started(rec("b")).unwrap();
+        for (id, conv) in [("a", "x"), ("a", "y"), ("b", "x"), ("b", "z")] {
+            s.set_conversation(id, conv).unwrap();
+        }
+        // 届け出たときに分かっている会話(続きを、新しい ID で開いたとき)は、立てた記録に入る
+        s.started(SessionRec { talks: ["t".to_string()].into(), ..rec("c") }).unwrap();
+        // 同じ起動の書き直しでは、忘れない
+        s.set_read_only("a", true).unwrap();
+        let talks = |s: &Sessions, id: &str| s.get(id).unwrap().talks.iter().cloned().collect::<Vec<_>>().concat();
+        for s in [&s, &Sessions::load(&dir).unwrap()] {
+            assert_eq!((talks(s, "a"), talks(s, "b"), talks(s, "c")), ("xy".into(), "xz".into(), "t".into()));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

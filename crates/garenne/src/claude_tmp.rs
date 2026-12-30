@@ -26,7 +26,7 @@ const SOCKET_MAX: usize = 103;
 const SOCKET: &str = "cc-socks/1234567.sock";
 
 /// 置き場:`$XDG_STATE_HOME/garenne/claude-tmp`、無ければ `~/.local/state/garenne/claude-tmp`
-fn root() -> Option<PathBuf> {
+pub(crate) fn root() -> Option<PathBuf> {
     Some(crate::state_home()?.join("garenne/claude-tmp"))
 }
 

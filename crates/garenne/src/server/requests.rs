@@ -80,6 +80,7 @@ fn gather(core: &Core, t: &TaskRec, draft: Draft) -> Result<std::result::Result<
         prs: t.prs.iter().filter(here).filter_map(|p| p.url.clone()).collect(),
         files: change.files.len(),
         checks,
+        on_ci: crate::review::each(&change.effects, |e| &e.ci),
         verified: request::verified(t.flow.as_ref(), &head, &change.effects),
         approvals: request::approvals(&change.effects),
         head,

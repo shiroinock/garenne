@@ -15,6 +15,7 @@ pub mod client;
 pub mod codex;
 pub mod codex_gate;
 mod discard;
+pub mod disk;
 pub mod doctor;
 pub mod far;
 pub mod far_serve;
@@ -22,6 +23,7 @@ pub mod flow;
 pub mod gate;
 pub mod git_gate;
 pub mod github;
+mod leftover;
 pub mod load;
 pub mod merge;
 pub mod monitor;
@@ -197,7 +199,7 @@ impl PrivateFile {
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = crate::discard::file(&self.0);
     }
 }
 

@@ -103,7 +103,7 @@ EOF
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
       GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 GARENNE_REVERTS_POLL_MS 0 \
-      GARENNE_NAMES_POLL_MS 0 \
+      GARENNE_NAMES_POLL_MS 0 GARENNE_DISK_POLL_MS 0 \
       GARENNE_FAKE_MAC "$g/mac.json" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
@@ -146,6 +146,11 @@ app() {
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
+  # 引き始めを止める差し替え(app/Sources/Garenne/KanbanDragTest.swift)が、引く前に戻ることがある。本物の引く動きが始まると、macOS が
+  # 画面いっぱいの窓を人の画面の前に出し、見張りが止めるのは出たあとになる。差し替えを直したら、この断りを外す
+  if [ "$mode" = kanban ] && [ "${GITHUB_ACTIONS:-}" != true ]; then
+    die "kanban は、いまは手元で流せない。札を引く試しが、本物の引く動きを始めて、人の画面の前に窓を出しうる(GitHub の Mac で出た。run 52787437009)。直すまでは、確かめられなかったとする"
+  fi
   { [ -x "$built" ] && [ -x "$watcher" ]; } || die "$built か $watcher が無い。先に swift build --package-path app を流す"
   # 試しの入っていないふつうの版は、窓を人の画面に出してしまう
   grep -aq GARENNE_SELFTEST_SHOTS "$built" || die "$built には試しが入っていない(-Xswiftc -DDEBUG を付けてビルドする)"

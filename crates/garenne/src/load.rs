@@ -343,7 +343,7 @@ pub fn prune(data_dir: &Path, now_ms: u64) {
         let name = e.file_name();
         let day = name.to_str().and_then(|n| n.strip_suffix(".jsonl")?.parse::<u64>().ok());
         if day.is_some_and(|d| d < oldest) {
-            let _ = std::fs::remove_file(e.path());
+            let _ = crate::discard::file(&e.path());
         }
     }
 }

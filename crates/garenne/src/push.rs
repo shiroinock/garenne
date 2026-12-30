@@ -304,11 +304,11 @@ impl Push {
         use std::os::unix::fs::OpenOptionsExt;
         self.unsaved = true;
         let tmp = self.path.with_extension("json.tmp");
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::discard::file(&tmp);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(&serde_json::to_vec(self)?)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &self.path).context("通知の届け先を書けない")?;
+        crate::discard::swap(&tmp, &self.path).context("通知の届け先を書けない")?;
         self.unsaved = false;
         Ok(())
     }
@@ -543,7 +543,7 @@ pub fn mark(data_dir: &Path, to: Option<Stop>) -> Result<()> {
     let done = match to {
         Some(Stop::Untold) => std::fs::write(&p, "untold\n"),
         Some(Stop::Told) => std::fs::write(&p, "told\n"),
-        None => std::fs::remove_file(&p).or_else(|e| match e.kind() {
+        None => crate::discard::file(&p).or_else(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Ok(()),
             _ => Err(e),
         }),

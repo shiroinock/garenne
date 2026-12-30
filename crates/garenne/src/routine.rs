@@ -71,8 +71,9 @@ pub struct When {
     minute: u8,
 }
 
-/// 使える書き方。足したら、ここにも足す(前の版が読めるかを、[`crate::records`] が比べる)
-const WORDS: [&str; 5] = ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY", "BYHOUR", "BYMINUTE"];
+/// 使える書き方。値の範囲も含めて、変えたらここも変える(前の版が読めるかを、[`crate::records`] が比べる)
+const WORDS: [&str; 5] =
+    ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY=SU,MO,TU,WE,TH,FR,SA", "BYHOUR=0〜23(, で並べる)", "BYMINUTE=0〜59(1つ)"];
 
 const DAYS: [(&str, &str); 7] =
     [("SU", "日"), ("MO", "月"), ("TU", "火"), ("WE", "水"), ("TH", "木"), ("FR", "金"), ("SA", "土")];

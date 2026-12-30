@@ -4,10 +4,7 @@
   "records": [
     {
       "label": "タスク",
-      "light": [
-        "decided",
-        "worded"
-      ],
+      "light": [],
       "line": 1,
       "name": "events.jsonl",
       "on_unknown": "skip",
@@ -1291,6 +1288,12 @@
                     "format": "uint32",
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "on_ci": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [
@@ -3948,6 +3951,12 @@
                 },
                 "type": "array"
               },
+              "on_ci": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "prs": {
                 "items": {
                   "type": "string"
@@ -4307,6 +4316,14 @@
                 "default": false,
                 "type": "boolean"
               },
+              "talks": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true,
+                "x-record-only": true
+              },
               "wrapper_pid": {
                 "format": "uint32",
                 "minimum": 0,
@@ -4559,9 +4576,7 @@
     },
     {
       "label": "知らせ",
-      "light": [
-        "notice"
-      ],
+      "light": [],
       "line": 1,
       "name": "inbox.jsonl",
       "on_unknown": "skip",
@@ -4897,13 +4912,14 @@
           "Need": {
             "type": "string",
             "x-words": [
-              "os",
-              "arch",
-              "xcode",
+              "os = 値",
+              "arch = 値",
+              "xcode >= 版",
               "display",
               "build",
               "human-files",
-              "data"
+              "data = public・private",
+              "tool.<名前> >= 版"
             ]
           },
           "Priority": {
@@ -5478,9 +5494,9 @@
                 "x-words": [
                   "FREQ=DAILY",
                   "FREQ=WEEKLY",
-                  "BYDAY",
-                  "BYHOUR",
-                  "BYMINUTE"
+                  "BYDAY=SU,MO,TU,WE,TH,FR,SA",
+                  "BYHOUR=0〜23(, で並べる)",
+                  "BYMINUTE=0〜59(1つ)"
                 ]
               }
             },
@@ -6088,9 +6104,7 @@
     },
     {
       "label": "副エージェント",
-      "light": [
-        "*"
-      ],
+      "light": [],
       "line": 1,
       "name": "subagents.jsonl",
       "on_unknown": "skip",
@@ -6228,9 +6242,7 @@
     },
     {
       "label": "使用量",
-      "light": [
-        "*"
-      ],
+      "light": [],
       "line": 0,
       "name": "usage.jsonl",
       "on_unknown": "skip",
@@ -6858,12 +6870,10 @@
     },
     {
       "label": "手で作った設定の台帳",
-      "light": [
-        "*"
-      ],
+      "light": [],
       "line": 0,
       "name": "setup.json",
-      "on_unknown": "skip",
+      "on_unknown": "halt",
       "reads": {
         "$defs": {
           "Feature": {

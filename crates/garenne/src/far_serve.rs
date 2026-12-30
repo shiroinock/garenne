@@ -7,6 +7,7 @@
 //! 置き場(既定は `~/garenne-far`)には、受け取った中身のリポジトリ(`garenne.git`)・作業場所(`slots/<番号>`)・頼みごとの記録
 //! (`jobs/<番号>`)がある。頼みごとの記録の `log` に、出力と終わりを、番号つきの行で残す。
 
+use crate::discard::{self, Own};
 use crate::far::{BEAT, Line, Op, Request, Start, VERSION, WORD};
 use crate::worktree::git;
 use anyhow::{Context, Result, bail};
@@ -113,7 +114,7 @@ fn stop(root: &Path, job: &str, sig: i32) -> Result<()> {
     let dir = root.join("jobs").join(job);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("stop.new"), sig.to_string())?;
-    Ok(std::fs::rename(dir.join("stop.new"), dir.join("stop"))?)
+    Ok(discard::swap(&dir.join("stop.new"), &dir.join("stop"))?)
 }
 
 /// 止めるよう頼まれていれば、そのシグナル
@@ -177,9 +178,9 @@ fn start(root: &Path, s: &Start) -> Result<()> {
     let at = dir.join("start.json");
     let new = dir.join("start.new");
     std::fs::write(&new, serde_json::to_vec(s)?)?;
-    std::fs::rename(&new, &at)?;
+    discard::swap(&new, &at)?;
     if let Err(e) = c.spawn() {
-        let _ = std::fs::remove_file(&at);
+        let _ = discard::file(&at);
         return Err(e).context("流す側を立てられない");
     }
     Ok(())
@@ -193,7 +194,7 @@ fn forget_old(root: &Path) {
         let name = d.file_name().to_string_lossy().into_owned();
         if old && valid(&name) && lock(&d.path().join("alive"), false).is_ok_and(|l| l.is_some()) {
             let _ = git(&root.join("garenne.git"), &["update-ref", "-d", &format!("refs/far/{name}")]);
-            let _ = std::fs::remove_dir_all(d.path());
+            let _ = discard::own(root, &d.path(), Own::FarJob);
         }
     }
 }
@@ -315,11 +316,11 @@ fn place(root: &Path, at: &Path, s: &Start) -> Result<()> {
         bail!("届いた中身の番号が、頼みと違う");
     }
     // 途中で止まった git の鍵や、前に流したものが変えた印などが残っていると、直らない。そのときは、作業場所ごと作り直す
-    fill(&repo, at, s).or_else(|_| {
+    fill(root, &repo, at, s).or_else(|_| {
         // 書けないフォルダが残っていても、消せるように
         let _ = Command::new("chmod").args(["-R", "u+rwX"]).arg(at).output();
-        std::fs::remove_dir_all(at).context("前の作業場所を消せない")?;
-        fill(&repo, at, s)
+        discard::own(root, at, Own::FarSlot).context("前の作業場所を消せない")?;
+        fill(root, &repo, at, s)
     })
 }
 
@@ -330,13 +331,13 @@ fn slot_git(at: &Path, args: &[&str]) -> Result<String> {
     crate::far::text(&mut c, args[0])
 }
 
-fn fill(repo: &Path, at: &Path, s: &Start) -> Result<()> {
+fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
     // 作業場所ごとに、別のリポジトリにする(流したものが git の設定を変えても、ほかの場所に及ばないように)。中身は、受け取った
     // リポジトリのものを読む
     let (dot, kept) = (at.join(".git"), at.with_extension("config"));
     if !dot.join("HEAD").exists() || !kept.exists() {
         if at.exists() {
-            std::fs::remove_dir_all(at)?;
+            discard::own(root, at, Own::FarSlot)?;
         }
         std::fs::create_dir_all(at)?;
         slot_git(at, &["init", "--quiet", "--template="])?;
@@ -350,7 +351,7 @@ fn fill(repo: &Path, at: &Path, s: &Start) -> Result<()> {
     std::fs::write(dot.join("objects/info/alternates"), format!("{objects}\n"))?;
     for left in ["hooks", "info"] {
         if dot.join(left).exists() {
-            std::fs::remove_dir_all(dot.join(left))?;
+            discard::own(root, &dot.join(left), Own::FarSlotGit)?;
         }
     }
     // 「変わっていないとみなす」印が残っていると、中身が違っても同じに見える
@@ -385,7 +386,7 @@ fn clear_left(mark: &Path) {
             unsafe { libc::killpg(group as i32, libc::SIGKILL) };
         }
     }
-    let _ = std::fs::remove_file(mark);
+    let _ = discard::file(mark);
 }
 
 fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std::process::ExitStatus> {

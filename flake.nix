@@ -60,6 +60,57 @@
           };
         };
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # GitHub のリリースで配る本体(macOS だけ):Nix の無い Mac でも、どこに置いても動く。要る部品は、macOS のものか、隣(lib)に
+      # 置いたもの。git と gh は入れない(人の PATH のものを使う)
+      portable =
+        pkgs:
+        let
+          packages = self.packages.${pkgs.stdenv.hostPlatform.system};
+          vt = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+        in
+        pkgs.runCommand "garenne-portable"
+          {
+            nativeBuildInputs = [
+              pkgs.darwin.cctools
+              pkgs.darwin.sigtool
+            ];
+            # Nix の部品を1つでも指していれば、組み立てが落ちる
+            allowedReferences = [ ];
+            meta = packages.garenne.meta // {
+              description = "garenne の本体(Nix の無い Mac でも動く形)";
+            };
+          }
+          ''
+            mkdir -p $out/bin $out/lib
+            cp ${packages.garenne-unversioned}/bin/{garenne,garenne-pty,garenne-vt} $out/bin/
+            cp -r ${packages.garenne}/share $out/share
+            chmod -R u+w $out
+            for f in $out/bin/*; do
+              otool -L "$f" | awk '/^\t\/nix\/store\// { print $1 }' | while read -r lib; do
+                name="''${lib##*/}"
+                case "$name" in
+                # macOS に同じものがある
+                libiconv.2.dylib) install_name_tool -change "$lib" /usr/lib/libiconv.2.dylib "$f" ;;
+                libghostty-vt.*.dylib)
+                  [ -e "$out/lib/$name" ] || cp -L "${vt}/$name" "$out/lib/$name"
+                  chmod u+w "$out/lib/$name"
+                  install_name_tool -change "$lib" "@loader_path/../lib/$name" "$f"
+                  ;;
+                *)
+                  echo "配る本体に入れ方の決まっていない部品: $lib($f)" >&2
+                  exit 1
+                  ;;
+                esac
+              done
+            done
+            for f in $out/lib/*; do install_name_tool -id "@rpath/''${f##*/}" "$f"; done
+            # 中を書き換えると、署名が合わなくなる
+            for f in $out/lib/* $out/bin/*; do codesign -f -s - "$f"; done
+            if otool -L $out/bin/* $out/lib/* | grep $'^\t/nix/store/'; then exit 1; fi
+            # 動くか(人の設定にもネットワークにも触らないもの)
+            HOME=$TMPDIR $out/bin/garenne --version
+            HOME=$TMPDIR $out/bin/garenne-pty --help > /dev/null
+          '';
     in
     {
       # 今は設計のモデルの検査(default)と、PTY の持ち手(garenne-pty)と、本体(garenne)を出す
@@ -95,6 +146,13 @@
                 ]
               }
             '';
+
+        # macOS のほかでは、名前ごと無い
+        ${if pkgs.stdenv.hostPlatform.isDarwin then "garenne-portable" else null} = portable pkgs;
+
+        # GhosttyKit(scripts/ghosttykit.sh)の組み立てに要る、外のソース。zig に取らせると、置いてあるサイトの不調で止まるので、
+        # Ghostty が Nix のために用意している一覧(中身のハッシュ付き)から取る
+        ghostty-deps = pkgs.callPackage "${ghostty}/build.zig.zon.nix" { };
 
         # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
         garenne-unversioned = (rust pkgs).craneLib.buildPackage (
@@ -217,6 +275,7 @@
         # 持ち手のビルドと試験(cargo test はビルドの中で流れる)
         garenne-pty = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne-pty;
         garenne = self.packages.${pkgs.stdenv.hostPlatform.system}.garenne;
+        ${if pkgs.stdenv.hostPlatform.isDarwin then "garenne-portable" else null} = portable pkgs;
         spec =
           pkgs.runCommand "garenne-spec"
             {
@@ -232,23 +291,38 @@
             '';
       });
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          buildInputs = [ (libghostty-vt pkgs) ];
-          LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
-          # cc crate がいつも渡す --target への注意を止める
-          NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
+      devShells = forAllSystems (
+        pkgs:
+        let
+          shell =
+            packages:
+            pkgs.mkShell {
+              buildInputs = [ (libghostty-vt pkgs) ];
+              LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+              # cc crate がいつも渡す --target への注意を止める
+              NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
+              packages = [
+                pkgs.cargo
+                pkgs.rustc
+              ]
+              ++ packages;
+            };
+        in
+        {
+          default = shell [
             pkgs.clippy
             pkgs.rustfmt
             pkgs.quint
             pkgs.tlaplus
             pkgs.alloy6
           ];
-        };
-      });
+          # 守りの試験が間違いに気付くかを測る(scripts/mutants.sh)
+          mutants = shell [
+            pkgs.cargo-mutants
+            pkgs.git
+          ];
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
