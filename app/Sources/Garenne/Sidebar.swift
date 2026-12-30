@@ -140,7 +140,7 @@ final class SidebarState: ObservableObject {
 
     /// `r` がサイドバーの中のものか。滑っているあいだも、中のものとサイドバーは一緒に動くので、互いの位置で見る
     private func beside(_ area: NSView, _ r: NSResponder?) -> Bool {
-        guard let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !ViewerView.contains(v) else { return false }
+        guard let v = r as? NSView, !(v is TerminalNSView), !(v is FocusSink.SinkView), !PaneContent.holds(v) else { return false }
         // 縦は見ない(欄は、スクロールで隠れていても受け手のまま)
         let column = area.convert(area.bounds, to: nil), x = v.convert(NSPoint(x: v.bounds.midX, y: 0), to: nil).x
         return v === area || (column.minX...column.maxX).contains(x)
