@@ -70,7 +70,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
         .env("GARENNE_REVERTS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
-        .env("GARENNE_TRIALS", dir.join("trials"))
+        .env("GARENNE_TRIALS", dir.join("garenne/trials"))
         .env_remove("GARENNE_SESSION_ID");
     if let Some(s) = session {
         c.env("GARENNE_SESSION_ID", s);
@@ -95,7 +95,7 @@ pub fn spawn_core(dir: &Path) -> Child {
         .env("GARENNE_REVERTS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
-        .env("GARENNE_TRIALS", dir.join("trials"))
+        .env("GARENNE_TRIALS", dir.join("garenne/trials"))
         .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
         .spawn()
         .unwrap()
@@ -299,7 +299,7 @@ impl Launcher {
         cmd.arg("serve")
             .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
-            .env("GARENNE_TRIALS", dir.join("trials"))
+            .env("GARENNE_TRIALS", dir.join("garenne/trials"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
             .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
             .env("GARENNE_PTY_BIN", dir.join("pty-holder"))

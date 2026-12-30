@@ -250,6 +250,11 @@ pub(crate) fn seen() -> Vec<Seen> {
     running().into_iter().filter_map(look).collect()
 }
 
+/// 動いているプロセスの、作業フォルダ(引数や環境を見せないものも含む)
+pub(crate) fn cwds() -> Vec<std::path::PathBuf> {
+    running().into_iter().filter_map(|r| cwd(r.pid)).collect()
+}
+
 /// プロセスの作業フォルダ
 #[cfg(target_os = "macos")]
 fn cwd(pid: u32) -> Option<std::path::PathBuf> {

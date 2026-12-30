@@ -271,7 +271,8 @@ pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<S
             const TOOLS: &str = "Bash,Read,Grep,Glob";
             v.extend(["-p", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"].map(String::from));
             v.extend(["--setting-sources", "user", "--tools", TOOLS, "--allowedTools", TOOLS].map(String::from));
-            v.extend(["--add-dir".into(), utf8(evidence)?, "--add-dir".into(), utf8(&crate::trial::root())?]);
+            // 試しの置き場(`scripts/verify.sh new`)も、作業フォルダの外。証拠のフォルダは、いつも最後に置く
+            v.extend(["--add-dir".into(), utf8(&crate::trial::root())?, "--add-dir".into(), utf8(evidence)?]);
             // 途中の行から、何に時間を使ったかを読む(見張り役が、受け取るときに縮める)
             v.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
             v.extend(["--json-schema".into(), schema().to_string()]);
@@ -281,9 +282,7 @@ pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<S
             v.push(CODEX_PROVIDER.into());
             v.extend(["-c", "sandbox_workspace_write.network_access=true"].map(String::from));
             v.extend(["-c", "project_doc_max_bytes=0"].map(String::from));
-            v.extend(["--add-dir".into(), utf8(evidence)?]);
-            // 試しの置き場(`scripts/verify.sh new`)も、作業フォルダの外
-            v.extend(["--add-dir".into(), utf8(&crate::trial::root())?]);
+            v.extend(["--add-dir".into(), utf8(&crate::trial::root())?, "--add-dir".into(), utf8(evidence)?]);
             v.extend(["--ignore-user-config", "--ignore-rules", "--disable", "apps"].map(String::from));
             v.extend(["--ephemeral", "--color", "never", "--output-schema"].map(String::from));
             v.push(utf8(schema_file)?);

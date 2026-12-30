@@ -31,13 +31,14 @@ die() { echo "verify.sh: $*" >&2; exit 1; }
 # 置き場は、いつも garenne の管理下に作る(本体が、古さと量で片付ける。crates/garenne/src/trial.rs と同じ場所)。置き場の中から
 # 流したときも、外と同じところ
 trials="${GARENNE_TRIALS:-${XDG_STATE_HOME:-$HOME/.local/state}/garenne/trials}"
-# ソケットの場所は 104 バイトまでなので、長ければ、同じところを指す短い別名で開く
-short="/tmp/garenne-$(id -u)-trials"
+# ソケットの場所は 104 バイトまでなので、長ければ、同じところを指す短い別名で開く(指す先ごとに別の名前にする)
+short="/tmp/garenne-$(id -u)-$(printf %s "$trials" | cksum | cut -d" " -f1)"
 [ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"
 
 # 引数の置き場が、new で作ったものかを確かめて、環境を読む
 enter() {
   case "${1:-}" in "$trials"/?????? | "$short"/??????) ;; *) die "置き場(new が出した場所)を渡す: ${1:-無し}" ;; esac
+  [ "${1%/*}" -ef "$trials" ] || die "$1 は、置き場の中でない"
   [ -f "$1/env.sh" ] || die "置き場でない: $1"
   # shellcheck disable=SC1091
   . "$1/env.sh"
@@ -49,11 +50,14 @@ new() {
     [ -x "$root/target/debug/$b" ] || die "target/debug/$b が無い。先に nix develop -c cargo build を流す"
   done
   mkdir -p "$trials"
-  g="$(mktemp -d "$trials/XXXXXX")"
   if [ "$(printf %s "$trials" | wc -c)" -gt 70 ]; then
     [ -L "$short" ] || ln -s "$trials" "$short"
-    { [ -O "$short" ] && [ "$short" -ef "$trials" ]; } || die "$short が、$trials を指していない"
-    g="$short/${g##*/}"
+    [ "$short" -ef "$trials" ] || die "$short が、$trials を指していない"
+    # 本体が、別名で動いているものも見つけられるように
+    echo "$short" > "$trials/.short"
+    g="$(mktemp -d "$short/XXXXXX")"
+  else
+    g="$(mktemp -d "$trials/XXXXXX")"
   fi
   mkdir -p "$g/bin" "$g/work"
   # 本物の claude と codex を呼ばないための偽物。認証を聞かれたらサブスクリプションと答え、対話で立てられたら待つだけ。

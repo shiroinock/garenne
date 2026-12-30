@@ -1323,7 +1323,7 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
-        Cmd::Trials { json, cmd } => return trials_cmd(&data, *json, cmd.as_ref()),
+        Cmd::Trials { json, cmd } => return trials_cmd(*json, cmd.as_ref()),
         Cmd::Load { minutes, json } => {
             let now = garenne::routine::now();
             let span = u64::from(*minutes) * 60_000;
@@ -2348,16 +2348,16 @@ enum TrialsCmd {
     },
 }
 
-fn trials_cmd(data: &std::path::Path, json: bool, cmd: Option<&TrialsCmd>) -> Result<()> {
+fn trials_cmd(json: bool, cmd: Option<&TrialsCmd>) -> Result<()> {
     use garenne::trial;
     let mb = |b: u64| format!("{} MB", b.div_ceil(1 << 20));
     match cmd {
         Some(TrialsCmd::Trim { place }) => {
-            println!("組み立てたものを消した: {}", mb(trial::trim(data, place)?));
+            println!("組み立てたものを消した: {}", mb(trial::trim(place)?));
         }
         Some(TrialsCmd::Sweep { days }) => {
             let before = garenne::routine::now().saturating_sub(u64::from(*days) * 86_400_000);
-            let (gone, kept) = trial::sweep(data, before)?;
+            let (gone, kept) = trial::sweep(before)?;
             println!("消した: {} 個、{}", gone.len(), mb(gone.iter().map(|t| t.bytes).sum()));
             for (t, why) in kept {
                 println!("残した: {}({})", visible(&t.path.to_string_lossy()), visible(&why));
