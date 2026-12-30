@@ -416,6 +416,12 @@ fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
     if bad.is_empty() { vec![format!("{}(人が、このまま進めると決めた)", name(s))] } else { bad }
 }
 
+/// いちばん新しく見たレビューが、いまの中身 `now` を見て、通っているか
+fn saw_now(f: &Flow, s: &Step, now: &str) -> bool {
+    let last = f.runs.iter().rev().find(|r| r.step == s.id && r.review.is_some());
+    last.is_some_and(|r| r.head == now && r.result == Some(RunResult::Passed))
+}
+
 /// 前の中身だけを見たレビュー。何回見て、出たものをどうしたかを、記録から数える
 fn seen_before(f: &Flow, s: &Step) -> Option<String> {
     let runs: Vec<_> = f.runs.iter().filter(|r| r.step == s.id).filter_map(|r| r.review.as_ref()).collect();
@@ -456,6 +462,8 @@ fn passed(prs: &[crate::task::PlannedPr], f: &Flow) -> String {
             StepKind::Verify { .. }
             | StepKind::Review { .. }
             | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
+                // 決めた回数を見たあとに省いたが、いまの中身を見て通っている(CI だけを流し直した、など)
+                RunResult::Skipped if saw_now(f, s, now) => ok.push(name(s)),
                 // 決めた回数を見たあとなので、直したところは見せていない。落ちたのではない
                 RunResult::Skipped if matches!(s.kind, StepKind::Review { .. }) && seen_before(f, s).is_some() => {
                     before.extend(seen_before(f, s));
@@ -805,6 +813,10 @@ mod tests {
             "{got}"
         );
         assert!(got.contains("後の変更で入れる予定):\n- 画面で表を変えようとした:まだ入り口が無い"), "{got}");
+        let mut same = f.clone();
+        (same.runs[0].head, same.runs[0].result) = ("new".into(), Some(RunResult::Passed));
+        let got = passed(&prs, &same);
+        assert!(got.starts_with("通ったもの:") && !got.contains("前の中身だけ"), "{got}");
         // 人が実機チェックを進めても、残る。取りやめた予定は、そう書く
         let mut f = f;
         let mut waived = f.runs[1].clone();

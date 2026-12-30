@@ -1219,15 +1219,27 @@ impl TaskRec {
         self.past_flows.iter().map(|f| &**f).chain(&self.flow)
     }
 
-    /// いまのワークフローで進めている PR の予定。出したものは、その URL で見る。始め直したばかりなら、やめた前の流れが出した、
-    /// まだ開いている PR の続きとみる
+    /// いまのワークフローで進めている PR の予定。出したものは、その URL で見る(置き換えたら、置き換えた先)。始め直したばかりなら、
+    /// やめた前の流れが出した、まだ開いている PR の続きとみる
     pub fn this_pr(&self) -> Option<&PlannedPr> {
         let f = self.flow.as_ref()?;
-        let of = |url: &String| self.prs.iter().find(|p| p.url.as_ref() == Some(url));
+        let of = |url: &String| {
+            let mut p = self.prs.iter().find(|p| p.url.as_ref() == Some(url))?;
+            // 記録がおかしくても回り続けないように、数で切る
+            for _ in 0..self.prs.len() {
+                let Some(next) = self.prs.iter().find(|q| q.replaces == Some(p.n)) else { break };
+                p = next;
+            }
+            Some(p).filter(|p| !matches!(p.state, PrState::Cancelled | PrState::Superseded))
+        };
         let before = || {
-            let last = self.past_flows.iter().rev().find(|p| p.ticket == f.ticket)?;
+            // PR の段に着く前にやめた流れは、飛ばす
+            let mut old = self.past_flows.iter().rev().filter(|p| p.ticket == f.ticket);
+            let last = old.find(|p| p.pr.is_some() || p.status != crate::flow::FlowStatus::Stopped)?;
             let stopped = last.status == crate::flow::FlowStatus::Stopped;
-            last.pr.as_ref().filter(|_| stopped).and_then(of).filter(|p| p.state == PrState::Open)
+            let open =
+                |p: &&PlannedPr| p.state == PrState::Open || p.replaces.is_some() && p.state == PrState::NotCreated;
+            last.pr.as_ref().filter(|_| stopped).and_then(of).filter(open)
         };
         f.pr.as_ref().and_then(of).or_else(before).or_else(|| self.next_pr())
     }
@@ -2065,7 +2077,21 @@ mod tests {
         (old.pr, old.status) = (Some("u2".into()), crate::flow::FlowStatus::Stopped);
         t.past_flows.push(std::sync::Arc::new(old));
         assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題2", vec![3, 5]));
+        // PR の段に着く前に、もう一度やめても同じ
+        let mut early = t.flow.clone().unwrap();
+        early.status = crate::flow::FlowStatus::Stopped;
+        t.past_flows.push(std::sync::Arc::new(early));
+        assert_eq!(later(&t), vec![3, 5]);
         t.past_flows.clear();
+        // 置き換えたら、置き換えた先がいまの PR。取りやめたら、次の予定
+        let mut r = t.clone();
+        r.flow.as_mut().unwrap().pr = Some("u2".into());
+        r.prs[1].state = PrState::Superseded;
+        r.prs[4].replaces = Some(2);
+        assert_eq!((r.work_name(r.flow.as_ref().unwrap()).as_str(), later(&r)), ("題5", vec![3]));
+        r.prs[4].replaces = None;
+        r.prs[1].state = PrState::Cancelled;
+        assert_eq!(later(&r), vec![5]);
         // どのチケットのものか分からなければ、後の PR に分けたとは言えない
         t.flow.as_mut().unwrap().ticket = None;
         assert_eq!(later(&t), Vec::<u32>::new());
