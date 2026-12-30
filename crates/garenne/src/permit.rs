@@ -118,8 +118,15 @@ const CALLED: &[&str] = &[
     // ビルドとテストに使う道具(crane・nixpkgs)の版。差し替えれば、テストを動かさずに通せる
     "flake.lock",
     "flake.nix",
-    // ライセンスの検査(許すライセンスの一覧も)
-    "licenses",
+    // ライセンスの検査。フォルダごとにすると、ほかのリポジトリの `LICENSES/MIT.txt` などにも当たる
+    "licenses/check.py",
+    "licenses/default.nix",
+    "licenses/ghostty.nix",
+    "licenses/ghostty.txt",
+    "licenses/head.txt",
+    "licenses/render.jq",
+    "licenses/rust-std.toml",
+    "licenses/rust.toml",
     "spec/check.sh",
     "scripts/accept-mcp.py",
     "scripts/app-bundle.sh",
@@ -143,7 +150,7 @@ pub(crate) fn guards(path: &str) -> bool {
     // フォルダそのものを、リンクなどに置き換えたときも
     let under = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'));
     // `scripts` や `licenses` を、フォルダごとリンクなどに置き換えたときも
-    let called = CALLED.iter().any(|c| p == *c || c.strip_prefix(&p).is_some_and(|r| r.starts_with('/')) || under(c));
+    let called = CALLED.iter().any(|c| p == *c || c.strip_prefix(&p).is_some_and(|r| r.starts_with('/')));
     under(".github") || under(".garenne") || p == "docs/security.md" || called
 }
 
@@ -241,7 +248,7 @@ mod tests {
             "scripts/new.sh",
             "spec/merge_permit.qnt",
             "app/scripts/ci-cache.sh",
-            "licenses.md",
+            "LICENSES/MIT.txt",
         ] {
             assert!(!guards(p), "{p}");
         }
@@ -253,7 +260,8 @@ mod tests {
         ("scripts/verify.sh", "画面の確かめ。使い方の文にも名前が出る"),
         ("scripts/env.sh", "このリポジトリのファイルでない(試しの置き場に書き出すもの)"),
         ("scripts/mcp-accept.py", "このリポジトリのファイルでない(使い方の文に出る、前の名前)"),
-        ("crates", "コードとテスト。レビューで見る"),
+        ("Resources/ghostty", "このリポジトリのファイルでない(Ghostty のソースの中のもの)"),
+        ("crates", "コードとテスト(Cargo.toml でテストを止める設定も)。レビューで見る"),
         ("Cargo.toml", "コード"),
         ("Cargo.lock", "コードの依存"),
         ("schema", "コードから書き出したもの"),
@@ -276,10 +284,10 @@ mod tests {
         };
         let flows = inside(".github/workflows");
         assert!(flows.len() >= 4, "{flows:?}");
-        let licenses = inside("licenses").into_iter().filter(|f| f.ends_with(".nix") || f.ends_with(".py"));
-        let listed = CALLED.iter().filter(|c| !["flake.lock", "licenses"].contains(c)).map(|c| c.to_string());
+        let code = |c: &&&str| *c != &"flake.lock" && !c.ends_with(".txt");
+        let listed = CALLED.iter().filter(code).map(|c| c.to_string());
         let mut missing = std::collections::BTreeSet::new();
-        for from in flows.iter().cloned().chain(licenses).chain(listed) {
+        for from in flows.iter().cloned().chain(listed) {
             let text = std::fs::read_to_string(top.join(&from)).unwrap_or_else(|e| panic!("{from}: {e}"));
             for to in called_in(&from, &text) {
                 let left = |p: &str| to == p || to.strip_prefix(p).is_some_and(|r| r.starts_with('/'));
@@ -291,10 +299,12 @@ mod tests {
         assert!(missing.is_empty(), "検査が呼ぶのに、守りの一覧(CALLED)に無い: {missing:?}");
     }
 
+    const SCRIPT: [&str; 8] = [".sh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".jq"];
+
     /// `text`(`from` の中身)が読み込むか呼ぶもの。説明の行は見ない。
     ///
-    /// `.nix` では、`./` か `../` で書いた場所の全部。ほかでは、`scripts/` の中のものと、`.sh`・`.py` で終わるもの(名前だけなら、
-    /// 同じフォルダか、ワークフローなら `scripts/` のもの)。`scripts/` の外の、拡張子の無いコマンドは見つけられない
+    /// `scripts/` の中のものと、[`SCRIPT`] の拡張子のもの(名前だけなら、同じフォルダか、ワークフローなら `scripts/` のもの)。`.nix` では、
+    /// `./` か `../` で書いた場所も全部。`scripts/` の外の、ほかの拡張子か、拡張子の無いコマンドは見つけられない
     fn called_in(from: &str, text: &str) -> Vec<String> {
         let part = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
         let own = from.rsplit_once('/').map_or("", |(d, _)| d);
@@ -315,17 +325,19 @@ mod tests {
         for w in lines.flat_map(|l| l.split(move |c| !part(c))) {
             // 文の終わりの点は落とす(`./.` は、いちばん上のフォルダ)
             let w = if w.ends_with("/.") { w } else { w.trim_end_matches('.') };
-            let script = [".sh", ".py"].iter().any(|e| w.ends_with(e) && w.rsplit('/').next() != Some(e));
+            // `*.test.ts` のような、名前の一部は見ない。`.nix` の `pkgs.jq` は、ファイルでない
+            let name = !w.starts_with('.') || w.starts_with("./") || w.starts_with("../");
+            let name = name && (w.contains('/') || !from.ends_with(".nix"));
+            let script = name && SCRIPT.iter().any(|e| w.ends_with(e) && w.rsplit('/').next() != Some(e));
             let at = w.find("scripts/").filter(|i| *i == 0 || w[..*i].ends_with('/'));
             if let Some(i) = at.filter(|i| w.len() > i + "scripts/".len()) {
                 out.push(w[i..].to_string());
-            } else if from.ends_with(".nix") {
-                if w.starts_with("./") || w.starts_with("../") {
-                    out.push(join(own, w));
-                }
+            } else if from.ends_with(".nix") && (w.starts_with("./") || w.starts_with("../")) {
+                out.push(join(own, w));
             } else if script && !w.trim_start_matches(['.', '/']).contains('/') {
                 out.push(join(dir, w));
-            } else if script && !w.starts_with('/') {
+            } else if script {
+                // `${root}/tools/a.sh` は、変数のところで切れて `/tools/a.sh` になる
                 out.push(join("", w));
             }
         }
@@ -340,8 +352,11 @@ mod tests {
             (ci, "      - run: scripts/a.sh x\n      # scripts/b.sh\n", &["scripts/a.sh"][..]),
             (ci, "        working-directory: scripts\n        run: bash new.sh\n", &["scripts/new.sh"]),
             (ci, "        run: tools/new.py\n", &["tools/new.py"]),
+            (ci, "        run: node ${{ github.workspace }}/tools/new.mjs\n", &["tools/new.mjs"]),
+            ("scripts/a.sh", "\"${root}/tools/new.sh\"\n", &["tools/new.sh"]),
+            ("flake.nix", "bash ${self}/tools/x.sh; python3 ${./scripts}/new.py", &["tools/x.sh", "scripts", "new.py"]),
             ("flake.nix", "x = ${./scripts/a.py}; import ./packaging { };", &["scripts/a.py", "packaging"]),
-            ("flake.nix", "root = ./.; src = ./crates;", &["crates"]),
+            ("flake.nix", "root = ./.; src = ./crates; [ pkgs.jq ] rm *.test.ts", &["crates"]),
             ("licenses/default.nix", "-c ${./rust.toml} ../Cargo.lock", &["licenses/rust.toml", "Cargo.lock"]),
             ("scripts/a.sh", "\"$root/scripts/b.sh\"\n\"${root}/scripts/tool\"\n", &["scripts/b.sh", "scripts/tool"]),
             ("scripts/a.sh", "\"$(dirname \"$0\")/new.sh\"\n\"${here}/c.py\"\n", &["scripts/new.sh", "scripts/c.py"]),
