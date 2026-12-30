@@ -1,0 +1,66 @@
+# When a PR changes the code that guards what agents may do, puts small mistakes into the changed lines and shows which
+# ones the tests did not notice (cargo-mutants, on the run's summary page). See scripts/mutants.sh.
+# Never fails because of what it finds, and is not a required check. Reads the Nix cache, never writes it. Uses no secrets.
+name: 守りの試験
+
+on:
+  pull_request:
+    # Keep in step with FILES in scripts/mutants.sh.
+    paths:
+      - crates/garenne/src/access.rs
+      - crates/garenne/src/gate.rs
+      - crates/garenne/src/permit.rs
+      - crates/garenne/src/recall.rs
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+cache-mode: read
+
+jobs:
+  mutants:
+    runs-on: ubuntu-24.04
+    # The script stops by itself 15 minutes after the job starts and shows what it has. This is only a backstop.
+    timeout-minutes: 20
+    steps:
+      - name: Start the clock
+        run: echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
+      # The merge commit and its parents: the diff from the first parent is what the PR changes.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Key
+        id: key
+        run: scripts/ci-cache.sh key x86_64-linux >> "$GITHUB_OUTPUT"
+
+      # Exact key only, as in ci.yml.
+      - name: Read the cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-nix-cache
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Put in mistakes and run the tests
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          args=()
+          if [ "$HIT" = true ]; then
+            while IFS= read -r a; do args+=("$a"); done < <(scripts/ci-cache.sh args /tmp/garenne-nix-cache)
+          fi
+          nix develop .#mutants ${args[@]+"${args[@]}"} -c \
+            scripts/mutants.sh run HEAD^1 "$RUNNER_TEMP/mutants" "$((STARTED + 15 * 60 - 20))"
+
+      - name: Show the result
+        if: ${{ !cancelled() }}
+        run: nix develop .#mutants -c scripts/mutants.sh summary "$RUNNER_TEMP/mutants" >> "$GITHUB_STEP_SUMMARY"

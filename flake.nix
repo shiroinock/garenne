@@ -232,23 +232,39 @@
             '';
       });
 
-      devShells = forAllSystems (pkgs: {
-        default = pkgs.mkShell {
-          buildInputs = [ (libghostty-vt pkgs) ];
-          LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
-          # cc crate がいつも渡す --target への注意を止める
-          NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
-          packages = [
-            pkgs.cargo
-            pkgs.rustc
+      devShells = forAllSystems (
+        pkgs:
+        let
+          shell =
+            packages:
+            pkgs.mkShell {
+              buildInputs = [ (libghostty-vt pkgs) ];
+              LIBGHOSTTY_VT_LIB = "${pkgs.lib.getLib (libghostty-vt pkgs)}/lib";
+              # cc crate がいつも渡す --target への注意を止める
+              NIX_CC_WRAPPER_SUPPRESS_TARGET_WARNING = "1";
+              packages = [
+                pkgs.cargo
+                pkgs.rustc
+              ]
+              ++ packages;
+            };
+        in
+        {
+          default = shell [
             pkgs.clippy
             pkgs.rustfmt
             pkgs.quint
             pkgs.tlaplus
             pkgs.alloy6
           ];
-        };
-      });
+          # 守りの試験が間違いに気付くかを測る(scripts/mutants.sh)
+          mutants = shell [
+            pkgs.cargo-mutants
+            pkgs.git
+            pkgs.jq
+          ];
+        }
+      );
 
       formatter = forAllSystems (pkgs: pkgs.nixfmt);
     };
