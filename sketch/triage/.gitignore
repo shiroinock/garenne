@@ -1,0 +1,4 @@
+# 取ってきたものと、根から写す Cargo.lock
+/data/
+/Cargo.lock
+/target/
