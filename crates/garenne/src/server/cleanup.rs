@@ -322,7 +322,13 @@ pub(super) async fn clean_task(
         quiet().await?;
         if slot.is_dir() {
             let branch = t.branch.clone();
-            tokio::task::spawn_blocking(move || crate::worktree::free_slot(&slot, &branch, discard)).await??;
+            let data = core.data_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::worktree::free_slot(&slot, &branch, discard)?;
+                crate::target::tidy(&slot, &data);
+                anyhow::Ok(())
+            })
+            .await??;
         } else {
             let (top, branch) = (std::path::PathBuf::from(&t.repo), t.branch.clone());
             tokio::task::spawn_blocking(move || crate::worktree::drop_branch(&top, &branch)).await??;

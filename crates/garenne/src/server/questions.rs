@@ -85,6 +85,14 @@ pub(super) async fn answer_question(
     let task = q.task.clone();
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
+    // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない。何のことか、どの仕事のことかは、本体には分からない
+    // (リードが、子の仕事や、もう渡した仕事のことを聞くこともある)ので、絞らずに、残っている許しを全部取り消して聞き直す。
+    // 許してからマージを頼むまでは、ふつう数秒なので、聞き直しはめったに無い。断られる答えでは取り消さず、受けるものは、答えより
+    // 先に取り消しを書く
+    let again = (ask.clone(), choice.clone(), text.clone(), who.clone());
+    with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
+    let why = "マージしてよいと答えたあとに、エージェントの質問に答えた(マージのことかもしれないので、念のため、もう一度聞く)";
+    with_tasks(core, move |t| t.take_back(why, |_| true)).await?;
     let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
     tell_askers(core).await;
     if let Some(a) = &q.answer {

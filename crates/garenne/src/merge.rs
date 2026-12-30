@@ -1,6 +1,6 @@
 //! マージの設定と、小さい指摘を issue に残す文(外には触らない)。
 //!
-//! 設定は `$XDG_CONFIG_HOME/garenne/merge.toml`。聞かずにマージしてよいかは人が決めることなので、リポジトリの中の方針には
+//! 設定は `$XDG_CONFIG_HOME/garenne/merge.toml`。外に書いてよい先は人が決めることなので、リポジトリの中の方針には
 //! 書けない(PR で変えられないように)。
 
 use crate::flow::Flow;
@@ -9,22 +9,21 @@ use crate::review::Severity;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-/// マージの前に聞くか
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// マージの前に聞くか(前の版からの設定。いまは読むだけで、どちらでも人に聞く)
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum When {
     /// 人に聞いてから
-    #[default]
     Ask,
-    /// 関門を通ったら、聞かずに
+    /// 関門を通ったら、聞かずに(いまは効かない)
     Auto,
 }
 
 #[derive(Deserialize, Debug, Clone, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
-    #[serde(default)]
-    pub merge: When,
+    /// いまは効かない(いつも人に聞く)。前の設定のファイルを、読めないとしないために残す
+    pub merge: Option<When>,
     /// 小さい指摘を書く issue の番号(同じリポジトリのもの)
     pub nits: Option<u64>,
 }
@@ -76,14 +75,19 @@ pub struct Nit {
 
 /// 採用しなかった小さい指摘(古い順。同じファイルの同じ指摘は、新しい方だけ)
 pub fn nits(f: &Flow) -> Vec<Nit> {
+    passed_over(f, Severity::Nit)
+}
+
+/// 重さ `of` の指摘のうち、採用しなかったもの(古い順。同じファイルの同じ指摘は、いちばん新しい判定だけを見る)
+pub fn passed_over(f: &Flow, of: Severity) -> Vec<Nit> {
     let mut all: Vec<Nit> = Vec::new();
     for r in &f.runs {
         let Some(review) = &r.review else { continue };
         for (n, x) in review.numbered() {
             let judged = review.judgements.iter().find(|j| j.finding == n);
             all.retain(|o| (&o.file, &o.summary) != (&x.file, &x.summary));
-            // あとで重い指摘になったものは、判定が済んでいる
-            if x.severity != Severity::Nit || judged.is_some_and(|j| j.accept) {
+            // あとで違う重さになったもの・採用したものは、数えない
+            if x.severity != of || judged.is_some_and(|j| j.accept) {
                 continue;
             }
             all.push(Nit {
@@ -161,11 +165,11 @@ mod tests {
     fn merging_without_asking_is_only_for_named_repositories() {
         let at = crate::github::slug("https://github.com/me/proj").unwrap();
         let of = |t: &str| parse(t, &at);
-        assert_eq!(of("").unwrap(), Setting { merge: When::Ask, nits: None });
-        let auto = Setting { merge: When::Auto, nits: Some(2) };
+        assert_eq!(of("").unwrap(), Setting::default());
+        let auto = Setting { merge: Some(When::Auto), nits: Some(2) };
         assert_eq!(of("[repo.\"Me/proj\"]\nmerge = \"auto\"\nnits = 2\n").unwrap(), auto);
-        assert_eq!(of("[repo.\"me/other\"]\nmerge = \"auto\"\n").unwrap().merge, When::Ask);
-        assert_eq!(of("[repo.\"ghe.example.com/me/proj\"]\nmerge = \"auto\"\n").unwrap().merge, When::Ask);
+        assert_eq!(of("[repo.\"me/other\"]\nmerge = \"auto\"\n").unwrap().merge, None);
+        assert_eq!(of("[repo.\"ghe.example.com/me/proj\"]\nmerge = \"auto\"\n").unwrap().merge, None);
         for bad in [
             "[repo.proj]\n",
             "[repo.\"me/proj\"]\nmerg = \"auto\"\n",
@@ -199,5 +203,30 @@ mod tests {
                 && !s.contains("\n- [x]"),
             "{s}"
         );
+    }
+
+    /// 見送ったあとで採用した指摘は残さず、2回見送ったものは1つにする
+    #[test]
+    fn only_the_latest_judgement_of_a_finding_counts() {
+        let run = |n: u32, found: &[(&str, bool)]| {
+            let findings: Vec<_> = found
+                .iter()
+                .map(|(s, _)| serde_json::json!({"severity": "important", "file": "a.rs", "summary": s, "scenario": "x"}))
+                .collect();
+            let judged: Vec<_> = found
+                .iter()
+                .zip(1..)
+                .map(|((_, ok), i)| serde_json::json!({"finding": i, "accept": ok, "reason": format!("{n}回目")}))
+                .collect();
+            serde_json::json!({"n": n, "step": "review", "head": "h", "started_ms": 0, "result": "passed",
+                "review": {"agent": "claude", "tier": "heavy", "findings": findings, "judgements": judged}})
+        };
+        let f: Flow = serde_json::from_value(serde_json::json!({"name": "x", "def": "", "at": "merge",
+            "status": {"state": "ready"}, "runs": [run(1, &[("直した", false), ("残した", false)]), run(2, &[("直した", true), ("残した", false)])]}))
+        .unwrap();
+        let left = passed_over(&f, Severity::Important);
+        let left: Vec<_> = left.iter().map(|i| (i.summary.as_str(), i.reason.as_deref())).collect();
+        assert_eq!(left, [("残した", Some("2回目"))]);
+        assert!(nits(&f).is_empty());
     }
 }

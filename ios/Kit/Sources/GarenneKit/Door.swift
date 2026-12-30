@@ -21,7 +21,7 @@ enum Trouble: Error, Equatable, Sendable {
 }
 
 /// スマホの口との話し方。画面のことは知らない。
-/// 一覧は取り直しで読む。あとでターミナルを足すときは、流し続けるつなぎを、同じつなぐ先とトークンでここに足す。
+/// 一覧は取り直しで読む。ターミナルの操作は、流し続けるつなぎにする(`Line.swift`)。
 struct Door: Sendable {
     let at: Address
     private let session: URLSession
@@ -93,12 +93,25 @@ struct Door: Sendable {
         return try await send("/api/image/" + key, token: token, body: Never?.none).1
     }
 
-    private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
-        guard let url = URL(string: "http://\(at.text)\(path)") else { throw .mismatch }
+    /// 操作のつなぎ(`Line.swift`)。画面と履歴を戻すものは大きいので、受け取れる長さを広げる
+    func operating(token: String) throws(Trouble) -> URLSessionWebSocketTask {
+        let t = session.webSocketTask(with: try request("/api/operate", token: token, scheme: "ws"))
+        t.maximumMessageSize = 16 << 20
+        return t
+    }
+
+    /// つないでよい相手かを見て、口の印とトークンを付ける
+    private func request(_ path: String, token: String?, scheme: String = "http") throws(Trouble) -> URLRequest {
+        guard let url = URL(string: "\(scheme)://\(at.text)\(path)") else { throw .mismatch }
         guard at.isLoopback || tailnet() else { throw .noTailnet }
         var r = URLRequest(url: url)
         r.setValue("1", forHTTPHeaderField: "x-garenne")
         if let token { r.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return r
+    }
+
+    private func send(_ path: String, token: String?, body: (some Encodable)?) async throws(Trouble) -> (Int, Data) {
+        var r = try request(path, token: token)
         if let body {
             r.httpMethod = "POST"
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")

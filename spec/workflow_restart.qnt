@@ -50,7 +50,7 @@ module workflow_restart {
     // 関門が見て通した head(通っていなければ -1)と、通したときの PR の head
     gatedHead: int,
     prHeadAtGate: int,
-    // 人が自分の設定で、聞かずにマージすると決めている
+    // 人が自分の設定で、聞かずにマージすると決めている(いまの実装は使わず、いつも人に聞く。merge_permit.qnt)
     auto: bool,
     // マージしてよいかを聞いた head と、よいと答えた head
     askedHead: int,
