@@ -88,17 +88,13 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     let sock_path = PathBuf::from(&pty_sock);
     let got = async {
-        let mut args = session::agent_args(
+        let args = session::agent_args(
             agent,
             &id,
             &exe,
             session::find_claude_mod(&exe).as_deref(),
             Some((&pty_sock, &token)),
         )?;
-        // 前の会話の役を引き継ぐなら、その役の手順も渡す
-        if agent == session::Agent::Claude {
-            args.extend(crate::skills::claude_args(&exe, carried_role));
-        }
         // 印の無いセッションにだけ付ける(同じペインで動いているエージェントや、本体が立てたセッションの印を奪わない)
         let set = || {
             pty_request(core, &sock_path, PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None })
@@ -111,7 +107,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         anyhow::Ok(args)
     }
     .await;
-    let args = match got {
+    let mut args = match got {
         Ok(a) => a,
         Err(e) => {
             let id = id.clone();
@@ -186,6 +182,10 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             return Err(e.context("届け出を記録できない"));
         }
     };
+    // 引き継いだ役の手順も渡す
+    if agent == session::Agent::Claude {
+        args.extend(crate::skills::claude_args(&exe, carried_role));
+    }
     // 立て直したエージェントは、前の割り込みの待ちを受け継がない(済んでいない知らせに声をかけ直せるように)
     if resumed {
         let (c, id) = (core.clone(), id.clone());

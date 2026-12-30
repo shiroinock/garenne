@@ -280,6 +280,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     assert_eq!(args[i + 1], "Read,Grep,Glob");
     assert!(args.windows(2).any(|a| a == ["--disallowedTools", "mcp__*"]));
     assert!(args.contains(&"--plugin-dir".to_string()), "{args:?}");
+    assert!(args.iter().any(|a| a.ends_with("garenne-all")), "{args:?}");
     assert_eq!(role(&a), "review");
     // 頼みは一度きり
     assert_eq!(as_session(&a, Op::Relaunch)["ok"], false);
