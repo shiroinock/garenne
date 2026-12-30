@@ -35,6 +35,8 @@ enum SetupCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// エージェントの道具を標準入出力で提供する
+    Mcp,
     /// 本体を動かす(前に出たまま動く)
     Serve,
     /// セッションに知らせを置く。本文は引数、無いか `-` なら標準入力から
@@ -100,6 +102,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
+    #[command(hide = true)]
+    Remind,
     /// 中で動いている副エージェントの全部を、標準入力の JSON で本体に知らせる(Claude Code の mod が、変わるたびに使う)
     #[command(hide = true)]
     Subagents,
@@ -448,9 +453,7 @@ pub(crate) fn text_of(given: Option<String>, what: &str, max: usize) -> Result<O
 /// チケットとタスクの説明。リードを立てるときの引数の1つになるので、NUL も断る
 pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
     let text = text_of(given, "説明", garenne::ticket::MAX_BODY)?;
-    if text.as_ref().is_some_and(|t| t.contains('\0')) {
-        bail!("説明に、NUL が入っている");
-    }
+    garenne::ticket::check_description(text.as_deref())?;
     Ok(text)
 }
 
@@ -1402,6 +1405,7 @@ async fn run() -> Result<()> {
         Err(e) => e.exit(),
     };
     match &cli.cmd {
+        Cmd::Mcp => return garenne::mcp::serve(&sock).await,
         Cmd::Serve => return server::serve(&sock, data).await,
         // 手元だけで済むので、本体を立てない
         Cmd::Auth { cmd: AuthCmd::Check { agent, cwd } } => {
@@ -1692,6 +1696,12 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Remind => {
+            let mut raw = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+            remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
+            return Ok(());
+        }
         Cmd::Codex { cmd: CodexCmd::SessionStart } => {
             // hook の失敗で Codex を止めないよう、いつも 0 で終わる(うまくいかなければ知らせるだけ)
             if let Err(e) = codex_session_start(&sock, &data).await {
@@ -1714,7 +1724,9 @@ async fn run() -> Result<()> {
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
         Cmd::Serve
+        | Cmd::Mcp
         | Cmd::Auth { .. }
+        | Cmd::Remind
         | Cmd::Codex { .. }
         | Cmd::PtyServe
         | Cmd::Far { .. }
@@ -1743,12 +1755,7 @@ async fn run() -> Result<()> {
         Cmd::Notify { to, to_role, up, kind, ticket, body } => {
             let body = if body.is_empty() { "-".to_string() } else { body.join(" ") };
             let body = text_of(Some(body), "本文", MAX_BODY)?.unwrap_or_default();
-            if body.trim().is_empty() {
-                bail!("本文が空");
-            }
-            if body.len() > MAX_BODY {
-                bail!("本文が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を送る");
-            }
+            client::check_notice(&body)?;
             let wanted = ticket.clone();
             let op = match (to, to_role) {
                 (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket, about: None, once: None },
@@ -1942,7 +1949,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Asks { task, json } => {
             if let Some(id) = &task {
-                client::request(&sock, Op::Task { id: id.clone() }).await?;
+                client::lookup(&sock, Op::Task { id: id.clone() }).await?;
             }
             let (res, _) = client::request(&sock, Op::Asks).await?;
             let mut asks = res.asks.unwrap_or_default();
@@ -1986,7 +1993,7 @@ async fn run() -> Result<()> {
         Cmd::Ask { question, choices, background, blocks, ticket, .. } => {
             let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
-            let stops = blocks.is_some();
+            let stops = blocks.clone();
             let op = Op::Ask { question: question.unwrap_or_default(), background, blocks, choices, ticket };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
@@ -2001,9 +2008,9 @@ async fn run() -> Result<()> {
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
-            if stops {
+            if let Some(blocks) = stops {
                 // 前の版の本体は、止まるものを読まずに捨てる
-                match a.background.is_some_and(|b| b.starts_with(garenne::question::STOPS)) {
+                match client::blocks_shown(&a, &blocks) {
                     true => eprintln!("garenne: 止まるもののほかは、答えを待たずに進める"),
                     false => eprintln!(
                         "garenne: 本体が前の版なので、止まるものは人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)。ほかは、答えを待たずに進める"
@@ -2127,6 +2134,23 @@ fn print_notices(notices: &[garenne::proto::Notice], json: bool, marked: bool) -
     Ok(())
 }
 
+/// SessionStart の hook の入力を見て、会話が圧縮されたか続きから始まったのなら、足し直す文を出す(標準出力が、そのまま文脈に入る)。
+/// 聞けなければ、何も出さない(セッションを止めないように)
+async fn remind(sock: &std::path::Path, input: &serde_json::Value) {
+    let source = input.get("source").and_then(|v| v.as_str()).and_then(garenne::duties::Source::read);
+    let (Some(source), Some(_)) = (source, client::caller_session()) else { return };
+    let ask = client::request(sock, Op::Remind { source });
+    match tokio::time::timeout(std::time::Duration::from_secs(5), ask).await {
+        Ok(Ok((res, _))) => {
+            if let Some(t) = res.text {
+                println!("{}", visible(&t));
+            }
+        }
+        Ok(Err(e)) => eprintln!("garenne: 決まりを足し直せない: {}", visible(&format!("{e:#}"))),
+        Err(_) => eprintln!("garenne: 本体が答えないので、決まりを足し直せない"),
+    }
+}
+
 /// Codex の SessionStart の hook:標準入力の JSON の session_id を、このセッションの Codex のスレッドとして届け出る
 async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> Result<()> {
     // garenne のセッションでなければ何もしない(全体に入ってしまっても動かないように)
@@ -2139,6 +2163,7 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
     client::ensure_server(sock, data).await?;
     client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await?;
+    remind(sock, &input).await;
     Ok(())
 }
 
@@ -2280,7 +2305,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
                 FlowCmd::Log { n, task } => {
-                    let (res, _) = client::request(sock, Op::Task { id: task_id(sock, task).await? }).await?;
+                    let res = client::lookup(sock, Op::Task { id: task_id(sock, task).await? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
                     let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
@@ -2296,7 +2321,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
                 FlowCmd::Evidence { n, to, task } => {
-                    let (res, _) = client::request(sock, Op::Task { id: task_id(sock, task).await? }).await?;
+                    let res = client::lookup(sock, Op::Task { id: task_id(sock, task).await? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
                     let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
@@ -2444,7 +2469,7 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
 
 /// どのチケットのものかを付けられなかったことを出す。`wanted` は、指したチケット(前の版の本体は、読み飛ばして成功を返す)
 fn print_link(res: &garenne::proto::Response, wanted: Option<&str>) {
-    if let Some(id) = wanted.filter(|_| res.ticket.is_none()) {
+    if let Some(id) = wanted.filter(|id| !client::ticket_recorded(res, id)) {
         eprintln!(
             "garenne: 頼んだことは済んだが、チケット {} のものだとは記録されていない(動いている本体が前の版)。本体を新しくしてから頼んだものに付く",
             visible(id)
