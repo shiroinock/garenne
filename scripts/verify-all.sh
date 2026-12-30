@@ -88,7 +88,7 @@ prepare() {
     t="$("$GARENNE_BIN" task new --cwd "$G/repo" 試しのタスク)"
     "$GARENNE_BIN" task flow start bad --task "$t"
     sleep 2
-    "$GARENNE_BIN" task word "$t/flow-1" '試しを続けてよいですか? 自動の検査に通りませんでした。'
+    "$GARENNE_BIN" task word "$t/flow-1" '試しを続けてよいですか?' 自動の検査に通りませんでした。
     "$GARENNE_BIN" task raise "$t/flow-1" 手元では直せない
     ;;
   *) die "知らない用意: $1" ;;
