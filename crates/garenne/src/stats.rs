@@ -476,13 +476,16 @@ impl Records {
             for f in flows.into_iter().chain(flow) {
                 // いま見られている変更を作ったもの
                 let mut maker: Option<Key> = None;
+                // すぐ前の番が落ちたか(作る段が2つ続くだけなら、直しに戻ったのではない)
+                let mut fell = false;
                 for r in f.runs {
+                    let back = std::mem::replace(&mut fell, r.result == Some(RunResult::Failed));
                     let Some(m) = &r.made else { continue };
                     let checks = m.session.is_none();
                     let key: Key = (m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), checks);
                     let before = if checks { maker.clone() } else { maker.replace(key.clone()) };
                     let Some(ended) = r.ended_ms.filter(|e| within(*e)) else { continue };
-                    if let Some(k) = before.clone().filter(|_| !checks) {
+                    if let Some(k) = before.clone().filter(|_| !checks && back) {
                         all.entry(k).or_default().1.redone += 1;
                     }
                     let heavy = r.review.as_ref().map_or(0, |v| {
@@ -1335,7 +1338,11 @@ mod tests {
             ),
             run(T + 31, 3),
             made(T + 40, 3, Some("codex-b"), "codex", "x"),
-            to(T + 41, 3, "eye"),
+            to(T + 41, 3, "more"),
+            // 落ちずに、次の作る段に進んだ
+            run(T + 41, 4),
+            made(T + 45, 4, Some("codex-b"), "codex", "x"),
+            to(T + 46, 4, "eye"),
         ];
         let week = |at_ms: u64, used: u32| {
             let windows = vec![crate::usage::UsageWindow { name: "週".into(), used, resets_ms: Some(T + 9 * DAY) }];
@@ -1351,7 +1358,7 @@ mod tests {
         // 指摘を受けて直しに戻ったのは、はじめに作ったほう
         assert_eq!(got("claude", false), (10, 1, 1, 0, 0));
         assert_eq!(got("codex", true), (20, 0, 1, 50, 2));
-        assert_eq!(got("codex", false), (10, 0, 0, 0, 0));
+        assert_eq!(got("codex", false), (15, 0, 0, 0, 0));
     }
 
     #[test]

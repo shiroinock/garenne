@@ -572,8 +572,11 @@ struct SessionRow: View {
                     .help("済んでいない知らせ")
             }
         }
-        .help([name, session.picked, session.id, session.cwd].compactMap { $0 }.joined(separator: "\n"))
+        .help(hint)
     }
+
+    /// ポインタを置いたときの説明
+    var hint: String { [name, session.picked, session.id, session.cwd].compactMap { $0 }.joined(separator: "\n") }
 
     private var color: Color {
         switch session.state {
