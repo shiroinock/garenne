@@ -4,7 +4,7 @@
 //! いなくなったら枠を空ける。流し始めと終わりを `<データの置き場>/queue.jsonl` に追記し、本体が立ち上がるときに読み直す
 //! (流しているものの枠を戻すため。待っているものは、呼び手が元の順番でつなぎ直す)。
 
-use crate::places::{self, HERE, Need, Offer, Space};
+use crate::places::{self, HERE, Hold, Need, Offer, Space};
 use crate::process::{ExitWatch, proc_gone};
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
@@ -190,6 +190,9 @@ pub struct Job {
     /// どこで流すか。実行先を分けていなければ無し(この機械)
     #[serde(default, rename = "at", skip_serializing_if = "Option::is_none")]
     pub sent: Option<crate::places::Ran>,
+    /// 選んだときの、送る相手(SSH のとき)。あとで設定が変わっても、選んだ相手に送る
+    #[serde(skip)]
+    pub host: Option<crate::far::Host>,
 }
 
 /// 人が画面で指したもの。本体を立て直すと、待っているものの番号は振り直されるので、並んだ時刻も合わせて見る
@@ -623,6 +626,7 @@ impl Queue {
             }
             job.started_ms = Some(now_ms());
             (job.short, job.aside, job.guess_ms) = (self.is_short(&job), aside, self.usual(&job));
+            job.host = sent.as_ref().and_then(|s| sites.iter().find(|x| x.offer.name == s.at)?.host.clone());
             job.sent = sent;
             self.record(Event::Started(job.clone()));
             let _ = tx.send(());
@@ -647,12 +651,18 @@ impl Queue {
         let alone = self.alone_running();
         // 並べないものの番が来たら、流れるまで、後ろの重いものを始めない(追い越され続けないように)
         let mut held = false;
+        // 同じく、ほかの実行先で
+        let mut closed: BTreeSet<&str> = BTreeSet::new();
         for (i, (j, _)) in self.waiting.iter().enumerate() {
             // この機械で流せなければ、この機械の枠の順番には入れない
-            let here = self.pick(j, sites, true);
+            let here = self.pick(j, sites, true, &closed);
             if !here.as_ref().is_ok_and(|s| s.as_ref().is_none_or(|s| s.at == HERE)) {
                 if let Ok(sent) = here {
                     return Some((i, false, sent));
+                }
+                if j.alone && j.weight == Weight::Heavy {
+                    let fits = |s: &&Site| s.offer.space == Space::Free && self.may_run(j, s);
+                    closed.extend(sites.iter().filter(fits).map(|s| s.offer.name.as_str()));
                 }
                 continue;
             }
@@ -671,25 +681,49 @@ impl Queue {
                 return Some((i, aside, here.ok().flatten()));
             }
             // この機械は混んでいる。ほかに満たす先が空いていれば、そちらで流す
-            if let Ok(Some(sent)) = self.pick(j, sites, false) {
+            if let Ok(Some(sent)) = self.pick(j, sites, false, &closed) {
                 return Some((i, false, Some(sent)));
             }
         }
         None
     }
 
-    /// `j` をどこで流すか。`free` は、この機械の枠が空いているとみなすか。実行先を分けていなければ `Ok(None)`、決まらなければ、
-    /// 人に見せるわけ
-    fn pick(&self, j: &Job, sites: &[Site], free: bool) -> std::result::Result<Option<places::Ran>, String> {
+    /// `j` を、いずれ `s` で流せるか(枠の空きは見ない)
+    fn may_run(&self, j: &Job, s: &Site) -> bool {
+        j.wish.as_ref().is_none_or(|w| *w == s.offer.name)
+            && !j.avoid.contains(&s.offer.name)
+            && places::choose(&j.needs, std::slice::from_ref(&s.offer), None).is_ok()
+    }
+
+    /// 待っているもの `id` を、いまは流せる先が無いわけ(空くのを待っているだけなら None)
+    pub fn stuck(&self, id: u64, sites: &[Site]) -> Option<String> {
+        let (j, _) = self.waiting.iter().find(|(j, _)| j.id == id)?;
+        self.pick(j, sites, true, &BTreeSet::new()).err().filter(|h| !h.passing).map(|h| h.why)
+    }
+
+    /// `j` をどこで流すか。`free` は、この機械の枠が空いているとみなすか。`closed` は、先に待っているもののために空けておく先。
+    /// 実行先を分けていなければ `Ok(None)`
+    fn pick(
+        &self,
+        j: &Job,
+        sites: &[Site],
+        free: bool,
+        closed: &BTreeSet<&str>,
+    ) -> std::result::Result<Option<places::Ran>, Hold> {
         let wish = j.wish.as_deref();
         if sites.is_empty() {
             return match wish {
-                Some(w) if w != HERE => Err(format!("{w}:places.toml に無い")),
+                Some(w) if w != HERE => {
+                    Err(Hold { passing: false, why: format!("{w}:places.toml に無い"), not: vec![] })
+                }
                 _ => Ok(None),
             };
         }
-        // ワークフローの段。要ることを言わず、いつもこの機械で流す(設定が読めなくても、止めない)
-        if j.needs.is_empty() && wish == Some(HERE) {
+        // ワークフローの段と、前の版の呼び手。要ることを言わず、いつもこの機械で流す(設定が読めなくても、止めない)
+        if j.needs.is_empty() {
+            if !free {
+                return Err(Hold { passing: true, why: "枠が空くのを待っている".into(), not: vec![] });
+            }
             let why = "まだ、この機械だけで流す".to_string();
             return Ok(Some(places::Ran {
                 at: HERE.into(),
@@ -715,8 +749,13 @@ impl Queue {
                     if j.wish.as_deref() == Some(HERE) {
                         o.facts.extend(s.lifted.clone());
                     }
+                    // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
+                    let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
+                    o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
                 } else if j.avoid.contains(&o.name) {
                     o.space = Space::Down("この中身は送れなかった".into());
+                } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
+                    o.space = Space::Busy("ほかと並べないものが先に待っている".into());
                 } else if o.space == Space::Free && busy > 0 && (j.alone || there.iter().any(|r| r.alone)) {
                     o.space = Space::Busy("ほかと並べないので、空くのを待っている".into());
                 } else if o.space == Space::Free && busy >= s.slots {
@@ -727,9 +766,10 @@ impl Queue {
             .collect();
         // 指した先が混んでいれば、空くのを待つ(人の指した仕事と違い、処理は枠の数を守る)
         if let Some(Space::Busy(why)) = offers.iter().find(|o| Some(o.name.as_str()) == wish).map(|o| &o.space) {
-            return Err(format!("{}:{why}", wish.unwrap_or_default()));
+            let why = format!("{}:{why}", wish.unwrap_or_default());
+            return Err(Hold { passing: true, why, not: vec![] });
         }
-        let c = places::choose(&j.needs, &offers, wish).map_err(|h| h.why)?;
+        let c = places::choose(&j.needs, &offers, wish)?;
         Ok(Some(places::Ran { at: c.at, by: c.by, why: c.why, at_ms: None, sent: None, tree: None }))
     }
 
@@ -917,8 +957,8 @@ impl Queue {
             .iter()
             .map(|(j, _)| {
                 // この機械では流せないものの始まる時刻は、見込めない
-                match self.pick(j, sites, true) {
-                    Err(why) => return JobView { hold: Some(why), ..show(j, None) },
+                match self.pick(j, sites, true, &BTreeSet::new()) {
+                    Err(h) => return JobView { hold: Some(h.why), ..show(j, None) },
                     Ok(Some(s)) if s.at != HERE => return show(j, None),
                     _ => {}
                 }
@@ -959,62 +999,224 @@ impl Queue {
 /// コマンドの文から、動かす先に要ることを決める。いまと同じ種類の機械で流すのは、いつも要る。渡すものは、いつも非公開とみなす
 /// (リポジトリが公開かは見ない)。
 ///
-/// ほかへ送ってよいのは、良し悪しだけを見る検査と組み立てと分かるもの(できたものは、こちらには戻らない)。書き換えるもの・この
-/// 機械のファイルに触れるもの・何をするか分からないものには `human-files` を付け、この機械で流す
+/// ほかへ送ってよいのは、文の全部が、良し悪しだけを見る検査と組み立てと分かるときだけ(できたものは、こちらには戻らない)。1つでも
+/// 分からないものがあれば `human-files` を付け、この機械で流す
 pub fn needs_of(cmd: &str) -> Vec<Need> {
-    let words: Vec<&str> =
-        cmd.split(|c: char| c.is_whitespace() || "'\"\\;()<>|&`".contains(c)).filter(|w| !w.is_empty()).collect();
-    let (mut build, mut own, mut xcode, mut cargo, mut nix, mut shell) = (false, false, false, false, false, false);
-    for (i, w) in words.iter().enumerate() {
-        // 指定(`+nightly`・`-q`)を飛ばした、次の言葉
-        let mut rest = words[i + 1..].iter().copied().skip_while(|n| n.starts_with(['-', '+']));
-        let next = rest.next().unwrap_or_default();
-        match w.rsplit('/').next().unwrap_or(w) {
-            "cargo" => match next {
-                "test" | "check" | "clippy" | "nextest" => (build, cargo) = (true, true),
-                "fmt" if words[i + 1..].iter().take_while(|n| **n != "cargo").any(|n| *n == "--check") => cargo = true,
-                "build" | "run" | "bench" | "install" | "doc" | "rustc" => (build, own) = (true, true),
-                // 検索の言葉などのこともある
-                "" => {}
-                _ => own = true,
-            },
-            "nix" => match (next, rest.next()) {
-                ("flake", Some("check")) | ("build", _) => (build, nix) = (true, true),
-                ("develop", _) => (nix, shell) = (true, true),
-                ("run" | "profile" | "flake", _) => own = true,
-                _ => {}
-            },
-            "swift" if ["build", "test"].contains(&next) => build = true,
-            "ios.sh" if next == "check" => (build, xcode) = (true, true),
-            "xcodebuild" => (build, own, xcode) = (true, true, true),
-            "make" | "cmake" | "ninja" => (build, own) = (true, true),
-            "verify.sh" => own = true,
-            _ => {}
-        }
-    }
-    // `/dev/null` は、どこにでもある
-    let outside = |w: &&str| {
-        (w.starts_with('/') && !w.starts_with("/dev/"))
-            || w.starts_with('~')
-            || w.split(['/', '=']).any(|p| p == "..")
-            || w.contains("=/")
-            || w.contains("$HOME")
-            || w.contains("${HOME")
-            || (w.contains('$') && w.contains('/'))
-    };
-    own |= words.iter().any(|w| outside(&w)) || !(build || cargo);
+    let known = Known::of_line(cmd).filter(|k| k.build || k.cargo);
+    let k = known.unwrap_or_default();
     let mut needs = vec![
         "data = private".to_string(),
         format!("os = {}", std::env::consts::OS),
         format!("arch = {}", std::env::consts::ARCH),
     ];
-    needs.extend(build.then(|| "build".into()));
-    needs.extend(xcode.then(|| "xcode >= 26".into()));
-    needs.extend(nix.then(|| "tool.nix >= 2".into()));
-    // 開発環境の中のものは、Nix が用意する
-    needs.extend((cargo && !shell).then(|| "tool.cargo >= 1".into()));
-    needs.extend(own.then(|| "human-files".into()));
+    needs.extend((k.build || seems_to_build(cmd)).then(|| "build".into()));
+    needs.extend(k.xcode.then(|| "xcode >= 26".into()));
+    needs.extend(k.nix.then(|| "tool.nix >= 2".into()));
+    needs.extend(k.cargo.then(|| "tool.cargo >= 1".into()));
+    needs.extend(known.is_none().then(|| "human-files".into()));
     needs.iter().map(|n| n.parse().expect("決まった言葉")).collect()
+}
+
+/// 中に、組み立てらしいものが見えるか。何をするか分からない文でも、ここではさせないと決めたことを見落とさないように、緩く見る
+fn seems_to_build(cmd: &str) -> bool {
+    const CARGO: [&str; 21] = [
+        "test",
+        "t",
+        "check",
+        "c",
+        "clippy",
+        "nextest",
+        "build",
+        "b",
+        "run",
+        "r",
+        "bench",
+        "install",
+        "doc",
+        "rustc",
+        "fix",
+        "llvm-cov",
+        "miri",
+        "watch",
+        "hack",
+        "expand",
+        "tarpaulin",
+    ];
+    let words: Vec<&str> =
+        cmd.split(|c: char| c.is_whitespace() || "'\"\\;()<>|&`".contains(c)).filter(|w| !w.is_empty()).collect();
+    words.iter().enumerate().any(|(i, w)| {
+        // 指定(`+nightly`・`-q`)を飛ばした、次の言葉
+        let next = words[i + 1..].iter().copied().find(|n| !n.starts_with(['-', '+'])).unwrap_or_default();
+        match w.rsplit('/').next().unwrap_or(w) {
+            "cargo" => CARGO.contains(&next),
+            "nix" => ["build", "run", "develop", "shell", "flake"].contains(&next),
+            "swift" => ["build", "test", "run"].contains(&next),
+            "ios.sh" => next == "check",
+            "xcodebuild" | "make" | "cmake" | "ninja" => true,
+            _ => false,
+        }
+    })
+}
+
+/// 検査と組み立てだけと分かった文が、使うもの
+#[derive(Clone, Copy, Default)]
+struct Known {
+    build: bool,
+    cargo: bool,
+    nix: bool,
+    xcode: bool,
+}
+
+impl Known {
+    /// シェルの文。1つでも分からないものがあれば None
+    fn of_line(line: &str) -> Option<Known> {
+        let mut all = Known::default();
+        for c in simple_commands(line)? {
+            let k = Known::of(&c.iter().map(String::as_str).collect::<Vec<_>>())?;
+            all.build |= k.build;
+            all.cargo |= k.cargo;
+            all.nix |= k.nix;
+            all.xcode |= k.xcode;
+        }
+        Some(all)
+    }
+
+    /// 1つのコマンド
+    fn of(words: &[&str]) -> Option<Known> {
+        let none = Known::default();
+        let assigns = |w: &&&str| {
+            w.split_once('=')
+                .is_some_and(|(k, _)| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        };
+        let (sets, words) = words.split_at(words.iter().take_while(assigns).count());
+        // リポジトリの外を指すもの
+        let outside = |w: &&str| {
+            (w.starts_with('/') && *w != "/dev/null")
+                || w.starts_with('~')
+                || w.contains("=/")
+                || w.contains("=~")
+                || w.split(['/', '=']).any(|p| p == "..")
+        };
+        let Some((name, args)) = words.split_first() else { return Some(none) };
+        // シェルに渡す文は、中で見る
+        if let ("sh" | "bash" | "zsh", ["-c" | "-ec" | "-euc", line]) = (*name, args) {
+            return if sets.iter().any(outside) { None } else { Known::of_line(line) };
+        }
+        if ["nix", "timeout"].contains(name) {
+            let at = match *name {
+                "timeout" => args.first().is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit())).then_some(1),
+                _ if args.first() == Some(&"develop") => {
+                    args.iter().position(|a| ["-c", "--command"].contains(a)).map(|i| i + 1)
+                }
+                _ => None,
+            };
+            if let Some(at) = at {
+                let (own, rest) = args.split_at(at);
+                if own.iter().chain(sets).any(outside) || rest.is_empty() {
+                    return None;
+                }
+                let k = Known::of(rest)?;
+                // 開発環境の中のものは、Nix が用意する
+                return Some(if *name == "nix" { Known { nix: true, cargo: false, build: true, ..k } } else { k });
+            }
+        }
+        if words.iter().chain(sets).any(outside) {
+            return None;
+        }
+        let has = |w: &[&str]| args.iter().any(|a| w.contains(&a.split('=').next().unwrap_or(a)));
+        let build = Known { build: true, ..none };
+        match *name {
+            "cargo" => {
+                let args = if args.first().is_some_and(|a| a.starts_with('+')) { &args[1..] } else { args };
+                match *args.first()? {
+                    "test" | "check" | "clippy" | "nextest" if !has(&["--fix"]) => Some(Known { cargo: true, ..build }),
+                    "fmt" if has(&["--check"]) => Some(Known { cargo: true, ..none }),
+                    _ => None,
+                }
+            }
+            "nix" if !has(&["-o", "--out-link", "--profile"]) => match args {
+                ["flake", "check", ..] | ["build", ..] => Some(Known { nix: true, ..build }),
+                _ => None,
+            },
+            "swift" if matches!(args, ["build" | "test", ..]) => Some(build),
+            "scripts/ios.sh" | "./scripts/ios.sh" if args == ["check"] => Some(Known { xcode: true, ..build }),
+            // 読むだけのもの
+            "echo" | "printf" | "pwd" | "true" | "false" | "cat" | "ls" | "exit" | "cd" | "set" | "test" | "head"
+            | "tail" | "grep" | "wc" => Some(none),
+            _ => None,
+        }
+    }
+}
+
+/// シェルの文を、1つずつのコマンドの言葉に分ける。変数・置き換え・ファイルへの出力・括弧など、読み切れないものがあれば None
+fn simple_commands(line: &str) -> Option<Vec<Vec<String>>> {
+    let mut all = vec![vec![]];
+    let mut word: Option<String> = None;
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\'' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match it.next()? {
+                        '\'' => break,
+                        c => w.push(c),
+                    }
+                }
+            }
+            '"' => {
+                let w = word.get_or_insert_default();
+                loop {
+                    match it.next()? {
+                        '"' => break,
+                        '$' | '`' => return None,
+                        '\\' => match it.next()? {
+                            c @ ('"' | '\\' | '$' | '`') => w.push(c),
+                            '\n' => {}
+                            c => w.extend(['\\', c]),
+                        },
+                        c => w.push(c),
+                    }
+                }
+            }
+            '\\' => match it.next()? {
+                '\n' => {}
+                c => word.get_or_insert_default().push(c),
+            },
+            ' ' | '\t' => all.last_mut()?.extend(word.take()),
+            '\n' | ';' | '|' | '&' => {
+                // 裏で流すものは、読み切れない
+                if c == '&' && it.next_if_eq(&'&').is_none() {
+                    return None;
+                }
+                if c == '|' {
+                    it.next_if_eq(&'|');
+                }
+                all.last_mut()?.extend(word.take());
+                all.push(vec![]);
+            }
+            '>' => {
+                // 捨てるか、もう一方に混ぜるだけのもの
+                if word.take_if(|w| ["1", "2"].contains(&w.as_str())).is_none() {
+                    all.last_mut()?.extend(word.take());
+                }
+                while it.next_if_eq(&' ').is_some() {}
+                let mut to = String::new();
+                while let Some(c) = it.next_if(|c| !c.is_whitespace() && !";|)".contains(*c)) {
+                    to.push(c);
+                }
+                if !["/dev/null", "&1", "&2"].contains(&to.as_str()) {
+                    return None;
+                }
+            }
+            '#' if word.is_none() => return None,
+            '$' | '`' | '(' | ')' | '{' | '}' | '<' | '*' | '?' | '[' | ']' | '!' => return None,
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    all.last_mut()?.extend(word.take());
+    all.retain(|c| !c.is_empty());
+    Some(all)
 }
 
 /// 引数の並びを、シェルに貼れる1行にする
@@ -1054,8 +1256,16 @@ impl Ask {
 
     fn needs(&self) -> Vec<Need> {
         let mut needs = needs_of(&self.cmd());
-        // 標準入力は、ほかの先へは渡らない
-        if stdin_has_data() {
+        // 標準入力と環境変数は、ほかの先へは渡らない
+        const ENVS: [&str; 6] = [
+            "RUSTFLAGS",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "CARGO_BUILD_TARGET",
+            "CARGO_BUILD_RUSTFLAGS",
+            "RUST_TEST_THREADS",
+        ];
+        if stdin_may_have_data() || ENVS.iter().any(|e| std::env::var_os(e).is_some()) {
             let own: Need = "human-files".parse().expect("決まった言葉");
             if !needs.contains(&own) {
                 needs.push(own);
@@ -1065,8 +1275,8 @@ impl Ask {
     }
 }
 
-/// 標準入力が、ファイルか、もう中身の届いているパイプか
-fn stdin_has_data() -> bool {
+/// 標準入力に、読めるものがありうるか(ファイルか、書く側の開いているパイプ)
+fn stdin_may_have_data() -> bool {
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(libc::STDIN_FILENO, &mut st) } != 0 {
         return false;
@@ -1074,7 +1284,12 @@ fn stdin_has_data() -> bool {
     let mut n: libc::c_int = 0;
     match st.st_mode & libc::S_IFMT {
         libc::S_IFREG => true,
-        libc::S_IFIFO => unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &raw mut n) == 0 && n > 0 },
+        libc::S_IFIFO | libc::S_IFSOCK => {
+            let mut p = libc::pollfd { fd: libc::STDIN_FILENO, events: libc::POLLIN, revents: 0 };
+            let ended = unsafe { libc::poll(&raw mut p, 1, 0) } > 0 && p.revents & libc::POLLHUP != 0;
+            // 中身を残したまま、書く側が閉じていることもある
+            !ended || unsafe { libc::ioctl(libc::STDIN_FILENO, libc::FIONREAD, &raw mut n) != 0 || n > 0 }
+        }
         _ => false,
     }
 }
@@ -1084,6 +1299,8 @@ fn stdin_has_data() -> bool {
 struct Tried {
     avoid: Vec<String>,
     down: Option<(String, String)>,
+    /// 枠を持ったものの中から頼んでいる
+    nested: bool,
 }
 
 /// 実行先の様子と、流せる数
@@ -1091,6 +1308,8 @@ struct Tried {
 pub struct Site {
     pub offer: Offer,
     pub slots: usize,
+    /// 送る相手(SSH のとき)
+    pub host: Option<crate::far::Host>,
     /// はっきり指されたときに、元へ戻すもの(設定の `except` で外した事実)
     pub lifted: places::Facts,
 }
@@ -1111,7 +1330,7 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
         held && ask.at.as_deref() != Some(HERE) && (ask.at.is_some() || places::kept_from_here(&ask.needs()));
     if !held || (light && ask.weight == Weight::Heavy) || elsewhere {
         let queued_ms = now_ms();
-        let mut tried = Tried::default();
+        let mut tried = Tried { nested: held, ..Default::default() };
         loop {
             match wait_turn(sock, data, &ask, queued_ms, &tried).await? {
                 Turn::Alone(why) => {
@@ -1219,6 +1438,7 @@ async fn wait_turn(sock: &Path, data: &Path, ask: &Ask, queued_ms: u64, tried: &
         at: ask.at.clone(),
         avoid: tried.avoid.clone(),
         down: tried.down.clone(),
+        nested: tried.nested,
     };
     if let Err(e) = client::ensure_server(sock, data).await {
         return Ok(Turn::Alone(format!("{e:#}")));
@@ -1388,11 +1608,57 @@ mod tests {
             wish: None,
             avoid: vec![],
             sent: None,
+            host: None,
         }
     }
 
     fn names(jobs: &[Job]) -> Vec<&str> {
         jobs.iter().map(|j| j.cmd.as_str()).collect()
+    }
+
+    #[test]
+    fn a_place_elsewhere_keeps_its_own_turns() {
+        let (mut q, dir) = queue("elsewhere");
+        let site = |name: &str, slots, facts: &[(&str, &str)]| Site {
+            offer: Offer {
+                name: name.into(),
+                facts: facts.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                space: Space::Free,
+            },
+            slots,
+            host: None,
+            lifted: Default::default(),
+        };
+        let sites = [site(HERE, 1, &[]), site("studio", 2, &[("build", "true")])];
+        let build = |cmd: &str, at| {
+            let needs = vec!["build".parse().unwrap()];
+            Job { needs, ..job(cmd, Weight::Heavy, Priority::Normal, at) }
+        };
+        let one = Limits { heavy: 1, light: 1, short: 0 };
+        let start = |q: &mut Queue| -> Vec<String> {
+            q.start_ready(one, &sites, || false).into_iter().map(|j| j.cmd).collect()
+        };
+        // 要ることを言わないものは、いつもこの機械で、枠の数を守る
+        let a = q.add(job("step", Weight::Heavy, Priority::Normal, 1));
+        let b = q.add(job("step2", Weight::Heavy, Priority::Normal, 2));
+        assert_eq!(start(&mut q), ["step"]);
+        assert!(q.running()[0].is_here());
+        // ここの枠が埋まっていても、向こうで流せるものは始まる
+        let c = q.add(build("far1", 3));
+        assert_eq!(start(&mut q), ["far1"]);
+        assert!(!q.running()[1].is_here());
+        // 並べないものが待っていれば、あとから来たものに追い越されない
+        let d = q.add(Job { alone: true, ..build("alone", 4) });
+        let e = q.add(build("far2", 5));
+        assert_eq!(start(&mut q), Vec::<String>::new());
+        assert!(q.stuck(d.0, &sites).is_none());
+        q.finish(c.0);
+        assert_eq!(start(&mut q), ["alone"]);
+        // どこも満たさないものは、わけが分かる
+        let f = q.add(Job { needs: vec!["display".parse().unwrap()], ..build("no", 6) });
+        assert!(q.stuck(f.0, &sites).is_some());
+        drop((a, b, e));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1407,6 +1673,7 @@ mod tests {
             "swift build --package-path app",
             "scripts/ios.sh check",
             "timeout 90 cargo test -- --skip stale_core",
+            "sh -c 'cd app && RUST_LOG=info cargo test 2>&1 | tail -5'",
         ] {
             assert!(has(cmd, "build") && !has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));
         }
@@ -1424,8 +1691,20 @@ mod tests {
             "scripts/verify.sh app x",
             "./check.sh",
             "rg cargo",
+            "cargo clippy --fix --allow-dirty",
+            "sh -c 'python3 gen.py && cargo test'",
+            "sh -c 'cargo test > result.txt'",
+            "sh -c 'cargo test && git push'",
+            "sh -c 'cargo test --features \"$FEATURES\"'",
+            "sh -c 'cargo test $(cat list)'",
+            "sh -c 'cargo test &'",
+            "nix build -o out",
+            "nix develop",
         ] {
             assert!(has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));
+        }
+        for cmd in ["nix run .#tool", "swift run Foo", "cargo llvm-cov", "sh -c 'x; cargo +nightly -q test'"] {
+            assert!(has(cmd, "build"), "{cmd}");
         }
         assert!(has("make test", "build") && has("cargo build", "build") && !has("rg cargo", "build"));
         assert!(has("cargo test", "tool.cargo") && !has("nix develop -c cargo test", "tool.cargo"));

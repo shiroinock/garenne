@@ -64,7 +64,7 @@ pub type Facts = BTreeMap<String, String>;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(try_from = "String", into = "String")]
 pub struct Need {
-    word: String,
+    pub(crate) word: String,
     value: String,
 }
 

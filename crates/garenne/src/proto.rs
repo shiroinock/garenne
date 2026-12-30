@@ -514,6 +514,9 @@ pub enum Op {
         /// いま送ろうとして、つながらなかった実行先と、わけ
         #[serde(default, skip_serializing_if = "Option::is_none")]
         down: Option<(String, String)>,
+        /// 枠を持ったものの中から頼んでいる(流せる先が無いまま待つと、外側の枠も空かない)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        nested: bool,
     },
     /// QueueRun で順番の来たものを、ほかの実行先へ送り出した(向こうでの番号と、流す中身の tree と、流した場所)。頼んだプロセスで
     /// 見分ける

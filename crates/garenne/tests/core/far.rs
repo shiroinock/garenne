@@ -336,22 +336,19 @@ fn the_queue_sends_what_cannot_run_here() {
     };
     // 検査と分かるもの(cargo test)は送る。ほかは、ここで流す
     let slot = std::fs::canonicalize(&f.dir).unwrap().join("home/garenne-far/slots/0");
-    let far = "echo cargo test; cat a.txt; pwd -P; exit 3";
-    assert_eq!(out(run(&[], far)), (Some(3), format!("cargo test\none\n{}\n", slot.display())));
+    let far = "false && cargo test; cat a.txt; pwd -P; exit 3";
+    assert_eq!(out(run(&[], far)), (Some(3), format!("one\n{}\n", slot.display())));
     let here = std::fs::canonicalize(f.repo()).unwrap();
     assert_eq!(out(run(&[], "pwd -P")), (Some(0), format!("{}\n", here.display())));
     // はっきり指せば、ここで流せる
-    assert_eq!(
-        out(run(&["--at", "here"], "echo cargo test; pwd -P")),
-        (Some(0), format!("cargo test\n{}\n", here.display()))
-    );
+    assert_eq!(out(run(&["--at", "here"], "false && cargo test; pwd -P")), (Some(0), format!("{}\n", here.display())));
 
     // 中から呼んでも、ここではさせないことは送る
     let g = env!("CARGO_BIN_EXE_garenne");
     let script = l.core.dir.join("check.sh");
-    std::fs::write(&script, format!("'{g}' queue run -- sh -c 'echo cargo test; pwd -P'\n")).unwrap();
+    std::fs::write(&script, format!("'{g}' queue run -- sh -c 'false && cargo test; pwd -P'\n")).unwrap();
     let nested = format!("sh '{}'", script.display());
-    assert_eq!(out(run(&[], &nested)), (Some(0), format!("cargo test\n{}\n", slot.display())));
+    assert_eq!(out(run(&[], &nested)), (Some(0), format!("{}\n", slot.display())));
 
     // どこで、どの中身を流したかが残る
     let lines = || -> Vec<serde_json::Value> {
@@ -389,14 +386,14 @@ fn the_queue_sends_what_cannot_run_here() {
         }
     };
     f.write("repo/.env", "A=1\n");
-    let mut c = run(&[], "echo cargo test");
+    let mut c = run(&[], "false && cargo test");
     held("送れなかった");
     c.kill().unwrap();
     c.wait().unwrap();
     std::fs::remove_file(f.repo().join(".env")).unwrap();
     // つながらないときも同じ
     f.write("down", "");
-    let mut c = run(&[], "echo cargo test again");
+    let mut c = run(&[], "false && cargo test");
     held("つながらない");
     c.kill().unwrap();
     c.wait().unwrap();

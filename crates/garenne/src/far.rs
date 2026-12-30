@@ -411,22 +411,29 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> 
         Err(e) => return Outcome::NotStarted(format!("{e:#}")),
     };
     if let Err(e) = push(h, cwd, &s.commit, &job) {
-        let why = format!("中身を送れない: {e:#}");
-        // つながらないだけなら、待って出し直せる
-        return if hello(h).is_ok() { Outcome::NotStarted(why) } else { Outcome::Offline(why) };
+        // 送ってよいかは、もう確かめてある。通信のせいかもしれないので、出し直せるものとする
+        return Outcome::Offline(format!("中身を送れない: {e:#}"));
     }
     let keep = KEEP.iter().map(|k| k.to_string()).collect();
     let start = Start { job, commit: s.commit, tree: s.tree, dir: s.dir, argv: argv.to_vec(), keep };
     sent(&start);
-    unsafe {
-        for sig in SIGNALS {
-            // `nohup` などで無視することになっているものは、そのまま無視する
-            if libc::signal(sig, catch as *const () as libc::sighandler_t) == libc::SIG_IGN {
-                libc::signal(sig, libc::SIG_IGN);
-            }
+    let before = SIGNALS.map(|sig| unsafe {
+        let old = libc::signal(sig, catch as *const () as libc::sighandler_t);
+        // `nohup` などで無視することになっているものは、そのまま無視する
+        if old == libc::SIG_IGN {
+            libc::signal(sig, libc::SIG_IGN);
         }
+        old
+    });
+    let end = follow(h, start);
+    // 流れなかったなら、呼び手は続ける。止め方を戻し、もう止められていれば、そのシグナルで終わったことにする
+    for (sig, old) in SIGNALS.into_iter().zip(before) {
+        unsafe { libc::signal(sig, old) };
     }
-    follow(h, start)
+    match end {
+        Outcome::NotStarted(_) if TIMES.swap(0, Ordering::SeqCst) > 0 => Outcome::Signal(CAUGHT.load(Ordering::SeqCst)),
+        end => end,
+    }
 }
 
 /// 流し始め、終わりまで読む。切れたら、つなぎ直して続きを読む
