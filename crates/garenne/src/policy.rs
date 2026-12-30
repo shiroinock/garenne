@@ -101,6 +101,8 @@ pub struct Rule {
     pub test: Option<TestMode>,
     pub review: Vec<String>,
     pub checks: Vec<String>,
+    /// 手元で流さずに GitHub で見る検査の名前(マージの関門が、通っているのを見る)
+    pub ci: Vec<String>,
     pub verify: Option<Verify>,
     pub context: Vec<String>,
     pub approval: Option<Approval>,
@@ -282,6 +284,7 @@ fn rule(errs: &mut Errs<'_>, layer: Layer, start: usize, t: &DeTable<'_>) -> Rul
         test: None,
         review: Vec::new(),
         checks: Vec::new(),
+        ci: Vec::new(),
         verify: None,
         context: Vec::new(),
         approval: None,
@@ -314,6 +317,7 @@ fn rule(errs: &mut Errs<'_>, layer: Layer, start: usize, t: &DeTable<'_>) -> Rul
             "test" => r.test = errs.read("test", v),
             "review" => r.review = errs.strings("review", v, one_line),
             "checks" => r.checks = errs.strings("checks", v, one_line),
+            "ci" => r.ci = errs.strings("ci", v, one_line),
             "context" => r.context = errs.strings("context", v, repo_path),
             "verify" => {
                 r.verify = errs.read::<String>("verify", v).map(|s| {
@@ -337,7 +341,7 @@ fn rule(errs: &mut Errs<'_>, layer: Layer, start: usize, t: &DeTable<'_>) -> Rul
             other => errs.add(
                 k.span().start,
                 format!(
-                    "{other:?} は書けない(書けるのは paths・test・review・checks・verify・context・approval・\
+                    "{other:?} は書けない(書けるのは paths・test・review・checks・ci・verify・context・approval・\
                      models.review・locked)"
                 ),
             ),
@@ -424,6 +428,7 @@ pub struct Effect {
     pub test: Option<Decided<TestMode>>,
     pub review: Vec<Decided<String>>,
     pub checks: Vec<Decided<String>>,
+    pub ci: Vec<Decided<String>>,
     pub verify: VerifyEffect,
     pub context: Vec<Decided<String>>,
     /// `user` のときの `by` は、承認を求めた規則の全部(当たる外せない規則と、勝った規則)
@@ -510,6 +515,7 @@ fn effect(path: &str, hit: &[&Rule]) -> Effect {
         test: winner(hit, |r| r.test),
         review: union(hit, |r| &r.review),
         checks: union(hit, |r| &r.checks),
+        ci: union(hit, |r| &r.ci),
         verify,
         context: union(hit, |r| &r.context),
         approval,
@@ -795,6 +801,7 @@ models.review = { default = "heavy", allow = ["heavy"] }
                             test,
                             review: Vec::new(),
                             checks: Vec::new(),
+                            ci: Vec::new(),
                             verify,
                             context: Vec::new(),
                             approval,
@@ -822,6 +829,7 @@ models.review = { default = "heavy", allow = ["heavy"] }
                 // 合わせる項目は、規則ごとに違う値にする
                 let own = |name: &str| vec![format!("{name}{pos}")];
                 (r.review, r.checks, r.context) = (own("review"), own("checks"), own("context"));
+                r.ci = own("ci");
                 if let Some(Verify::Steps(s)) = &mut r.verify {
                     *s = format!("verify{pos}");
                 }
@@ -856,6 +864,7 @@ models.review = { default = "heavy", allow = ["heavy"] }
             };
             for r in &rules {
                 assert!(values(&e.checks).contains(&r.checks[0]));
+                assert!(values(&e.ci).contains(&r.ci[0]));
                 assert!(values(&e.review).contains(&r.review[0]));
                 assert!(values(&e.context).contains(&r.context[0]));
                 if let Some(Verify::Steps(s)) = &r.verify {
