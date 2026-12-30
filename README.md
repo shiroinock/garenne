@@ -814,10 +814,11 @@ garenne status idle | done | error | clear
 - garenne のセッションの外や、送れないときは、何もせずに 0 で終わる。引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)。
 - 子が終わったら、終了コードで `done` か `error` にする(`garenne stop` で止めたものは `done`)。
 - Claude Code は mod が送る:立ち上がりで `idle`、ターンの始まりで `working`、人に承認を問うとき(`classic.PermissionRequest`。auto モードの分類器が決めるものは来ない)で `blocked permission`(説明は「Bash: <コマンドの1行目>」など)、問いの道具(AskUserQuestion)で `blocked question`、問うた道具が全部動き終わったら `working`、ターンの終わりで `idle`。変わったときだけ送る。`tool.call`・`tool.run` の hook は使わない(道具に当たる hook があると、WebFetch や WebSearch が裏に回れなくなるので)。
-- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
+- Codex は hook が送る(`garenne codex hook <出来事>`。SessionStart と同じく、セッションごとの `-c` と信頼の印で渡す):`UserPromptSubmit` で `working`、`PermissionRequest` で `blocked permission`(Codex の自動の審査 `approvals_reviewer = "auto_review"` に回るものは、人を待っていないので `working` のまま。hook は審査の前に来て、だれが審査するかは入力に無いので、Codex が会話の記録に書く、そのターンの設定(`approval_policy` も)を読む。分からなければ、人とみなす)、`PostToolUse` で `working`、`Stop` と `Interrupt`(人の割り込み)で `idle`。hook は何も出力しない(`PermissionRequest` の出力は、承認の答えとして読まれるので)。
 - 試作の限界:
   - 承認されてから道具が動き終わるまでは、`blocked` のまま(承認の直後に当たる出来事が無いので)。
   - Claude Code の承認の問いは、道具ごとの数で見る(`classic.PermissionRequest` は呼び出しの ID を持たないので)。sandbox がネットワークの許可を問う画面は `PermissionRequest` に来ないので、`blocked` にならない。
+  - Codex に、管理用の設定(requirements)で「このコマンドは必ず人に聞く」(`prompt-user`)という規則を配っていると、自動の審査を指していても人に聞くが、hook からは見分けられないので、`blocked` にならない。
   - Codex の hook は1回ずつ別のプロセスで、問いを数える場所を持たない。承認を待っているあいだに並べて動いていた別の道具が終わると、`working` に戻る。ほかの Stop の hook がターンを続けさせると、続きのあいだ `idle` と出る。ほかの `UserPromptSubmit` の hook がプロンプトを断ると、`working` が残る。Codex の sandbox(`workspace-write`)の中からは、声かけのとおり `garenne inbox` を呼ぶと、本体のソケットにつなぐのに承認が要る(承認の hook や自動の判断が許さない設定では、知らせを読むたびに人の承認が要る)。
 
 ### 副エージェント
@@ -1117,7 +1118,7 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。
+- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
   - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマ・シェルの統合・terminfo は、アプリの中に入れる。
   - 置く前に、人の Mac のパスとシークレットの形が無いかを調べる(`scripts/release.sh inspect`)。下書きにする前のファイルも、公開リポジトリなので、GitHub にログインした人なら1日のあいだ取れる。
