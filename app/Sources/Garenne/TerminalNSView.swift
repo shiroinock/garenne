@@ -169,7 +169,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     // Edit メニューの項目からも、Ghostty の束ねの action を呼ぶ(Cmd+C・Cmd+V をメニューが取っても効くように)
     @objc func copy(_ sender: Any?) { bindingAction("copy_to_clipboard") }
-    @objc func paste(_ sender: Any?) { bindingAction("paste_from_clipboard") }
+    @objc func paste(_ sender: Any?) {
+        HandedInbox.strokes += 1
+        bindingAction("paste_from_clipboard")
+    }
     @objc override func selectAll(_ sender: Any?) {
         copied = nil
         bindingAction("select_all")
@@ -207,11 +210,15 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         return true
     }
 
+    /// 作った時刻(つないだばかりかを見る)
+    let made = Date()
+
     /// 打たれたキーの数(引用を貼っている途中で、人が打ち始めたかを見る)
     private(set) var typed = 0
 
     override func keyDown(with event: NSEvent) {
         typed += 1
+        HandedInbox.strokes += 1
         copied = nil
         if event.modifierFlags.intersection([.shift, .control, .option, .command]) == .control,
            event.charactersIgnoringModifiers?.lowercased() == "d" || event.keyCode == 2 /* kVK_ANSI_D(ロシア語などの配列でも) */ {
@@ -389,6 +396,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
             keyTextAccumulator?.append(text)
         } else if let surface {
             // keyDown の外から来た文(音声入力など)は、そのまま貼る
+            HandedInbox.strokes += 1
             text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
         }
     }
@@ -679,6 +687,7 @@ extension TerminalNSView {
     private func paste(_ content: String) {
         DispatchQueue.main.async { [weak self] in
             guard let surface = self?.surface else { return }
+            HandedInbox.strokes += 1
             content.withCString { ghostty_surface_paste_text(surface, $0, UInt(content.utf8.count)) }
         }
     }

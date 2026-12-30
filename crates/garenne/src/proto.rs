@@ -233,6 +233,9 @@ pub enum Op {
         /// 送り手の、どのタスクのことか。本体の中だけで付ける
         #[serde(skip)]
         about: Option<String>,
+        /// 同じ知らせを2度置かないための印([`Notice::once`])。本体の中だけで付ける
+        #[serde(skip)]
+        once: Option<String>,
     },
     // NotifyRole も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る。Notify に役の項目を
     // 足すと、前の版の本体が項目を読み飛ばして、空の宛て先に置いてしまうので、別の頼みにした)
@@ -577,6 +580,11 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-record-only" = true))]
     pub about: Option<String>,
+    /// 1回の知らせごとの印。付けるのは本体だけ。置いたあと、知らせたと覚える前に本体が落ちても、立て直した本体が同じものを重ねない
+    /// ように、置く前に決めてファイルに残す(`server/waits.rs`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub once: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(extend("x-record-only" = true))]

@@ -72,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// スマホの口の窓か(題は、ターミナルの中のプログラムが同じものにできるので、題では見分けない)
     @MainActor static func isPhone(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(PhoneState.window) ?? false }
 
+    func applicationWillFinishLaunching(_ notification: Notification) { MainActor.assumeIsolated { HandedInbox.shared.start() } }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // swift run で .app の外から動かしても、前に出る普通のアプリとして振る舞う
         NSApp.setActivationPolicy(.regular)

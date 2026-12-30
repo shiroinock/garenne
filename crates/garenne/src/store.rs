@@ -162,6 +162,15 @@ impl Store {
         self.put(to, Notice { answer, ticket, about, ..draft(from, kind, body) })
     }
 
+    /// 印 `once` を付けて知らせを置く。同じ印のものがもうあれば、足さない([`Notice::once`])
+    pub fn notify_once(&mut self, to: &str, from: &str, kind: Kind, body: String, once: String) -> Result<Status> {
+        let once = Some(once);
+        if self.inbox(to)?.notices.iter().any(|n| n.once == once) {
+            return self.status(to);
+        }
+        self.put(to, Notice { once, ..draft(from, kind, body) })
+    }
+
     /// 窓口 `to` を起こす知らせを置く
     pub fn wake(&mut self, to: &str, from: &str, body: String) -> Result<Status> {
         self.put(to, Notice { wake: true, ..draft(from, Kind::Info, body) })
@@ -349,6 +358,7 @@ fn draft(from: &str, kind: Kind, body: String) -> Notice {
         answer: None,
         ticket: None,
         about: None,
+        once: None,
         wake: false,
         echo: false,
         pending: false,
@@ -668,6 +678,24 @@ mod tests {
         assert_eq!(put("impl", "lead", Kind::Info), [true, false]);
         assert_eq!(put("lead", "other", Kind::Report), [true, true]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_notice_with_the_same_mark_is_put_once() {
+        let dir = std::env::temp_dir().join(format!("garenne-once-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |s: &mut Store, once: &str| {
+            s.notify_once("lead", crate::TASK_SENDER, Kind::Info, "x".into(), once.into()).unwrap().arrived
+        };
+        let mut s = Store::new(dir.clone()).unwrap();
+        s.notify("lead", crate::TASK_SENDER, Kind::Info, "x".into(), None, None, None).unwrap();
+        // 同じ文でも、印が違えば別の知らせ
+        assert_eq!([put(&mut s, "1 a"), put(&mut s, "1 a"), put(&mut s, "2 a")], [2, 2, 3]);
+        // 読み終えて、本体が立て直っても、重ねない
+        s.take_unread("lead").unwrap();
+        let mut s = Store::new(dir.clone()).unwrap();
+        assert_eq!([put(&mut s, "1 a"), put(&mut s, "2 a"), put(&mut s, "3 a")], [3, 3, 4]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
