@@ -394,23 +394,34 @@ async fn check_auth(
 pub(super) struct Trust {
     dirs: Vec<String>,
     asks: Option<String>,
+    /// 人が信用するときに流すコマンドの頭。Codex の設定の場所が既定と違えば、それも付ける(違う設定に書かれないように)
+    codex: String,
 }
 
 /// フォルダ `cwd` で Codex を立てると、信用するかの確かめで止まるかを見る。git の外では聞かれない
 pub(super) async fn look_trust(env: &std::collections::BTreeMap<String, String>, cwd: &str) -> Result<Trust> {
     let home = crate::session::codex_home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
     let dir = PathBuf::from(cwd);
+    let codex = match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(h) => format!("CODEX_HOME='{h}' codex"),
+        None => "codex".to_string(),
+    };
+    let none = Trust { dirs: Vec::new(), asks: None, codex: codex.clone() };
     let look = move || -> Option<Trust> {
         let home = PathBuf::from(home?);
-        let git = |what: &str| crate::worktree::git(&dir, &["rev-parse", "--path-format=absolute", what]).ok();
-        let (top, common) = (PathBuf::from(git("--show-toplevel")?), PathBuf::from(git("--git-common-dir")?));
-        // 元のリポジトリは、共有の git の置き場所(.git)の親
-        let root = if common.ends_with(".git") { common.parent()? } else { &top };
+        let git = |at: &Path, what: &str| {
+            crate::worktree::git(at, &["rev-parse", "--path-format=absolute", what]).ok().map(PathBuf::from)
+        };
+        let (top, common) = (git(&dir, "--show-toplevel")?, git(&dir, "--git-common-dir")?);
+        // 元のリポジトリは、共有の git の置き場所の親(親の .git が、そこを指しているとき。名前は .git と限らない)
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        let up = common.parent().filter(|p| git(p, "--git-common-dir").is_some_and(|c| real(&c) == real(&common)));
+        let root = up.unwrap_or(&top);
         let dirs = [dir.as_path(), &top, root];
         let asks = crate::codex::untrusted(&home, &dirs).map(|d| d.display().to_string());
-        Some(Trust { dirs: dirs.iter().map(|d| d.display().to_string()).collect(), asks })
+        Some(Trust { dirs: dirs.iter().map(|d| d.display().to_string()).collect(), asks, codex })
     };
-    Ok(tokio::task::spawn_blocking(look).await?.unwrap_or(Trust { dirs: Vec::new(), asks: None }))
+    Ok(tokio::task::spawn_blocking(look).await?.unwrap_or(none))
 }
 
 fn trust_question(folder: &str) -> String {
@@ -436,7 +447,7 @@ pub(super) async fn check_trust(
         return with_questions(core, move |q| {
             for d in &t.dirs {
                 if let Some(id) = q.last_asked(&me, &trust_question(d)).filter(|q| q.open()).map(|q| q.id.clone()) {
-                    q.lapse(&id, "人がこのフォルダを信用したので、もう聞かなくてよい")?;
+                    q.withdraw(&id, &me)?;
                 }
             }
             Ok(None)
@@ -447,7 +458,7 @@ pub(super) async fn check_trust(
         Some(id) => with_tasks(core, move |t| Ok(t.get(&id).map(|r| (r.id.clone(), r.title.clone())))).await?,
         None => None,
     };
-    let (question, name) = (trust_question(&folder), folder.clone());
+    let (question, command) = (trust_question(&folder), format!("{} -C '{folder}'", t.codex));
     let q = with_questions(core, move |q| {
         // 答えをもらったものと、答えを待っているものは、聞き直さない(人やほかのものが取り下げたものは、聞き直す)
         if let Some(old) = q.last_asked(&me, &question).filter(|q| q.answer.is_some() || q.open()) {
@@ -458,7 +469,7 @@ pub(super) async fn check_trust(
              人がいないので、Codex に頼もうとした仕事は、まだ始めていません。\n\n\
              信用すると、次からは聞かれずに始まり、Codex はそのフォルダに置いてある Codex 用の設定も読んで、それに従います。\
              知らない人が書いたコードのフォルダなら、信用しないでください。\n\n\
-             信用するときは、ターミナルで `codex -C '{name}'` を流し、出た画面で信用するほうを選んで Codex を閉じてから、\
+             信用するときは、ターミナルで `{command}` を流し、出た画面で信用するほうを選んで Codex を閉じてから、\
              「信用した」を選んでください。garenne が代わりに信用することはありません。\n\n\
              答えるまで、この仕事は始まりません。ほかの仕事は進みます。"
         );

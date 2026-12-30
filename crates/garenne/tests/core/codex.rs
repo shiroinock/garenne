@@ -333,6 +333,9 @@ fn an_untrusted_folder_is_asked_before_starting_codex() {
     assert_eq!((asks.len(), t.codexes()), (1, 0), "{asks:?}");
     let q = asks[0]["question"].as_str().unwrap();
     assert!(q.contains(t.repo.to_str().unwrap()), "{q}");
+    // 人が信用するコマンドは、立てる Codex と同じ設定に書くもの
+    let how = format!("CODEX_HOME='{}' codex -C '{}'", t.home.display(), t.repo.display());
+    assert!(asks[0]["background"].as_str().unwrap().contains(&how), "{asks:?}");
     // チケットから始めるときも同じ。タスクも枠も作らない
     let repo = t.repo.to_str().unwrap();
     let ticket = ok(&t.l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
@@ -349,6 +352,18 @@ fn an_untrusted_folder_is_asked_before_starting_codex() {
     std::fs::write(t.home.join("config.toml"), trusted).unwrap();
     ok(&t.start(desk_));
     assert_eq!((t.codexes(), t.asks().len()), (2, 0));
+    // 共有の git の置き場所の名前が .git でなくても、元のフォルダを信用していれば聞かない
+    let bare = t.repo.parent().unwrap().join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let (from, to) = (t.repo.to_str().unwrap(), bare.join(".bare"));
+    git_in(&bare, &["clone", "--quiet", "--bare", from, to.to_str().unwrap()]);
+    std::fs::write(bare.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git_in(&bare, &["worktree", "add", "--quiet", "--detach", "main"]);
+    let begin = ["start", "codex", "--role", "implement"];
+    refused(t.l.cli_at(&bare.join("main"), desk_, &begin, &env));
+    let trusted = format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", bare.display());
+    std::fs::write(t.home.join("config.toml"), trusted).unwrap();
+    ok(&t.l.cli_at(&bare.join("main"), desk_, &begin, &env));
 }
 
 #[test]
