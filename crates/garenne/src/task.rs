@@ -96,10 +96,34 @@ pub struct TaskRec {
     /// 人が、マージに許す以外の答えをしたこと:許しを待つ質問に許す以外を答えた・どの質問にでも言葉を添えた・人がワークフローを
     /// やめた。前にもらったマージの許しは、そのとき取り消す。マージの質問に出し、その PR がマージされたら消す
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refused_merge: Option<String>,
+    pub refused_merge: Option<Refused>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
+}
+
+/// 人が、マージに口を出したこと
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Refused {
+    /// 何をしたか
+    pub why: String,
+    /// そのあとで、マージしてよいと言った commit
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<String>,
+}
+
+impl Refused {
+    /// `head` のマージを聞くときに見せる文
+    pub fn shown(&self, head: &str) -> String {
+        let then = match &self.allowed {
+            None => "まだマージしてよいとは言っていない".to_string(),
+            Some(h) if h == head => "この中身を、マージしてよいと言った".into(),
+            Some(h) => {
+                format!("前の中身({})は、マージしてよいと言った。それから中身が変わった", h.get(..7).unwrap_or(h))
+            }
+        };
+        format!("{}。そのあと、{then}", self.why)
+    }
 }
 
 /// 人が、選ばずに文で答えたこと
@@ -1476,7 +1500,7 @@ pub fn project_of(t: &TaskRec) -> String {
 /// 作ったあとの出来事を、メモリの姿に当てる(書くときと読み直すときで同じものを使う)
 /// 前にもらったマージの許しは、取り消されたとみる(`why` は、そのわけ)
 fn speak(t: &mut TaskRec, why: String) {
-    t.refused_merge = Some(why);
+    t.refused_merge = Some(Refused { why, allowed: None });
     if let Some(f) = t.flow.as_mut() {
         f.consents.retain(|(c, _)| *c != crate::flow::Consent::Merge);
     }
@@ -1629,10 +1653,16 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             let words = answer.said.as_ref().or(text).or(answer.note.as_ref());
             // マージそのものを許した答えは、その commit への人の決めたこと
             let merges = answer.choice == crate::ask::ALLOW && flow.is_some_and(|f| f.allows_merge());
+            let head =
+                flow.and_then(|f| f.asked_commit().or(f.sent.as_ref().map(|(_, h)| h.as_str()))).map(String::from);
             let refused = flow.is_some_and(|f| f.wants_consent()) && answer.choice != crate::ask::ALLOW;
             if human && !merges && (answer.choice == "stop" || words.is_some() || refused) {
                 let words = words.unwrap_or(&answer.label).clone();
                 speak(t, format!("人が「{words}」と答えた"));
+            }
+            // 前に口を出していたことは残し、そのあとでマージしてよいと言った commit を添える
+            if let Some(r) = t.refused_merge.as_mut().filter(|_| human && merges) {
+                r.allowed = head;
             }
             t.answers.push(answer);
             for ev in then {
@@ -2151,11 +2181,12 @@ mod tests {
     fn words_on_any_answer_take_the_consent_back() {
         let flow = |consent: Option<&str>| {
             serde_json::json!({"name": "x", "def": "", "at": "a", "asked": 1, "runs": [],
-            "consents": [["merge", "h"]], "status": {"state": "asking", "limit": consent.is_none(), "told": true, "reason": "わけ", "consent": consent, "on": "h"}})
+            "consents": [["merge", "h"]], "sent": [1, "h"], "status": {"state": "asking", "limit": consent.is_none(), "told": true, "reason": "わけ", "consent": consent, "on": "h"}})
         };
         let left = |consent: Option<&str>, ask: &str, more: serde_json::Value| {
             let mut t = from_created("t-1", 0, created("1"));
             t.flow = Some(serde_json::from_value(flow(consent)).unwrap());
+            let before = t.clone();
             let mut a =
                 serde_json::json!({"ask": format!("t-1/{ask}"), "question": "q", "choice": "allow", "label": "よい"});
             a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
@@ -2163,6 +2194,15 @@ mod tests {
             // 許しを取り消したかと、質問に出すかは、いつも同じ
             let kept = t.flow.as_ref().unwrap().consented(crate::flow::Consent::Merge, "h");
             assert_eq!(kept, t.refused_merge.is_none());
+            // 前に口を出していたことは、マージを許しても残し、許した commit を添える
+            let old = Refused { why: "前の「まだ」".into(), allowed: None };
+            let mut t2 = TaskRec { refused_merge: Some(old), ..before };
+            apply(&mut t2, 1, Event::Answered { answer: t.answers[0].clone(), then: vec![] });
+            let merges = matches!(consent, Some("merge" | "resend")) && t.answers[0].choice == "allow";
+            let old = t2.refused_merge.unwrap();
+            assert_eq!(old.allowed.as_deref() == Some("h"), merges);
+            assert_eq!(old.shown("h").contains("まだマージしてよいとは言っていない"), !merges);
+            assert_eq!(old.shown("h2").contains("それから中身が変わった"), merges);
             t.refused_merge.is_some()
         };
         use serde_json::json;

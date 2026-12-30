@@ -112,6 +112,7 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     let change = crate::review::change(Path::new(&t.worktree), head, crate::review::Since::Main, user.as_deref());
     let files: Option<Vec<String>> =
         change.ok().map(|c| c.files.iter().map(|f| f.to_string_lossy().into_owned()).collect());
+    let words = t.refused_merge.as_ref().map(|r| r.shown(head));
     let facts = Facts {
         head,
         pr: seen,
@@ -119,7 +120,7 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
         steps: &wf.steps[..i],
         files: files.as_deref(),
         nits_kept,
-        words: t.refused_merge.as_deref(),
+        words: words.as_deref(),
     };
     let rejected = merge::passed_over(f, crate::review::Severity::Important);
     let rejected = rejected.iter().map(|i| format!("{}(わけ:{})", i.summary, i.reason.as_deref().unwrap_or("-")));

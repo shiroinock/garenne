@@ -355,13 +355,20 @@ impl Questions {
         text: Option<String>,
         who: crate::task::Answering,
     ) -> Result<Question> {
+        let answer = self.check(id, choice, text, who)?;
+        self.record(Event::Answered { id: id.into(), answer })?;
+        Ok(self.list[id].clone())
+    }
+
+    /// 答えとして受けられるかを確かめる(記録はしない)
+    pub fn check(&self, id: &str, choice: &str, text: Option<String>, who: crate::task::Answering) -> Result<Answer> {
         let q = self.get_open(id)?;
         if !who.screen && who.said.is_none() {
             bail!("{}", crate::ask::human_decides(id, choice));
         }
         let c = q.ask().pick(choice, text.as_deref())?;
         let text = text.map(|t| one_line(&t, "答えの文")).transpose()?;
-        let answer = Answer {
+        Ok(Answer {
             ask: q.id.clone(),
             question: q.question.clone(),
             choice: c.key,
@@ -372,9 +379,7 @@ impl Questions {
             note: who.note,
             said: who.said,
             told: None,
-        };
-        self.record(Event::Answered { id: id.into(), answer })?;
-        Ok(self.list[id].clone())
+        })
     }
 
     /// 聞いたセッション `by` が取り下げる

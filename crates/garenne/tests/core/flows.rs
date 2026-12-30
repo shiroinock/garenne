@@ -1580,6 +1580,33 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
     }
 }
 
+/// 断られた操作では、人の許しは取り消されない
+#[test]
+fn a_refused_act_keeps_the_consent() {
+    let l = Launcher::with_env(FAST);
+    let ticket = std::cell::RefCell::new(String::new());
+    let (id, lead, dir) = merge_task_after(&l, "", |id, _| {
+        let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
+        let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
+        *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
+        ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
+    });
+    let ticket = ticket.into_inner();
+    let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
+    let ask = ["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"];
+    let q = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
+    wait_flow(&l, &id, |f| f["at"] == "merge" && f["status"]["state"] == "running");
+    for args in [&["ticket", "cancel", &ticket][..], &["answer", &q, "2"], &["answer", &q, "9", "--human", "x"]] {
+        assert!(!l.cli_as(Some(&lead), args).status.success(), "{args:?}");
+    }
+    assert!(task_json(&l, &id)["refused_merge"].is_null());
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert_eq!(lines(dir.join("merges")), 1);
+}
+
 /// 承認と一緒にマージも聞く質問にも、マージの質問と同じものを並べる
 #[test]
 fn approving_and_merging_at_once_shows_the_same_list() {

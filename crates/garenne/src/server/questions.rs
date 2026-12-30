@@ -86,7 +86,9 @@ pub(super) async fn answer_question(
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
     // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない(本体には分からない)ので、選んだだけのものでも、
-    // 前の許しを取り消して聞き直す。答えより先に書く(あいだで本体が落ちても、古い許しでマージしない)
+    // 前の許しを取り消して聞き直す。断られる答えでは取り消さず、受けるものは、答えより先に取り消しを書く
+    let again = (ask.clone(), choice.clone(), text.clone(), who.clone());
+    with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
     let (by, of) = (q.by.clone(), q.task.clone());
     with_tasks(core, move |t| {
         t.take_back("人が、担当のほかの質問に答えた", |t| match &of {

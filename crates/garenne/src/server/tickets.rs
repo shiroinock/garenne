@@ -228,7 +228,7 @@ pub(super) async fn ticket_change(
     // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
-    // 取りやめる・担当から外す・担当を替えるなら、その仕事にもらっていたマージの許しを、先に取り消す
+    // 取りやめる・担当から外す・担当を替えると、その仕事にもらっていたマージの許しは取り消す
     let off = match &act {
         TicketAct::Cancel { id, .. } => Some((id, "取りやめた")),
         TicketAct::Pick { id, .. } | TicketAct::Unpick { id, .. } => Some((id, "担当から外した")),
@@ -237,16 +237,23 @@ pub(super) async fn ticket_change(
         }
         _ => None,
     };
-    if let Some((id, what)) = off {
-        let (id, holder) = (id.clone(), get(core, id).await?.assignee().map(|a| a.task.clone()));
+    let off = match off {
+        Some((id, what)) => Some((get(core, id).await?, what)),
+        None => None,
+    };
+    let res = change(core, act, from, who.clone(), screen).await;
+    // 断られたら取り消さない。途中まで進んでから失敗したものもあるので、返事でなく、チケットが動いたかで見る
+    if let Some((old, what)) = off
+        && get(core, &old.id).await?.moves.len() != old.moves.len()
+    {
+        let holder = old.assignee().map(|a| a.task.clone());
         with_tasks(core, move |t| {
             t.take_back(&format!("この仕事のチケットを、{what}"), |t| {
-                holder.as_ref() == Some(&t.id) || t.flow.iter().any(|f| f.ticket.as_ref() == Some(&id))
+                holder.as_ref() == Some(&t.id) || t.flow.iter().any(|f| f.ticket.as_ref() == Some(&old.id))
             })
         })
         .await?;
     }
-    let res = change(core, act, from, who.clone(), screen).await;
     core.touch();
     let res = res?;
     // 窓口が自分で頼んだことでは、窓口を起こさない

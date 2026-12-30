@@ -24,7 +24,7 @@ pub struct Facts<'a> {
     pub files: Option<&'a [String]>,
     /// 残した小さい指摘を、マージのあとに issue に書く
     pub nits_kept: bool,
-    /// 人が、前に許す以外の答えをしたこと(`TaskRec::refused_merge`)
+    /// 人が、前に口を出したこと(`Refused::shown`)
     pub words: Option<&'a str>,
 }
 
@@ -47,8 +47,7 @@ impl Permit {
 
 /// ふつうのマージの条件のうち、そろったと示せないもの(人に聞くときに並べる)。どの条件も、そろったと言えるときだけ外す
 pub fn unusual(x: &Facts) -> Vec<String> {
-    let mut out: Vec<String> =
-        x.words.iter().map(|w| format!("{}。そのあと、まだマージしてよいとは言っていない", one_line(w))).collect();
+    let mut out: Vec<String> = x.words.iter().map(|w| one_line(w)).collect();
     if x.pr.head != x.head {
         out.push("確かめた中身と、PR の中身が違う".into());
     }
