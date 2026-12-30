@@ -947,6 +947,16 @@ pub fn slug(s: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
+/// `slot` が、いまも garenne の枠か:置き場に元のリポジトリの印があり、その worktree の頭であるもの。同じ場所に人が別のものを
+/// 置いていることがあるので、仕事の記録と場所が同じだけでは、枠とみなさない
+pub fn still_a_slot(slot: &Path) -> bool {
+    let common = |d: &Path| git(d, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok();
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let Some(Ok(repo)) = slot.parent().map(|d| std::fs::read_to_string(d.join(".garenne-repo"))) else { return false };
+    let top = git(slot, &["rev-parse", "--show-toplevel"]).ok().and_then(|t| real(Path::new(t.trim())));
+    top.is_some() && top == real(slot) && common(slot).is_some_and(|c| common(Path::new(repo.trim_end())) == Some(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

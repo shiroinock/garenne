@@ -1,10 +1,12 @@
 //! 本体を別のプロセスで立て、CLI と口で確かめる。1つの実行ファイルにまとめる(分けると、順に流れて遅くなる)
 
+mod ask_stop;
 mod asks;
 mod auth;
 mod board;
 mod cloud;
 mod codex;
+mod disk;
 mod doctor;
 mod far;
 mod flows;

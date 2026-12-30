@@ -21,6 +21,7 @@ mod cleanup;
 mod cloud;
 mod codex_queue;
 mod deliver;
+mod disk;
 mod flows;
 mod gate_steps;
 mod leftover;
@@ -406,6 +407,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
     }
+    if let Some(every) = crate::disk::every() {
+        tokio::spawn(disk::watch(core.clone(), Duration::from_millis(every.min(300_000))));
+    }
     if let Some(every) = permits::interval() {
         tokio::spawn(permits::watch(core.clone(), every));
     }
@@ -702,6 +706,10 @@ async fn handle_op(
             let res = remind::remind(&core, source, req.from).await;
             return send(&mut wr, &res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await;
         }
+        Op::AskRules => {
+            let res = permits::ask_rules(&core, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
         Op::Routine { act } => {
             let res = routine_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
@@ -715,6 +723,7 @@ async fn handle_op(
         | Op::Relaunch
         | Op::SetRole { .. }
         | Op::Conversation { .. }
+        | Op::Begun
         | Op::Subagents { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));

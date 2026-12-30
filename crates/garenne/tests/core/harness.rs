@@ -242,10 +242,14 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\nENV CLAUDE_CODE_TMPDIR=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" \"$CLAUDE_CODE_TMPDIR\" >> \"$out.$$\"\n\
                      cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
-                     if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
+                     if [ -e '{hook}' ]; then garenne codex hook user-prompt-submit < /dev/null; for f in '{hook}'*; do garenne codex hook permission-request < \"$f\"; done; : > '{done}'; elif [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne turn begun; garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display(),
-                    auth = dir.join("auth.sh").display()
+                    auth = dir.join("auth.sh").display(),
+                    // Codex の PermissionRequest の hook の入力。あれば、状態は hook に送らせる
+                    // (続けて送るものは、名前のうしろに番号を付けて並べる)。送り終えたら、印のファイルを置く
+                    hook = dir.join("permission.json").display(),
+                    done = dir.join("hooks-sent").display()
                 ),
             );
         }
@@ -554,6 +558,12 @@ pub fn raw<T: serde::Serialize>(sock: &Path, req: &T) -> serde_json::Value {
 
 pub fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
     serde_json::from_slice(&ok(&l.cli(&["task", "show", id, "--json"])).into_bytes()).unwrap()
+}
+
+/// 実行ファイルを写す。自分で写すと、並んで立った別のテストの子が、書き込み用に開いたものを受け継いでいるあいだ、起こせない
+/// (Text file busy)ので、別のプロセスに写させる
+pub fn copy_exe(from: &Path, to: &Path) {
+    assert!(Command::new("cp").arg(from).arg(to).status().unwrap().success());
 }
 
 pub fn git_in(dir: &Path, args: &[&str]) -> String {

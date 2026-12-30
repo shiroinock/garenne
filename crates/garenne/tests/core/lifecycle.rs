@@ -132,7 +132,7 @@ fn stale_core_is_restarted_with_the_current_garenne() {
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
     let inner = bin.join(".garenne-wrapped");
-    std::fs::copy(env!("CARGO_BIN_EXE_garenne"), &inner).unwrap();
+    copy_exe(std::path::Path::new(env!("CARGO_BIN_EXE_garenne")), &inner);
     let outer = bin.join("garenne");
     std::fs::write(
         &outer,

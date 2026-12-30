@@ -52,6 +52,100 @@
     "_meta": {
       "anthropic/alwaysLoad": true
     },
+    "description": "人に許しを聞く。返る text の全部を、変えずに返事に貼る。答えは後で受信箱に届く。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "description": "変わること",
+          "type": "string"
+        },
+        "harm": {
+          "description": "悪くなること。無ければ「無い」",
+          "type": "string"
+        },
+        "if_no": {
+          "description": "「だめ」なら起きること",
+          "type": "string"
+        },
+        "if_yes": {
+          "description": "「いいよ」なら起きること",
+          "type": "string"
+        },
+        "reasons": {
+          "description": "聞く理由",
+          "items": {
+            "enum": [
+              "作り方を決める",
+              "検査のやり直し",
+              "レビューの指摘の扱い",
+              "自分の PR を出す",
+              "CI の流し直し",
+              "小さい指摘の記録",
+              "候補を書く",
+              "TODO の着手",
+              "ふつうのマージ",
+              "片付いていた仕事の済み",
+              "注意の要るマージ",
+              "仕事を始める・やめる",
+              "頼まれたことを変える",
+              "確かめずに進める",
+              "消すこと",
+              "公開・デプロイ",
+              "お金のかかること",
+              "守りを弱めること",
+              "外への投稿",
+              "PR のラベル・向き先",
+              "ほかのプログラムを止める",
+              "Mac の設定",
+              "garenne の入れ替え",
+              "人だけの操作"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "silence": {
+          "description": "答えが無いまま:wait(待ち続ける)か、取り下げる時刻(18:00 か 2027-01-02 09:00 の形)",
+          "type": "string"
+        },
+        "target": {
+          "description": "PR の URL・チケットの ID・文。PR の題や検査の結果は本体が書く",
+          "type": "string"
+        },
+        "ticket": {
+          "description": "担当が複数ならチケット ID",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "what": {
+          "description": "すること1つを1行で",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "what",
+        "reasons",
+        "if_yes",
+        "if_no",
+        "silence",
+        "change",
+        "harm"
+      ],
+      "title": "Permission",
+      "type": "object"
+    },
+    "name": "ask_permission"
+  },
+  {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "上の担当（リードか窓口）に知らせる、報告する、質問する。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

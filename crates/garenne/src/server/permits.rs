@@ -67,6 +67,23 @@ async fn waiting(core: &Arc<Core>) -> Result<Vec<(Question, Form)>> {
     with_questions_read(core, move |q| q.open().into_iter().filter_map(of).collect()).await
 }
 
+/// 呼び手の役と、窓口なら、答えを待っている自分の許しの質問の全文
+pub(super) async fn ask_rules(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
+    let me = need_from(&from, "許しの質問を調べるの")?;
+    let id = me.clone();
+    let role = with_sessions(core, move |s, _| Ok(s.get(&id).and_then(|r| r.role))).await?;
+    let permits = match role {
+        Some(crate::session::Role::Desk) => waiting(core)
+            .await?
+            .into_iter()
+            .filter(|(q, f)| q.by == me && !expired(f))
+            .map(|(_, f)| f.whole())
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(Response { ok: true, role, permits, ..Default::default() })
+}
+
 pub(super) async fn show(core: &Arc<Core>, ask: Option<String>, from: Option<String>) -> Result<Response> {
     let me = need_from(&from, "許しの質問を出し直すの")?;
     let mine = waiting(core).await?.into_iter().filter(|(q, _)| q.by == me && ask.as_ref().is_none_or(|a| *a == q.id));

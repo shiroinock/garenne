@@ -576,6 +576,9 @@ pub struct LeadView {
     pub lead: Option<String>,
     /// リードが動いているか
     pub running: bool,
+    /// リードが、まだ最初の頼みを受け取っていないなら、その段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::session::Stage>,
     /// 手が空いているか(リードが動いていて、タスクのセッションがどれも待っていて、読んでいない頼みも無い)
     pub free: bool,
     /// リードの、済んでいない知らせの数
