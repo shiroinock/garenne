@@ -860,11 +860,21 @@
     },
     "PhoneDevice": {
       "properties": {
+        "can_operate": {
+          "default": false,
+          "description": "操作もできるようにできる(端末の鍵がある)",
+          "type": "boolean"
+        },
         "id": {
           "type": "string"
         },
         "name": {
           "type": "string"
+        },
+        "operate": {
+          "default": false,
+          "description": "操作もできるようにしてある",
+          "type": "boolean"
         },
         "paired_ms": {
           "description": "登録した時刻",
@@ -2372,6 +2382,27 @@
           "required": [
             "op",
             "device"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)",
+          "properties": {
+            "device": {
+              "type": "string"
+            },
+            "op": {
+              "const": "phone_stage",
+              "type": "string"
+            },
+            "operate": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "op",
+            "device",
+            "operate"
           ],
           "type": "object"
         }
