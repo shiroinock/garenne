@@ -55,6 +55,7 @@ pub mod status;
 pub mod store;
 pub mod subagents;
 mod tailscale;
+pub mod target;
 pub mod task;
 pub mod ticket;
 pub mod usage;
