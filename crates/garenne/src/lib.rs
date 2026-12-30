@@ -15,6 +15,7 @@ mod claude_tmp;
 pub mod client;
 pub mod codex;
 pub mod codex_gate;
+pub mod criteria;
 mod discard;
 pub mod disk;
 pub mod doctor;
