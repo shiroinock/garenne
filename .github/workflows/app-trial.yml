@@ -62,9 +62,29 @@ jobs:
       - name: GhosttyKit
         run: scripts/ghosttykit.sh
 
+      # The same parts as in ci.yml, made and signed on main (cache.yml). This workflow only reads them.
+      # Exact key only: no restore-keys, so parts made from other inputs are never picked up.
+      - name: Key
+        id: key
+        run: scripts/ci-cache.sh key aarch64-darwin >> "$GITHUB_OUTPUT"
+
+      - name: Read the cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-nix-cache
+          key: ${{ steps.key.outputs.key }}
+
+      # Nix takes a part from the cache only if it carries our signature (.github/nix-cache.pub).
       - name: Build
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
-          nix develop -c cargo build
+          args=()
+          if [ "$HIT" = true ]; then
+            while IFS= read -r a; do args+=("$a"); done < <(scripts/ci-cache.sh args /tmp/garenne-nix-cache)
+          fi
+          nix develop ${args[@]+"${args[@]}"} -c cargo build
           swift build --package-path app
 
       # The table is on the summary page of the run. One failed trial does not stop the others.

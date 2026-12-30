@@ -104,13 +104,28 @@ lines = [re.sub(r"[|`<>]", "/", l)[:300] for l in text.splitlines() if l.strip()
 sys.stdout.buffer.write("<br>".join(lines[:10] + (["ほか %d 行" % (len(lines) - 10)] if len(lines) > 10 else [])).encode())'
 }
 
+# 試し $1 の記録 $2 が、docs/verify/app.md の「終わりと、見るところ」のとおりか。違えば、わけを出す。
+# done が出ても、見るところが違うことがあるものは、ここで見る
+judge() {
+  local end='SELFTEST done' want=
+  case "$1" in
+  1) end='SELFTEST space2-gone' ;;
+  # 質問が1つだけの置き場では、答え終えたところで止まる
+  asks) end='SELFTEST answered' want='SELFTEST answered .*asks=\[\]' ;;
+  switcher) want='SELFTEST desk .*focused=窓口' ;;
+  # 2回目に立てたとき、デタッチしたシェルが、変数を持ったまま戻る
+  detach) want='SELFTEST kept mark=still-here' ;;
+  esac
+  grep -q "$end" "$2" 2>/dev/null || { echo '終わりまで行かない'; return; }
+  [ -z "$want" ] || grep -q "$want" "$2" || echo "見るところが違う($want が無い)"
+}
+
 failed=0
+unseen=0
 rows=
 # 試し $1 を、用意 $2・上限 $3 秒で流し、表に1行足す
 one() {
-  local name="$1" out="$dest/$1" g began=$SECONDS ready result bad shots mark='SELFTEST done'
-  # この試しだけは、done を出さない
-  [ "$name" != 1 ] || mark='SELFTEST space2-gone'
+  local name="$1" out="$dest/$1" g began=$SECONDS ready result bad shots wrong
   mkdir -p "$out"
   echo "::group::$name"
   if ! g="$("$verify" new)"; then
@@ -123,17 +138,34 @@ one() {
     ready=$((SECONDS - began))
     result=通った
     "$verify" app "$g" "$name" "$3" > "$out/run.log" 2>&1 || result=落ちた
-    grep -q "$mark" "$g/$name.log" 2>/dev/null || result='終わりまで行かない'
-    bad="$( (grep -hE '(SELFTEST|WATCH) BAD' "$g/$name.log" "$g/watch.log" || true; grep '^verify.sh: ' "$out/run.log" || true) 2>/dev/null | cell)"
-    [ -z "$bad" ] || [ "$result" != 通った ] || result=落ちた
+    if [ "$name" = detach ] && [ "$result" = 通った ]; then
+      # 立ち上げ直したあとを見る。1回目の記録は、同じ名前に上書きされるので写しておく
+      cp "$g/detach.log" "$out/first.log"
+      "$verify" app "$g" "$name" "$3" >> "$out/run.log" 2>&1 || result=落ちた
+    fi
+    bad="$( (grep -hE '(SELFTEST|WATCH) BAD' "$g/$name.log" "$g/watch.log" "$out/first.log" || true; grep '^verify.sh: ' "$out/run.log" || true) 2>/dev/null)"
+    wrong="$(judge "$name" "$g/$name.log")"
+    if [ -n "$bad$wrong" ]; then
+      result=落ちた
+    elif [ "$result" = 通った ]; then
+      bad="$(grep -h 'SELFTEST skip' "$g/$name.log" || true)"
+      [ -z "$bad" ] || result=一部を見ていない
+      # 何が届いたかを記録に出すだけで、良し悪しを決めない
+      [ "$name" != keys ] || { result=記録だけ; bad="keys.log を見る"; }
+    fi
+    bad="$(printf '%s\n%s\n' "$wrong" "$bad" | cell)"
   fi
   if [ -n "$g" ]; then
     # 止め切れなければ、次の試しに混ざりうるので、落ちたとする
-    "$verify" stop "$g" > "$out/stop.log" 2>&1 || { [ "$result" != 通った ] || result='止め切れない'; }
+    "$verify" stop "$g" > "$out/stop.log" 2>&1 || case "$result" in 通った | 一部を見ていない | 記録だけ) result='止め切れない' ;; esac
     cp "$g"/*.log "$out/" 2>/dev/null || true
     [ ! -d "$g/shots/$name" ] || cp -R "$g/shots/$name" "$out/shots"
   fi
-  [ "$result" = 通った ] || { failed=$((failed + 1)); tail -n 40 "$out/run.log" "$out/prepare.log" 2>/dev/null || true; }
+  case "$result" in
+  通った) ;;
+  一部を見ていない | 記録だけ) unseen=$((unseen + 1)) ;;
+  *) failed=$((failed + 1)); tail -n 40 "$out/run.log" "$out/prepare.log" 2>/dev/null || true ;;
+  esac
   echo "::endgroup::"
   echo "$name: $result ($((SECONDS - began)) 秒)"
   # 絵が無い試しもある
@@ -143,8 +175,8 @@ one() {
 }
 
 [ "${1:-}" != list ] || { echo "$trials" | awk 'NF { print $1 }'; exit 0; }
-[ "${1:-}" != prepare ] || { prepare "$2" "$3"; exit 0; }
 [ "${GITHUB_ACTIONS:-}" = true ] || die "GitHub の Mac だけで動く。手元では scripts/verify.sh app を使う"
+[ "${1:-}" != prepare ] || { prepare "$2" "$3"; exit 0; }
 [ $# -ge 2 ] || die "使い方: verify-all.sh <出す先のフォルダ> all|<試し>..."
 mkdir -p "$1"
 dest="$(cd "$1" && pwd)"
@@ -160,7 +192,7 @@ for name in "$@"; do
   one $(echo "$trials" | awk -v n="$name" 'NF && $1 == n')
 done
 
-table="$(printf '## 画面の試し:%s のうち %s が落ちた(全部で %s 秒)\n\n| 試し | 結果 | 用意(秒) | 試し(秒) | 絵 | BAD の行 |\n|---|---|---|---|---|---|\n%s' "$#" "$failed" "$SECONDS" "$rows")"
+table="$(printf '## 画面の試し:%s のうち %s が落ちた。ほかに %s は、通ったとは言えない(全部で %s 秒)\n\n| 試し | 結果 | 用意(秒) | 試し(秒) | 絵 | BAD の行・見ていないもの |\n|---|---|---|---|---|---|\n%s' "$#" "$failed" "$unseen" "$SECONDS" "$rows")"
 echo "$table" | tee "$dest/summary.md"
 [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "$table" >> "$GITHUB_STEP_SUMMARY"
 [ "$failed" = 0 ]
