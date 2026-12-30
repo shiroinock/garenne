@@ -192,7 +192,7 @@ fn inside(dir: &Path, to: &str) -> Option<String> {
 }
 
 /// git のコマンド(流し方は呼ぶ側が決める)
-fn git_command(dir: &Path, args: &[&str]) -> Command {
+pub(crate) fn git_command(dir: &Path, args: &[&str]) -> Command {
     git_cmd(&std::env::var_os("GARENNE_GIT").unwrap_or_else(|| "git".into()), dir, args)
 }
 
