@@ -252,6 +252,16 @@ fn stopping_here_stops_it_there() {
     f.wait("up2");
     unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
     assert_eq!(text(&c.wait_with_output().unwrap()).0, "term\n");
+    // `nohup` で流したもの(SIGHUP を無視する)は、端末が閉じても続く
+    let script = format!("touch '{}'; sleep 1; echo done", f.dir.join("up3").display());
+    let far = f.command(&["run", "--", "sh", "-c", &script]);
+    let mut c = Command::new("sh");
+    c.args(["-c", "trap '' HUP; exec \"$0\" \"$@\""]).arg(far.get_program()).args(far.get_args());
+    c.current_dir(f.repo()).envs(far.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    f.wait("up3");
+    unsafe { libc::kill(c.id() as i32, libc::SIGHUP) };
+    assert_eq!(text(&c.wait_with_output().unwrap()).0, "done\n");
 }
 
 #[test]
