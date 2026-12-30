@@ -83,6 +83,8 @@ struct Holder {
     /// 動いているセッション
     going: BTreeSet<String>,
     place: Option<u64>,
+    /// 立ってからの長さ
+    age_ms: u64,
 }
 
 /// 聞けなければ None(ソケットが無いだけでは、終わったとはみなさない。持ち手が動いたまま、ソケットだけ消えることがある)
@@ -92,7 +94,8 @@ async fn holder(sock: &str) -> Option<Holder> {
     let going = res.sessions?.into_iter().filter(|s| s.exit.is_none()).map(|s| s.id).collect();
     let conn = tokio::net::UnixStream::connect(sock).await.ok()?;
     let pid = u32::try_from(conn.peer_cred().ok()?.pid()?).ok()?;
-    Some(Holder { going, place: crate::process::coalition(pid) })
+    let age_ms = crate::process::age_ms(process_start(pid)?);
+    Some(Holder { going, place: crate::process::coalition(pid), age_ms })
 }
 
 /// `all` の印のセッションのうち、終わったと確かめたもの
@@ -107,16 +110,11 @@ async fn ended(core: &Arc<Core>, all: &[Proc]) -> Ended {
     'marks: for mark in marks {
         // 人がシェルのペインで立てたものは、止めない(エージェントだけを終えて、立てさせたものは使い続けることがある)
         let Some(rec) = recs.get(&mark.0).filter(|r| !r.pane && r.pty == mark.1) else { continue };
-        // 会話の続きを持つセッションが動いていれば、まだ使っているかもしれない
-        let (mut at, mut met) = (rec, BTreeSet::new());
-        while met.insert(&at.id) {
-            if !over(at, &mut asked).await {
+        // 同じ会話を持ったことのあるセッションが動いていれば、続きから使っているかもしれない
+        let kin = |r: &&SessionRec| r.id == rec.id || !r.talks.is_disjoint(&rec.talks);
+        for r in recs.values().filter(kin) {
+            if !over(r, &mut asked).await {
                 continue 'marks;
-            }
-            match at.moved_to.as_ref().map(|id| recs.get(id)) {
-                Some(Some(next)) => at = next,
-                Some(None) => continue 'marks,
-                None => break,
             }
         }
         if let Some(Some(Holder { place: Some(place), .. })) = asked.get(&rec.pty_sock) {
@@ -136,5 +134,7 @@ async fn over(rec: &SessionRec, asked: &mut BTreeMap<String, Option<Holder>>) ->
         let got = holder(&rec.pty_sock).await;
         asked.insert(rec.pty_sock.clone(), got);
     }
-    asked[&rec.pty_sock].as_ref().is_some_and(|h| !h.going.contains(&rec.pty))
+    // 立て直した持ち手は、前の持ち手のセッションを知らない。このセッションより前からいる持ち手の答えだけを信じる
+    let age = crate::store::now_ms().saturating_sub(rec.started_ms);
+    asked[&rec.pty_sock].as_ref().is_some_and(|h| !h.going.contains(&rec.pty) && h.age_ms >= age)
 }

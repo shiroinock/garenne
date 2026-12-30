@@ -133,7 +133,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         wrapper_start: wrapper_pid.and_then(process_start),
         role: carried_role,
         conversation: resume.filter(|_| resumed),
-        moved_to: None,
+        talks: Default::default(),
         last_role: None,
         relaunchable: relaunch,
         read_only: false,

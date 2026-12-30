@@ -29,7 +29,7 @@ pub(crate) struct Proc {
     pub start: u64,
     /// 環境が読めなければ None(macOS の標準のもの)。読めたら、立てたセッション(印が無ければ None)
     pub origin: Option<Option<Origin>>,
-    /// 本体・持ち手・画面のアプリ
+    /// 本体・持ち手・画面のアプリと、人がつないで使う端末の入れ物
     pub ours: bool,
     /// 立てたアプリをまとめる番号([`coalition`])
     pub place: Option<u64>,
@@ -39,7 +39,7 @@ pub(crate) struct Proc {
 /// 終わったと確かめたセッションと、その持ち手の [`Proc::place`]
 pub(crate) type Ended = BTreeMap<Origin, u64>;
 
-/// いまの様子。`me` は本体の PID
+/// いまの様子(本体も入る)
 pub(crate) fn look() -> Vec<Proc> {
     let one = |r: Running| {
         let seen = crate::process::see(r);
@@ -59,11 +59,17 @@ pub(crate) fn look() -> Vec<Proc> {
     crate::process::running().into_iter().map(one).collect()
 }
 
-/// 本体・持ち手・画面のアプリか。エージェントの中から開き直すと、印を受け継ぐ
+/// 人が別の端末からつないで使う、端末の入れ物
+const TERMINALS: [&str; 6] = ["tmux", "screen", "SCREEN", "zellij", "dtach", "abduco"];
+
+/// 本体・持ち手・画面のアプリか(エージェントの中から開き直すと、印を受け継ぐ)、エージェントが立てたあとに、人がつないで
+/// 使っていることがある端末の入れ物か
 fn ours(argv: &[String]) -> bool {
     let sub = argv.get(1).map(String::as_str);
     match crate::doctor::name(argv) {
         "Garenne" | "garenne-pty" => true,
+        // 裏のサーバーは、引数を「tmux: server」のように書き換えることがある
+        n if TERMINALS.contains(&n.split(':').next().unwrap_or(n)) => true,
         "garenne" => matches!(sub, Some("serve" | "pty-serve")),
         _ => false,
     }
@@ -74,54 +80,33 @@ fn ours(argv: &[String]) -> bool {
 /// - `me`・本体・持ち手・画面のアプリと、その下にいるもの(印を受け継いだだけの、人のシェルなど)
 /// - 親をたどり切れないもの
 /// - 持ち手と違うところから立ったもの(`open` で開いた、人のアプリとその子)
-/// - まだ持ち手の下にいるものがあるセッションのもの(終わったという答えと合わない)
 pub(crate) fn pick<'a>(all: &'a [Proc], ended: &Ended, me: u32) -> Vec<&'a Proc> {
     let by: HashMap<u32, &Proc> = all.iter().map(|p| (p.pid, p)).collect();
     let marked = |p: &'a Proc| {
         let origin = p.origin.as_ref()?.as_ref()?;
         Some((p, origin, *ended.get(origin)?))
     };
-    let mine: Vec<_> = all.iter().filter_map(marked).collect();
-    let above: HashMap<u32, Above> = mine.iter().map(|(p, o, _)| (p.pid, above(p, o, &by, me))).collect();
-    let going: BTreeSet<&Origin> =
-        mine.iter().filter(|(p, ..)| !p.ours && above[&p.pid] == Above::Ours).map(|(_, o, _)| *o).collect();
-    mine.iter()
-        .filter(|(p, o, place)| {
-            p.pid > 1
-                && p.pid != me
-                && !p.ours
-                && above[&p.pid] == Above::Free
-                && p.place == Some(*place)
-                && !going.contains(o)
-        })
-        .map(|(p, ..)| *p)
-        .collect()
+    let left = |(p, o, place): &(&Proc, &Origin, u64)| {
+        p.pid > 1 && p.pid != me && !p.ours && p.place == Some(*place) && free(p, o, &by, me)
+    };
+    all.iter().filter_map(marked).filter(left).map(|(p, ..)| p).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Above {
-    /// 親がもういない(PID 1 の子)か、このセッションのものでない
-    Free,
-    /// 本体・持ち手・アプリの下にいる
-    Ours,
-    /// たどり切れない
-    Unknown,
-}
-
-/// 親を、このセッションの外に出るまでたどる
-fn above(p: &Proc, origin: &Origin, by: &HashMap<u32, &Proc>, me: u32) -> Above {
+/// 親を、このセッションの外に出るまでたどって、本体・持ち手・アプリの下にいないと確かめられたか
+fn free(p: &Proc, origin: &Origin, by: &HashMap<u32, &Proc>, me: u32) -> bool {
     let (mut at, mut met) = (p, HashSet::from([p.pid]));
     loop {
+        // 親がもういない
         if at.parent <= 1 {
-            return Above::Free;
+            return true;
         }
         // 親がほかのユーザーのもの(ターミナルのアプリの `login` など)なら、一覧に無い
-        let Some(up) = by.get(&at.parent).filter(|_| met.insert(at.parent)) else { return Above::Unknown };
+        let Some(up) = by.get(&at.parent).filter(|_| met.insert(at.parent)) else { return false };
         if up.ours || up.pid == me {
-            return Above::Ours;
+            return false;
         }
         if up.origin.as_ref().is_some_and(|o| o.as_ref() != Some(origin)) {
-            return Above::Free;
+            return true;
         }
         at = up;
     }
@@ -165,14 +150,10 @@ pub(crate) fn count_since(raw: &[u8], since_ms: u64) -> usize {
 /// 止める。返すのは、セッションごとの記録。終わるのを待つので、作業スレッドで呼ぶ
 pub(crate) fn stop(targets: &[&Proc]) -> Vec<Line> {
     let gone = |p: &&&Proc| proc_gone(p.pid, p.start);
-    let send = |sig| {
-        for p in targets {
-            // 番号が、ほかのものに使い回されていないかを、直前に確かめる
-            if process_start(p.pid) == Some(p.start) {
-                unsafe { libc::kill(p.pid as i32, sig) };
-            }
-        }
-    };
+    // 番号が、ほかのものに使い回されていないかを、直前に確かめる
+    let send = |p: &&&Proc, sig| process_start(p.pid) == Some(p.start) && unsafe { libc::kill(p.pid as i32, sig) } == 0;
+    // 見てから頼むまでに自分で終わったものは、止めた数に入れない
+    let targets: Vec<&Proc> = targets.iter().filter(|p| !gone(p) && send(p, libc::SIGTERM)).copied().collect();
     let wait = |long: Duration| {
         let begin = Instant::now();
         while begin.elapsed() < long && !targets.iter().all(|p| gone(&p)) {
@@ -180,16 +161,15 @@ pub(crate) fn stop(targets: &[&Proc]) -> Vec<Line> {
         }
         targets.iter().filter(|p| !gone(p)).map(|p| p.pid).collect::<HashSet<u32>>()
     };
-    send(libc::SIGTERM);
     let forced = wait(ASKED);
     let stuck = if forced.is_empty() {
         HashSet::new()
     } else {
-        send(libc::SIGKILL);
+        targets.iter().for_each(|p| _ = send(&p, libc::SIGKILL));
         wait(KILLED)
     };
     let mut by: BTreeMap<&str, Vec<&Proc>> = BTreeMap::new();
-    for p in targets {
+    for p in &targets {
         if let Some(Some((session, _))) = &p.origin {
             by.entry(session).or_default().push(p);
         }
@@ -249,11 +229,7 @@ mod tests {
                 vec![Proc { ours: true, ..proc(10, 1, origin("a")) }, proc(11, 10, origin("a"))],
                 vec![],
             ),
-            (
-                "持ち手の下にまだいるなら、離れたものも",
-                vec![holder(), proc(10, 50, origin("a")), proc(11, 1, origin("a"))],
-                vec![],
-            ),
+            ("持ち手の下にまだいるもの", vec![holder(), proc(10, 50, origin("a")), proc(11, 1, origin("a"))], vec![11]),
             ("ほかのセッションの下", vec![holder(), proc(10, 50, origin("b")), proc(11, 10, origin("a"))], vec![11]),
             ("`open` で開いたもの", vec![Proc { place: Some(8), ..proc(10, 1, origin("a")) }], vec![]),
             ("どこから立ったか分からない", vec![Proc { place: None, ..proc(10, 1, origin("a")) }], vec![]),

@@ -107,8 +107,9 @@ fn what_a_continued_conversation_may_use_is_kept() {
     let l = Launcher::with_env(&[("GARENNE_LEFTOVER_POLL_MS", "100")]);
     let (a, b) = (session(&l, &["hi"]), session(&l, &["hi"]));
     let mut left = behind(&l, &a, &pty(&l, &a), false);
-    for id in [&a, &b] {
-        ok(&l.cli_as(Some(id), &["conversation", "conv-1"]));
+    // 前のセッションが別の会話に移ったあとで、続きを開いても同じ
+    for (id, conv) in [(&a, "conv-1"), (&a, "conv-2"), (&b, "conv-1"), (&b, "conv-3")] {
+        ok(&l.cli_as(Some(id), &["conversation", conv]));
     }
     ok(&l.cli(&["stop", &a]));
     std::thread::sleep(Duration::from_secs(2));
