@@ -1091,6 +1091,9 @@ struct AskShown {
     question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<String>,
     /// 閉じておき、開けば読めるようにする、くわしいこと
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<String>,
@@ -1187,6 +1190,7 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
                 id: a.id,
                 question: a.question,
                 background: a.background,
+                brief: a.brief,
                 detail: a.detail,
                 choices: a.choices,
             }

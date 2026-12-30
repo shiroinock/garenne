@@ -113,7 +113,12 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
     ] {
         assert!(a["detail"].as_str().unwrap().contains(want) && !text.contains(want), "{want}: {a}");
     }
-    assert!(a["background"].as_str().unwrap().lines().all(|l| text.contains(l)), "{a}");
+    assert!(a["brief"].as_str().unwrap().lines().all(|l| text.contains(l)), "{a}");
+    // 前の版の画面のために、本文には全部を入れておく
+    for want in ["「いいよ」なら:一覧が速くなる", "「だめ」なら:閉じる", "聞く理由:注意の要るマージ"]
+    {
+        assert!(a["background"].as_str().unwrap().contains(want), "{want}: {a}");
+    }
     // 答えごとに起きることは、会話では行に、画面では選ぶ所の横に出す
     assert_eq!((&a["choices"][0]["effect"], &a["choices"][1]["effect"]), (&"一覧が速くなる".into(), &"閉じる".into()));
     assert!(text.contains("- 「いいよ」なら:一覧が速くなる\n- 「だめ」なら:閉じる\n"), "{text}");

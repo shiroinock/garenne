@@ -42,6 +42,9 @@ struct AgentUsage: Codable, Equatable, Sendable {
 /// 答えを待っていること
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
+    /// 選ぶ所の上に出す、短い本文。あれば `background` の代わりに出し、案ごとの `effect` は選ぶ所の横に、`detail` は閉じて出す
+    /// (`background` には、これらを知らない画面のために、全部が入っている)
+    var brief: String?
     var choices: [Choice]
     /// 人の言葉を伝えて許せるのは、窓口だけ
     var desk: Bool?

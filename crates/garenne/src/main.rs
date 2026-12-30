@@ -2009,10 +2009,12 @@ async fn run() -> Result<()> {
                 bail!("`--choice` は、`--option <案> <選ぶと起きること(困ることも)>` に変わった。案ごとに書き直す");
             }
             // clap が2つずつに決めている
-            let (choices, effects) = options.chunks(2).map(|p| (p[0].clone(), p[1].clone())).unzip();
+            let (choices, effects): (Vec<String>, Vec<String>) =
+                options.chunks(2).map(|p| (p[0].clone(), p[1].clone())).unzip();
             let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
             let stops = blocks.clone();
+            let told = (Vec::clone(&effects), detail.clone());
             let op = Op::Ask {
                 question: question.unwrap_or_default(),
                 background,
@@ -2035,6 +2037,11 @@ async fn run() -> Result<()> {
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
+            if !client::effects_shown(&a, &told.0, told.1.as_deref()) {
+                eprintln!(
+                    "garenne: 本体が前の版なので、案ごとに起きることとくわしいことは、人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)"
+                );
+            }
             if let Some(blocks) = stops {
                 // 前の版の本体は、止まるものを読まずに捨てる
                 match client::blocks_shown(&a, &blocks) {
@@ -2643,7 +2650,7 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         let title = a.title.as_ref().map(|t| format!("「{}」", visible(t))).unwrap_or_default();
         let from = a.from.as_ref().map(|f| format!("({f} から)")).unwrap_or_default();
         println!("{}\t{}{title}{from}", a.id, visible(&a.question));
-        for l in a.background.iter().flat_map(|b| b.lines()) {
+        for l in a.brief.as_ref().or(a.background.as_ref()).iter().flat_map(|b| b.lines()) {
             println!("  {}", visible(l));
         }
         if let Some(d) = &a.detail {

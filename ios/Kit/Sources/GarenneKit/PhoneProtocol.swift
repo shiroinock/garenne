@@ -20,6 +20,8 @@ struct AskShown: Codable, Equatable, Sendable {
     /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
     var agent: Bool
     var background: String?
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    var brief: String?
     var choices: [Choice]
     /// 閉じておき、開けば読めるようにする、くわしいこと
     var detail: String?

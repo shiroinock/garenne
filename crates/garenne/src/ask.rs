@@ -30,6 +30,10 @@ pub struct Ask {
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 選ぶ所の上に出す、短い本文。あれば `background` の代わりに出し、案ごとの `effect` は選ぶ所の横に、`detail` は閉じて出す
+    /// (`background` には、これらを知らない画面のために、全部が入っている)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
     /// 閉じておき、開けば読めるようにする、くわしいこと
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -361,6 +365,7 @@ impl TaskRec {
             ticket: None,
             question,
             background,
+            brief: None,
             detail: None,
             choices,
             human: false,

@@ -43,7 +43,7 @@ const ITEMS: [(&str, &str); 9] = [
     ("答えが無いまま", "--silence wait か --silence <取り下げる時刻>"),
     ("「いいよ」なら、読む人に起きること", "--change <1行>"),
     ("「いいよ」のとき困ること", "--harm <1行。無ければ「無い」>"),
-    ("いま困っていること", "--problem <1行>"),
+    ("いま困っていること", "--problem <1行>。ツールにこの欄が無ければ前の版なので、`garenne ask permit` を使う"),
 ];
 
 /// 何についての許しか
@@ -130,13 +130,16 @@ impl Pr {
         let mut out = Vec::new();
         for (what, n) in [
             ("落ちた検査", self.failed.len()),
-            ("終わっていない検査", self.waiting.len()),
             ("飛ばされた必須の検査", self.skipped.len()),
             ("守りに関わるファイルの変更", self.guards.len()),
         ] {
             if n > 0 {
                 out.push(format!("{what} {n}"));
             }
+        }
+        // まだ一覧に出ていない検査があるので、数は言わない
+        if !self.waiting.is_empty() {
+            out.push("終わっていない検査がある".into());
         }
         if self.passed == 0 && self.failed.is_empty() && self.waiting.is_empty() {
             out.push("通った検査が無い".into());
@@ -238,7 +241,9 @@ impl Draft {
         let (yes, no) = (line(&self.yes, ITEMS[3].0), line(&self.no, ITEMS[4].0));
         let (change, harm) = (line(&self.change, ITEMS[6].0), line(&self.harm, ITEMS[7].0));
         let trouble = line(&self.trouble, ITEMS[8].0);
-        let asks_once = what.ends_with(['?', '\u{ff1f}']) && crate::ask_stop::asks(&what) == 1;
+        let asks_once = what.ends_with(['?', '\u{ff1f}'])
+            && crate::ask_stop::asks(&what) == 1
+            && what.matches(['?', '\u{ff1f}']).count() == 1;
         if !what.is_empty() && !asks_once {
             why.push(
                 "「聞くこと」は、「古いブランチを消していいですか?」のように、「…していいですか?」で終わる1文にする"
@@ -546,6 +551,7 @@ mod tests {
             "古いフォルダを消していいですか",
             "これでどう?",
             "消していいですか?出していいですか?",
+            "消していいですか? 本当に要る?",
         ] {
             assert!(check(&Draft { what: bad.into(), ..draft() }, text()).unwrap_err().contains("いいですか"), "{bad}");
         }
@@ -555,7 +561,7 @@ mod tests {
         let f = check(&d, Target::Pr(p)).unwrap();
         // 落ちた検査などは畳まない
         assert!(f.text().ends_with(
-            "- 対象:https://github.com/me/proj/pull/7\n- 注意:終わっていない検査 1・守りに関わるファイルの変更 1"
+            "- 対象:https://github.com/me/proj/pull/7\n- 注意:守りに関わるファイルの変更 1・終わっていない検査がある"
         ));
         for want in [
             "- 聞く理由:注意の要るマージ\n- PR の題:「直す」\n- commit:0123456789ab(この中身だけ",

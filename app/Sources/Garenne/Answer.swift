@@ -867,7 +867,7 @@ private struct AnswerQuestion: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(a.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let b = a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let b = a.brief ?? a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
             if let more = a.detail {
                 DisclosureGroup("くわしく") {
                     NoticeBody(text: more, cwd: model.cwd(of: a)).frame(maxWidth: .infinity, alignment: .leading)

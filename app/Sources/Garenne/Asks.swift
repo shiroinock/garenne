@@ -112,7 +112,7 @@ struct AskCard: View {
             Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if !answersFirst { background }
+            if !later { background }
             Picker("答え", selection: draft.choice) {
                 ForEach(ask.choices, id: \.key) { $0.shown($0.label).tag(String?.some($0.key)) }
             }
@@ -133,7 +133,7 @@ struct AskCard: View {
                 Text(e).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if answersFirst { background }
+            if later { background }
         }
         .card()
         // 選んだばかりの欄が並んでから移る
@@ -145,8 +145,11 @@ struct AskCard: View {
         })
     }
 
+    /// 短い本文は、答える前に読めるように、いつも先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)
+    private var later: Bool { answersFirst && ask.brief == nil }
+
     @ViewBuilder private var background: some View {
-        if let b = ask.background {
+        if let b = ask.brief ?? ask.background {
             // 知らせの本文と同じに、URL とファイルを押せるようにする
             NoticeBody(text: b, cwd: model.cwd(of: ask))
         }

@@ -79,9 +79,36 @@ impl Question {
     pub fn ask(&self) -> Ask {
         // 止まるものは、急いで答えるかを決める材料なので、背景の頭に出す
         let stops = self.blocks.as_deref().map(stops_line);
-        let filled = self.review.as_ref().map(Request::text).or(self.permit.as_ref().map(Form::background));
-        let background = filled.or(self.background.clone());
-        let background = [stops, background].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let join =
+            |v: Vec<Option<String>>| v.into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let (choices, detail, short, full) = match &self.permit {
+            Some(f) => {
+                let mut choices = self.choices.clone();
+                // 前の版で聞いたものには、起きることが付いていない
+                for c in &mut choices {
+                    c.effect = match c.key.as_str() {
+                        crate::permission::YES => Some(f.if_yes()),
+                        crate::permission::NO => Some(f.no.clone()),
+                        _ => None,
+                    };
+                }
+                (choices, Some(f.detail()), Some(f.background()), Some(f.text()))
+            }
+            None => {
+                let short = self.review.as_ref().map(Request::text).or(self.background.clone());
+                let each = self.choices.iter().filter_map(|c| Some(format!("- {}:{}", c.label, c.effect.as_ref()?)));
+                let each: Vec<String> = each.collect();
+                let each = (!each.is_empty()).then(|| format!("選ぶと起きること:\n{}", each.join("\n")));
+                let full = join(vec![short.clone(), each]);
+                (self.choices.clone(), self.detail.clone(), short, Some(full))
+            }
+        };
+        // `brief`・`detail`・`effect` を知らない画面(入れ替えていないスマホのアプリなど)でも、困ることなどが抜けないように、
+        // `background` には全部を入れる
+        let more = detail.as_ref().map(|d| format!("くわしく:\n{d}"));
+        let split = detail.is_some() || choices.iter().any(|c| c.effect.is_some());
+        let brief = split.then(|| join(vec![stops.clone(), short]));
+        let background = join(vec![stops, full, more]);
         Ask {
             id: self.id.clone(),
             task: self.task.clone(),
@@ -90,8 +117,9 @@ impl Question {
             ticket: self.ticket.clone(),
             question: self.question.clone(),
             background: Some(background).filter(|b| !b.is_empty()),
-            detail: self.permit.as_ref().map(Form::detail).or(self.detail.clone()),
-            choices: self.choices.clone(),
+            brief,
+            detail,
+            choices,
             human: true,
             direct: false,
             desk: false,
@@ -542,6 +570,26 @@ impl Questions {
 mod tests {
     use super::*;
     use crate::task::Answering;
+
+    #[test]
+    fn a_permit_asked_by_the_last_version_still_says_what_happens() {
+        let dir = std::env::temp_dir().join(format!("garenne-question-old-permit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 前の版の形(困っていることと、案ごとに起きることが無い)
+        let f: Form = serde_json::from_value(serde_json::json!({
+            "target": {"is": "text", "text": "old-a"}, "what": "枝を消す", "reasons": ["delete"],
+            "yes": "消す", "no": "残す", "change": "一覧が短くなる", "harm": "戻せない",
+        }))
+        .unwrap();
+        let mut q = Questions::load(&dir).unwrap().permit("s-1", None, None, f).unwrap();
+        q.choices.iter_mut().for_each(|c| c.effect = None);
+        let a = q.ask();
+        assert_eq!(a.question, "枝を消す。進めてよいですか?");
+        assert_eq!(a.choices[0].effect.as_deref(), Some("一覧が短くなる。ただし、戻せない"));
+        assert!(a.background.unwrap().contains("ただし、戻せない") && !a.brief.unwrap().contains("戻せない"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn every_choice_says_what_happens() {

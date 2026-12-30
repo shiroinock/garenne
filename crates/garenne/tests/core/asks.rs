@@ -82,7 +82,11 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
         (&id.as_str().into(), &me.as_str().into(), &true.into())
     );
     // くわしいことは、背景と分けて渡す
-    assert_eq!((&asks[0]["background"], &asks[0]["detail"]), (&"青がよいと思う".into(), &"印刷で試した".into()));
+    assert_eq!((&asks[0]["brief"], &asks[0]["detail"]), (&"青がよいと思う".into(), &"印刷で試した".into()));
+    assert_eq!(asks[0]["choices"][0]["effect"], "赤になる");
+    // 前の版の画面のために、本文には全部を入れておく
+    let full = "青がよいと思う\n\n選ぶと起きること:\n- 赤:赤になる\n- 青:青になる\n\nくわしく:\n印刷で試した";
+    assert_eq!(asks[0]["background"], full);
     assert!(ok(&l.cli(&["asks"])).contains("くわしく:\n    印刷で試した"));
     assert!(asks[0]["task"].is_null() && asks[0]["choices"].as_array().unwrap().len() == 3, "{asks:?}");
     // 本体が落ちても、聞いたことは残る
