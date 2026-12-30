@@ -872,6 +872,22 @@ fn main() {
         let tool = argv.get(2).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
         garenne::windows::gate(&tool, argv.get(3..).unwrap_or_default(), &data_dir());
     }
+    // 鍵を持つ子。`op run` の中でだけ流れる
+    if argv.get(1).is_some_and(|a| a == "push-send") {
+        return garenne::push::send_main();
+    }
+    // 人が、通知の鍵の置き方を確かめる(何も送らない)
+    if argv.get(1).is_some_and(|a| a == "push-check") {
+        match garenne::push::Settings::load().and_then(|s| s.map(|s| s.open().map(drop)).transpose()) {
+            Ok(Some(())) => println!("通知の鍵を読めて、署名もできる(何も送っていない)"),
+            Ok(None) => println!("通知は使わない(設定の push.toml が無い)"),
+            Err(e) => {
+                eprintln!("garenne: {}", visible(&format!("{e:#}")));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if argv.get(1).is_some_and(|a| a == "codex-gate") {
         garenne::codex_gate::run(argv.get(2..).unwrap_or_default(), &data_dir());
     }
