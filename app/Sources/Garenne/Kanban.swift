@@ -311,7 +311,8 @@ final class KanbanState: ObservableObject {
     func escape() {
         if routines {
             routines = false
-            BoardState.shared.closed()
+            // チケットの操作が断られた理由は、看板の見出しに出すので残す
+            for r in BoardState.shared.board?.routines ?? [] { BoardState.shared.forget(r.name) }
         } else if item != nil {
             (item, entry) = (nil, nil)
             TaskPageState.shared.watch(nil)
