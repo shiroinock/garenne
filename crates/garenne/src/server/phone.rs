@@ -124,7 +124,16 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             })
             .await?
         }
-        PhoneAct::Remove(id) => with_phone(core, move |p| p.remove(&id)).await?,
+        PhoneAct::Remove(id) => {
+            let gone = id.clone();
+            let removed = with_phone(core, move |p| p.remove(&id)).await;
+            // 取り消したら、通知の届け先もその場で捨てる(取り消しは書けなくても効くので、届け先も待たずに。捨てたことを
+            // 書けなければ、次に見回ったときに書き直す)
+            if let Err(e) = with_push(core, move |p| p.set(&gone, None)).await {
+                eprintln!("garenne: {e:#}");
+            }
+            removed?
+        }
     }
     let view = with_phone(core, |p| {
         // 前に書けなかった行は、窓を開いているあいだに書き直す
