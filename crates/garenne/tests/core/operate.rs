@@ -285,7 +285,7 @@ fn tell(ws: &mut WebSocket<TcpStream>, m: Value) {
 }
 
 /// ターミナルの出力に `want` が出るまで読む
-fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) {
+fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) -> String {
     let mut all = Vec::new();
     while !String::from_utf8_lossy(&all).contains(want) {
         match ws.read().unwrap() {
@@ -293,6 +293,7 @@ fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) {
             m => assert!(!m.is_close(), "{m:?}"),
         }
     }
+    String::from_utf8_lossy(&all).into_owned()
 }
 
 /// `t` の答えが来るまで読む(あいだの出力は捨てる)
@@ -372,11 +373,13 @@ fn a_terminal_is_seen_and_typed_into() {
     assert_eq!((&m["cols"], &m["rows"], &m["mine"]), (&json!(40), &json!(20), &json!(true)));
     drop(mac);
 
-    // 別のものを開けなければ、いまのものを開いたままにする
+    // 別のものを開けなくても、前のものは閉じ、続けて打ったものは、どこにも届かない
     tell(&mut ws, json!({"t": "open", "session": "claude-none", "cols": 40, "rows": 20}));
+    ws.send(Message::binary("宛て先の無い文".as_bytes().to_vec())).unwrap();
+    answer(&mut ws, "closed");
     answer(&mut ws, "refused");
-    ws.send(Message::binary("まだ打てる".as_bytes().to_vec())).unwrap();
-    until_shown(&mut ws, "まだ打てる");
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    answer(&mut ws, "opened");
     // 閉じる直前に打ったものも、届く
     ws.send(Message::binary("閉じる前".as_bytes().to_vec())).unwrap();
     // 閉じても、中のものは動き続け、つなぎも続く
@@ -385,7 +388,8 @@ fn a_terminal_is_seen_and_typed_into() {
     seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"].is_null());
     tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
     answer(&mut ws, "opened");
-    until_shown(&mut ws, "閉じる前");
+    let shown = until_shown(&mut ws, "閉じる前");
+    assert!(!shown.contains("宛て先の無い文"), "{shown}");
     // 打ったものを受け取ってもらえなくなっても、断られるだけで、すぐ閉じられる(持ち手を止めて、詰まらせる)
     let holder = std::fs::read_to_string(l.core.dir.join("pty.pid")).unwrap();
     let signal =
@@ -395,6 +399,7 @@ fn a_terminal_is_seen_and_typed_into() {
         ws.send(Message::binary(vec![b'x'; 16 << 10])).unwrap();
     }
     let from = Instant::now();
+    ws.send(Message::binary("取り消す前".as_bytes().to_vec())).unwrap();
     tell(&mut ws, json!({"t": "close"}));
     answer(&mut ws, "refused");
     answer(&mut ws, "closed");
@@ -410,9 +415,9 @@ fn a_terminal_is_seen_and_typed_into() {
     seen(&mut s, &|o| o.is_null());
 
     // どれを開いたかは残り、打ったものと画面の中身は、どこにも残らない
-    let all = record(&l, 7);
+    let all = record(&l, 8);
     let opened: Vec<_> = all.iter().filter(|e| e["t"] == "opened").map(|e| e["session"].as_str().unwrap()).collect();
-    assert_eq!(opened, [desk.as_str(); 3]);
+    assert_eq!(opened, [desk.as_str(); 4]);
     let log = std::fs::read_to_string(l.core.dir.join("log")).unwrap();
     assert!(!log.contains("ひみつの文") && !format!("{all:?}").contains("ひみつの文"));
 }
@@ -463,6 +468,13 @@ fn a_silent_phone_is_let_go() {
     let site = on(&mut s);
     let p = pair(&site, &mut s);
     done(stage(&mut s, &p, true));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let rec = l.sessions().into_iter().find(|s| s["id"] == desk.as_str()).unwrap();
+    let op =
+        garenne_pty::proto::Op::Attach { id: rec["pty"].as_str().unwrap().into(), cols: 80, rows: 24, follow: false };
+    let mut mac = std::os::unix::net::UnixStream::connect(rec["pty_sock"].as_str().unwrap()).unwrap();
+    let req = serde_json::to_string(&garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op }).unwrap();
+    std::io::Write::write_all(&mut mac, format!("{req}\n").as_bytes()).unwrap();
     // 返事(pong)をしているあいだは続く
     let mut ws = begin(&p, &site);
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
@@ -473,9 +485,16 @@ fn a_silent_phone_is_let_go() {
             m => assert!(!m.unwrap().is_close()),
         }
     }
-    // 読むのをやめると、離される
-    let all = record(&l, 3);
-    assert_eq!((all.len(), &all[2]["why"]), (3, &json!("端末が切った")));
+    // 読むのをやめると、小さい出力が流れ続けていても、離される
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    let from = Instant::now();
+    while !record(&l, 0).iter().any(|e| e["t"] == "ended") {
+        assert!(from.elapsed() < Duration::from_secs(10), "離さない");
+        let key = garenne_pty::proto::encode_frame(garenne_pty::proto::FRAME_INPUT, b"x");
+        std::io::Write::write_all(&mut mac, &key).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(record(&l, 4)[3]["why"], "端末が切った");
 }
 
 /// シェルのペインのエージェントは開けない(終わったあと、打った文がシェルで動いてしまう)

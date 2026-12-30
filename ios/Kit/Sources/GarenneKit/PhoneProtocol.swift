@@ -96,7 +96,7 @@ enum OperateIn: Codable, Equatable, Sendable {
     /// 自分で返す応答(問い合わせへの返事など)では送らない
     case touch
     case list
-    /// ターミナルを開く(前に開いていたものは閉じる)
+    /// ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)
     case open(OperateInOpen)
     /// この端末で見せられる大きさが変わった
     case resize(OperateInResize)
@@ -146,7 +146,7 @@ struct OperateInProof: Codable, Equatable, Sendable {
     var signature: String
 }
 
-/// ターミナルを開く(前に開いていたものは閉じる)
+/// ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)
 struct OperateInOpen: Codable, Equatable, Sendable {
     var cols: UInt16
     var rows: UInt16

@@ -76,7 +76,7 @@ pub(super) enum OperateIn {
     /// 自分で返す応答(問い合わせへの返事など)では送らない
     Touch,
     List,
-    /// ターミナルを開く(前に開いていたものは閉じる)
+    /// ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)
     Open {
         session: String,
         cols: u16,
@@ -175,6 +175,11 @@ impl Session {
         while !self.late() {
             tokio::time::sleep(idle().min(Duration::from_secs(1))).await;
         }
+    }
+
+    async fn say(&self, ws: &mut Ws, m: &OperateOut) -> Result<(), &'static str> {
+        let text = serde_json::to_string(m).map_err(|_| "本体の中で失敗した")?;
+        self.push(ws, Message::text(text)).await
     }
 
     /// 送る。途中でやめられたら、`sending` が立ったままになる
@@ -367,7 +372,19 @@ impl Terminal {
         let (to, mut queue) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let typed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let left = typed.clone();
+        let redraw = !res.restored;
         let writer = tokio::spawn(async move {
+            // 端末の状態を戻せなかったときは、最近の出力の流し直しだけなので、画面が崩れる。同じ大きさだと描き直さない TUI がある
+            // (Claude Code)ので、高さを一瞬だけ1行縮めて戻す(`garenne attach` と同じ)
+            let steps = [(300, rows.saturating_sub(1).max(1)), (250, rows)];
+            for (wait, rows) in steps.into_iter().filter(|_| redraw) {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                let size = garenne_pty::proto::resize_payload(cols, rows);
+                let frame = garenne_pty::proto::encode_frame(garenne_pty::proto::FRAME_RESIZE, &size);
+                if wr.write_all(&frame).await.is_err() {
+                    return;
+                }
+            }
             while let Some(b) = queue.recv().await {
                 if wr.write_all(&b).await.is_err() {
                     return;
@@ -392,16 +409,20 @@ impl Terminal {
         true
     }
 
-    /// 人が閉じた:打ってあったものを、渡し終えてから離れる(詰まっていれば、少しであきらめる)
-    fn finish(mut self) {
+    /// 人が閉じた:打ってあったものを、渡し終えてから離れる(詰まっていれば、少しであきらめる。取り消されたら、すぐ捨てる)
+    fn finish(mut self, session: &Session) {
         self.to = None;
-        let writer = self.writer.take();
+        let (writer, id) = (self.writer.take(), session.device.id.clone());
+        let mut cut = session.core.phone.cut.subscribe();
         tokio::spawn(async move {
-            if let Some(mut w) = writer
-                && tokio::time::timeout(Duration::from_secs(5), &mut w).await.is_err()
-            {
-                w.abort();
+            let Some(mut w) = writer else { return };
+            tokio::select! {
+                biased;
+                _ = cut_off(&mut cut, &id) => {}
+                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                _ = &mut w => {}
             }
+            w.abort();
             drop(self);
         });
     }
@@ -480,7 +501,7 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                 let ask = match m {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     None | Some(Err(_) | Ok(Message::Close(_) | Message::Frame(_))) => {
-                        term.take().into_iter().for_each(Terminal::finish);
+                        term.take().into_iter().for_each(|t| t.finish(session));
                         return GONE;
                     }
                     Some(Ok(Message::Binary(b))) => match &term {
@@ -503,10 +524,17 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                     Ok(Ok(OperateIn::List)) => list(core).await.unwrap_or_else(|e| refused(&e)),
                     Ok(Ok(OperateIn::Open { session: id, cols, rows })) => {
                         session.touched();
-                        // 開けなければ、前のものを開いたままにする
+                        // 開けなくても、前のものは閉じる(新しいほうに打ったつもりの文が、前のほうに届かないように)
+                        if let Some(t) = term.take() {
+                            t.finish(session);
+                            let out = leave(&mut term, session, None);
+                            if let Err(why) = session.say(ws, &out).await {
+                                return why;
+                            }
+                        }
                         match open(session, &id, (cols, rows)).await {
                             Ok((t, (cols, rows))) => {
-                                term.replace(t).into_iter().for_each(Terminal::finish);
+                                term = Some(t);
                                 session.show(Some(&id));
                                 OperateOut::Opened { session: id, cols, rows }
                             }
@@ -520,7 +548,7 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                         continue;
                     }
                     Ok(Ok(OperateIn::Close)) => {
-                        term.take().into_iter().for_each(Terminal::finish);
+                        term.take().into_iter().for_each(|t| t.finish(session));
                         leave(&mut term, session, None)
                     }
                     // 確かめは1度きり。知らない頼みは、後の版のアプリのものかもしれないので、断るだけにする
@@ -531,11 +559,15 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
             }
             Got::Frame(f) => match f {
                 Some((OUT_DATA, b)) => {
+                    let from = tokio::time::Instant::now();
                     if let Err(why) = session.push(ws, Message::binary(b)).await {
                         return why;
                     }
-                    // 送れたのは、端末が受け取っているから(遅い回線で長い履歴を流しているあいだは、返事が届かない)
-                    heard = tokio::time::Instant::now();
+                    // 待たされてから送れたのは、端末が前の分を受け取ったから(遅い回線で長い履歴を流しているあいだは、返事が届かない)。
+                    // すぐ送れたのは、手元に溜まっただけかもしれない
+                    if from.elapsed() > Duration::from_millis(20) {
+                        heard = tokio::time::Instant::now();
+                    }
                     continue;
                 }
                 Some((OUT_SIZE, b)) if b.len() == 5 => OperateOut::Size {
@@ -551,8 +583,7 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                 None => leave(&mut term, session, None),
             },
         };
-        let Ok(text) = serde_json::to_string(&out) else { return "本体の中で失敗した" };
-        if let Err(why) = session.push(ws, Message::text(text)).await {
+        if let Err(why) = session.say(ws, &out).await {
             return why;
         }
     }
