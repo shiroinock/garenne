@@ -139,12 +139,11 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
             return Ok(Some(Duration::from_millis(gap - since)));
         }
         let mut causes: Vec<Cause> = pending.iter().map(|(c, _)| *c).collect();
-        causes.extend(withdrawn.then_some(Cause::Withdrawn));
         causes.sort();
         causes.dedup();
         // 渡せるチケットを始めるエージェントと、前に断ったエージェントを見る
         let mut agents = core.room_short.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let only_room = causes == [Cause::Room];
+        let only_room = causes == [Cause::Room] && !withdrawn;
         // 待つあいだに、窓口が自分で余裕があるのを見た
         local &= !(only_room && agents.is_empty());
         if local {
@@ -184,7 +183,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         };
         let mut body = Vec::new();
         if local {
-            body.push(text(&ready, &to_ask(core, &ready).await?, &causes, &room));
+            body.push(text(&ready, &to_ask(core, &ready).await?, &causes, withdrawn, &room));
             body.extend(undecided_text(&ready));
         } else {
             // 知らせていないものを、知らせたと書かない
@@ -200,7 +199,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let body = body.join("\n\n");
         let ready = if local { ready } else { Vec::new() };
         let once = format!("{} wake", crate::store::now_ms());
-        let woke = Woke::of(&desk, causes, &ready, turns, once.clone());
+        let woke = Woke { withdrawn, ..Woke::of(&desk, causes, &ready, turns, once.clone()) };
         // 印を残せなければ、知らせない
         keep_file(telling_file(core), serde_json::to_vec(&woke)?).await?;
         let c = core.clone();
@@ -349,10 +348,11 @@ fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64, told: u
 }
 
 /// `ask` は、始める前に人に聞くことにしてあるもの(任せる範囲の表)
-fn text(ready: &[Ticket], ask: &[String], causes: &[Cause], room: &str) -> String {
+fn text(ready: &[Ticket], ask: &[String], causes: &[Cause], withdrawn: bool, room: &str) -> String {
     let ids: Vec<&str> = ready.iter().take(MAX_IDS).map(|t| t.id.as_str()).collect();
     let more = if ready.len() > MAX_IDS { " ほか" } else { "" };
-    let causes: Vec<&str> = causes.iter().map(|c| c.label()).collect();
+    let mut causes: Vec<&str> = causes.iter().map(|c| c.label()).collect();
+    causes.extend(withdrawn.then_some("クラウドに頼むのを取りやめた"));
     let may = match ask {
         [] => "どれも未着手(人が着手してよいと言ったもの)なので、聞かずに渡してよい。".into(),
         _ if ask.len() == ready.len() => {

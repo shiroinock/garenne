@@ -612,3 +612,45 @@ fn back_names_the_session_the_core_let_go() {
     assert!(lab.ticket(&a)["cloud"].is_null());
     assert!(String::from_utf8_lossy(&o.stderr).contains("s-late"), "止める番号を言わない: {o:?}");
 }
+
+/// 3回目の指摘 4:取りやめを知らせた行を、main の版(この PR の前)が読める
+#[test]
+fn the_older_core_still_reads_what_was_told() {
+    /// 前の版の `woke` の行(知らない欄は読み飛ばし、知らないきっかけは読めない)
+    #[derive(serde::Deserialize, Debug)]
+    #[allow(dead_code)]
+    struct Told {
+        v: u32,
+        at_ms: u64,
+        to: String,
+        causes: Vec<Cause>,
+        tickets: Vec<(String, usize)>,
+    }
+    #[derive(serde::Deserialize, Debug)]
+    #[serde(rename_all = "snake_case")]
+    enum Cause {
+        Written,
+        Picked,
+        Edited,
+        Unblocked,
+        Freed,
+        Room,
+    }
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    lab.read_wake("ticket cloud");
+    lab.withdraw(&a);
+    assert!(lab.read_wake("渡せるチケットが").contains("取りやめ"));
+    let log = lab.dir.join("data/tickets.jsonl");
+    let told = || {
+        let text = std::fs::read_to_string(&log).unwrap();
+        text.lines().filter(|l| l.contains("\"t\":\"woke\"")).map(String::from).collect::<Vec<_>>()
+    };
+    // 知らせのあとに、記録する
+    lab.until("知らせたと記録しない", || told().len() >= 2);
+    for line in told() {
+        let read = serde_json::from_str::<Told>(&line);
+        assert!(read.is_ok(), "前の版が読めない: {}: {line}", read.unwrap_err());
+    }
+}

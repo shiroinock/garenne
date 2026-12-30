@@ -3276,10 +3276,6 @@
               {
                 "const": "room",
                 "type": "string"
-              },
-              {
-                "const": "withdrawn",
-                "type": "string"
               }
             ]
           },
@@ -3931,6 +3927,9 @@
               },
               "to": {
                 "type": "string"
+              },
+              "withdrawn": {
+                "type": "boolean"
               }
             },
             "required": [
@@ -7864,10 +7863,6 @@
               {
                 "const": "room",
                 "type": "string"
-              },
-              {
-                "const": "withdrawn",
-                "type": "string"
               }
             ]
           }
@@ -7926,6 +7921,9 @@
           },
           "to": {
             "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
           }
         },
         "required": [

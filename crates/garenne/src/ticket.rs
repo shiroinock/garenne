@@ -325,7 +325,7 @@ pub fn only_merges_left(prs: &[&crate::task::PlannedPr]) -> bool {
         && live.last().is_some_and(|p| p.more == Some(false))
 }
 
-/// 窓口を起こしたきっかけ
+/// 窓口を起こしたきっかけ(値を足すと、前の版の本体が、知らせた行を読めなくなる)
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
@@ -338,8 +338,6 @@ pub enum Cause {
     Freed,
     /// 渡せるチケットがあるのに始める余裕が無かったあと、余裕ができた
     Room,
-    /// クラウドに頼むのを本体が取りやめて、手元に渡せるようになった
-    Withdrawn,
 }
 
 impl Cause {
@@ -351,7 +349,6 @@ impl Cause {
             Cause::Unblocked => "先に済ませるものが済んだ",
             Cause::Freed => "リードの手か、枠が空いた",
             Cause::Room => "新しいリードを始める余裕ができた",
-            Cause::Withdrawn => "クラウドに頼むのを取りやめた",
         }
     }
 }
@@ -669,6 +666,9 @@ pub struct Woke {
     /// 知らせた、クラウドに未依頼のもの
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud: Vec<Turn>,
+    /// クラウドに頼むのを取りやめて、手元に渡せるようになったことも知らせた(`causes` に足すと、前の版が行ごと読めない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
     /// その回の印([`crate::proto::Notice::once`])
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub once: Option<String>,
@@ -677,7 +677,7 @@ pub struct Woke {
 impl Woke {
     pub fn of(to: &str, causes: Vec<Cause>, ready: &[Ticket], cloud: Vec<Turn>, once: String) -> Woke {
         let tickets = ready.iter().map(|t| (t.id.clone(), t.moves.len())).collect();
-        Woke { to: to.into(), causes, tickets, cloud, once: Some(once) }
+        Woke { to: to.into(), causes, tickets, cloud, withdrawn: false, once: Some(once) }
     }
 }
 
