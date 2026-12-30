@@ -81,12 +81,18 @@ impl Lab {
         all.map(|n| n["body"].as_str().unwrap().to_string()).collect()
     }
 
-    /// `part` のある知らせが届くまで待って、届いているものを読む
+    /// `part` のある知らせが届くまで待って、届いているものを読む。ほかの知らせが先に届いていれば、それも読む(読むまで、次は足されない)
     fn read_wake(&self, part: &str) -> String {
-        self.until(&format!("「{part}」の知らせが無い"), || self.wakes().iter().any(|w| w.contains(part)));
-        let all = self.wakes().join("\n");
-        ok(&self.l.cli_as(Some(&self.desk), &["inbox"]));
-        all
+        let got = std::cell::RefCell::new(String::new());
+        self.until(&format!("「{part}」の知らせが無い"), || {
+            let all = self.wakes();
+            if !all.is_empty() {
+                ok(&self.l.cli_as(Some(&self.desk), &["inbox"]));
+            }
+            got.replace(all.join("\n"));
+            got.borrow().contains(part)
+        });
+        got.into_inner()
     }
 
     fn until(&self, what: &str, f: impl Fn() -> bool) {
@@ -588,7 +594,8 @@ fn back_names_the_session_the_core_let_go() {
     // CLI と本体のあいだに入り、取りやめの頼みを通す直前に、番号を書く
     let between = lab.dir.join("between.sock");
     let (listener, real) = (UnixListener::bind(&between).unwrap(), lab.l.core.sock());
-    let (dir, desk, id) = (lab.dir.clone(), lab.desk.clone(), a.clone());
+    // 本体に渡した書き方のままの場所(macOS の /tmp は別名で、ほどくと、違う置き場とみなされる)
+    let (dir, desk, id) = (lab.l.core.dir.clone(), lab.desk.clone(), a.clone());
     std::thread::spawn(move || {
         for c in listener.incoming() {
             let mut c = c.unwrap();
