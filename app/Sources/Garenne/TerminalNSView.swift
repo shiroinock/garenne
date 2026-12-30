@@ -575,24 +575,36 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     /// 入力欄が空か。打つか貼るかしたばかりのあいだは、画面に出ているものがまだ追い付いていないかもしれないので、false
     var isEmptyInput: Bool { Date().timeIntervalSince(touched) > 1 && atPrompt }
 
+    /// 空行のあとの行の頭か。打つか貼るかしたばかりのあいだは、`isEmptyInput` と同じに false
+    var isAfterGap: Bool { Date().timeIntervalSince(touched) > 1 && afterGap }
+
     /// カーソルが、エージェントの空の入力欄の頭(`❯` か `›` のすぐ後ろ)にあるか。書きかけがあっても、カーソルを頭に戻してあれば true
     /// (そこに入れたものは行の頭から始まり、書きかけは次の行に送られる)。分からなければ false
-    var atPrompt: Bool {
-        guard let surface else { return false }
+    var atPrompt: Bool { beforeCursor().map { ["❯", "›"].contains($0.line) } ?? false }
+
+    /// カーソルのある行の、カーソルより前と、1つ上の行が、どちらも空か(引用を入れたあと、まだ何も書いていないとき)。分からなければ false
+    var afterGap: Bool { beforeCursor().map { $0.line.isEmpty && $0.above?.isEmpty == true } ?? false }
+
+    /// カーソルのある行の、カーソルより前の文と、1つ上の行の文(どちらも、前後の空白は落とす)
+    private func beforeCursor() -> (line: String, above: String?)? {
+        guard let surface else { return nil }
         let size = ghostty_surface_size(surface), scale = window?.backingScaleFactor ?? 2
-        guard size.cell_width_px > 0, size.cell_height_px > 0 else { return false }
+        guard size.cell_width_px > 0, size.cell_height_px > 0 else { return nil }
         var x = 0.0, y = 0.0, w = 0.0, h = 0.0
         // カーソルのます目の、横は真ん中、縦は下の縁。端の余白も入っている(設定で変わり、広さは分からない)ので、1ます分より狭いあいだだけ正しく読める。
         // それより広ければ、後ろのますを読んで false になる(前のますは読まないので、書きかけを空と取り違えない)
         ghostty_surface_ime_point(surface, &x, &y, &w, &h)
         let column = Int(x * scale / Double(size.cell_width_px) - 0.5 + 0.01), row = Int(y * scale / Double(size.cell_height_px) + 0.01) - 1
-        guard column > 0, column < Int(size.columns), row >= 0, row < Int(size.rows) else { return false }
-        func point(_ column: Int) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_EXACT, x: UInt32(column), y: UInt32(row)) }
-        var t = ghostty_text_s()
-        guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: point(0), bottom_right: point(column - 1), rectangle: false), &t) else { return false }
-        defer { ghostty_surface_free_text(surface, &t) }
-        let before = t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) } ?? ""
-        return ["❯", "›"].contains(before.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard column > 0, column < Int(size.columns), row >= 0, row < Int(size.rows) else { return nil }
+        func read(_ row: Int, to last: Int) -> String? {
+            func point(_ column: Int) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_EXACT, x: UInt32(column), y: UInt32(row)) }
+            var t = ghostty_text_s()
+            guard ghostty_surface_read_text(surface, ghostty_selection_s(top_left: point(0), bottom_right: point(last), rectangle: false), &t) else { return nil }
+            defer { ghostty_surface_free_text(surface, &t) }
+            return (t.text.flatMap { String(bytes: UnsafeRawBufferPointer(start: $0, count: Int(t.text_len)), encoding: .utf8) } ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let line = read(row, to: column - 1) else { return nil }
+        return (line, row > 0 ? read(row - 1, to: Int(size.columns) - 1) : nil)
     }
 
     /// 何か描かれているか(つないだばかりのターミナルは、まだ空)

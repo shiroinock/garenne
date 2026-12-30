@@ -238,7 +238,7 @@ final class Quote {
             return v.quoting
         }
         let typed = v.typed
-        if let text = m.text, !Self.pieces(m.parts ?? [text], fresh: v.isEmptyInput).allSatisfy(paste) {
+        if let text = m.text, !Self.pieces(m.parts ?? [text], at: v.isEmptyInput ? .empty : v.isAfterGap ? .gap : .draft, gap: files.isEmpty).allSatisfy(paste) {
             refuse("\(name) の入力欄は、複数行の貼り付けを受けられる形になっていない", "unsafe", m.count)
             return false
         }
@@ -271,12 +271,12 @@ final class Quote {
             PicturePick.shared.used(m.images[i])
             PicturePick.shared.mark()
         }
-        // 文と一緒に入れた画像のあとも、次の行の頭から打てるように(画像だけなら、打っている文の中に置けるように、改行しない)。
+        // 文と一緒に入れた画像のあとも、空行を1行はさんで、行の頭から打てるように(画像だけなら、打っている文の中に置けるように、改行しない)。
         // どちらのエージェントも、20MB の画像でも、届いた順に入れる(Claude Code 2.1.358・Codex 0.180.0 で見た)
         if m.text != nil, !files.isEmpty {
             try? await Task.sleep(for: .milliseconds(150))
             // 待つあいだに承認の画面になっていたら、貼らない(答えとして受け取られかねない)
-            if v.typed == typed, let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" { _ = paste("\n") }
+            if v.typed == typed, let now = model.sessions.first(where: { $0.id == session.id }), !now.isEnded, now.activity?.state != "blocked" { _ = paste("\n") && paste("\n") }
         }
         // 選んだあとで見えなくなった画像は、入れずに、そう伝える
         let pick = PicturePick.shared, hidden = m.given ? 0 : pick.items.count - pick.shown.count
@@ -356,13 +356,22 @@ final class Quote {
     /// 貼り付けの並び。頭と終わりの改行は、本文と分けて貼る。一緒に貼ると、長いものが `[Pasted text]` や `[Pasted Content]` に畳まれたとき、
     /// 改行も中に入り、続けて打つ文が同じ行に続く(Claude Code 2.1.358・Codex 0.180.0 で見た)。改行も貼り付けなので、送信にはならない
     /// (`fresh` は、入力欄が空か。長い1行は、改行の無いものを先に貼ることになり、貼り付けを受けない画面でも Ghostty が確かめずに通すので、空でも先に改行する)
-    nonisolated static func pieces(_ blocks: [String], fresh: Bool) -> [String] {
+    /// 引用のあとには空行を1行はさむ(`gap`。画像を続けるときは、画像のあとに付ける)
+    nonisolated static func pieces(_ blocks: [String], at place: Place, gap: Bool = true) -> [String] {
         // 畳まれない長さ(Claude Code は 800 字まで)の1行か
         func short(_ b: String) -> Bool { !b.contains("\n") && b.utf16.count <= 750 }
         func long(_ b: String) -> Bool { !b.contains("\n") && !short(b) }
-        // 頭の改行は、書きかけと行が混ざらないようにするため。空の入力欄には要らない
-        return (fresh && !(blocks.first.map(long) ?? false) ? [] : ["\n"]) + blocks.flatMap { short($0) ? [$0 + "\n"] : [$0, "\n"] }
+        // 頭の改行は、書きかけと行が混ざらないようにするため。空の入力欄と、空行のあとの行の頭には要らない
+        let head = switch place {
+        case .empty: blocks.first.map(long) ?? false
+        case .gap: false
+        case .draft: true
+        }
+        return (head ? ["\n"] : []) + blocks.flatMap { short($0) ? [$0 + "\n"] : [$0, "\n"] } + (gap ? ["\n"] : [])
     }
+
+    /// 入れる先:空の入力欄・空行のあとの行の頭(続けて引用したときなど)・書きかけの途中
+    enum Place { case empty, gap, draft }
 
     /// 引用の形。前後の改行は付けない(貼るときに `pieces` が付ける)
     nonisolated static func format(_ raw: String) -> String {
@@ -419,18 +428,23 @@ extension SelfTest {
             check("empty", v.atPrompt)
             // 立ち上がっていなければ、シェルのコマンドとして動きうるので、何も貼らない
             guard v.atPrompt, GhosttyRuntime.shared.protectsPaste else { continue }
-            for p in Quote.pieces(["> 1行だけ"], fresh: v.atPrompt) { paste(p) }
+            for p in Quote.pieces(["> 1行だけ"], at: .empty) { paste(p) }
             await rest(1)
+            check("gap", v.afterGap)
+            for p in Quote.pieces(["> 続けて"], at: v.afterGap ? .gap : .draft) { paste(p) }
+            await rest(1)
+            check("gap-again", v.afterGap)
             SelfTest.shoot(window(), "\(shots)/\(n + 1)-1-line.png")
             check("after", !v.atPrompt)
-            for _ in 0..<12 { key("\u{7f}", 51) }
+            for _ in 0..<24 { key("\u{7f}", 51) }
             await rest(0.8)
             check("emptied", v.atPrompt)
             key("k", 40)
             await rest(0.8)
-            check("draft", !v.atPrompt)
-            for p in Quote.pieces([(1...12).map { "> 行 \($0)" }.joined(separator: "\n")], fresh: v.atPrompt) { paste(p) }
+            check("draft", !v.atPrompt && !v.afterGap)
+            for p in Quote.pieces([(1...12).map { "> 行 \($0)" }.joined(separator: "\n")], at: .draft) { paste(p) }
             await rest(1)
+            check("folded-gap", v.afterGap)
             SelfTest.shoot(window(), "\(shots)/\(n + 1)-2-long.png")
         }
         log("SELFTEST done")
@@ -496,9 +510,11 @@ extension SelfTest {
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") format-\(name)") }
         let long = String(repeating: "あ", count: 751)
         for (name, got, want) in [
-            ("one", Quote.pieces(["> 一"], fresh: false), ["\n", "> 一\n"]), ("one-empty", Quote.pieces(["> 一"], fresh: true), ["> 一\n"]),
-            ("two", Quote.pieces(["> 一\n> 二"], fresh: false), ["\n", "> 一\n> 二", "\n"]), ("two-empty", Quote.pieces(["> 一\n> 二"], fresh: true), ["> 一\n> 二", "\n"]),
-            ("long", Quote.pieces([long], fresh: true), ["\n", long, "\n"]), ("lines", Quote.pieces(["> 一", "> 二"], fresh: true), ["> 一\n", "> 二\n"]),
+            ("one", Quote.pieces(["> 一"], at: .draft), ["\n", "> 一\n", "\n"]), ("one-empty", Quote.pieces(["> 一"], at: .empty), ["> 一\n", "\n"]),
+            ("two", Quote.pieces(["> 一\n> 二"], at: .draft), ["\n", "> 一\n> 二", "\n", "\n"]), ("two-empty", Quote.pieces(["> 一\n> 二"], at: .empty), ["> 一\n> 二", "\n", "\n"]),
+            ("two-gap", Quote.pieces(["> 一\n> 二"], at: .gap), ["> 一\n> 二", "\n", "\n"]), ("pictures", Quote.pieces(["> 一"], at: .empty, gap: false), ["> 一\n"]),
+            ("long", Quote.pieces([long], at: .empty), ["\n", long, "\n", "\n"]), ("long-gap", Quote.pieces([long], at: .gap), [long, "\n", "\n"]),
+            ("lines", Quote.pieces(["> 一", "> 二"], at: .empty), ["> 一\n", "> 二\n", "\n"]),
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") pieces-\(name)") }
         /// 入力欄に届いたもの(ESC を ^ に、改行を / にして見る)
         func got() -> String {
@@ -540,18 +556,28 @@ extension SelfTest {
         press()
         await rest(1)
         let empty = got()
-        check("empty \(empty.prefix(8))…\(empty.suffix(8))", empty.hasPrefix("《> ") && empty.hasSuffix("》《/》") && !empty.hasPrefix("《/》"))
+        check("empty \(empty.prefix(8))…\(empty.suffix(8))", empty.hasPrefix("《> ") && empty.hasSuffix("》《/》《/》"))
         shot("0-empty")
+        // 続けて引用する:頭に改行を足さない(あいだの空行は、1行だけ)
+        ws.focus(space: ws.current, pane: shell)
+        await rest(1.2)
+        check("after-gap", terminal(pane)?.isAfterGap == true)
+        _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
+        press()
+        await rest(1)
+        let twice = String(got().dropFirst(empty.count))
+        check("twice \(twice.prefix(8))…\(twice.suffix(8))", twice.hasPrefix("《> ") && twice.hasSuffix("》《/》《/》"))
+        shot("0-twice")
         // 書きかけがある入力欄:先に改行する
         say("書きかけ", pane)
         ws.focus(space: ws.current, pane: shell)
         await rest(0.5)
-        check("not-at-prompt", terminal(pane)?.atPrompt == false)
+        check("not-at-prompt", terminal(pane)?.atPrompt == false && terminal(pane)?.afterGap == false)
         _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
         press()
         await rest(1)
-        let after = String(got().dropFirst(empty.count))
-        check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("《書きかけ》《/》《> ") && after.hasSuffix("》《/》"))
+        let after = String(got().dropFirst(empty.count + twice.count))
+        check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("《書きかけ》《/》《> ") && after.hasSuffix("》《/》《/》"))
         check("terminal", model.error == nil && ws.focused == pane && main()?.firstResponder === terminal(pane))
         shot("1-terminal")
         // ビューワー
