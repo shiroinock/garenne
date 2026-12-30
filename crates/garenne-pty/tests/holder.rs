@@ -370,11 +370,14 @@ fn a_terminal_steps_aside_and_comes_back() {
     shown("ほかの画面(40×20)で使っている");
     std::thread::sleep(Duration::from_millis(600));
     keys.write_all(b"\x1b[?0u\x1b[1;").unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(50));
     keys.write_all(b"1R").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_INPUT, b"mada\r")).unwrap();
     std::thread::sleep(Duration::from_millis(300));
+    // 応答の頭と同じ形のキー(Alt+_)を打っても、次のキーで戻れる
+    keys.write_all(b"\x1b_").unwrap();
+    std::thread::sleep(Duration::from_millis(600));
     keys.write_all("nagai\r".repeat(2000).as_bytes()).unwrap();
     let before = shown("got:mada");
     assert!(before.contains("\x1bc"), "応答で戻った: {before:?}");

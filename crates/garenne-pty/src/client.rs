@@ -318,15 +318,22 @@ async fn carry(
     };
 
     // 断りを出しているあいだに届いた入力。人が打ったものなら、戻る合図にする(端末が自分で返す応答では戻らない)
-    let half = std::cell::RefCell::new(Vec::new());
+    let half = std::cell::RefCell::new((tokio::time::Instant::now(), Vec::new()));
     let back = |b: Vec<u8>| {
         // 替わる前から届きかけていたもの(貼り付けの続き、マウスの動き、応答の後半)は、断りを見て打ったものではない
         if since.get().elapsed() < IN_FLIGHT {
             return false;
         }
-        let mut half = half.borrow_mut();
+        let (from, half) = &mut *half.borrow_mut();
+        // 応答の続きはすぐ届く。来なければ、応答の頭と同じ形のキー(Alt+_ など)だったので、続きを待ち続けない
+        if from.elapsed() > Duration::from_millis(300) {
+            half.clear();
+        }
+        if half.is_empty() {
+            *from = tokio::time::Instant::now();
+        }
         half.extend(b);
-        let n = replies(&half);
+        let n = replies(half);
         n.map(|n| half.drain(..n)).is_none()
     };
     let input = async {
