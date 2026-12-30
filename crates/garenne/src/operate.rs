@@ -6,7 +6,7 @@
 //! 段と、始めた・終わったの記録は、登録(`phone.jsonl`)と分けて `operate.jsonl` に置く(行の種類を足すと、前の版の本体が登録を全部
 //! 捨てるので)。読めない行があれば、どの端末も「答えるだけ」に戻す。
 
-use crate::store::{append_json, now_ms, read_repaired};
+use crate::store::{append_json, now_ms, read_only, read_repaired};
 use anyhow::{Context, Result};
 use base64ct::{Base64, Encoding};
 use p256::ecdsa::signature::Verifier;
@@ -142,6 +142,8 @@ pub struct Stages {
 impl Stages {
     pub fn load(data_dir: &Path) -> Result<Stages> {
         let mut s = Stages { path: data_dir.join("operate.jsonl"), raised: BTreeSet::new(), unsaved: Vec::new() };
+        // 途中で切れた最後の行は、読み直すと切り詰められて、次からは見えない。下げている途中だったかもしれないので、先に見ておく
+        let torn = read_only(&s.path)?.is_some_and(|b| b.last().is_some_and(|c| *c != b'\n'));
         let buf = read_repaired(&s.path)?.unwrap_or_default();
         for (i, raw) in buf.split(|&c| c == b'\n').filter(|l| !l.is_empty()).enumerate() {
             match serde_json::from_slice::<Line>(raw) {
@@ -153,6 +155,14 @@ impl Stages {
                     s.raised.clear();
                 }
             }
+        }
+        if torn {
+            eprintln!("garenne: {} の終わりが切れているので、どの端末も「答えるだけ」に戻す", s.path.display());
+            for d in s.raised.clone() {
+                s.forget(&d);
+            }
+            // 書けなくても、いまは効いている。口の見回りが、あとで書き直す
+            let _ = s.settle();
         }
         Ok(s)
     }
@@ -178,20 +188,19 @@ impl Stages {
         self.record(Event::Raised { device: device.into() })
     }
 
-    /// 下げる(先に効かせる。書けなければ、あとで書き直す)
-    pub fn lower(&mut self, device: &str) -> Result<()> {
-        if !self.raised.remove(device) {
-            return Ok(());
+    /// 下げる。すぐ効く。記録には、このあと `settle` で書く(書くのを待つあいだに、つなぎを切れるように分けてある)
+    pub fn forget(&mut self, device: &str) {
+        if self.raised.remove(device) {
+            let ev = Event::Lowered { device: device.into() };
+            self.unsaved.push(Line { v: LINE_VERSION, at_ms: now_ms(), ev });
         }
-        let ev = Event::Lowered { device: device.into() };
-        self.unsaved.push(Line { v: LINE_VERSION, at_ms: now_ms(), ev });
-        self.settle().context("いまは効いているが、記録に書けない。書けないまま本体を立て直すと、元に戻る")
     }
 
     /// 書けていない行があれば、書く
     pub fn settle(&mut self) -> Result<()> {
         while let Some(l) = self.unsaved.first() {
-            append_json(&self.path, l)?;
+            append_json(&self.path, l)
+                .context("いまは効いているが、記録に書けない。書けないまま本体を立て直すと、元に戻る")?;
             self.unsaved.remove(0);
         }
         Ok(())
@@ -311,7 +320,8 @@ mod tests {
         assert_eq!(s.of("ph-a"), Stage::Answer);
         s.raise("ph-a").unwrap();
         s.raise("ph-b").unwrap();
-        s.lower("ph-b").unwrap();
+        s.forget("ph-b");
+        s.settle().unwrap();
         s.record(Event::Began { device: "ph-a".into() }).unwrap();
         let s = Stages::load(&dir).unwrap();
         assert_eq!((s.of("ph-a"), s.of("ph-b")), (Stage::Operate, Stage::Answer));
@@ -334,12 +344,28 @@ mod tests {
         let good = std::mem::replace(&mut s.path, dir.join("none/operate.jsonl"));
         assert!(s.raise("ph-b").is_err());
         assert_eq!(s.of("ph-b"), Stage::Answer);
-        assert!(s.lower("ph-a").is_err());
+        s.forget("ph-a");
+        assert!(s.settle().is_err());
         assert_eq!(s.of("ph-a"), Stage::Answer);
         // 書けるようになったら、下げたことが残る
         s.path = good;
         s.settle().unwrap();
         assert_eq!(Stages::load(&dir).unwrap().of("ph-a"), Stage::Answer);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 下げている途中で落ちて、行が切れていたら、どの端末も許さない。もう一度立ち上げても、戻らない
+    #[test]
+    fn a_torn_last_line_lowers_everyone_for_good() {
+        let dir = fresh("torn");
+        let mut s = Stages::load(&dir).unwrap();
+        s.raise("ph-a").unwrap();
+        let mut text = std::fs::read_to_string(&s.path).unwrap();
+        text.push_str(r#"{"v":1,"at_ms":1,"t":"lowered","dev"#);
+        std::fs::write(&s.path, text).unwrap();
+        for _ in 0..2 {
+            assert_eq!(Stages::load(&dir).unwrap().of("ph-a"), Stage::Answer);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

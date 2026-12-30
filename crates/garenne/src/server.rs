@@ -435,6 +435,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             },
             _ = term.recv() => {
                 core.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+                // スマホからの操作は、終わったことを書いてから終わる
+                core.phone.cut_all("本体を入れ替えた");
                 let busy = core.busy.clone();
                 tokio::spawn(async move {
                     for _ in 0..300 {

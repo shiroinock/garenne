@@ -7,7 +7,7 @@
 //!
 //! いまは、確かめを通っても、できることがまだ無い(ターミナルは、この上に足す)。
 
-use super::phone::{Res, with_phone};
+use super::phone::{Cut, Res, with_phone};
 use super::*;
 use crate::operate::{Challenge, Event, IDLE, PROVE_WITHIN, Stage, Until};
 use crate::phone::Device;
@@ -85,18 +85,33 @@ fn shorter(env: &str, limit: Duration) -> Duration {
     ms.map_or(limit, |d| d.min(limit))
 }
 
-/// 終わったことを、どう終わっても記録に残す(口を切ると、つなぎの作業は途中で捨てられる)
+/// 始めたことを書いたつなぎ。どう終わっても、終わったことを記録に残す(口を切ると、つなぎの作業は途中で捨てられる)
 struct Session {
     core: Arc<Core>,
     device: Device,
     why: &'static str,
+    /// 書き終えるまで、本体の入れ替えを待たせる
+    busy: Option<Busy>,
+}
+
+impl Session {
+    /// 始めたことを書く。書けなければ、始めない
+    fn begin(core: Arc<Core>, device: Device, busy: Busy) -> Result<Session> {
+        core.phone.stages().record(Event::Began { device: device.id.clone() })?;
+        eprintln!("garenne: {} からの操作が始まった", device.name);
+        Ok(Session { core, device, why: "口が切れた", busy: Some(busy) })
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let (core, device, why) = (self.core.clone(), self.device.id.clone(), self.why.to_string());
         eprintln!("garenne: {} からの操作が終わった({why})", self.device.name);
-        tokio::task::spawn_blocking(move || write(&core, Event::Ended { device, why }));
+        let busy = self.busy.take();
+        tokio::task::spawn_blocking(move || {
+            write(&core, Event::Ended { device, why });
+            drop(busy);
+        });
     }
 }
 
@@ -107,42 +122,58 @@ fn write(core: &Core, ev: Event) {
 }
 
 pub(super) async fn run(core: Arc<Core>, s: Start) {
-    // 見る前から待っておく(見てから確かめるまでのあいだの取り消しを、取りこぼさない)
+    // 見る前から待っておく(見てから確かめるまでのあいだの取り消しと、本体の入れ替えを、取りこぼさない)
     let mut cut = core.phone.cut.subscribe();
+    let busy = Busy::new(&core.busy);
+    if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let Ok(Ok(up)) = tokio::time::timeout(PROVE_WITHIN, s.up).await else { return };
     let conf = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
     let mut ws = WebSocketStream::from_raw_socket(TokioIo::new(up), Role::Server, Some(conf)).await;
-    let why = tokio::select! {
-        r = prove(&core, &mut ws, &s.device, &s.at) => r.err(),
-        () = cut_off(&mut cut, &s.device.id) => Some("取り消された"),
+    let proved = tokio::select! {
+        biased;
+        why = cut_off(&mut cut, &s.device.id) => Err(why),
+        r = prove(&core, &mut ws, &s.device, &s.at) => r,
     };
-    if let Some(why) = why {
+    if let Err(why) = proved {
         eprintln!("garenne: {} からの操作を始めなかった: {why}", s.device.name);
         let (c, device) = (core.clone(), s.device.id.clone());
-        let _ = tokio::task::spawn_blocking(move || write(&c, Event::Refused { device, why: why.into() })).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            write(&c, Event::Refused { device, why: why.into() });
+            drop(busy);
+        })
+        .await;
         return close(ws, why).await;
     }
-    let (c, id) = (core.clone(), s.device.id.clone());
-    // 始めたことを書けなければ、始めない
-    let began = tokio::task::spawn_blocking(move || c.phone.stages().record(Event::Began { device: id })).await;
-    if !matches!(began, Ok(Ok(()))) {
-        eprintln!("garenne: 操作を始めたことを書けないので、始めない");
-        return close(ws, "本体の中で失敗した").await;
-    }
-    let mut session = Session { core: core.clone(), device: s.device.clone(), why: "口が切れた" };
-    eprintln!("garenne: {} からの操作が始まった", s.device.name);
-    session.why = tokio::select! {
-        why = serve(&mut ws) => why,
-        () = cut_off(&mut cut, &s.device.id) => "取り消された",
+    // 書いているあいだにこの作業が捨てられても、できた `Session` が捨てられるときに、終わったことを書く
+    let device = s.device.clone();
+    let mut session = match tokio::task::spawn_blocking(move || Session::begin(core, device, busy)).await {
+        Ok(Ok(s)) => s,
+        _ => {
+            eprintln!("garenne: 操作を始めたことを書けないので、始めない");
+            return close(ws, "本体の中で失敗した").await;
+        }
     };
-    let why = session.why;
+    let why = tokio::select! {
+        biased;
+        why = cut_off(&mut cut, &s.device.id) => why,
+        why = serve(&mut ws) => why,
+    };
+    session.why = why;
     drop(session);
     close(ws, why).await;
 }
 
-/// 端末 `id` を切る知らせが来るまで待つ(取りこぼしたら、切れたとみなす)
-async fn cut_off(cut: &mut Receiver<String>, id: &str) {
-    while cut.recv().await.is_ok_and(|d| d != id) {}
+/// 端末 `id` を切る知らせが来るまで待ち、わけを返す(取りこぼしたら、切れたとみなす)
+async fn cut_off(cut: &mut Receiver<Cut>, id: &str) -> &'static str {
+    loop {
+        match cut.recv().await {
+            Ok(Cut::Device(d)) if d != id => {}
+            Ok(Cut::All(why)) => return why,
+            _ => return "取り消された",
+        }
+    }
 }
 
 async fn close(mut ws: Ws, why: &str) {
@@ -174,25 +205,32 @@ async fn prove(core: &Arc<Core>, ws: &mut Ws, d: &Device, at: &str) -> Result<()
     if !there || core.phone.stages().of(&d.id) != Stage::Operate {
         return Err("取り消された");
     }
-    send(ws, &OperateOut::Ready).await
+    Ok(())
 }
+
+const LATE: &str = "触らないまま時間がたった";
 
 /// 確かめを通ったつなぎ。終わったわけを返す
 async fn serve(ws: &mut Ws) -> &'static str {
+    if let Err(why) = send(ws, &OperateOut::Ready).await {
+        return why;
+    }
     let idle = shorter("GARENNE_OPERATE_IDLE_MS", IDLE);
     // 延ばすのは、人が触ったことだけ。いまは、触れるものがまだ無いので、延びない
     let until = Until::after(idle);
     let mut look = tokio::time::interval(idle.min(Duration::from_secs(5)));
     loop {
         tokio::select! {
+            // 眠っていたあとは、期限を先に見る
             m = ws.next() => match m {
+                _ if until.passed() => return LATE,
                 // つながっているかを見るだけのもの(答えは、下の層が返す)
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 None | Some(Err(_) | Ok(Message::Close(_))) => return "端末が切った",
                 Some(Ok(_)) => return "この版では、まだ何も操作できない",
             },
             _ = look.tick() => if until.passed() {
-                return "触らないまま時間がたった";
+                return LATE;
             }
         }
     }

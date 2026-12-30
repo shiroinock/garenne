@@ -246,3 +246,34 @@ fn a_key_is_taken_only_when_pairing() {
         assert_eq!(http(&site.at, "POST", path, &head, &body).status, 404);
     }
 }
+
+/// 本体を入れ替えると操作は終わり、終わったことが残る。始めたことを書けないなら、始めない
+#[test]
+fn a_session_is_on_the_record_from_start_to_end() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    let file = l.core.data().join("operate.jsonl");
+    let mode = |m| std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    mode(0o400);
+    let mut ws = dial(&site, &p.token, &[]).unwrap();
+    let n = nonce(&mut ws);
+    assert_eq!(prove(&mut ws, &sign(&p, &site, &n)).unwrap_err(), "本体の中で失敗した");
+    // 書けなくても、下げるのは効く。書けるようになったら、残る
+    assert_eq!(stage(&mut s, &p, false)["ok"], false);
+    assert_eq!(dial(&site, &p.token, &[]).unwrap_err(), 403);
+    mode(0o600);
+    done(stage(&mut s, &p, true));
+    let kinds = |l: &Launcher| record(l, 0).iter().map(|e| e["t"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(kinds(&l), ["raised", "lowered", "raised"]);
+
+    let mut ws = begin(&p, &site);
+    let pid = l.core.child.id().to_string();
+    assert!(std::process::Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    assert_eq!(next(&mut ws).unwrap_err(), "本体を入れ替えた");
+    let all = record(&l, 5);
+    assert_eq!((&all[3]["t"], &all[4]["t"]), (&json!("began"), &json!("ended")));
+    assert_eq!(all[4]["why"], "本体を入れ替えた");
+}

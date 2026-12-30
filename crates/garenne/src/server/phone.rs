@@ -55,7 +55,14 @@ pub(super) struct PhoneDoor {
     /// 端末ごとの段(`rec` の鍵を持ったまま取ってよい。逆はしない)
     stages: Mutex<Stages>,
     /// 操作のつなぎを切る端末
-    pub(super) cut: tokio::sync::broadcast::Sender<String>,
+    pub(super) cut: tokio::sync::broadcast::Sender<Cut>,
+}
+
+/// 操作のつなぎを切る相手
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Cut {
+    Device(String),
+    All(&'static str),
 }
 
 impl PhoneDoor {
@@ -69,11 +76,16 @@ impl PhoneDoor {
         self.stages.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 端末を「答えるだけ」に戻し、操作しているつなぎを切る(書けなくても、どちらも効く)
+    /// 端末を「答えるだけ」に戻し、操作しているつなぎを切る。書くのを待たずに切る(ディスクが遅くても、書けなくても効くように)
     fn lower(&self, id: &str) -> Result<()> {
-        let done = self.stages().lower(id);
-        let _ = self.cut.send(id.into());
-        done
+        self.stages().forget(id);
+        let _ = self.cut.send(Cut::Device(id.into()));
+        self.stages().settle()
+    }
+
+    /// 操作しているつなぎを、全部切る
+    pub(super) fn cut_all(&self, why: &'static str) {
+        let _ = self.cut.send(Cut::All(why));
     }
 
     fn set_at(&self, at: Option<Result<String, String>>) {
@@ -112,6 +124,10 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             let c = core.clone();
             // 続けて押されても、記録と口の様子が食い違わないように、記録の鍵を持ったまま伝える
             with_phone(core, move |p| {
+                // 操作しているつなぎは、切ったことを書くのを待たずに切る(始めかけのものは、この鍵を待ってから、切れているのを見る)
+                if !on {
+                    c.phone.cut_all("口が切れた");
+                }
                 let done = p.switch(on);
                 // 書けなくても、切ることは効いている
                 let on = p.on();
@@ -145,12 +161,15 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
         }
         PhoneAct::Remove(id) => {
             let gone = id.clone();
-            let removed = with_phone(core, move |p| p.remove(&id)).await;
-            // 操作しているつなぎも、その場で切る
-            let (c, id) = (core.clone(), gone.clone());
-            if let Err(e) = tokio::task::spawn_blocking(move || c.phone.lower(&id)).await? {
-                eprintln!("garenne: 取り消した端末の、操作の許しを消したことを書けない: {e:#}");
-            }
+            let c = core.clone();
+            let removed = with_phone(core, move |p| {
+                // 操作しているつなぎは、取り消したことを書くのを待たずに切る
+                if let Err(e) = c.phone.lower(&id) {
+                    eprintln!("garenne: 取り消した端末の、操作の許しを消したことを書けない: {e:#}");
+                }
+                p.remove(&id)
+            })
+            .await;
             // 取り消したら、通知の届け先もその場で捨てる(取り消しは書けなくても効くので、届け先も待たずに。捨てたことを
             // 書けなければ、次に見回ったときに書き直す)
             if let Err(e) = with_push(core, move |p| p.set(&gone, None)).await {
