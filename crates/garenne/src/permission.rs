@@ -234,10 +234,10 @@ impl Draft {
                 )),
             }
         }
-        if let Target::Pr(p) = &target {
-            if let Some(found) = p.unsaid(&reasons, level(Kind::MergeOther)) {
-                why.push(format!("この PR は、{found}。聞く理由に「{}」も選ぶ", Kind::MergeOther.rule().name));
-            }
+        if let Target::Pr(p) = &target
+            && let Some(found) = p.unsaid(&reasons, level(Kind::MergeOther))
+        {
+            why.push(format!("この PR は、{found}。聞く理由に「{}」も選ぶ", Kind::MergeOther.rule().name));
         }
         let until_ms = match self.silence.trim() {
             "" | "wait" => None,
