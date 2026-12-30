@@ -12,7 +12,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         unreachable!()
     };
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
-    let ((agent, model, effort, why), rooms) = by_room(core, first, &choices).await?;
+    let ((agent, model, effort, why), rooms) = by_room(core, first, role, &choices).await?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         bail!("作業フォルダが無い: {cwd}");
     }
@@ -318,9 +318,15 @@ type First = (crate::session::Agent, Option<String>, Option<String>, crate::pick
 async fn by_room(
     core: &Arc<Core>,
     first: First,
+    role: Option<crate::session::Role>,
     choices: &[crate::profile::Assignment],
 ) -> Result<(First, Vec<crate::split::Room>)> {
     use crate::pick::Why;
+    use crate::session::Role;
+    // レビューの役は Claude Code でしか立てられない。リードと窓口は、まだ枠で替えない(試すのは、別に決めてから)
+    if matches!(role, Some(Role::Review | Role::Lead | Role::Desk)) {
+        return Ok((first, Vec::new()));
+    }
     // 先頭のまま決まったものだけ(役に合わせて選んだものと、名指しは、替えない)
     let Why::First { profile } = &first.3 else { return Ok((first, Vec::new())) };
     if choices.first().is_none_or(|a| a.agent != first.0 || Some(&a.model) != first.1.as_ref()) {

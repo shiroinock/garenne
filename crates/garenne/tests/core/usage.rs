@@ -93,6 +93,7 @@ fn a_tier_goes_to_the_agent_with_more_room() {
     let text = r#"default = "p"
 [profile.p]
 light = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
+review.light = [{ agent = "claude", model = "r" }, { agent = "codex", model = "x" }]
 standard = { agent = "claude", model = "c" }
 heavy = { agent = "claude", model = "c" }
 "#;
@@ -142,6 +143,11 @@ heavy = { agent = "claude", model = "c" }
     assert_eq!(s["pick"]["why"]["by"], "room", "{s}");
     assert!(s["pick"]["rooms"][0]["behind"].as_i64().unwrap() < 0, "{s}");
     assert!(s["pick"]["rooms"][1]["per_day"].as_u64().unwrap() > 20, "{s}");
+    // レビューの役(Claude Code でしか立てられない)とリードは、枠で替えない
+    for role in ["review", "lead"] {
+        let id = ok(&l.cli(&["start", "--tier", "light", "--role", role])).trim().to_string();
+        assert!(l.sessions().iter().any(|s| s["id"] == id.as_str() && s["agent"] == "claude"), "{role}");
+    }
     // 候補が1つの段階と、名指しは替えない
     assert_eq!(started(&["--tier", "standard"])["agent"], "claude");
     assert_eq!(started(&["claude"])["pick"]["why"]["by"], "named");
