@@ -19,6 +19,7 @@ mod phone;
 mod policy;
 mod profile;
 mod queue;
+mod remind;
 mod requests;
 mod roles;
 mod routines;
