@@ -480,6 +480,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         aspects: p.aspects,
         findings: report.findings,
         judgements: Vec::new(),
+        ask_human: report.ask_human.clone(),
         usage,
     };
     let text = review.text();
