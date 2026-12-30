@@ -51,6 +51,18 @@ extension SelfTest {
             await measure("open-\(i)") { st.open() }
             await measure("close-\(i)") { st.close() }
         }
+        // 閉じているあいだの重さ(見えていない看板を、描き直していないか)。中身は、変わってから1秒ほど待って取り直される
+        for i in 1...3 {
+            await measure("closed-other", 2.5) { await cli(["notify", "--up", "--kind", "report", "閉じているあいだの報告 \(i)"], as: model.sessions.first { $0.role == .lead }?.id) }
+            // 開けば見える札
+            guard let t = (board.board?.tickets ?? []).first(where: { $0.state == .todo }) else { log("SELFTEST BAD no-ticket"); break }
+            let title = "閉じて変えた \(i)"
+            await measure("closed-edit", 2.5) { await cli(["ticket", "edit", t.id, "--title", title]) }
+            if board.board?.tickets.first(where: { $0.id == t.id })?.title != title { log("SELFTEST BAD closed-edit") }
+            await measure("open-changed") { st.open() }
+            st.close()
+            await rest(0.7)
+        }
         st.open()
         await rest(1)
         for (i, s) in columns().enumerated() {
@@ -80,10 +92,28 @@ extension SelfTest {
         // チケットは変わらない(知らせとセッションの様子だけが変わる)
         let lead = model.sessions.first { $0.role == .lead }?.id
         for i in 1...3 { await measure("other-change", 1) { await cli(["notify", "--up", "--kind", "report", "測っているあいだの報告 \(i)"], as: lead) } }
-        for _ in 1...3 {
+        for _ in 1...8 {
             guard let i = items.first(where: { $0.lane == .doing }) else { log("SELFTEST BAD no-doing"); break }
             await measure("detail") { st.select(i.id) }
             await measure("detail-back") { st.escape() }
+        }
+        // 列を送ってあっても、詳細を見ていても、閉じて開けば看板の頭から(閉じてすぐ開いても)
+        for (name, wait) in [("reopened-at-top", 0.6), ("reopened-soon-at-top", 0.1)] {
+            for s in columns() {
+                s.contentView.scroll(to: NSPoint(x: 0, y: s.contentView.bounds.minY + 60))
+                s.reflectScrolledClipView(s.contentView)
+            }
+            await rest(0.4)
+            let sent = columns().map { Int($0.contentView.bounds.minY) }
+            if let i = items.first(where: { $0.lane == .doing }) { st.select(i.id) }
+            await rest(0.3)
+            st.close()
+            await rest(wait)
+            st.open()
+            await rest(0.6)
+            let off = columns().map { Int($0.contentView.bounds.minY) }
+            let ok = st.item == nil && !sent.isEmpty && sent.allSatisfy { $0 > 0 } && off.count == sent.count && off.allSatisfy { $0 <= 0 }
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) \(sent) → \(off)")
         }
         st.close()
         await rest(0.5)

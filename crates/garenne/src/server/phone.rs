@@ -377,11 +377,13 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
     http.timer(TokioTimer::new())
         .header_read_timeout(if who.is_ok() { READ_TIMEOUT } else { REFUSE_TIMEOUT })
         .max_buf_size(16 << 10);
+    // 相手に届いていない量を、切り替えたあとに見るため
+    let Ok(link) = std::os::fd::AsFd::as_fd(&stream).try_clone_to_owned() else { return };
     // 相手が切ったなどの失敗は、書かない
     let _ = http.serve_connection(TokioIo::new(stream), service).with_upgrades().await;
     let start = operate.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(s) = start {
-        super::operate::run(core, s).await;
+        super::operate::run(core, s, link).await;
     }
 }
 

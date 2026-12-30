@@ -314,7 +314,7 @@
           "type": "object"
         },
         {
-          "description": "ターミナルを開く(前に開いていたものは閉じる)",
+          "description": "ターミナルを開く。前に開いていたものは、開けても開けなくても閉じる(`closed` が先に届く)",
           "properties": {
             "cols": {
               "format": "uint16",

@@ -23,8 +23,10 @@ final class Mac {
     @ObservationIgnored private var used = 0
     private let keep: any Keep
     private let door: @Sendable (Address) -> Door
+    private let seal: @Sendable () -> Seal?
 
-    init(keep: any Keep, door: @escaping @Sendable (Address) -> Door = { Door(at: $0) }) {
+    init(keep: any Keep, seal: @escaping @Sendable () -> Seal? = { nil }, door: @escaping @Sendable (Address) -> Door = { Door(at: $0) }) {
+        self.seal = seal
         self.keep = keep
         self.door = door
         wake()
@@ -47,8 +49,10 @@ final class Mac {
     var asks: [AskShown] { state?.asks.filter(\.mine) ?? [] }
 
     func pair(_ link: PairLink) async throws {
-        let token = try await door(link.at).pair(code: link.code)
-        let r = Registration(at: link.at, token: token)
+        let seal = self.seal()
+        let got = try await door(link.at).pair(code: link.code, key: seal?.open)
+        // ID を返さない前の版の Mac は、鍵も受け取っていない
+        let r = Registration(at: link.at, token: got.token, id: got.id, seal: got.id == nil ? nil : seal?.blob)
         try keep.save(r)
         forget()
         parted = nil
