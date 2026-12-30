@@ -59,8 +59,10 @@ struct TerminalScreen: UIViewRepresentable {
             }
         }
 
-        /// 部品の大きさは `Stage` が決めるので、ここでは何もしない
-        func sizeChanged(source _: TerminalView, newCols _: Int, newRows _: Int) {}
+        /// 部品の大きさは `Stage` が決める。中身の指示(132 桁にする、など)で替わったら、戻す
+        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            (source.superview?.superview as? Stage)?.changed(cols: newCols, rows: newRows)
+        }
 
         /// 人が打ったもの(部品が自分で返すものは `Glass.send` に行く)
         func send(source _: TerminalView, data: ArraySlice<UInt8>) { remote.type(Data(data)) }
@@ -90,6 +92,8 @@ final class Stage: UIView {
     /// 1字の大きさ
     private var cell: CGSize?
     private var told: (cols: Int, rows: Int)?
+    /// Mac の言った大きさ
+    private var said: (cols: Int, rows: Int)?
 
     init(remote: Remote) {
         terminal = Glass(remote: remote)
@@ -107,6 +111,7 @@ final class Stage: UIView {
     /// Mac の言った大きさに、その場で替える。続けて届く中身は、もうこの大きさ向けに書かれている
     func show(cols: Int, rows: Int) {
         guard let cell else { return }
+        said = (cols, rows)
         // 端数で1桁減らないように、少し広げる
         let size = CGSize(width: cell.width * (CGFloat(cols) + 0.5), height: cell.height * (CGFloat(rows) + 0.5))
         terminal.frame = CGRect(origin: .zero, size: size)
@@ -114,6 +119,17 @@ final class Stage: UIView {
         scroll.contentSize = size
         // 開くまでは打てない(打っても届かず、途中からの文になる)
         if !terminal.isFirstResponder { _ = terminal.becomeFirstResponder() }
+    }
+
+    func changed(cols: Int, rows: Int) {
+        guard let said, said != (cols, rows) else { return }
+        // 部品が替えている途中に呼ばれるので、終わってから戻す
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let said = self.said else { return }
+                self.terminal.resize(cols: said.cols, rows: said.rows)
+            }
+        }
     }
 
     override func layoutSubviews() {
@@ -152,6 +168,7 @@ final class Glass: TerminalView {
                 kittyClipboardPolicy: [], enableOsc8Hyperlinks: false))
         linkReporting = .none
         copyOnSelect = .off
+        quiet()
         accessibilityLabel = "Mac のターミナル"
     }
 

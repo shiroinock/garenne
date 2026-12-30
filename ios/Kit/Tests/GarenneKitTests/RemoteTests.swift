@@ -118,21 +118,29 @@ private struct FakeHand: Hand {
         #expect(line.asks.filter { $0 == .touch }.count == 1)
 
         // Mac が大きさを決めているときに触ったら、すぐ伝える。部品の返事では伝えない
+        // つなぐ前のころの大きさは当てない。この端末が持ち主になってから、替わるたびに当てる
+        line.give(#"{"t":"size","cols":80,"rows":24,"mine":false}"#)
+        line.give(#"{"t":"size","cols":200,"rows":50,"mine":false}"#)
+        line.give(#"{"t":"size","cols":60,"rows":40,"mine":true}"#)
+        await until { shown.count == 3 }
+        #expect(shown.last == .size(cols: 60, rows: 40) && m.screen?.mine == true)
         // 替わった大きさは、その大きさ向けの中身より先に、届いた順で渡す
         line.give(#"{"t":"size","cols":200,"rows":50,"mine":false}"#)
         line.give(Data("広い".utf8))
-        await until { shown.count == 4 }
+        await until { shown.count == 5 }
         #expect(shown.suffix(2) == [.size(cols: 200, rows: 50), .bytes(Data("広い".utf8))])
         m.reply(Data("r".utf8))
         m.type(Data("z".utf8))
         await until { line.typed.count == 4 }
         #expect(m.screen?.cols == 200 && line.asks.filter { $0 == .touch }.count == 2)
 
-        // 別のものを選ぶ。前のものが閉じた知らせで、開きかけのものを消さない
+        // 別のものを選ぶ。前のものに打った分を断られても、閉じた知らせが来ても、開きかけのものを消さない
         m.open("s2", cols: 60, rows: 40)
+        line.give(#"{"t":"refused","error":"前のものが読まない"}"#)
         line.give(#"{"t":"closed"}"#)
         line.give(#"{"t":"opened","session":"s2","cols":60,"rows":40}"#)
         await until { m.screen?.session == "s2" }
+        #expect(m.refused == nil)
 
         line.give(#"{"t":"refused","error":"中のプログラムが読まない"}"#)
         await until { m.refused != nil }

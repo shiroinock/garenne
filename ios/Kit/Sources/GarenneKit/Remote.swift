@@ -47,6 +47,10 @@ final class Remote {
     @ObservationIgnored private var output: ((Show) -> Void)?
     /// 開くよう頼んで、まだ返事の無い数。返事は頼んだ順に来るので、選び直す前のものへの返事を、いまのものと取り違えない
     @ObservationIgnored private var owed = 0
+    /// 前に開いていたものが閉じた知らせを待っている。それより前に断られたのは、前のものに打った分
+    @ObservationIgnored private var closing = false
+    /// 開いたものの大きさを、この端末が決めたと知らされた。それまでに届くのは、つなぐ前のころの大きさの知らせ
+    @ObservationIgnored private var settled = false
 
     @ObservationIgnored private var run: Task<Void, Never>?
     @ObservationIgnored private var line: (any Line)?
@@ -109,7 +113,7 @@ final class Remote {
         line?.close()
         (run, mail, line, touchedAt) = (nil, nil, nil, nil)
         (sessions, screen, opening) = (nil, nil, nil)
-        owed = 0
+        (owed, closing, settled) = (0, false, false)
         phase = .off(why)
     }
 
@@ -136,10 +140,14 @@ final class Remote {
                     owed = max(0, owed - 1)
                     guard owed == 0, o.session == opening else { continue }
                     opening = nil
+                    settled = false
                     screen = Screen(session: o.session, cols: o.cols, rows: o.rows)
                     output?(.size(cols: Int(o.cols), rows: Int(o.rows)))
                 case .size(let s):
-                    guard screen != nil else { continue }
+                    // 持ち手は、つないだあとに、覚えている昔の大きさを順に知らせてから、この端末が持ち主になったことを知らせる。
+                    // 昔のものを当てると、戻したばかりの画面が崩れる
+                    guard screen != nil, settled || s.mine else { continue }
+                    settled = true
                     screen?.cols = s.cols
                     screen?.rows = s.rows
                     screen?.mine = s.mine
@@ -147,8 +155,11 @@ final class Remote {
                 case .closed:
                     // 選び直したときの、前のものが閉じた知らせでは、いま開こうとしているものを消さない
                     screen = nil
+                    closing = false
                     if opening == nil { ask(.list) }
                 case .refused(let r):
+                    // 前のものに打った分を断られても、もう見ていない
+                    if closing { continue }
                     if screen == nil, owed > 0 {
                         owed -= 1
                         // 選び直す前のものを開けなかっただけなら、もう用は無い
@@ -191,15 +202,18 @@ final class Remote {
 
     // MARK: 人がすること
 
+    /// 人が読み直した
     func list() {
         guard phase == .on else { return }
         refused = nil
+        touched()
         ask(.list)
     }
 
     /// 人が選んで開く
     func open(_ session: String, cols: Int, rows: Int) {
         guard phase == .on, let (c, r) = Self.fits(cols, rows) else { return }
+        if screen != nil { closing = true }
         screen = nil
         refused = nil
         opening = session
@@ -211,6 +225,7 @@ final class Remote {
 
     func close() {
         guard phase == .on, screen != nil || opening != nil else { return }
+        if screen != nil { closing = true }
         (screen, opening) = (nil, nil)
         ask(.close)
     }
