@@ -152,7 +152,7 @@ KbdInteractiveAuthentication no
     Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {
         makes: &["ssh-key"],
-        how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。
+        how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
 
 ```text
 restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
@@ -160,7 +160,7 @@ restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed
     },
     Step {
         makes: &["tailscale"],
-        how: "Tailscale の決まりを、向こうの Mac からは始められない形にする。**変える前の中身を全部控えてから**変え、向こうの Mac に札(tag)を付ける。",
+        how: "Tailscale の決まりを、この Mac から向こうの Mac へはつなげて、向こうの Mac からほかの端末へはつなぎ始められない形にする(送ったコードが、向こうからほかの端末に入れないように)。**変える前の中身を全部控えてから**変え、向こうの Mac に札(tag)を付ける。",
     },
     Step {
         makes: &["places.toml"],

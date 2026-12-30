@@ -360,7 +360,9 @@ pub fn list(data: &Path) -> Result<String> {
     let (book, unused) = if data.is_dir() { edit(data, see)? } else { see(&mut read(data)?)? };
     let mut out = String::new();
     for r in book.values().filter(|r| !unused.iter().any(|u| u.id == r.feature.id)) {
-        out += &format!("{}({}): 設定してある\n", r.feature.name, r.feature.id);
+        let f = &r.feature;
+        let how = f.by_hand.clone().unwrap_or_else(|| format!("garenne setup remove {}(消すものを見せるだけ)", f.id));
+        out += &format!("{}({}): 設定してある\n  やめるなら: {how}\n", f.name, f.id);
     }
     for u in &unused {
         out += &(lines(u).join("\n") + "\n");
