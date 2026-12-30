@@ -532,6 +532,12 @@ pub(crate) mod tests {
     use std::process::{Child, Command};
     use std::time::Duration;
 
+    /// 実行ファイルを写す。自分で写すと、並んで立った別のテストの子が、書き込み用に開いたものを受け継いでいるあいだ、起こせない
+    /// (Text file busy)ので、別のプロセスに写させる
+    pub fn copy_exe(from: &std::path::Path, to: &std::path::Path) {
+        assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success());
+    }
+
     /// 試しに動かしておくもの。手を放すと、止めて回収する(途中で試験が落ちても残らない)
     pub(crate) struct Kid(std::process::Child);
 

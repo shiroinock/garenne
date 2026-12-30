@@ -416,7 +416,7 @@ mod tests {
         let d = dir("linkrun");
         let p = place(&d, "aaaaaa", "", 24);
         let exe = p.join("base/target/tool");
-        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        crate::process::tests::copy_exe(&std::env::current_exe().unwrap(), &exe);
         let link = d.parent().unwrap().join("tool");
         std::os::unix::fs::symlink(&exe, &link).unwrap();
         let kid = crate::process::tests::Kid::waiting(&link, &[]);

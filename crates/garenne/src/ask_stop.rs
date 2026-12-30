@@ -111,11 +111,11 @@ fn asks(text: &str) -> usize {
 /// いても、食い違わないように)
 pub fn lacking(f: Found, waiting: usize) -> String {
     let how = match waiting {
-        0 => "`garenne ask permit` で聞き(項目は `garenne ask permit --help`)、出た文の全部を、変えずに書き足す。"
+        0 => "ask_permission のツールか `garenne ask permit` で聞き(項目は `garenne ask permit --help`)、出た文の全部を、変えずに書き足す。"
             .to_string(),
         n => format!(
             "答えを待っている許しの質問が {n} つある。同じことを聞くなら、`garenne ask permit --show <質問の ID>`(ID は `garenne asks`)で出し直した文の全部を、変えずに\
-             書き足す。別のことなら、`garenne ask permit` で聞いて、出た文の全部を書き足す。"
+             書き足す。別のことなら、ask_permission のツールか `garenne ask permit` で聞いて、出た文の全部を書き足す。"
         ),
     };
     format!(
