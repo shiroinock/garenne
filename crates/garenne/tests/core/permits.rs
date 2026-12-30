@@ -190,9 +190,12 @@ fn what_the_rule_would_have_said_is_kept_beside_the_answer() {
     let l = Launcher::new();
     let dir = github(&l);
     let sha = "3dc140bfc76c49fbd4dd958429132e3746bcb086";
-    let old = "on:\n  pull_request:\njobs:\n  a:\n    steps:\n      - run: x\n";
-    std::fs::write(dir.join("old.yml"), old).unwrap();
-    std::fs::write(dir.join("new.yml"), format!("{old}      - uses: a/b@{sha}\n")).unwrap();
+    let old = format!(
+        "on:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  a:\n    steps:\n      - uses: a/b@{sha}\n      - run: x\n"
+    );
+    std::fs::write(dir.join("old.yml"), &old).unwrap();
+    std::fs::write(dir.join("new.yml"), format!("{old}  b:\n    runs-on: r\n    steps:\n      - uses: a/b@{sha}\n"))
+        .unwrap();
     std::fs::write(dir.join("files"), "[\".github/workflows/ci.yml\"]\n").unwrap();
     let gh = std::fs::read_to_string(dir.join("gh")).unwrap();
     let more = "case \"$2 $6\" in 'repos/me/proj/pulls/7 .base.sha') echo base; exit;; esac\ncase \"$2\" in\n\
@@ -208,7 +211,9 @@ fn what_the_rule_would_have_said_is_kept_beside_the_answer() {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
-            if text.lines().count() == n {
+            // 答えを受けたときの行と、GitHub に聞き終えたときの行
+            if text.lines().count() == 2 * n {
+                assert!(text.lines().nth(2 * n - 2).unwrap().contains("まだ見ていない"), "{text}");
                 assert!(!text.contains("himitsu"), "人の言葉は写さない: {text}");
                 return serde_json::from_str(text.lines().last().unwrap()).unwrap();
             }

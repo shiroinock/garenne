@@ -435,12 +435,34 @@ pub fn before_after(
     files.iter().map(|f| Ok((f.clone(), read(f, &from)?, read(f, head)?))).collect()
 }
 
-/// 既定ブランチの最後の commit で、落ちた検査の名前
-pub fn failed_on_default(at: &Slug, dir: &Path) -> Result<Vec<String>> {
+/// 既定ブランチの最後の commit の、検査の結果
+#[derive(serde::Serialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct MainChecks {
+    pub commit: String,
+    pub passed: usize,
+    /// 通ってもいないし、流れてもいないもの(落ちた・時間切れ・取り消し・始められなかった、など)
+    pub failed: Vec<String>,
+    /// まだ終わっていないもの
+    pub waiting: Vec<String>,
+}
+
+pub fn main_checks(at: &Slug, dir: &Path) -> Result<MainChecks> {
     let path = format!("repos/{}/{}/commits/HEAD/check-runs?per_page=100", at.owner, at.repo);
-    let bad = ".check_runs[] | select(.conclusion | IN(\"failure\", \"timed_out\", \"cancelled\")) | .name";
-    let out = gh(dir, &["api", &path, "--hostname", &at.host, "--jq", bad])?;
-    Ok(out.lines().filter(|l| !l.is_empty()).map(one_line).collect())
+    let rows = ".check_runs[] | [.head_sha, .name, .conclusion // \"\"] | tojson";
+    let out = gh(dir, &["api", &path, "--hostname", &at.host, "--jq", rows])?;
+    let mut got = MainChecks::default();
+    for l in out.lines().filter(|l| !l.trim().is_empty()) {
+        let (commit, name, end): (String, String, String) =
+            serde_json::from_str(l).context("gh の、検査の一覧が読めない")?;
+        got.commit = commit;
+        match end.as_str() {
+            "success" => got.passed += 1,
+            "skipped" | "neutral" => {}
+            "" => got.waiting.push(one_line(&name)),
+            _ => got.failed.push(one_line(&name)),
+        }
+    }
+    Ok(got)
 }
 
 /// PR `url` の今の head(閉じたか、マージされていれば None)
