@@ -676,6 +676,8 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
     let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
     run(&["task", "pr", "plan", "--last", "一", "--task", &task]);
     run(&["task", "flow", "start", "mini", "--task", &task]);
+    // 混んでいると、段が始まる前に終わりを伝えてしまう
+    crate::flows::wait_flow(&l, &task, |f| f["status"]["run"] == 1);
     let slot = std::path::PathBuf::from(task_json(&l, &task)["worktree"].as_str().unwrap());
     std::fs::write(slot.join("a.txt"), "x\n").unwrap();
     git_in(&slot, &["add", "."]);
