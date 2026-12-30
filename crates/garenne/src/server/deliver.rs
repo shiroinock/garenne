@@ -261,6 +261,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Asks
         | Op::Queue
         | Op::QueueRun { .. }
+        | Op::QueueSent { .. }
         | Op::Decisions { .. }
         | Op::Ticket { .. }
         | Op::Scope { .. }

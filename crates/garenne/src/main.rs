@@ -172,7 +172,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<routine_cmd::RoutineCmd>,
     },
-    /// 重い検査を、別の Mac に送って流す(相手は `far.toml` に書く。いまは手で試すだけで、列からは使わない)
+    /// 重い検査を、別の Mac に送って流す(相手は `places.toml` に書く。いつもは `garenne queue run` が選んで送る。これは、じかに試すとき)
     Far {
         #[command(subcommand)]
         cmd: FarCmd,
@@ -423,10 +423,15 @@ pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
 
 #[derive(Subcommand)]
 enum FarCmd {
-    /// 相手につながり、使えるかを確かめる
-    Check,
+    /// 相手につながるかを確かめ、相手の事実(OS・道具の版)を出す
+    Check {
+        /// 実行先の名前
+        at: String,
+    },
     /// いまの作業フォルダの中身を送って流す。出力と終わり方は、手元で流したときと同じ。流せないか、結果が分からなければ 125
     Run {
+        /// 実行先の名前
+        at: String,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
@@ -459,6 +464,9 @@ enum QueueCmd {
         /// ほかの重いものが、いつも短いものも含めて、どれも動いていないときだけ流す(長さを測るときに付ける)
         #[arg(long)]
         alone: bool,
+        /// 流す実行先(`places.toml` の名前。この機械は here)。付けなければ、要ることを満たす先から選ぶ
+        #[arg(long, value_name = "実行先")]
+        at: Option<String>,
         #[arg(last = true, required = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -1396,30 +1404,40 @@ async fn run() -> Result<()> {
         }
         Cmd::Far { cmd } => {
             use garenne::{far, far_serve};
-            let host = || far::Host::load()?.context("相手が決まっていない(~/.config/garenne/far.toml の host)");
             match cmd {
                 FarCmd::Serve { root } => {
                     far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?)?;
                 }
                 FarCmd::Work { root, job } => far_serve::work(root, job)?,
-                FarCmd::Check => {
-                    let h = host()?;
-                    far::hello(&h)?;
-                    println!("使える: {}", visible(&h.host));
+                FarCmd::Check { at } => {
+                    let facts = far::hello(&garenne::places::ssh(at)?)?;
+                    println!("使える: {}", visible(at));
+                    facts.iter().for_each(|(k, v)| println!("  {} = {}", visible(k), visible(v)));
                 }
-                FarCmd::Run { argv } => far::finish(match host() {
-                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv),
+                FarCmd::Run { at, argv } => far::finish(match garenne::places::ssh(at) {
+                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv, |_| {}),
                     Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
                 }),
             }
             return Ok(());
         }
         // 本体を使えなくても流す
-        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
+        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, at, argv }), .. } => {
             if *alone && *weight == garenne::queue::Weight::Light {
                 bail!("--alone は、重いもの(--weight heavy)にだけ付けられる");
             }
-            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority, alone: *alone };
+            if let Some(at) = at
+                && !garenne::places::load()?.iter().any(|p| p.name == *at)
+            {
+                bail!("{} という実行先は、places.toml に無い", visible(at));
+            }
+            let ask = garenne::queue::Ask {
+                argv: argv.clone(),
+                weight: *weight,
+                priority: *priority,
+                alone: *alone,
+                at: at.clone(),
+            };
             return garenne::queue::run(&sock, &data, ask).await;
         }
         Cmd::ShellSetup { current } => {
