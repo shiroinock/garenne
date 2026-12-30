@@ -142,10 +142,9 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot> {
     let dir = git(cwd, &["rev-parse", "--show-prefix"])?.trim_end_matches(['\n', '/']).to_string();
     let index = git(top, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
     // 前の index の写しから始める(変わっていないファイルを読み直さないため)
-    let copy = std::env::temp_dir().join(format!("garenne-far-{}-{}", std::process::id(), crate::store::now_ms()));
-    std::fs::create_dir(&copy)?;
-    let done = (|| {
-        let mine = copy.join("index");
+    let copy = crate::discard::Made::new(&std::env::temp_dir(), "garenne-far")?;
+    (|| {
+        let mine = copy.path().join("index");
         let index = Path::new(index.trim_end_matches('\n'));
         match std::fs::copy(index, &mine) {
             // git は、index の時刻より前に変わったファイルを、読み直さずに「変わっていない」とみなす。写しの時刻が新しいと、
@@ -181,9 +180,7 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot> {
         }
         let commit = text(&mut c, "commit-tree")?.trim().to_string();
         Ok(Snapshot { commit, tree, dir })
-    })();
-    let _ = std::fs::remove_dir_all(&copy);
-    done
+    })()
 }
 
 pub(crate) fn text(c: &mut Command, what: &str) -> Result<String> {

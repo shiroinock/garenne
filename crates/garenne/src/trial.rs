@@ -236,7 +236,7 @@ fn drop_place(root: &Path, t: &Trial) -> Result<()> {
     if let Some(w) = linked(&t.path) {
         bail!("git の作業場所がある: {}", w.display());
     }
-    remove(&t.path)?;
+    crate::discard::remove(&t.path)?;
     note(root, &t.path, false, t.bytes);
     Ok(())
 }
@@ -271,23 +271,6 @@ fn linked(p: &Path) -> Option<PathBuf> {
     // どれだけ深くても見る(見落とすと、外のリポジトリの、コミットしていない変更が消える)
     let dirs = std::fs::read_dir(p).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
     dirs.map(|e| e.path()).filter(|d| !is_built(d)).find_map(|d| linked(&d))
-}
-
-/// 読むだけにしてあるフォルダ(証拠の写しなど)も消す
-pub(crate) fn remove(p: &Path) -> Result<()> {
-    fn open(p: &Path) {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(m) = std::fs::symlink_metadata(p) else { return };
-        if !m.is_dir() {
-            return;
-        }
-        if m.permissions().mode() & 0o700 != 0o700 {
-            let _ = std::fs::set_permissions(p, PermissionsExt::from_mode(0o700));
-        }
-        std::fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| open(&e.path()));
-    }
-    open(p);
-    std::fs::remove_dir_all(p).with_context(|| format!("消せない: {}", p.display()))
 }
 
 /// 消した量を記録する(書けなくても、片付けは済んでいる)

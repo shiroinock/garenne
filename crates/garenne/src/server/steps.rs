@@ -399,10 +399,15 @@ pub(super) async fn skip_step(s: &StepCtx<'_>) -> Result<bool> {
     s.write(ev).await.map(|_| true)
 }
 
+/// 段の材料を置くフォルダを作る
+fn step_dir(data: &Path, name: &str) -> Result<crate::discard::Made> {
+    let tmp = data.join(STEP_TMP);
+    garenne_pty::create_private_dir(&tmp)?;
+    crate::discard::Made::new(&tmp, name)
+}
+
 /// レビューを流す用意
 struct Prepared {
-    /// 材料のフォルダ
-    at: PathBuf,
     run: Run,
     reviewer: crate::review::Reviewer,
     tier: crate::workflow::Tier,
@@ -480,23 +485,21 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
     let paces = paces(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
-        let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, &at);
-        if got.is_err() {
-            let _ = std::fs::remove_dir_all(&at);
-        }
-        got
+        // 手を放すと消える(流せなくても、途中でやめても)
+        let at = step_dir(&data, &format!("{}-{n}-review", t.id))?;
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, at.path())?;
+        Ok::<_, anyhow::Error>((got, at))
     })
     .await?;
-    let p = match prepared {
-        Ok(p) => p,
+    let (p, at) = match prepared {
+        Ok(x) => x,
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     s.keep_picked(n, &p.reviewer, p.tier).await;
-    let (reviewer, count, at) = (p.reviewer.clone(), p.aspects.len(), p.at.clone());
+    let (reviewer, count) = (p.reviewer.clone(), p.aspects.len());
     let read = move |data: &Path, log: &Path| {
         // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
-        let out = std::fs::read(at.join(ANSWER)).unwrap_or_default();
+        let out = std::fs::read(at.path().join(ANSWER)).unwrap_or_default();
         let report = reviewer.answer(&out, count);
         let used = crate::review::usage(reviewer.agent, &out, &std::fs::read(log).unwrap_or_default());
         let kept = match &report {
@@ -507,7 +510,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
                 crate::blob::put_output(data, log).ok()
             }
         };
-        let _ = std::fs::remove_dir_all(&at);
+        drop(at);
         (report, kept, used)
     };
     let (ended, (report, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
@@ -618,7 +621,7 @@ fn prepare_review(
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
-    Ok(Prepared { at: at.into(), run, reviewer, tier: m.tier, aspects })
+    Ok(Prepared { run, reviewer, tier: m.tier, aspects })
 }
 
 /// 題と説明
@@ -686,18 +689,14 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
     let (data, t, h) = (s.core.data_dir.clone(), s.t.clone(), head.clone());
-    let at = data.join(STEP_TMP).join(format!("{}-{n}-verify", t.id));
-    let to = at.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        let got = prepare_verify(&t, &purpose, tier, &h, &to);
-        if !matches!(got, Ok(Ok(_))) {
-            let _ = std::fs::remove_dir_all(&to);
-        }
-        got
+        let at = step_dir(&data, &format!("{}-{n}-verify", t.id))?;
+        let got = prepare_verify(&t, &purpose, tier, &h, at.path())?;
+        Ok::<_, anyhow::Error>(got.map(|(run, who, m)| (run, who, m, at)))
     })
     .await?;
     let wf = crate::workflow::parse(&s.f.def)?;
-    let (run, who, m) = match prepared {
+    let (run, who, m, tmp) = match prepared {
         Ok(Ok(x)) => x,
         Ok(Err(why)) => {
             let note = match why {
@@ -721,20 +720,20 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
     s.keep_picked(n, &who, tier).await;
-    let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
+    let (agent, count) = (who.agent, m.procedures.len());
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
         let ended = crate::store::now_ms();
-        let out = std::fs::read(tmp.join(ANSWER)).unwrap_or_default();
+        let out = std::fs::read(tmp.path().join(ANSWER)).unwrap_or_default();
         let used = crate::review::usage(agent, &out, &std::fs::read(log).unwrap_or_default());
-        let answer = crate::verify::receive(agent, &out, count, &tmp.join(EVIDENCE), data);
+        let answer = crate::verify::receive(agent, &out, count, &tmp.path().join(EVIDENCE), data);
         // 読めなければ、答えのままを記録に足して残す
         let kept = answer.is_err().then(|| {
             let add = std::fs::OpenOptions::new().append(true).open(log);
             let _ = add.and_then(|mut f| std::io::Write::write_all(&mut f, &out));
             crate::blob::put_output(data, log).ok()
         });
-        let _ = std::fs::remove_dir_all(&tmp);
+        drop(tmp);
         (answer, kept.flatten(), used, crate::spent::read(&out, ended))
     };
     let mut before = None;
