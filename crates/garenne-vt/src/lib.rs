@@ -195,6 +195,35 @@ impl Terminal {
 mod tests {
     use super::*;
 
+    /// 文字の幅の表(`tests/widths.txt`)が、この解析器と合う。iPhone のアプリの部品(SwiftTerm)も、同じ表と比べる
+    /// (`ios/Terminal/Tests`)。`GARENNE_WRITE_SCHEMA=1` で流すと書き出す
+    #[test]
+    fn the_width_table_follows_the_parser() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/widths.txt");
+        let have = std::fs::read_to_string(path).unwrap();
+        // 書いたあとのカーソルの位置を、書き出しの最後の「カーソルを動かす」から読む
+        let width = |s: &str| {
+            let mut t = Terminal::new(60, 3);
+            t.write(s.as_bytes());
+            let out = String::from_utf8(t.restore().unwrap()).unwrap();
+            let at = out.split("\x1b[").filter_map(|p| p.split_once('H')?.0.split_once(';')?.1.parse::<usize>().ok());
+            at.last().expect("カーソルの位置が無い") - 1
+        };
+        assert_eq!((width("abc"), width("")), (3, 0));
+        let want: String = have
+            .lines()
+            .map(|l| match l.split_once('\t') {
+                Some((_, s)) if !l.starts_with('#') => format!("{}\t{s}\n", width(s)),
+                _ => format!("{l}\n"),
+            })
+            .collect();
+        if std::env::var_os("GARENNE_WRITE_SCHEMA").is_some() {
+            std::fs::write(path, &want).unwrap();
+        } else {
+            assert_eq!(have, want);
+        }
+    }
+
     /// 流したものと、書き出しを流した端末とが、同じ状態になる。続きを流しても同じ
     fn same_after(input: &[u8], rest: &[u8]) {
         same_after_at(20, 8, input, rest);

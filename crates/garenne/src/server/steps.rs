@@ -210,6 +210,8 @@ impl<'a> StepCtx<'a> {
             );
             let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
+            // 使わなくなった古い組み立ての残りを消す(終わり方によらない)
+            crate::target::tidy(&dir, &c.data_dir);
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
                 Err(e) if e.is::<crate::runner::Left>() => {
