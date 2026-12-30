@@ -4584,6 +4584,16 @@
                   }
                 ]
               },
+              "stage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Stage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "started_ms": {
                 "format": "uint64",
                 "minimum": 0,
@@ -4633,6 +4643,18 @@
               "started_ms"
             ],
             "type": "object"
+          },
+          "Stage": {
+            "oneOf": [
+              {
+                "const": "spawned",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "type": "string"
+              }
+            ]
           },
           "Tier": {
             "enum": [
@@ -4833,6 +4855,32 @@
               "t",
               "id",
               "conversation"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "stage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Stage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "t": {
+                "const": "stage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
             ],
             "type": "object"
           }

@@ -716,6 +716,7 @@ async fn handle_op(
         | Op::Relaunch
         | Op::SetRole { .. }
         | Op::Conversation { .. }
+        | Op::Begun
         | Op::Subagents { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));

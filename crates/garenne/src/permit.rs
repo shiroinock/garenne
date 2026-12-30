@@ -258,6 +258,7 @@ mod tests {
     const LEFT_OUT: &[(&str, &str)] = &[
         ("scripts/verify-all.sh", "画面の確かめ(app-trial.yml)。人が手で始めるもので、必須の検査でもリリースでもない"),
         ("scripts/verify.sh", "画面の確かめ。使い方の文にも名前が出る"),
+        ("scripts/app-swap.sh", "説明の文に名前が出るだけ(app-bundle.sh)。手元のアプリの入れ替えに使う"),
         ("scripts/env.sh", "このリポジトリのファイルでない(試しの置き場に書き出すもの)"),
         ("scripts/mcp-accept.py", "このリポジトリのファイルでない(使い方の文に出る、前の名前)"),
         ("Resources/ghostty", "このリポジトリのファイルでない(Ghostty のソースの中のもの)"),

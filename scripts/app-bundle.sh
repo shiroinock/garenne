@@ -78,6 +78,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- 画面の並びが読めなくても、立っているシェルを止めない(scripts/app-swap.sh が、この印の無い版に戻すときに気を付ける) -->
+  <key>GarenneKeepsShells</key><true/>
   $urls
   $places
 </dict>
