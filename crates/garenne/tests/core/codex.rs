@@ -162,8 +162,8 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     assert_eq!(codex_log(&dir, 2).len(), 2);
 }
 
-/// 権限の要る操作の hook が、道具 `tools` の順に来たあとの、セッションの様子。`reviewer` は、Codex が会話の記録に書く、審査する側
-fn after_requests_reviewed_by(reviewer: &str, tools: &[&str]) -> serde_json::Value {
+/// 権限の要る操作の hook が、道具 `tools` の順に来たあと、セッションの様子が `want` になるのを待って返す。`reviewer` は、Codex が会話の記録に書く、審査する側
+fn after_requests_reviewed_by(reviewer: &str, tools: &[&str], want: &str) -> serde_json::Value {
     let l = Launcher::new();
     let log = l.core.dir.join("rollout.jsonl");
     let set = serde_json::json!({"turn_id": "t", "approval_policy": "on-request", "approvals_reviewer": reviewer});
@@ -183,21 +183,28 @@ fn after_requests_reviewed_by(reviewer: &str, tools: &[&str]) -> serde_json::Val
         assert!(Instant::now() < deadline, "hook を送り終えない: {}", l.log());
         std::thread::sleep(Duration::from_millis(50));
     }
-    l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"].clone()
+    // 持ち手は、変わったことを少しまとめてから本体に流すので、追いつくのを待ってから読む
+    std::thread::sleep(Duration::from_millis(500));
+    loop {
+        let a = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"].clone();
+        if a["state"] == want {
+            return a;
+        }
+        assert!(Instant::now() < deadline, "{want} にならない: {a}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
 fn a_request_reviewed_by_codex_itself_is_not_waiting() {
-    let a = after_requests_reviewed_by("auto_review", &["Bash"]);
-    assert_eq!(a["state"], "working", "{a}");
+    after_requests_reviewed_by("auto_review", &["Bash"], "working");
     // 並んで動く別の道具が人を待っていれば、それは消さない
-    let a = after_requests_reviewed_by("auto_review", &["mcp__x__y", "Bash"]);
-    assert_eq!(a["state"], "blocked", "{a}");
+    after_requests_reviewed_by("auto_review", &["mcp__x__y", "Bash"], "blocked");
 }
 
 #[test]
 fn a_request_a_person_reviews_is_waiting() {
-    let a = after_requests_reviewed_by("user", &["Bash"]);
-    assert_eq!((&a["state"], &a["kind"]), (&"blocked".into(), &"permission".into()), "{a}");
+    let a = after_requests_reviewed_by("user", &["Bash"], "blocked");
+    assert_eq!(a["kind"], "permission", "{a}");
     assert_eq!(a["msg"], "Bash: gh pr checks --watch");
 }

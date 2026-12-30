@@ -805,6 +805,7 @@ garenne status idle | done | error | clear
 - 試作の限界:
   - 承認されてから道具が動き終わるまでは、`blocked` のまま(承認の直後に当たる出来事が無いので)。
   - Claude Code の承認の問いは、道具ごとの数で見る(`classic.PermissionRequest` は呼び出しの ID を持たないので)。sandbox がネットワークの許可を問う画面は `PermissionRequest` に来ないので、`blocked` にならない。
+  - Codex に、管理用の設定(requirements)で「このコマンドは必ず人に聞く」(`prompt-user`)という規則を配っていると、自動の審査を指していても人に聞くが、hook からは見分けられないので、`blocked` にならない。
   - Codex の hook は1回ずつ別のプロセスで、問いを数える場所を持たない。承認を待っているあいだに並べて動いていた別の道具が終わると、`working` に戻る。ほかの Stop の hook がターンを続けさせると、続きのあいだ `idle` と出る。ほかの `UserPromptSubmit` の hook がプロンプトを断ると、`working` が残る。Codex の sandbox(`workspace-write`)の中からは、声かけのとおり `garenne inbox` を呼ぶと、本体のソケットにつなぐのに承認が要る(承認の hook や自動の判断が許さない設定では、知らせを読むたびに人の承認が要る)。
 
 ### 副エージェント
