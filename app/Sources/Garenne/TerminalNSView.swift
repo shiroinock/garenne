@@ -582,9 +582,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         let size = ghostty_surface_size(surface), scale = window?.backingScaleFactor ?? 2
         guard size.cell_width_px > 0, size.cell_height_px > 0 else { return false }
         var x = 0.0, y = 0.0, w = 0.0, h = 0.0
-        // カーソルのます目の、横は真ん中、縦は下の縁。余白が入るので、ずれて読めば false になる
+        // カーソルのます目の、横は真ん中、縦は下の縁。端の余白も入っている(設定で変わり、広さは分からない)ので、1ます分より狭いあいだだけ正しく読める。
+        // それより広ければ、後ろのますを読んで false になる(前のますは読まないので、書きかけを空と取り違えない)
         ghostty_surface_ime_point(surface, &x, &y, &w, &h)
-        let column = Int(x * scale / Double(size.cell_width_px)), row = Int((y * scale / Double(size.cell_height_px)).rounded()) - 1
+        let column = Int(x * scale / Double(size.cell_width_px) - 0.5 + 0.01), row = Int(y * scale / Double(size.cell_height_px) + 0.01) - 1
         guard column > 0, column < Int(size.columns), row >= 0, row < Int(size.rows) else { return false }
         func point(_ column: Int) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_ACTIVE, coord: GHOSTTY_POINT_COORD_EXACT, x: UInt32(column), y: UInt32(row)) }
         var t = ghostty_text_s()
