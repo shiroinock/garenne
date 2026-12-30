@@ -1,0 +1,303 @@
+//! 重い検査を、別の Mac に送って流す。別の Mac は、手元の別のフォルダに見立て、SSH は振りにする
+
+use crate::harness::{git_in, ok};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+struct Far {
+    dir: PathBuf,
+}
+
+impl Drop for Far {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Far {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("garenne-far-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for d in ["config/garenne", "home", "repo/sub"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let f = Far { dir };
+        f.write("config/garenne/far.toml", "host = \"ci@mini\"\n");
+        // 指定を読み飛ばし、相手の名前を捨てて、残りを向こうの口に渡す。`down` があればつながらず、`cut` に書いた秒で切れる
+        f.write(
+            "ssh",
+            &format!(
+                "#!/bin/sh\nd='{d}'\n[ -e \"$d/down\" ] && exit 255\n\
+                 while [ $# -gt 0 ]; do case \"$1\" in -o|-i|-p) shift 2;; -*) shift;; *) break;; esac; done\n\
+                 [ \"$1\" = ci@mini ] || exit 254\nshift\necho \"$*\" >> \"$d/calls\"\n\
+                 export SSH_ORIGINAL_COMMAND=\"$*\" HOME=\"$d/home\"\n\
+                 if [ -e \"$d/cut\" ]; then ( sleep \"$(cat \"$d/cut\")\"; kill $$ ) >/dev/null 2>&1 </dev/null & fi\n\
+                 exec '{g}' far serve\n",
+                d = f.dir.display(),
+                g = env!("CARGO_BIN_EXE_garenne")
+            ),
+        );
+        std::fs::set_permissions(f.dir.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        git_in(&f.repo(), &["init", "-q", "-b", "main"]);
+        f.write("repo/.gitignore", "/target\n/junk\n");
+        f.write("repo/a.txt", "one\n");
+        f.write("repo/sub/b.txt", "b\n");
+        git_in(&f.repo(), &["add", "-A"]);
+        git_in(&f.repo(), &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "1"]);
+        f
+    }
+
+    fn repo(&self) -> PathBuf {
+        self.dir.join("repo")
+    }
+
+    fn write(&self, at: &str, text: &str) {
+        std::fs::write(self.dir.join(at), text).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.arg("far").args(args).current_dir(self.repo());
+        c.env("XDG_CONFIG_HOME", self.dir.join("config")).env("GARENNE_SSH", self.dir.join("ssh"));
+        c.env("GARENNE_FAR_GIVE_UP_MS", "3000");
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        c
+    }
+
+    fn spawn(&self, script: &str) -> Child {
+        self.command(&["run", "--", "sh", "-c", script]).spawn().unwrap()
+    }
+
+    fn run(&self, script: &str) -> Output {
+        self.spawn(script).wait_with_output().unwrap()
+    }
+
+    fn wait(&self, at: &str) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !self.dir.join(at).exists() {
+            assert!(Instant::now() < end, "{at} ができない");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn jobs(&self) -> Vec<PathBuf> {
+        let all = std::fs::read_dir(self.dir.join("home/garenne-far/jobs"));
+        all.map(|d| d.map(|e| e.unwrap().path()).collect()).unwrap_or_default()
+    }
+}
+
+fn text(o: &Output) -> (String, String) {
+    (String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+#[test]
+fn what_is_here_now_runs_there_and_looks_the_same() {
+    let f = Far::new("same");
+    ok(&f.command(&["check"]).output().unwrap());
+    // commit していない変更・消したもの・新しいファイルも、そのまま届く
+    f.write("repo/a.txt", "two\n");
+    f.write("repo/new.txt", "new\n");
+    std::fs::remove_file(f.repo().join("sub/b.txt")).unwrap();
+    std::fs::create_dir_all(f.repo().join("junk")).unwrap();
+    let before = git_in(&f.repo(), &["status", "--porcelain"]);
+    let o = f.run("cat a.txt new.txt; ls sub junk 2>/dev/null; pwd; echo err >&2; mkdir -p target junk; touch target/t junk/j; exit 7");
+    let (out, err) = text(&o);
+    assert_eq!((o.status.code(), err.as_str()), (Some(7), "err\n"), "{out}");
+    let place = std::fs::canonicalize(f.dir.join("home/garenne-far/slots/0")).unwrap();
+    assert_eq!(out, format!("two\nnew\n{}\n", place.display()));
+    // 手元には触らない
+    assert_eq!(git_in(&f.repo(), &["status", "--porcelain"]), before);
+
+    // 次に流すときは、組み立ての途中のもの(target)だけが残り、前の中身は混ざらない
+    std::fs::remove_file(f.repo().join("new.txt")).unwrap();
+    let o = f.run("cat a.txt; ls new.txt junk; ls target; git status --porcelain");
+    assert_eq!(text(&o).0, "two\nt\n");
+    // 下のフォルダから流すと、向こうでも同じところで流れる
+    std::fs::create_dir_all(f.repo().join("sub")).unwrap();
+    f.write("repo/sub/c.txt", "c\n");
+    let o = f.command(&["run", "--", "ls"]).current_dir(f.repo().join("sub")).output().unwrap();
+    assert_eq!(text(&o), ("c.txt\n".into(), String::new()));
+    // 前に残したものを、いまの .gitignore が無視しなければ、残さない。壊れた作業場所は、作り直す
+    f.write("repo/.gitignore", "/junk\n");
+    f.write("home/garenne-far/slots/0/.git/index.lock", "");
+    assert_eq!(text(&f.run("ls target; cat a.txt")).0, "two\n");
+    // 流したものが、git の設定や印を変えても、書けないフォルダを残しても、次に流すものには及ばない
+    let spoil = "git config core.autocrlf true; git config core.hooksPath .h; git update-index --skip-worktree a.txt; \
+                 echo bad > a.txt; mkdir -p junk/d; touch junk/d/f; chmod 555 junk/d";
+    ok(&f.run(spoil));
+    assert_eq!(text(&f.run("cat a.txt; ls junk; git config core.hooksPath")).0, "two\n");
+    // `git add` のすぐあとに変えたものも、見落とさない
+    f.write("repo/a.txt", "abc\n");
+    git_in(&f.repo(), &["add", "a.txt"]);
+    f.write("repo/a.txt", "xyz\n");
+    assert_eq!(text(&f.run("cat a.txt")).0, "xyz\n");
+    // シグナルで落ちたことも、無いコマンドも、手元と同じに見える
+    assert_eq!(f.run("kill -TERM $$").status.signal(), Some(libc::SIGTERM));
+    let o = f.command(&["run", "--", "/nai/command"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(127));
+}
+
+#[test]
+fn a_cut_link_is_read_on_from_where_it_was() {
+    let f = Far::new("cut");
+    // 1秒ごとに切れても、抜けも重なりも無く、1度だけ流れる
+    f.write("cut", "1");
+    let count = f.dir.join("count");
+    let o = f.run(&format!(
+        "echo x >> '{}'; for i in 1 2 3 4 5 6 7 8 9; do echo $i; sleep 0.4; done; exit 3",
+        count.display()
+    ));
+    let (out, err) = text(&o);
+    assert_eq!((o.status.code(), out.as_str()), (Some(3), "1\n2\n3\n4\n5\n6\n7\n8\n9\n"), "{err}");
+    assert_eq!(std::fs::read_to_string(count).unwrap(), "x\n");
+    assert!(err.contains("つなぎが切れた"), "{err}");
+    // 終わったあとに読み直しても、長い出力が最後まで届く
+    let o = f.run("head -c 9000000 /dev/zero | tr '\\0' x; exit 4");
+    assert_eq!((o.status.code(), o.stdout.len()), (Some(4), 9_000_000));
+}
+
+#[test]
+fn what_is_not_known_is_never_taken_as_passed() {
+    let f = Far::new("lost");
+    // 流し始める前につながらない
+    f.write("down", "");
+    let o = f.run("exit 0");
+    assert!(o.status.code() == Some(125) && text(&o).1.contains("流していない"), "{o:?}");
+    std::fs::remove_file(f.dir.join("down")).unwrap();
+
+    // 流しているあいだにつながらなくなり、戻らない
+    let up = f.dir.join("up");
+    let c = f.spawn(&format!("touch '{}'; sleep 5", up.display()));
+    f.wait("up");
+    f.write("down", "");
+    // いまのつなぎも切る(読んでいる記録を無くすと、向こうの口が閉じる)
+    for job in f.jobs() {
+        std::fs::rename(&job, job.with_extension("gone")).unwrap();
+    }
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.code() == Some(125) && text(&o).1.contains("分からない"), "{o:?}");
+    std::fs::remove_file(f.dir.join("down")).unwrap();
+
+    // 向こうで、流す側が落ちた
+    std::fs::remove_file(&up).unwrap();
+    let late = f.dir.join("late");
+    let c = f.spawn(&format!("touch '{}'; sleep 4; touch '{}'", up.display(), late.display()));
+    f.wait("up");
+    let job = f.jobs().into_iter().find(|j| j.extension().is_none()).unwrap();
+    let pid: i32 = std::fs::read_to_string(job.join("pid")).unwrap().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    let o = c.wait_with_output().unwrap();
+    assert!(o.status.code() == Some(125) && text(&o).1.contains("居なくなった"), "{o:?}");
+    // 残っていたものは、次に同じ場所で流す前に落とす
+    ok(&f.run("sleep 5"));
+    assert!(!late.exists());
+
+    // 相手が決まっていなくても、流していないと分かる
+    std::fs::remove_file(f.dir.join("config/garenne/far.toml")).unwrap();
+    assert_eq!(f.run("exit 0").status.code(), Some(125));
+}
+
+#[test]
+fn keys_and_huge_files_are_not_sent() {
+    let f = Far::new("keys");
+    let refused = |why: &str| {
+        let o = f.run("exit 0");
+        assert!(o.status.code() == Some(125) && text(&o).1.contains(why), "{o:?}");
+        assert!(f.jobs().is_empty());
+    };
+    f.write("repo/.env", "A=1\n");
+    refused(".env");
+    std::fs::remove_file(f.repo().join(".env")).unwrap();
+    f.write("repo/a.txt", &format!("one\nt = ops{}{}\n", "_", "e".repeat(60)));
+    refused("a.txt");
+    f.write("repo/a.txt", "one\n");
+    git_in(&f.repo(), &["update-index", "--assume-unchanged", "a.txt"]);
+    refused("assume-unchanged");
+    git_in(&f.repo(), &["update-index", "--no-assume-unchanged", "a.txt"]);
+    git_in(&f.repo(), &["init", "-q", "inner"]);
+    git_in(
+        &f.repo().join("inner"),
+        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "1", "--allow-empty"],
+    );
+    refused("サブモジュール");
+    std::fs::remove_dir_all(f.repo().join("inner")).unwrap();
+    let lfs = ["version https://git-lfs", "github", "com/spec/v1\n"].join(".");
+    f.write("repo/lfs.bin", &lfs);
+    refused("LFS");
+    std::fs::remove_file(f.repo().join("lfs.bin")).unwrap();
+    std::fs::File::create(f.repo().join("big.bin")).unwrap().set_len(51 << 20).unwrap();
+    refused("big.bin");
+}
+
+#[test]
+fn stopping_here_stops_it_there() {
+    let f = Far::new("stop");
+    let c = f.spawn(&format!(
+        "trap 'echo bye; exit 9' INT; touch '{}'; while :; do sleep 0.1; done",
+        f.dir.join("up").display()
+    ));
+    f.wait("up");
+    unsafe { libc::kill(c.id() as i32, libc::SIGINT) };
+    let o = c.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), text(&o).0.as_str()), (Some(9), "bye\n"), "{o:?}");
+    // 受けたのと同じシグナルが届く
+    let up = f.dir.join("up2");
+    let c = f.spawn(&format!(
+        "trap 'echo int; exit 1' INT; trap 'echo term; exit 2' TERM; touch '{}'; while :; do sleep 0.1; done",
+        up.display()
+    ));
+    f.wait("up2");
+    unsafe { libc::kill(c.id() as i32, libc::SIGTERM) };
+    assert_eq!(text(&c.wait_with_output().unwrap()).0, "term\n");
+    // `nohup` で流したもの(SIGHUP を無視する)は、端末が閉じても続く
+    let script = format!("touch '{}'; sleep 1; echo done", f.dir.join("up3").display());
+    let far = f.command(&["run", "--", "sh", "-c", &script]);
+    let mut c = Command::new("sh");
+    c.args(["-c", "trap '' HUP; exec \"$0\" \"$@\""]).arg(far.get_program()).args(far.get_args());
+    c.current_dir(f.repo()).envs(far.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    let c = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    f.wait("up3");
+    unsafe { libc::kill(c.id() as i32, libc::SIGHUP) };
+    assert_eq!(text(&c.wait_with_output().unwrap()).0, "done\n");
+}
+
+#[test]
+fn the_door_takes_only_what_it_should() {
+    let f = Far::new("door");
+    let serve = |word: &str, ask: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        c.args(["far", "serve"]).env("HOME", f.dir.join("home")).env("SSH_ORIGINAL_COMMAND", word);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        let _ = std::io::Write::write_all(&mut c.stdin.take().unwrap(), ask.as_bytes());
+        c.wait_with_output().unwrap()
+    };
+    for word in ["", "sh", "git-receive-pack '/etc'", "git-upload-pack 'garenne.git'", "garenne-far; sh"] {
+        assert!(!serve(word, "").status.success(), "{word}");
+    }
+    let id = "0".repeat(40);
+    let start = |job: &str, dir: &str| {
+        let ask = serde_json::json!({"v": 1, "op": "start", "job": job, "commit": id, "tree": id, "dir": dir, "argv": ["true"], "keep": []});
+        text(&serve("garenne-far", &format!("{ask}\n"))).0
+    };
+    for (job, dir) in [("../../../x", ""), ("aaaaaaaaaa", "../.."), ("aaaaaaaaaa", "/etc")] {
+        assert!(start(job, dir).contains(r#""t":"no""#), "{job} {dir}");
+    }
+    let ask = serde_json::json!({"v": 99, "op": "hello"});
+    assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains("版が違う"));
+    // 同じ番号は1度だけ。中身が違えば断る
+    assert!(start("bbbbbbbbbb", "").contains(r#""t":"ok""#) && start("bbbbbbbbbb", "").contains(r#""t":"ok""#));
+    assert!(start("bbbbbbbbbb", "sub").contains("違う頼み"));
+    // 止める知らせが先に届いたら、あとから頼みが届いても流さない
+    let ask = serde_json::json!({"v": 1, "op": "stop", "job": "cccccccccc", "sig": libc::SIGTERM});
+    assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains(r#""t":"ok""#));
+    assert!(start("cccccccccc", "").contains(r#""t":"ok""#));
+    let ask = serde_json::json!({"v": 1, "op": "read", "job": "cccccccccc", "from": 0});
+    assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains(r#""signal":15"#));
+    // 届いていない中身では、流さない
+    let ask = serde_json::json!({"v": 1, "op": "read", "job": "bbbbbbbbbb", "from": 0});
+    assert!(text(&serve("garenne-far", &format!("{ask}\n"))).0.contains(r#""t":"failed""#));
+}

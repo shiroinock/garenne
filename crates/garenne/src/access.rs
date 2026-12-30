@@ -408,6 +408,7 @@ mod tests {
             start: "origin/main".into(),
             branch: format!("o/{n}"),
             worktree: format!("/w/{n}"),
+            origin: None,
             parent: None,
             by: None,
         }

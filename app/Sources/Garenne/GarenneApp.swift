@@ -139,6 +139,10 @@ struct MainView: View {
         let width = side.windowWidth
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
+        // ツールバーに入りきらないと、macOS は項目ごと隠す。操作されていることと、切るボタンが見えなくならないように、入らなければ
+        // ペインの上に重ねて出す(行を取ると、ターミナルの大きさが変わるので)
+        let middle: CGFloat = task != nil && inToolbar ? Self.wide - Self.others : 0
+        let badge = width >= Self.others + OperatingBadge.width + middle
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
         VStack(spacing: 0) {
             PanesWithSidebar(model: model, bottom: !bar) {
@@ -171,6 +175,12 @@ struct MainView: View {
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay { PaletteOverlay() }
+            // 角には、答える画面や看板やサイドバーの、閉じるボタンがある
+            .overlay(alignment: .top) {
+                if !badge {
+                    FloatingOperatingBadge(model: model)
+                }
+            }
             .background { WorkspaceAlerts() }
             .overlay(alignment: .bottom) {
                 if let e = model.error {
@@ -199,10 +209,11 @@ struct MainView: View {
                 if let task, inToolbar {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            .frame(width: width - Self.others)
+                            .frame(width: width - Self.others - (badge && !model.operating.isEmpty ? OperatingBadge.width : 0))
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
+                ToolbarItem(placement: .primaryAction) { if badge { OperatingBadge(model: model) } }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }

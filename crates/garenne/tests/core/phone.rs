@@ -123,7 +123,7 @@ pub fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Comman
     let mut l = Launcher::new();
     let t = Tailnet::start(&l);
     l.crash();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut cmd = garenne();
     cmd.env("GARENNE_FAKE_TAILSCALED", l.core.dir.join("tailscaled.sock"))
         .env("GARENNE_PHONE_PORT", "0")
         .env("GARENNE_USAGE_POLL_MS", "0")
@@ -429,13 +429,13 @@ fn a_registered_phone_is_told_only_the_count() {
     // Mac を触っているあいだは、数字だけ
     until(1);
     assert!(posts()[0].contains("badge") && !posts()[0].contains("alert"), "{}", sent());
-    // 離れたら、1回だけ鳴らす。続けて増えたら、数字だけ
+    // 離れたら、1回だけ鳴らす。続けて増えたら、鳴らさずに件数を書き替える
     std::fs::write(dir.join("idle"), "600").unwrap();
     until(2);
     assert!(posts()[1].contains("答え待ちが 1 件"), "{}", sent());
     ask("2つ目");
     until(3);
-    assert!(posts()[2].contains(":2") && !posts()[2].contains("alert"), "{}", sent());
+    assert!(posts()[2].contains("答え待ちが 2 件") && !posts()[2].contains("sound"), "{}", sent());
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(posts().len(), 3);
 
@@ -488,6 +488,74 @@ fn a_registered_phone_is_told_only_the_count() {
     assert!(!kept().contains("abcd1234"));
 }
 
+/// 出ている通知は、どこかで全部答えたら消す。アプリを開いて片付いていれば、数字だけを替える
+#[test]
+fn the_notice_goes_away_when_everything_is_answered() {
+    let (l, _t) = launch_with(|dir, cmd| {
+        let x = |p: &str, text: String| {
+            std::fs::write(dir.join(p), text).unwrap();
+            std::fs::set_permissions(dir.join(p), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        // 鍵を読まず、頼まれたものだけを書き残す子の振り
+        x(
+            "op",
+            format!(
+                "#!/bin/sh\necho '{{\"gone\":false,\"why\":null}}'\nwhile read -r l; do echo \"$l\" >> {}/jobs; echo '{{\"gone\":false,\"why\":null}}'; done\n",
+                dir.display()
+            ),
+        );
+        std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
+        std::fs::write(dir.join("config/garenne/push.toml"), format!("op = \"{}/op\"\n", dir.display())).unwrap();
+        let tpl = "GARENNE_APNS_KEY=op://v/i/k\nGARENNE_APNS_KEY_ID=op://v/i/k\nGARENNE_APNS_TEAM_ID=op://v/i/k\n";
+        std::fs::write(dir.join("config/garenne/push.env.tpl"), tpl).unwrap();
+        std::fs::write(dir.join("idle"), "600").unwrap();
+        cmd.env("GARENNE_PUSH_POLL_MS", "50").env("GARENNE_FAKE_IDLE", dir.join("idle"));
+    });
+    let dir = &l.core.dir;
+    let acts = || -> Vec<String> {
+        let all = std::fs::read_to_string(dir.join("jobs")).unwrap_or_default();
+        let of = |l: &str| serde_json::from_str::<Value>(l).unwrap()["note"].clone();
+        all.lines().map(|l| format!("{} {}", of(l)["act"].as_str().unwrap(), of(l)["count"])).collect()
+    };
+    let until = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(30);
+        while acts() != want {
+            assert!(Instant::now() < end, "{:?}", acts());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let mut s = Screen::subscribed(dir);
+    let site = on(&mut s);
+    let token = site.pair(&mut s);
+    assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
+    let answer = |id: &str| {
+        assert_eq!(site.post("/api/answer", &token, json!({"ask": id, "choice": "1"})).status, 200);
+    };
+    let (a, b) = (ask("1つ目"), {
+        until(&["ring 1"]);
+        ask("2つ目")
+    });
+    until(&["ring 1", "replace 2"]);
+    answer(&a);
+    until(&["ring 1", "replace 2", "replace 1"]);
+    answer(&b);
+    until(&["ring 1", "replace 2", "replace 1", "clear 0"]);
+    // 次の質問で、また鳴る。開いて片付いたあとは、出し直さない
+    let c = ask("3つ目");
+    until(&["ring 1", "replace 2", "replace 1", "clear 0", "ring 1"]);
+    let r = site.get("/api/state", &token).json();
+    assert_eq!(site.get(&format!("/api/state?since={}", r["stamp"].as_str().unwrap()), &token).status, 204);
+    let e = ask("4つ目");
+    let so_far = ["ring 1", "replace 2", "replace 1", "clear 0", "ring 1", "badge 2"];
+    until(&so_far);
+    answer(&c);
+    until(&[&so_far[..], &["badge 1"]].concat());
+    answer(&e);
+    until(&[&so_far[..], &["badge 1", "clear 0"]].concat());
+}
+
 /// 設定が無いあいだは、届け先と答え待ちがあっても、鍵を取り出さず、何も送らない
 #[test]
 fn nothing_is_told_without_the_setting() {
@@ -523,15 +591,39 @@ fn nothing_is_told_without_the_setting() {
     assert!(!std::fs::read_to_string(dir.join("called")).unwrap().contains("curl"));
 }
 
+const OP_VARS: [&str; 16] = [
+    "OP_ACCOUNT",
+    "OP_BIOMETRIC_UNLOCK_ENABLED",
+    "OP_CACHE",
+    "OP_CONFIG_DIR",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
+    "OP_DEBUG",
+    "OP_FORMAT",
+    "OP_INCLUDE_ARCHIVE",
+    "OP_INJECT_NO_WARNING",
+    "OP_ISO_TIMESTAMPS",
+    "OP_LOAD_DESKTOP_APP_SETTINGS",
+    "OP_RUN_NO_MASKING",
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_SESSION",
+    "OP_SESSION_example9",
+];
+
 /// op が返らなければ、1回で止めて窓口に知らせ、`push-check` が通るまで、本体を立て直しても呼ばない
 #[test]
 fn a_stuck_key_reader_is_called_only_once() {
     // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
     let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
+        // 残すのは、OP_ で始まる変数の名前と、引数と決まった値が合っていたかだけ(受け取った中身は、どこにも書かない)
         let op = format!(
-            "#!/bin/sh\necho \"$OP_LOAD_DESKTOP_APP_SETTINGS $OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n",
-            dir.display()
+            "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
+             [ \"$#|$1|$2|$3|$4|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|push-send' ] && [ \"$5\" -ef \"$(cat {d}/exe)\" ] \\\n\
+             && [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && ok=同じ || ok=違う\n\
+             echo \"$n$ok\" >> {d}/ops\nexec sleep 60\n",
+            d = dir.display()
         );
+        std::fs::write(dir.join("exe"), env!("CARGO_BIN_EXE_garenne")).unwrap();
         std::fs::write(dir.join("op"), op).unwrap();
         std::fs::set_permissions(dir.join("op"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
@@ -541,7 +633,9 @@ fn a_stuck_key_reader_is_called_only_once() {
         std::fs::write(dir.join("idle"), "600").unwrap();
         cmd.env("GARENNE_PUSH_POLL_MS", "50")
             .env("GARENNE_FAKE_IDLE", dir.join("idle"))
-            .env("GARENNE_PUSH_WAIT_MS", "8000");
+            .env("GARENNE_PUSH_WAIT_MS", "8000")
+            // 作り物。説明書の一覧にあるもの全部と、載っていないもの。決めたもののほかは、環境にあっても op に渡らない
+            .envs(OP_VARS.map(|k| (k, "x")));
     };
     let (mut l, _t) = launch_with(more);
     let dir = l.core.dir.clone();
@@ -567,11 +661,12 @@ fn a_stuck_key_reader_is_called_only_once() {
     wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
     wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(ops(), "false false\n");
+    let right = "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n";
+    assert_eq!(ops(), right, "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ");
 
     // 立て直しても、呼ばない
     l.crash();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut cmd = garenne();
     cmd.env("GARENNE_FAKE_TAILSCALED", dir.join("tailscaled.sock")).env("GARENNE_PHONE_PORT", "0");
     cmd.env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
@@ -586,13 +681,13 @@ fn a_stuck_key_reader_is_called_only_once() {
     assert_eq!(desk_inbox.matches("通知を止めた").count(), 1, "{desk_inbox}");
 
     // 確かめが通らなければ、止めたまま。通れば、始め直す
-    // 返らないほうはすぐ諦め、返るほうは、混んだ Mac でも待ちきる
     let check = |ms: &str| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
-        c.env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
+        c.envs(OP_VARS.map(|k| (k, "x"))).env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
     };
-    assert!(!check("300") && marker.exists());
+    assert!(!check("8000") && marker.exists());
+    assert_eq!(ops(), right.repeat(2), "push-check も、同じものだけを渡す");
     let op = format!("#!/bin/sh\necho again >> {}/ops\necho '{{\"gone\":false,\"why\":null}}'\n", dir.display());
     std::fs::write(dir.join("op"), op).unwrap();
     assert!(check("60000"));

@@ -41,8 +41,26 @@ impl Core {
 /// (外の origin に取りに行くと、人の画面にキーチェーンのダイアログが出る)
 pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ALLOW_PROTOCOL", "file")];
 
+/// 試験で garenne を立てる、ただ1つの入口。試験を流した人の環境(鍵が入っていることがある)と設定を渡さないように、環境を
+/// 空にして、要るものだけを入れる
+pub fn garenne() -> Command {
+    clean(env!("CARGO_BIN_EXE_garenne"))
+}
+
+/// garenne の写しや、garenne を呼ぶ包みを立てるときも、同じく環境を空にする
+pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(exe);
+    c.env_clear().env("HOME", "/nonexistent");
+    for k in ["PATH", "TMPDIR", "GARENNE_PTY_BIN"] {
+        if let Some(v) = std::env::var_os(k) {
+            c.env(k, v);
+        }
+    }
+    c
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut c = garenne();
     c.args(args)
         .envs(LOCAL_GIT)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
@@ -66,8 +84,8 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
 }
 
 pub fn spawn_core(dir: &Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_garenne"))
-        .arg("serve")
+    let mut c = garenne();
+    c.arg("serve")
         .envs(LOCAL_GIT)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
@@ -144,7 +162,7 @@ pub fn codex_log(dir: &Path, want: usize) -> Vec<String> {
 
 /// Codex の hook として呼ぶ(codex の場所は GARENNE_CODEX_BIN で振りを指す)
 pub fn codex_hook(dir: &Path, bin: &Path, input: &str) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut c = garenne();
     c.args(["codex", "session-start"])
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
@@ -251,7 +269,7 @@ impl Launcher {
         // 本体を、持ち手の場所を指して立て直す
         let _ = core.child.kill();
         let _ = core.child.wait();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut cmd = garenne();
         if codex_queue {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
         }
@@ -309,7 +327,7 @@ impl Launcher {
 
     pub fn restart_with(&mut self, env: &[(&str, &str)]) {
         self.core.child = {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+            let mut cmd = garenne();
             cmd.env("GARENNE_USAGE_POLL_MS", "0")
                 .env("GARENNE_WINDOWS_POLL_MS", "0")
                 .env("GARENNE_REVERTS_POLL_MS", "0")
@@ -349,7 +367,7 @@ impl Launcher {
     fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
-        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         c.env_remove("GARENNE_SESSION_ID");
         if let Some(s) = session {
             c.env("GARENNE_SESSION_ID", s);

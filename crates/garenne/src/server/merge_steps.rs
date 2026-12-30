@@ -75,7 +75,7 @@ fn ready(t: &TaskRec, head: &str, waited: Waited, told: &[String], write: Level)
         );
         return Ok(Ready::Ask(Consent::Resend, sent.to_string(), why));
     }
-    let at = github::origin(Path::new(&t.worktree))?;
+    let at = github::origin_as(Path::new(&t.worktree), t.origin.as_deref())?;
     // いまは、人がよいと言ったときだけ(任せる範囲の表と merge.toml では決まらない)
     if let Some(permit) = Permit::human(f, head) {
         return Ok(Ready::Go { at, url, base, permit });
@@ -104,7 +104,7 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     let at = wf.steps.iter().position(|s| s.id == f.at).context("定義に今の段が無い")?;
     let i =
         at + wf.steps[at..].iter().position(|s| builtin(s, Builtin::Merge)).context("このあとに、マージの段が無い")?;
-    let slug = github::origin(Path::new(&t.worktree))?;
+    let slug = github::origin_as(Path::new(&t.worktree), t.origin.as_deref())?;
     let nits_kept = merge::setting(&slug)?.nits.is_some()
         && write != Level::Ask
         && wf.steps[i..].iter().any(|s| builtin(s, Builtin::Nits));
@@ -259,7 +259,7 @@ fn leave(t: &TaskRec, going: &dyn Fn() -> bool) -> Result<Left> {
         return Ok(Left::Skipped("見送った小さい指摘は無い".into()));
     }
     let dir = Path::new(&t.worktree);
-    let at = github::origin(dir)?;
+    let at = github::origin_as(dir, t.origin.as_deref())?;
     let Some(issue) = merge::setting(&at)?.nits else {
         return Ok(Left::Skipped(format!(
             "小さい指摘が {} 件ある。書く issue の設定が無いので、記録に残すだけにした",
