@@ -57,6 +57,9 @@ pub fn unusual(x: &Facts) -> Vec<String> {
     }
     let open = x.pr.checks.iter().filter(|c| c.ok != Some(true));
     out.extend(open.map(|c| format!("CI が通っていない: {}", one_line(&c.name))));
+    // GitHub は、飛ばしたものも通ったものとして返す
+    let skipped = x.pr.checks.iter().filter(|c| c.required && c.skipped);
+    out.extend(skipped.map(|c| format!("必須の CI が、流されずに飛ばされた: {}", one_line(&c.name))));
     if x.pr.running > 0 {
         out.push("CI が、まだ終わっていない".into());
     }
@@ -196,13 +199,16 @@ mod tests {
     fn only_the_human_gives_the_permit() {
         let check = |name: &str, required, ok| Check { name: name.into(), required, ok, skipped: false, started: None };
         let (yes, no) = (Some(true), Some(false));
-        let ci: [Case<(Vec<Check>, usize)>; 8] = [
+        let skipped = |required| Check { skipped: true, ..check("b", required, yes) };
+        let ci: [Case<(Vec<Check>, usize)>; 10] = [
             ("緑", (vec![check("a", true, yes), check("b", false, yes)], 0), true),
             ("必須が無く緑", (vec![check("a", false, yes)], 0), true),
             ("赤", (vec![check("a", true, no)], 0), false),
             ("必須でないものが赤", (vec![check("a", true, yes), check("b", false, no)], 0), false),
             ("途中", (vec![check("a", true, None)], 0), false),
             ("必須でないものが途中", (vec![check("a", true, yes), check("b", false, None)], 0), false),
+            ("必須のものが飛ばされた", (vec![check("a", true, yes), skipped(true)], 0), false),
+            ("必須でないものが飛ばされた", (vec![check("a", true, yes), skipped(false)], 0), true),
             ("これから付く", (vec![check("a", true, yes)], 1), false),
             ("無し", (vec![], 0), false),
         ];
@@ -317,6 +323,6 @@ mod tests {
                 }
             }
         }
-        assert!(all == 8 * 10 * 7 * 4 * 2 * 5 * 4 && plain == 2 * 5 * 2 * 2, "{all} {plain}");
+        assert!(all == 10 * 10 * 7 * 4 * 2 * 5 * 4 && plain == 3 * 5 * 2 * 2, "{all} {plain}");
     }
 }
