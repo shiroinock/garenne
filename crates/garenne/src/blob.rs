@@ -36,12 +36,12 @@ pub fn put(data: &Path, bytes: &[u8]) -> Result<String> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_data()?;
-        std::fs::rename(&tmp, &path)?;
+        crate::discard::swap(&tmp, &path)?;
         std::fs::File::open(dir)?.sync_all()?;
         Ok(())
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::discard::file(&tmp);
     }
     written.with_context(|| format!("成果物を書けない: {}", path.display()))?;
     Ok(name)
@@ -76,12 +76,12 @@ pub fn put_file(data: &Path, file: &mut std::fs::File, limit: u64) -> Result<(St
         let dir = path.parent().context("置き場が無い")?;
         garenne_pty::create_private_dir(dir)?;
         // もうあっても中身は同じ(壊れていれば、これで直る)
-        std::fs::rename(&tmp, &path)?;
+        crate::discard::swap(&tmp, &path)?;
         std::fs::File::open(dir)?.sync_all()?;
         Ok((name, size))
     })();
     if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::discard::file(&tmp);
     }
     written
 }
@@ -114,10 +114,10 @@ pub fn show(data: &Path, name: &str, as_name: &str) -> Result<PathBuf> {
     let put = (|| {
         std::fs::copy(&from, &tmp)?;
         std::fs::set_permissions(&tmp, std::os::unix::fs::PermissionsExt::from_mode(0o400))?;
-        std::fs::rename(&tmp, &to)
+        crate::discard::swap(&tmp, &to)
     })();
     if put.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::discard::file(&tmp);
     }
     put.with_context(|| format!("成果物の写しを置けない: {}", to.display()))?;
     Ok(to)

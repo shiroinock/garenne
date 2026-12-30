@@ -172,7 +172,7 @@ fn trim_in(root: &Path, p: &Path) -> Result<u64> {
     // 試しの画面の写し(アプリの実行ファイル)も、組み立て直せる
     let app = t.path.join(APP);
     let mut sum = bytes(&app);
-    let _ = std::fs::remove_file(app);
+    let _ = discard::file(&app);
     let real = std::fs::canonicalize(root)?;
     // 脇に置いたものは、置いた場所の名前で見る
     let busy = |at: &Path| commands().map(|now| alive(&t.path, &now) || now.contains(&format!("{}/", at.display())));

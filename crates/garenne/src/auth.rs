@@ -145,7 +145,7 @@ pub(crate) fn ask_with(cmd: Command, input: &[u8], dir: &Path, limit: Limit) -> 
     let file = || -> std::io::Result<std::fs::File> {
         let path = dir.join(format!("ask-{}.in", crate::session::random_base36(8).map_err(std::io::Error::other)?));
         let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
-        let _ = std::fs::remove_file(&path);
+        let _ = crate::discard::file(&path);
         f.write_all(input)?;
         f.rewind()?;
         Ok(f)

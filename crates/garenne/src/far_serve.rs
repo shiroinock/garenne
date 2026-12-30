@@ -114,7 +114,7 @@ fn stop(root: &Path, job: &str, sig: i32) -> Result<()> {
     let dir = root.join("jobs").join(job);
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("stop.new"), sig.to_string())?;
-    Ok(std::fs::rename(dir.join("stop.new"), dir.join("stop"))?)
+    Ok(discard::swap(&dir.join("stop.new"), &dir.join("stop"))?)
 }
 
 /// 止めるよう頼まれていれば、そのシグナル
@@ -178,9 +178,9 @@ fn start(root: &Path, s: &Start) -> Result<()> {
     let at = dir.join("start.json");
     let new = dir.join("start.new");
     std::fs::write(&new, serde_json::to_vec(s)?)?;
-    std::fs::rename(&new, &at)?;
+    discard::swap(&new, &at)?;
     if let Err(e) = c.spawn() {
-        let _ = std::fs::remove_file(&at);
+        let _ = discard::file(&at);
         return Err(e).context("流す側を立てられない");
     }
     Ok(())
@@ -386,7 +386,7 @@ fn clear_left(mark: &Path) {
             unsafe { libc::killpg(group as i32, libc::SIGKILL) };
         }
     }
-    let _ = std::fs::remove_file(mark);
+    let _ = discard::file(mark);
 }
 
 fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std::process::ExitStatus> {
