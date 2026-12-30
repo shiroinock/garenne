@@ -7,7 +7,7 @@ use garenne::flow::Flow;
 use garenne::github::{Check, Seen};
 use garenne::permit::Facts;
 use garenne::task::PrState;
-use garenne::triage::{Changed, Input, Marks, Side, Verdict, triage};
+use garenne::triage::{Changed, Input, Side, Verdict, safe, triage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -52,6 +52,8 @@ struct Row {
     title: String,
     lines: u64,
     verdict: Verdict,
+    /// まだ安全と決めていないファイル
+    unlisted: Vec<String>,
 }
 
 fn text(v: &Value) -> String {
@@ -68,7 +70,8 @@ fn checks(n: u64, head: &str) -> Vec<Check> {
         }
     }
     let ok = |c: &Value| {
-        (c["status"] == "completed").then(|| matches!(c["conclusion"].as_str(), Some("success" | "neutral" | "skipped")))
+        (c["status"] == "completed")
+            .then(|| matches!(c["conclusion"].as_str(), Some("success" | "neutral" | "skipped")))
     };
     newest.iter().map(|(name, c)| Check { name: name.clone(), required: true, ok: ok(c), started: None }).collect()
 }
@@ -80,7 +83,7 @@ fn side<'a>(mode: &str, blob: &str, keep: &'a mut Vec<u8>) -> Side<'a> {
         "120000" | "160000" => Side::Link,
         _ => {
             *keep = out("git", &["cat-file", "blob", blob]);
-            std::str::from_utf8(keep).map_or(Side::Unread, Side::Text)
+            std::str::from_utf8(keep).map_or(Side::Unread, |text| Side::File { text, exec: mode == "100755" })
         }
     }
 }
@@ -113,7 +116,6 @@ fn one(pr: &Value) -> Row {
         .iter_mut()
         .map(|(path, m, [a, b])| Changed { path, before: side(&m[0], &m[2], a), after: side(&m[1], &m[3], b) })
         .collect();
-    let marks = Marks::read(&changed);
 
     // 手元の段は、どれも、いまの head で通っていたとする
     let mut steps = garenne::workflow::parse(WORKFLOW).unwrap().steps;
@@ -123,7 +125,9 @@ fn one(pr: &Value) -> Row {
         .zip(&steps)
         .map(|(i, s)| {
             json!({"n": i, "step": s.id, "head": head, "started_ms": 0, "ended_ms": 1, "result": "passed",
-                "review": {"agent": "claude", "tier": "heavy"}})
+                "review": {"agent": "claude", "tier": "heavy"},
+                "verify": {"agent": "claude", "tier": "standard", "procedures": ["v.md"],
+                    "checks": [{"procedure": 1, "did": "x", "result": "passed"}]}})
         })
         .collect();
     let flow = json!({"name": "change", "def": WORKFLOW, "at": "merge", "status": {"state": "ready"}, "runs": runs});
@@ -142,24 +146,15 @@ fn one(pr: &Value) -> Row {
     let files: Vec<String> = files.into_iter().collect();
     let facts =
         Facts { head: &head, pr: &seen, flow: &flow, steps: &steps, files: Some(&files), nits_kept: true, words: None };
-    let x = Input { facts: Some(facts), other_eye: Some(true), marks: Some(&marks), raised: Some(&[]) };
+    let x = Input { facts: Some(facts), changed: Some(&changed), other_eye: Some(&head), raised: Some(&[]) };
+    let unlisted = files.iter().filter(|f| safe(f).is_none()).cloned().collect();
     let count = |k: &str| listed.iter().map(|f| f[k].as_u64().unwrap()).sum::<u64>();
-    Row { n, title: text(&pr["title"]), lines: count("additions") + count("deletions"), verdict: triage(&x) }
-}
-
-/// わけを、種類(「:」の前)ごとに、名指ししたものを添えてまとめる
-fn kinds(why: &[String]) -> BTreeMap<String, Vec<String>> {
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for w in why {
-        let (kind, what) = w.split_once(": ").unwrap_or((w, ""));
-        out.entry(kind.into()).or_default().extend((!what.is_empty()).then(|| what.to_string()));
-    }
-    out
+    Row { n, title: text(&pr["title"]), lines: count("additions") + count("deletions"), verdict: triage(&x), unlisted }
 }
 
 fn main() {
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u64>().expect("番号と本数は、数で書く"));
-    let (last, count) = (args.next().unwrap_or(207), args.next().unwrap_or(60) as usize);
+    let (last, count) = (args.next().unwrap_or(207), args.next().unwrap_or(62) as usize);
     std::fs::create_dir_all(DATA).unwrap();
     let mut prs = pages("pulls", &format!("repos/{REPO}/pulls?state=closed&"), None);
     prs.retain(|p| !p["merged_at"].is_null() && p["number"].as_u64().unwrap() <= last);
@@ -174,47 +169,46 @@ fn main() {
         });
     }
 
-    let asks = |r: &Row| match &r.verdict {
-        Verdict::Go => BTreeMap::new(),
-        Verdict::Ask(why) => kinds(why),
+    let whys = |r: &Row| match &r.verdict {
+        Verdict::Go => vec![],
+        Verdict::Ask(why) => why.iter().map(|w| (w.what.clone(), w.files.clone())).collect(),
     };
     let go = rows.iter().filter(|r| r.verdict == Verdict::Go).count();
-    let mut by: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    let mut files: BTreeMap<&str, usize> = BTreeMap::new();
     for r in &rows {
-        let k = asks(r);
-        for name in k.keys() {
-            let e = by.entry(name.clone()).or_default();
-            *e = (e.0 + 1, e.1 + usize::from(k.len() == 1));
-        }
+        let kinds = whys(r).into_iter().map(|(what, _)| what.split(": ").next().unwrap().to_string());
+        kinds.collect::<BTreeSet<_>>().into_iter().for_each(|what| *by.entry(what).or_default() += 1);
+        r.unlisted.iter().for_each(|f| *files.entry(f).or_default() += 1);
     }
     let mut s = format!(
         "# 過去の PR に当てた結果\n\n`sketch/triage/run.sh` が書いたもの(手で直さない)。読み方と、読んで分かったことは [README.md](README.md)。\n\n\
          マージ済みの PR {} 本(#{}〜#{})。手元の検査・実機チェック・レビューの記録は見られないので、**そろっていたとして**当てた。CI は、本物の結果。\n\n\
          ## まとめ\n\n| 判定 | 本数 |\n|---|---|\n| 入れる | {go} |\n| 聞く | {} |\n\n\
-         1本に、わけがいくつも付くことがある。「それだけ」は、わけがその1つだけだった本数。\n\n| わけ | 本数 | それだけ |\n|---|---|---|\n",
+         | わけ(1本に、いくつも付く) | 本数 |\n|---|---|\n",
         rows.len(),
         rows.last().unwrap().n,
         rows[0].n,
         rows.len() - go
     );
-    let mut by: Vec<_> = by.into_iter().collect();
-    by.sort_by_key(|(name, (n, _))| (std::cmp::Reverse(*n), name.clone()));
-    for (name, (n, only)) in by {
-        s += &format!("| {name} | {n} | {only} |\n");
-    }
+    let most = |all: BTreeMap<String, usize>| {
+        let mut all: Vec<_> = all.into_iter().collect();
+        all.sort_by_key(|(name, n)| (std::cmp::Reverse(*n), name.clone()));
+        all
+    };
+    most(by).iter().for_each(|(name, n)| s += &format!("| {name} | {n} |\n"));
+    s += "\n## まだ安全と決めていないファイルのうち、よく変わるもの\n\n| ファイル | 本数 |\n|---|---|\n";
+    let files = most(files.into_iter().map(|(f, n)| (f.to_string(), n)).collect());
+    files.iter().take(15).for_each(|(f, n)| s += &format!("| `{f}` | {n} |\n"));
     s += "\n## PR ごと\n\n| 番号 | 題 | 行数 | 判定 | わけ |\n|---|---|---|---|---|\n";
     for r in &rows {
-        let k = asks(r);
-        let why: Vec<_> = k
-            .iter()
-            .map(|(name, what)| {
-                let what: Vec<_> = what.iter().map(|w| format!("`{}`", w.replace("crates/garenne/src/", ""))).collect();
-                if what.is_empty() { name.clone() } else { format!("{name}({})", what.join("・")) }
-            })
-            .collect();
-        let (title, why) = (r.title.replace('|', "\\|"), why.join("<br>").replace('|', "\\|"));
-        let verdict = if k.is_empty() { "入れる" } else { "**聞く**" };
-        s += &format!("| #{} | {title} | {} | {verdict} | {why} |\n", r.n, r.lines);
+        let why = whys(r).into_iter().map(|(what, files)| {
+            let files: Vec<_> = files.iter().map(|w| format!("`{}`", w.replace("crates/garenne/src/", ""))).collect();
+            if files.is_empty() { what } else { format!("{what}({})", files.join("・")) }
+        });
+        let why = why.collect::<Vec<_>>().join("<br>").replace('|', "\\|");
+        let verdict = if r.verdict == Verdict::Go { "入れる" } else { "**聞く**" };
+        s += &format!("| #{} | {} | {} | {verdict} | {why} |\n", r.n, r.title.replace('|', "\\|"), r.lines);
     }
     s += "\nわけの中のファイルの名前は、`crates/garenne/src/` を省いた。\n";
     std::fs::write("sketch/triage/result.md", s).unwrap();
