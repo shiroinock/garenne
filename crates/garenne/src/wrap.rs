@@ -595,6 +595,10 @@ fn launch(
         .env("GARENNE_BIN", exe)
         .env("GARENNE_CORE_SOCK", sock)
         .env("GARENNE_DATA_DIR", data);
+    // garenne が立てた会話の続きなら、同じ一時フォルダを使う
+    if let Some(dir) = crate::claude_tmp::of(id) {
+        cmd.env(crate::claude_tmp::ENV, dir);
+    }
     // 声かけのとおり `garenne inbox` と打てば、この garenne が走るよう、PATH の先頭に置く
     let path = std::env::var("PATH").unwrap_or_default();
     cmd.env("PATH", format!("{}:{path}", bin.display()));

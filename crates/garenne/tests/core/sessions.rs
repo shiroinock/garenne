@@ -6,6 +6,26 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+/// 立てる Claude の一時フォルダは、管理下の、会話ごとのフォルダにする。Codex には付けない。作れないところでも、立てるのは止めない
+#[test]
+fn claude_gets_its_own_temp_folder() {
+    let state = std::env::temp_dir().join(format!("gs{}", std::process::id()));
+    std::fs::create_dir_all(&state).unwrap();
+    let l = Launcher::with_env(&[("XDG_STATE_HOME", state.to_str().unwrap())]);
+    let id = ok(&l.cli(&["start", "claude", "--", "x"])).trim().to_string();
+    let dir = state.join("garenne/claude-tmp").join(&id);
+    let short = dir.as_os_str().len() + "/cc-socks/1234567.sock".len() <= 103;
+    let want = if short { dir.to_str().unwrap() } else { "" };
+    assert!(l.out("claude").contains(&format!("ENV CLAUDE_CODE_TMPDIR={want}")), "{:?}", l.out("claude"));
+    assert_eq!(dir.is_dir(), short);
+    ok(&l.cli(&["start", "codex", "--", "x"]));
+    assert!(l.out("codex").contains(&"ENV CLAUDE_CODE_TMPDIR=".to_string()));
+    let l = Launcher::with_env(&[("XDG_STATE_HOME", "/dev/null")]);
+    ok(&l.cli(&["start", "claude", "--", "x"]));
+    assert!(l.out("claude").contains(&"ENV CLAUDE_CODE_TMPDIR=".to_string()));
+    std::fs::remove_dir_all(&state).unwrap();
+}
+
 #[test]
 fn core_starts_lists_and_stops_sessions() {
     let l = Launcher::new();

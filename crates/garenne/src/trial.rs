@@ -56,10 +56,9 @@ const LINE_VERSION: u32 = 1;
 /// 置き場を作るところ。`scripts/verify.sh` と同じ場所(置き場の中では、外と同じところを `GARENNE_TRIALS` で指す)
 pub fn root() -> PathBuf {
     let abs = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let state = || abs("XDG_STATE_HOME").or_else(|| abs("HOME").map(|h| h.join(".local/state")));
     // ほかのフォルダを指していると、関係の無いものまで消しうるので、この形の場所だけを使う
     let set = abs("GARENNE_TRIALS").filter(|p| p.ends_with("garenne/trials"));
-    set.or_else(|| state().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
+    set.or_else(|| crate::state_home().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
 }
 
 /// 置き場の一覧(古いものから)。大きさは `measure` のときだけ測る
