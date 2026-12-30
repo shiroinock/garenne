@@ -3,7 +3,7 @@
 use crate::harness::*;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// ブラウザの振り。場所と名前だけが Chrome で、中身は知らせを待ち続ける garenne(窓は出さない)

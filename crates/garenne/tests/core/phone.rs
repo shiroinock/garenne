@@ -550,7 +550,7 @@ fn a_stuck_key_reader_is_called_only_once() {
         // 残すのは、OP_ で始まる変数の名前と、引数と決まった値が合っていたかだけ(受け取った中身は、どこにも書かない)
         let op = format!(
             "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
-             [ \"$#|$1|$2|$3|$4|$5|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|'\"$(cat {d}/exe)|push-send\" ] \\\n\
+             [ \"$#|$1|$2|$3|$4|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|push-send' ] && [ \"$5\" -ef \"$(cat {d}/exe)\" ] \\\n\
              && [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && ok=同じ || ok=違う\n\
              echo \"$n$ok\" >> {d}/ops\nexec sleep 60\n",
             d = dir.display()
@@ -593,11 +593,8 @@ fn a_stuck_key_reader_is_called_only_once() {
     wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
     wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(
-        ops(),
-        "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n",
-        "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ"
-    );
+    let right = "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n";
+    assert_eq!(ops(), right, "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ");
 
     // 立て直しても、呼ばない
     l.crash();
@@ -616,13 +613,13 @@ fn a_stuck_key_reader_is_called_only_once() {
     assert_eq!(desk_inbox.matches("通知を止めた").count(), 1, "{desk_inbox}");
 
     // 確かめが通らなければ、止めたまま。通れば、始め直す
-    // 返らないほうはすぐ諦め、返るほうは、混んだ Mac でも待ちきる
     let check = |ms: &str| {
         let mut c = garenne();
         c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
-        c.env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
+        c.envs(OP_VARS.map(|k| (k, "x"))).env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
     };
-    assert!(!check("300") && marker.exists());
+    assert!(!check("8000") && marker.exists());
+    assert_eq!(ops(), right.repeat(2), "push-check も、同じものだけを渡す");
     let op = format!("#!/bin/sh\necho again >> {}/ops\necho '{{\"gone\":false,\"why\":null}}'\n", dir.display());
     std::fs::write(dir.join("op"), op).unwrap();
     assert!(check("60000"));
