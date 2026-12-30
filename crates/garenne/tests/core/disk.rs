@@ -38,4 +38,11 @@ fn a_low_disk_empties_only_idle_slots() {
     }
     assert!(done_slot.join("memo.txt").exists(), "組み立てたもののほかは残す");
     assert!(going_slot.join("target/CACHEDIR.TAG").exists() && mine.join("target/CACHEDIR.TAG").exists());
+    // もう一度組み立てられて、また空にしたら、数に出る
+    built(&done_slot);
+    let back = || std::fs::read_to_string(&log).unwrap_or_default().contains("\"back\":1");
+    while done_slot.join("target").exists() || !back() {
+        assert!(Instant::now() < until, "{}", std::fs::read_to_string(&log).unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

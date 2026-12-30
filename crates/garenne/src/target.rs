@@ -58,6 +58,10 @@ pub fn tidy(slot: &Path, data: &Path, keep: Keep) {
     if !real(slot).zip(root).is_some_and(|(s, r)| s.starts_with(r)) {
         return;
     }
+    // cargo は、試験を流すあいだは鍵を放しているので、これから動かすものを消しうる。次の回にする
+    if building(slot) {
+        return;
+    }
     let from = SystemTime::now();
     let file = data.join("targets.jsonl");
     let back = back(slot, &file);

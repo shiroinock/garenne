@@ -135,7 +135,8 @@ pub fn tightened(
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     let before =
         text.lines().rev().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).find(|t| !t.emptied.is_empty());
-    let built = |s: &&PathBuf| s.join("target").exists();
+    // 今回また空にしたものも、組み立て直されていた
+    let built = |s: &&PathBuf| emptied.contains(s) || s.join("target").exists();
     let back = before.map_or(0, |t| t.emptied.iter().filter(built).count());
     let used_before = last(data).map(|l| l.used());
     let look = measure(data);

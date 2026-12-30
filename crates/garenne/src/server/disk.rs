@@ -22,6 +22,8 @@ pub(super) async fn after_step(core: Arc<Core>) {
 
 /// 段が流れていなくても、空きが減ったら片付ける(見るのは空きと、前に量ったものだけなので、軽い)
 pub(super) async fn watch(core: Arc<Core>, every: Duration) {
+    // 前の本体が、消している途中で終わったもの(線を越えていなくても)
+    let _ = tokio::task::spawn_blocking(finish).await;
     loop {
         tokio::time::sleep(every).await;
         tighten(core.clone()).await;
@@ -53,26 +55,31 @@ pub(super) async fn tighten(core: Arc<Core>) {
     let _ = tokio::task::spawn_blocking(write).await;
 }
 
+/// 枠の置き場所で、消している途中だったものの続きをする
+fn finish() {
+    let Some(root) = crate::worktree::root().ok().and_then(|r| std::fs::canonicalize(r).ok()) else { return };
+    let busy = |p: &Path| crate::trial::commands().map(|now| now.contains(&format!("{}/", p.display())));
+    if let Err(e) = crate::discard::resume(&root, busy) {
+        eprintln!("garenne: 片付けの続きができない: {e:#}");
+    }
+}
+
 async fn run(core: &Arc<Core>, level: Level, emptied: &mut Vec<PathBuf>) -> Result<()> {
     let keep = level.keep();
     let Some(root) = crate::worktree::root().ok().and_then(|r| std::fs::canonicalize(r).ok()) else { return Ok(()) };
     // 仕事の記録にある枠だけ(人が置いたものと、ほかの置き場の garenne の枠には触らない。リンクに替えてあれば、先は別の枠かもしれない)
+    let real = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
     let slots = |all: BTreeSet<PathBuf>| -> BTreeSet<PathBuf> {
-        let real = |p: &&PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
-        let all = all.iter().filter(real).filter_map(|p| std::fs::canonicalize(p).ok());
-        all.filter(|p| p.starts_with(&root)).collect()
+        all.iter().filter_map(|p| std::fs::canonicalize(p).ok()).filter(|p| p.starts_with(&root)).collect()
     };
-    let known = slots(with_tasks(core, |t| Ok(t.all().map(|t| PathBuf::from(&t.worktree)).collect())).await?);
-    let (data, all, top) = (core.data_dir.clone(), known.clone(), root.clone());
+    let known: BTreeSet<PathBuf> =
+        with_tasks(core, |t| Ok(t.all().map(|t| PathBuf::from(&t.worktree)).collect())).await?;
+    let known = slots(known.into_iter().filter(real).collect());
+    let (data, all) = (core.data_dir.clone(), known.clone());
     tokio::task::spawn_blocking(move || {
-        // 前に、消している途中で本体が終わったもの
-        let busy = |p: &Path| crate::trial::commands().map(|now| now.contains(&format!("{}/", p.display())));
-        if let Err(e) = crate::discard::resume(&top, busy) {
-            eprintln!("garenne: 片付けの続きができない: {e:#}");
-        }
+        finish();
         crate::trial::tidy(keep);
-        // 組み立てたものを動かしている枠は、これから動かすものを消すかもしれないので、次の回にする
-        all.iter().filter(|s| !crate::target::building(s)).for_each(|s| crate::target::tidy(s, &data, keep));
+        all.iter().for_each(|s| crate::target::tidy(s, &data, keep));
     })
     .await?;
     steps::tidy_claude(core.clone(), keep, true).await;
@@ -87,6 +94,7 @@ async fn run(core: &Arc<Core>, level: Level, emptied: &mut Vec<PathBuf>) -> Resu
         // 見てから脇に置くまでに、仕事が枠を使い始めないように。消すのは、鍵を放してから(ほかの頼みを待たせない)
         let gone = {
             let _slots = core.slots.lock().await;
+            // こちらは、リンクの先も守る
             let open = slots(with_tasks(core, |t| Ok(t.used_worktrees())).await?);
             if open.contains(&slot) {
                 continue;
@@ -98,7 +106,10 @@ async fn run(core: &Arc<Core>, level: Level, emptied: &mut Vec<PathBuf>) -> Resu
             Ok(None) => {}
             Ok(Some(gone)) => {
                 emptied.push(slot);
-                tokio::task::spawn_blocking(move || gone.remove()).await??;
+                // 1つ消せなくても、残りは片付ける
+                if let Err(e) = tokio::task::spawn_blocking(move || gone.remove()).await? {
+                    eprintln!("garenne: 使っていない枠を片付けられない: {e:#}");
+                }
             }
             Err(e) => eprintln!("garenne: 使っていない枠を片付けられない: {e:#}"),
         }
