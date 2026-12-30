@@ -1,16 +1,40 @@
 name: App trial
 
-# Runs one screen trial of the macOS app on a GitHub-hosted Mac, to see whether trials can run there at all.
+# Runs the screen trials of the macOS app (docs/verify/app.md) on a GitHub-hosted Mac, one after another.
 # Started by hand only (needs write access to this repository), never by a pull request.
 # All data in the trial is made up. The pictures are public while they last, so they expire after a day.
 on:
   workflow_dispatch:
     inputs:
       trial:
-        description: Which trial to run
+        description: Which trial to run (the list is in scripts/verify-all.sh)
         type: choice
-        options: [phone-operate]
-        default: phone-operate
+        options:
+          - all
+          - switcher
+          - palette
+          - views
+          - asks
+          - pictures
+          - phone
+          - phone-operate
+          - notify
+          - zoom
+          - zoomback
+          - desk
+          - handed
+          - quote
+          - status
+          - monitor
+          - answer
+          - answer-out
+          - kanban
+          - image
+          - viewer
+          - "1"
+          - detach
+          - keys
+        default: all
 
 permissions:
   contents: read
@@ -22,7 +46,7 @@ jobs:
     # Not in forks, even when their owner starts it there.
     if: ${{ github.repository == 'shiroinock/garenne' }}
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
@@ -43,31 +67,19 @@ jobs:
           nix develop -c cargo build
           swift build --package-path app
 
-      - name: Trial
+      # The table is on the summary page of the run. One failed trial does not stop the others.
+      - name: Trials
         env:
           TRIAL: ${{ inputs.trial }}
         run: |
           git config --global user.name trial
           git config --global user.email trial@example.invalid
-          G="$(scripts/verify.sh new)"
-          echo "G=$G" >> "$GITHUB_ENV"
-          scripts/verify.sh answer "$G"
-          scripts/verify.sh app "$G" "$TRIAL" 60
-
-      - name: Logs
-        if: ${{ !cancelled() }}
-        run: |
-          tail -n 60 "$G"/*.log || true
-          ls -l "$G"/shots/* || true
-          grep -q 'SELFTEST done' "$G/$TRIAL.log"
-          ! grep 'SELFTEST BAD' "$G/$TRIAL.log"
-        env:
-          TRIAL: ${{ inputs.trial }}
+          scripts/verify-all.sh "$RUNNER_TEMP/trials" "$TRIAL"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: shots
-          path: ${{ env.G }}/shots/
+          name: trials
+          path: ${{ runner.temp }}/trials/
           retention-days: 1
           if-no-files-found: ignore
