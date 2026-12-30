@@ -82,7 +82,7 @@ pub const LEAD: [Duty; 10] = [
          `garenne task pr link <予定の番号> <PR の番号か URL>` で結び付ける。PR を出さないタスクなら、終わったら \
          `garenne task done`。前の PR の上に積むなら `--on <下の番号>` を足す。下がマージされたら、本体が取り込みを GitHub に頼み、\
          知らせる。\n",
-        short: "出す PR は `garenne task pr plan <題>` で予定に足し、作ったら `garenne task pr link` で結び付ける(タスクを2つ持つなら、どちらにも `--task <ID>`)。全部がマージされたら `garenne task clean`。",
+        short: "出す PR は `garenne task pr plan <題>` で予定に足し(チケットの最後の PR なら `--last`、続きがあるなら `--more`)、作ったら `garenne task pr link` で結び付ける(タスクを2つ持つなら、どちらにも `--task <ID>`)。全部がマージされたら `garenne task clean`。",
     },
 ];
 

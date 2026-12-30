@@ -78,12 +78,17 @@ async fn facts(core: &Arc<Core>, me: &str, role: Option<Role>, desk: Option<Stri
     });
     out.extend(asked.await?.iter().map(|(id, q)| format!("人の答えを待っている質問:{id} {}", title(q))));
     if role == Some(Role::Lead) {
-        for p in tasks.iter().flat_map(|t| &t.prs).filter(|p| matches!(p.state, PrState::Open | PrState::NotCreated)) {
-            out.push(match &p.url {
-                Some(u) => format!("開いている PR:{} {u} {}", p.n, title(&p.title)),
-                None => format!("出す予定の PR:{} {}", p.n, title(&p.title)),
-            });
+        for t in &tasks {
+            for p in t.prs.iter().filter(|p| matches!(p.state, PrState::Open | PrState::NotCreated)) {
+                let (n, name) = (p.n, title(&p.title));
+                out.push(match &p.url {
+                    Some(u) => format!("開いている PR:{} の {n} {u} {name}", t.id),
+                    None => format!("出す予定の PR:{} の {n} {name}", t.id),
+                });
+            }
         }
     }
+    // 端末に出すときに見える形へ直されると長くなるので、長さを数える前に直しておく
+    out.iter_mut().for_each(|l| *l = crate::visible_line(l));
     Ok(out)
 }
