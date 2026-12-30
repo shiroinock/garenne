@@ -1385,6 +1385,10 @@ async fn run() -> Result<()> {
         }
         Cmd::Records { compare: Some(old), json } => {
             let a = garenne::records::ask(old);
+            // 読み手が途中で閉じても(`| head -1` など)、「戻せる」の 0 で終わらない
+            if a.verdict.code() != 0 {
+                garenne_pty::fail_if_stdout_closes();
+            }
             if *json {
                 println!("{}", serde_json::to_string_pretty(&a)?);
             } else {
