@@ -580,6 +580,16 @@ extension SelfTest {
             await until { model.error != nil }
             check("quote-after error=\(model.error ?? "-")", model.error?.contains(model.name(of: lead)) == true)
             model.error = nil
+            // キーがほかへ移っていても、質問の画像は、同じリードに向かう
+            let other = NSTextField(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+            w.contentView?.addSubview(other)
+            w.makeFirstResponder(other)
+            await rest(0.4)
+            Quote.shared.run(images: ["\(shots)/1-pane.png"])
+            await until { model.error != nil }
+            check("quote-picture responder-in=\(AskPaneView.contains(w.firstResponder)) error=\(model.error ?? "-")", !AskPaneView.contains(w.firstResponder) && model.error?.contains(model.name(of: lead)) == true)
+            other.removeFromSuperview()
+            model.error = nil
         }
         // ほかのワークスペースを見て戻っても、答えた跡は残る
         let here = ws.current

@@ -75,7 +75,8 @@ final class Quote {
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
-        guard let (pane, session) = target() else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
+        // 画像は、選んだあとにキーがほかへ移っていることがある
+        guard let (pane, session) = target(pictures: m.text == nil && !onKanban) else { return refuse("引用を入れるエージェントのペインが、このワークスペースに無い", "no-agent", m.count) }
         guard accepts(session, m) else { return }
         // 入れているあいだに、人がほかへ移ったかを見る
         func place() -> [String] { [ws.current.uuidString, ws.focused.uuidString, "\(state.isOpen)", "\(KanbanState.shared.isOpen)", "\(SwitcherState.takesKeys)"] }
@@ -237,11 +238,13 @@ final class Quote {
     }
 
     /// 入れる先:手前がエージェントならそのペイン、そうでなければ、見えているもののうち最後に手前だったエージェント
-    private func target() -> (UUID, SessionView)? {
+    /// `pictures` は、ペインの画像だけを入れるときか
+    private func target(pictures: Bool) -> (UUID, SessionView)? {
         let ws = Workspace.shared, agents = ws.panes.compactMap { p in Self.agent(in: p).map { (p.id, $0) } }
-        // 質問のペインの文なら、答えるモードと同じに、その質問の相手へ(答え終えたあとも、覚えている質問から引く)。相手のターミナルが
+        // 質問のペインの文と画像なら、答えるモードと同じに、その質問の相手へ(答え終えたあとも、覚えている質問から引く)。相手のターミナルが
         // 見えていなければ、ほかのエージェントには入れない
-        if let v = ws.focusedPane.flatMap({ TerminalStore.shared.existing($0.id) }) as? AskPaneView, AskPaneView.contains(v.window?.firstResponder) {
+        if let v = ws.focusedPane.flatMap({ TerminalStore.shared.existing($0.id) }) as? AskPaneView,
+           pictures || AskPaneView.contains(v.window?.firstResponder) {
             let s = v.memory.last.flatMap(AnswerState.partner(of:))
             return agents.first { $0.1.id == s?.id }
         }
