@@ -114,7 +114,7 @@ struct AskCard: View {
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !answersFirst { background }
             Picker("答え", selection: draft.choice) {
-                ForEach(ask.choices, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
+                ForEach(ask.choices, id: \.key) { $0.shown($0.label).tag(String?.some($0.key)) }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
@@ -150,8 +150,21 @@ struct AskCard: View {
             // 知らせの本文と同じに、URL とファイルを押せるようにする
             NoticeBody(text: b, cwd: model.cwd(of: ask))
         }
+        if let d = ask.detail {
+            DisclosureGroup("くわしく") {
+                NoticeBody(text: d, cwd: model.cwd(of: ask)).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
+}
+
+extension Choice {
+    /// 案の名前と、選ぶと何が起きるか
+    func shown(_ name: String) -> Text {
+        guard let effect else { return Text(name) }
+        return Text("\(Text(name))\n\(Text(effect).font(.callout).foregroundStyle(.secondary))")
+    }
 }
 
 /// 答えに添える文の欄。長ければ折り返して伸びる。

@@ -147,6 +147,11 @@ struct RunView: View {
                         picking: picking, quote: quoting(ask),
                         // 書く欄の上には重ねて開けない(閉じたあとで、不意に開いてしまう)
                         opens: writing == nil)
+                    if let detail = ask.detail {
+                        DisclosureGroup("くわしく") {
+                            Text(detail).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                     Spacer(minLength: 20)
                     choices(ask)
                 }
@@ -198,7 +203,11 @@ struct RunView: View {
                     guard pull == 0, !moving else { return }
                     if c.text == nil { round.answer(c, to: ask) } else { writing = Writing(ask: ask, choice: c) }
                 } label: {
-                    Text(c.label).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                    VStack(spacing: 2) {
+                        Text(c.label)
+                        if let e = c.effect { Text(e).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)

@@ -93,6 +93,13 @@
           "description": "人の言葉を伝えて許せるのは、窓口だけ",
           "type": "boolean"
         },
+        "detail": {
+          "description": "閉じておき、開けば読めるようにする、くわしいこと",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "direct": {
           "description": "人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない",
           "type": "boolean"
@@ -219,6 +226,13 @@
     "Choice": {
       "description": "選べること",
       "properties": {
+        "effect": {
+          "description": "選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "key": {
           "type": "string"
         },

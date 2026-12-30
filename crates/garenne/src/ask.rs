@@ -30,6 +30,9 @@ pub struct Ask {
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub choices: Vec<Choice>,
     /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -62,6 +65,9 @@ impl Ask {
 pub struct Choice {
     pub key: String,
     pub label: String,
+    /// 選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
     /// 選ぶときに添える文が要るなら、その名前
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -222,7 +228,7 @@ pub fn other() -> Choice {
 }
 
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
-    Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
+    Choice { key: key.into(), label: label.into(), effect: None, text: text.map(Into::into) }
 }
 
 /// 人に上げるときに背景へ添える、リードか窓口の見立て
@@ -355,6 +361,7 @@ impl TaskRec {
             ticket: None,
             question,
             background,
+            detail: None,
             choices,
             human: false,
             direct: false,

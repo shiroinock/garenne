@@ -21,6 +21,8 @@ struct AskShown: Codable, Equatable, Sendable {
     var agent: Bool
     var background: String?
     var choices: [Choice]
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    var detail: String?
     var id: String
     var images: [ImageShown]
     /// 人の番(でなければ、リードが対応中)
@@ -46,6 +48,8 @@ struct BoardShown: Codable, Equatable, Sendable {
 
 /// 選べること
 struct Choice: Codable, Equatable, Sendable {
+    /// 選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す
+    var effect: String?
     var key: String
     var label: String
     /// 選ぶときに添える文が要るなら、その名前

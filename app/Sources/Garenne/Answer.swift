@@ -868,12 +868,17 @@ private struct AnswerQuestion: View {
             Text(a.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let b = a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let more = a.detail {
+                DisclosureGroup("くわしく") {
+                    NoticeBody(text: more, cwd: model.cwd(of: a)).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if state.stillAsked {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(a.choices.enumerated()), id: \.element.key) { i, c in
                         // 1つずつ別の Picker にする(まとめると、↑↓ で移っただけで選ばれてしまい、いるところの枠も付けられない)
                         Picker(c.label, selection: Binding(get: { d.choice }, set: { draft.wrappedValue.choice = $0; state.go(.choice(i)) })) {
-                            Text("\(i + 1). \(c.label)").tag(String?.some(c.key))
+                            c.shown("\(i + 1). \(c.label)").tag(String?.some(c.key))
                         }
                         .pickerStyle(.radioGroup).labelsHidden().disabled(d.sending)
                         .frame(maxWidth: .infinity, alignment: .leading)

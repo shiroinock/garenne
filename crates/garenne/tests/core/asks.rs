@@ -55,11 +55,23 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
         assert!(!o.status.success(), "{o:?}");
         String::from_utf8(o.stderr).unwrap()
     };
-    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青", "--background", "青がよいと思う"];
+    let ask = [
+        "ask",
+        "色はどちらにするか",
+        "--option",
+        "赤",
+        "赤になる",
+        "--option",
+        "青",
+        "青になる",
+        "--background",
+        "青がよいと思う",
+    ];
+    let ask = [&ask[..], &["--detail", "印刷で試した"]].concat();
     // 答えを知らせる先が分からないものは聞けない
     assert!(err(l.cli(&ask)).contains("セッションから"));
     assert!(err(l.cli_as(Some("claude-zzzzzz"), &ask)).contains("動いているセッションでない"));
-    assert!(err(l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤"])).contains("2〜8 個"));
+    assert!(err(l.cli_as(Some(&me), &["ask", "色は", "--option", "赤", "赤になる"])).contains("2〜8 個"));
 
     // 画面に出て、選んで答えると、聞いたセッションに届く
     let mut s = Screen::subscribed(&l.core.dir);
@@ -69,6 +81,9 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
         (&asks[0]["id"], &asks[0]["from"], &asks[0]["human"]),
         (&id.as_str().into(), &me.as_str().into(), &true.into())
     );
+    // くわしいことは、背景と分けて渡す
+    assert_eq!((&asks[0]["background"], &asks[0]["detail"]), (&"青がよいと思う".into(), &"印刷で試した".into()));
+    assert!(ok(&l.cli(&["asks"])).contains("くわしく:\n    印刷で試した"));
     assert!(asks[0]["task"].is_null() && asks[0]["choices"].as_array().unwrap().len() == 3, "{asks:?}");
     // 本体が落ちても、聞いたことは残る
     l.crash_and_restart();
@@ -135,7 +150,7 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let repo = repo_with_origin(&dir);
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let ask = ["ask", "続きも出すか", "--choice", "出す", "--choice", "出さない"];
+    let ask = ["ask", "続きも出すか", "--option", "出す", "出すになる", "--option", "出さない", "出さないになる"];
     let until = |what: &str, f: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !f() {
@@ -170,7 +185,7 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
 
     // 切り捨てた背景では聞かない(上限のすぐあとに改行があっても)
     let long = format!("{}\n大事な行", "a".repeat(256 * 1024));
-    let args = ["ask", "色は", "--choice", "赤", "--choice", "青", "--background", "-"];
+    let args = ["ask", "色は", "--option", "赤", "赤になる", "--option", "青", "青になる", "--background", "-"];
     let o = cli_at(&l.core.dir, Some(&desk), &args, Some(&long));
     assert!(String::from_utf8_lossy(&o.stderr).contains("背景が長すぎる"), "{o:?}");
 
@@ -194,7 +209,7 @@ fn the_desk_hears_a_human_answer_to_someone_else_without_being_woken() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "色決め"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
-    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青"];
+    let ask = ["ask", "色はどちらにするか", "--option", "赤", "赤になる", "--option", "青", "青になる"];
     let peek = |who: &str| {
         let s = ok(&l.cli(&["inbox", "--peek", "--json", "--session", who]));
         serde_json::from_str::<Vec<serde_json::Value>>(&s).unwrap()
@@ -248,8 +263,14 @@ fn a_question_says_what_it_holds_up() {
     let l = Launcher::new();
     let id = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
     let ask = |more: &[&str]| {
-        let o =
-            l.cli_as(Some(&id), &[&["ask", "並びは", "--choice", "新しい順", "--choice", "名前順"][..], more].concat());
+        let o = l.cli_as(
+            Some(&id),
+            &[
+                &["ask", "並びは", "--option", "新しい順", "新しい順になる", "--option", "名前順", "名前順になる"][..],
+                more,
+            ]
+            .concat(),
+        );
         let q = ok(&o).trim().to_string();
         let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
         let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
@@ -260,6 +281,6 @@ fn a_question_says_what_it_holds_up() {
     assert!(told.contains("待たずに進める"), "{told}");
     assert_eq!(ask(&["--background", "見立て"]).0, "見立て");
     assert!(ask(&[]).0.is_null());
-    let o = l.cli_as(Some(&id), &["ask", "x", "--choice", "a", "--choice", "b", "--blocks", " "]);
+    let o = l.cli_as(Some(&id), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
 }

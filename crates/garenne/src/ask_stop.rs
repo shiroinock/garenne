@@ -96,7 +96,7 @@ fn unquoted(text: &str) -> String {
 }
 
 /// 許しを聞いている数:(て|で)(も)?(よい|いい|良い)(です|でしょう)か(半角か全角の ?)
-fn asks(text: &str) -> usize {
+pub(crate) fn asks(text: &str) -> usize {
     let one = |t: &str| {
         let t = t.strip_prefix(['て', 'で'])?;
         let t = t.strip_prefix('も').unwrap_or(t);

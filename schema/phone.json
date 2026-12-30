@@ -65,6 +65,13 @@
           },
           "type": "array"
         },
+        "detail": {
+          "description": "閉じておき、開けば読めるようにする、くわしいこと",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -140,6 +147,13 @@
     "Choice": {
       "description": "選べること",
       "properties": {
+        "effect": {
+          "description": "選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "key": {
           "type": "string"
         },

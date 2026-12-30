@@ -1091,6 +1091,9 @@ struct AskShown {
     question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     images: Vec<ImageShown>,
     choices: Vec<crate::ask::Choice>,
     /// 人の番(でなければ、リードが対応中)
@@ -1184,6 +1187,7 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
                 id: a.id,
                 question: a.question,
                 background: a.background,
+                detail: a.detail,
                 choices: a.choices,
             }
         };
