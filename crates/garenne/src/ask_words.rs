@@ -384,6 +384,8 @@ pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'st
 /// 人が飛ばすと決めた段で、何を確かめていないか(分からなければ、段の名前)
 fn waived(f: &Flow, s: &Step, head: &str) -> Vec<String> {
     let run = f.runs.iter().rev().find(|r| r.step == s.id && r.head == head && r.verify.is_some());
+    // 確かめているあいだに中身が変わった回の結果は、使わない(段を丸ごと省いたことになる)
+    let run = run.filter(|r| r.verify.as_ref().is_some_and(|v| !v.moved));
     let bad = run.and_then(|r| r.verify.as_ref()).into_iter().flat_map(|v| &v.checks);
     let bad = bad.filter_map(|c| {
         let what = c.plain.as_ref().map_or(&c.did, |p| &p.tried);
@@ -746,6 +748,12 @@ mod tests {
         runs.push(json!({"step": "merge", "result": "void"}));
         let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
         assert!(a.background.unwrap().contains("手順 1 つ:結果が返ってこなかった"));
+        let mut runs = verify(vec![check(1, "passed", None), check(2, "unverified", None)]).as_array().unwrap().clone();
+        runs[0]["verify"]["moved"] = true.into();
+        runs.push(json!({"step": "verify", "result": "waived"}));
+        runs.push(json!({"step": "merge", "result": "void"}));
+        let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
+        assert!(a.background.unwrap().contains("実機チェック(人が、このまま進めると決めた)"));
         let some = vec![check(1, "failed", Some("x が出ない")), check(2, "failed", None), check(2, "unverified", None)];
         let a = asked("verify", json!({"limit": true}), verify(some));
         assert_eq!(a.choices[1].label, "このまま進める(x が出ない。ほか 2 件)");

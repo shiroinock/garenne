@@ -619,8 +619,28 @@ async fn get(core: &Arc<Core>, id: &str) -> Result<Ticket> {
 }
 
 async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
-    let id = id.to_string();
-    with_tickets(core, move |t| t.shift(&id, m)).await
+    let key = id.to_string();
+    let (old, now) = with_tickets(core, move |t| {
+        let old = t.get(&key)?.clone();
+        Ok((old, t.shift(&key, m)?))
+    })
+    .await?;
+    // 取りやめる・担当から外す・担当を替えると、その仕事にもらっていたマージの許しは取り消す。動いたすぐあとに書く(知らせるのを
+    // 待つあいだに、マージされないように)
+    let what = match now.state {
+        State::Cancelled => "取りやめた",
+        State::Assigned => "ほかの担当に渡した",
+        State::Todo | State::Candidate => "担当から外した",
+        State::Done => return Ok(now),
+    };
+    let holder = old.assignee().map(|a| a.task.clone());
+    with_tasks(core, move |t| {
+        t.take_back(&format!("この仕事のチケットを、{what}"), |t| {
+            holder.as_ref() == Some(&t.id) || t.flow.iter().any(|f| f.ticket.as_ref() == Some(&old.id))
+        })
+    })
+    .await?;
+    Ok(now)
 }
 
 fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {

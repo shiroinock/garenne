@@ -392,10 +392,10 @@ fn read_seen(out: &str) -> Result<Seen> {
     })
 }
 
-/// PR をマージする(マージコミットだけ。`head` から動いていたら、GitHub が断る)
-pub fn merge(dir: &Path, at: &Slug, url: &str, head: &str) -> Result<()> {
+/// PR をマージする(マージコミットだけ。許しの commit から動いていたら、GitHub が断る)
+pub fn merge(dir: &Path, at: &Slug, url: &str, permit: &crate::permit::Permit) -> Result<()> {
     let n = number(at, url)?.to_string();
-    gh(dir, &["pr", "merge", &n, "-R", &at.to_string(), "--merge", "--match-head-commit", head]).map(drop)
+    gh(dir, &["pr", "merge", &n, "-R", &at.to_string(), "--merge", "--match-head-commit", permit.head()]).map(drop)
 }
 
 /// PR のブランチの更新を頼んだ結果
