@@ -176,11 +176,12 @@ fn note_held(q: &mut Queue, data: &Path, why: Option<&str>, started: &[Job], lim
         q.held.remove(&id);
         crate::disk::wait_ended(data, id, since, end);
     }
-    if let Some((why, j)) = why.zip(q.held_now(limits, sites, crate::room::mac_has_room))
-        && !q.held.contains_key(&j.id)
-    {
-        q.held.insert(j.id, crate::store::now_ms());
-        crate::disk::wait_begun(data, j.id, &j.cmd, j.task, why);
+    let Some(why) = why else { return };
+    for j in q.held_now(limits, sites, crate::room::mac_has_room) {
+        if let std::collections::btree_map::Entry::Vacant(e) = q.held.entry(j.id) {
+            e.insert(crate::store::now_ms());
+            crate::disk::wait_begun(data, &j, why);
+        }
     }
 }
 
@@ -359,8 +360,8 @@ pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
         let all: Vec<String> = full.iter().cloned().chain(warning).collect();
         let mut v = q.view(limits, &sites, (!all.is_empty()).then(|| all.join("\n")));
         // いつ空くかは分からないので、始まる見込みを出さない
-        for j in v.waiting.iter_mut().filter(|j| full.is_some() && j.job.weight == crate::queue::Weight::Heavy) {
-            (j.eta_ms, j.ends_ms) = (None, None);
+        for j in v.waiting.iter_mut().filter(|j| full.is_some() && q.needs_disk(&j.job, &sites)) {
+            (j.eta_ms, j.ends_ms, j.disk) = (None, None, true);
         }
         v
     })
@@ -441,7 +442,14 @@ pub(super) async fn queue_run(
         sent: None,
         host: None,
     };
-    let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
+    let add = move |q: &mut Queue| {
+        let got = q.add(job);
+        if nested {
+            q.inside.insert(got.0);
+        }
+        got
+    };
+    let (id, mut turn) = with_queue(&core, add).await?;
     pump(&core).await;
     let first = Response { ok: true, queue: Some(queue_view(&core).await?), queued: Some(id), ..Default::default() };
     let begun = std::time::Instant::now();
@@ -504,7 +512,11 @@ pub(super) async fn queue_run(
     }
     .await;
     // もう流し始めていれば、何もしない
-    with_queue(&core, move |q| q.leave(id)).await?;
+    let left = move |q: &mut Queue| {
+        q.inside.remove(&id);
+        q.leave(id)
+    };
+    with_queue(&core, left).await?;
     // 後ろのものを待たせていたなら、始める
     pump(&core).await;
     waited

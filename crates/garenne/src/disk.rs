@@ -91,15 +91,20 @@ impl Level {
     }
 }
 
+/// 線と、設定が読めないので既定にしたなら、そのわけ
+fn limits() -> (Limits, Option<String>) {
+    match Limits::load() {
+        Ok(l) => (l, None),
+        Err(e) => (Limits::default(), Some(crate::visible_line(&format!("{e:#}")))),
+    }
+}
+
 /// いまの具合。使っている量は、最後に量ったもの(古すぎれば使わない)、空きは、いまのもの
 pub fn level_now(data: &Path) -> Level {
     if every().is_none() {
         return Level::Fine;
     }
-    let limits = Limits::load().unwrap_or_else(|e| {
-        eprintln!("garenne: ディスクの線は、既定のものを使う: {e:#}");
-        Limits::default()
-    });
+    let limits = limits().0;
     let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < 2 * EVERY_MS;
     Level::of(last(data).filter(fresh).map(|l| l.used()), least_free(data), &limits)
 }
@@ -109,8 +114,9 @@ pub fn short(data: &Path) -> Option<String> {
     if level_now(data) != Level::Low {
         return None;
     }
-    let free_gb = Limits::load().unwrap_or_default().free_gb;
-    Some(short_text(least_free(data)?, free_gb))
+    let (limits, bad) = limits();
+    let bad = bad.map(|why| format!("。設定が使えないので、既定の線で見ている({why})")).unwrap_or_default();
+    Some(short_text(least_free(data)?, limits.free_gb) + &bad)
 }
 
 fn short_text(free: u64, free_gb: u64) -> String {
@@ -131,6 +137,9 @@ struct Wait {
     at_ms: u64,
     /// 列での番号(本体を立て直すと、同じものでも変わる)
     id: u64,
+    /// 頼んだプロセス(本体を立て直して並び直しても、同じ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proc: Option<(u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cmd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -161,22 +170,47 @@ fn note_wait(data: &Path, line: &Wait) {
     }
 }
 
-pub fn wait_begun(data: &Path, id: u64, cmd: &str, task: Option<String>, why: &str) {
-    let (cmd, why) = (Some(cmd.into()), Some(why.into()));
-    note_wait(data, &Wait { v: 1, at_ms: crate::store::now_ms(), id, cmd, task, why, end: None, held_ms: None });
+pub fn wait_begun(data: &Path, job: &crate::queue::Job, why: &str) {
+    let (cmd, why, task) = (Some(job.cmd.clone()), Some(why.into()), job.task.clone());
+    let at_ms = crate::store::now_ms();
+    note_wait(data, &Wait { v: 1, at_ms, id: job.id, proc: job.proc, cmd, task, why, end: None, held_ms: None });
 }
 
 pub fn wait_ended(data: &Path, id: u64, since: u64, end: WaitEnd) {
     let at_ms = crate::store::now_ms();
     let held_ms = Some(at_ms.saturating_sub(since));
-    note_wait(data, &Wait { v: 1, at_ms, id, cmd: None, task: None, why: None, end: Some(end), held_ms });
+    note_wait(data, &Wait { v: 1, at_ms, id, proc: None, cmd: None, task: None, why: None, end: Some(end), held_ms });
 }
 
-/// `from` からあとに、重い処理を待たせた回数と、合わせた長さ(まだ待っている分は入らない)
+/// `from` からあとに、重い処理を待たせた回数と、合わせた長さ(まだ待っている分の長さは入らない)
 pub fn waits_since(data: &Path, from: u64) -> (usize, u64) {
     let text = std::fs::read_to_string(data.join("disk-wait.jsonl")).unwrap_or_default();
-    let all = text.lines().filter_map(|l| serde_json::from_str::<Wait>(l).ok()).filter(|w| w.at_ms >= from);
-    all.fold((0, 0), |(n, ms), w| (n + usize::from(w.end.is_none()), ms + w.held_ms.unwrap_or(0)))
+    waits_in(&text, from)
+}
+
+fn waits_in(text: &str, from: u64) -> (usize, u64) {
+    struct Held {
+        id: u64,
+        proc: Option<(u32, u64)>,
+        from: u64,
+        to: Option<u64>,
+    }
+    let mut all: Vec<Held> = Vec::new();
+    for w in text.lines().filter_map(|l| serde_json::from_str::<Wait>(l).ok()) {
+        let mut open = all.iter_mut().rev().filter(|h| h.to.is_none());
+        if w.end.is_some() {
+            if let Some(h) = open.find(|h| h.id == w.id) {
+                h.to = Some(w.at_ms);
+            }
+        } else if let Some(h) = open.find(|h| w.proc.is_some() && h.proc == w.proc) {
+            // 待っているあいだに本体が替わり、並び直した
+            h.id = w.id;
+        } else {
+            all.push(Held { id: w.id, proc: w.proc, from: w.at_ms, to: None });
+        }
+    }
+    let all: Vec<_> = all.iter().filter(|h| h.to.unwrap_or(h.from) >= from).collect();
+    (all.len(), all.iter().filter_map(|h| Some(h.to?.saturating_sub(h.from.max(from)))).sum())
 }
 
 /// きつく片付けた記録の1行(`<データの置き場>/tight.jsonl`)
@@ -552,6 +586,21 @@ mod tests {
         assert!(c.units >= 1 && c.incremental >= 1);
         let t = short_text(29 * GB, 30);
         assert!(t.contains("空き 29.0 GB。あと 1.0 GB 空けば"), "{t}");
+    }
+
+    /// 本体が替わっても1回と数え、長さは、見ている期間に入る分だけ
+    #[test]
+    fn waits_are_counted_once() {
+        let begin = |at: u64, id: u64, pid: u32| {
+            format!("{{\"v\":1,\"at_ms\":{at},\"id\":{id},\"proc\":[{pid},1],\"cmd\":\"c\"}}\n")
+        };
+        let end =
+            |at: u64, id: u64| format!("{{\"v\":1,\"at_ms\":{at},\"id\":{id},\"end\":\"started\",\"held_ms\":1}}\n");
+        let text = [begin(100, 1, 7), begin(200, 5, 7), begin(210, 6, 8), end(250, 5), end(260, 6)].concat();
+        assert_eq!(waits_in(&text, 0), (2, 150 + 50));
+        assert_eq!(waits_in(&text, 240), (2, 10 + 20));
+        assert_eq!(waits_in(&text, 255), (1, 5));
+        assert_eq!((waits_in(&begin(100, 1, 7), 0), waits_in(&begin(100, 1, 7), 101)), ((1, 0), (0, 0)));
     }
 
     #[test]

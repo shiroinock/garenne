@@ -357,6 +357,9 @@ pub struct JobView {
     /// 終わる時刻の見込み(流し始めの見込みか、流す長さが分からなければ無い。いつもより長引いているものにも無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_ms: Option<u64>,
+    /// この機械のディスクの空きを待つもの(空きが足りないときだけ)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disk: bool,
     /// 流せる先が決まらないわけ(待っているものだけ)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<String>,
@@ -372,6 +375,8 @@ pub struct Queue {
     pub full: bool,
     /// ディスクの空きを待っているもの(ID と、待ち始めた時刻)
     pub held: BTreeMap<u64, u64>,
+    /// 枠を持ったものの中から頼まれた、待っているもの
+    pub inside: BTreeSet<u64>,
     path: PathBuf,
     next: u64,
     /// 待っているものと、順番が来たと伝える口
@@ -403,6 +408,7 @@ impl Queue {
         let mut q = Queue {
             full: false,
             held: BTreeMap::new(),
+            inside: BTreeSet::new(),
             path,
             next: 1,
             waiting: Vec::new(),
@@ -646,13 +652,30 @@ impl Queue {
     }
 
     /// ディスクの空きが足りていれば、いま始まっていたもの(枠の空きを待っているだけのものは入れない)
-    pub fn held_now(&mut self, limits: Limits, sites: &[Site], room: impl Fn() -> bool) -> Option<Job> {
+    pub fn held_now(&mut self, limits: Limits, sites: &[Site], room: impl Fn() -> bool) -> Vec<Job> {
         if !std::mem::take(&mut self.full) {
-            return None;
+            return Vec::new();
         }
-        let next = self.next_ready(limits, sites, room);
+        // 始まったことにしながら、次を見る。見終えたら、元に戻す
+        let (now, before) = (now_ms(), self.running.len());
+        let mut taken = Vec::new();
+        while let Some((i, aside, sent)) = self.next_ready(limits, sites, &room) {
+            let got = self.waiting.remove(i);
+            self.running.push(Job { started_ms: Some(now), aside, sent, ..got.0.clone() });
+            taken.push((i, got));
+        }
+        let next = self.running.split_off(before);
+        for (i, got) in taken.into_iter().rev() {
+            self.waiting.insert(i, got);
+        }
         self.full = true;
-        next.map(|(i, ..)| self.waiting[i].0.clone())
+        next.into_iter().filter(|j| j.is_here() && j.weight == Weight::Heavy).collect()
+    }
+
+    /// この機械のディスクの空きを待つものか(ほかの実行先でしか流せないものは、待たない)
+    pub fn needs_disk(&self, j: &Job, sites: &[Site]) -> bool {
+        let at = self.pick(j, sites, true, &BTreeSet::new());
+        j.weight == Weight::Heavy && at.is_ok_and(|s| s.is_none_or(|s| s.at == HERE))
     }
 
     pub fn is_waiting(&self, id: u64) -> bool {
@@ -669,7 +692,11 @@ impl Queue {
         let now = now_ms();
         let count = |f: &dyn Fn(&Job) -> bool| self.running.iter().filter(|j| f(j)).count();
         let heavy = count(&|j| j.takes_heavy(now)) < limits.heavy;
-        let light = count(&|j| j.is_here() && j.weight == Weight::Light) < limits.light;
+        let lights = count(&|j| j.is_here() && j.weight == Weight::Light);
+        // 軽いものが、中から頼んだ重いものを待っているだけなら、その軽い枠は空いているとみなす(ディスクの空きは、いつ戻るか分からない)
+        let stuck = self.waiting.iter().filter(|(j, _)| self.inside.contains(&j.id) && j.weight == Weight::Heavy);
+        let stuck = if self.full { stuck.count().min(lights) } else { 0 };
+        let light = lights - stuck < limits.light;
         let asides = count(&|j| j.aside);
         let short = asides < limits.short;
         let alone = self.alone_running();
@@ -949,6 +976,7 @@ impl Queue {
             usual_ms: self.usual(job),
             eta_ms,
             ends_ms: ends(job, eta_ms),
+            disk: false,
             hold: None,
         };
         // 枠ごとの、空くまでの見込み(分からなければ None)
@@ -1570,7 +1598,7 @@ fn tell_waiting(res: &crate::proto::Response) {
         q.running.iter().filter(same).count(),
         q.waiting[..i].iter().filter(same).count(),
     );
-    if let Some(w) = q.warning.as_ref().filter(|_| q.waiting[i].job.weight == Weight::Heavy) {
+    if let Some(w) = q.warning.as_ref().filter(|_| q.waiting[i].disk) {
         eprintln!("garenne: 注意:{}", crate::visible(w));
     }
 }
@@ -2160,5 +2188,26 @@ mod tests {
         assert_eq!(command_line(&argv), r"sh -c 'echo '\''a'\'' b' ''");
         let shown = [5_000, 65_000, 660_000, 3_900_000].map(length);
         assert_eq!(shown, ["5秒", "1分05秒", "11分", "1時間05分"]);
+    }
+
+    /// ディスクの空きが足りないあいだ:始まっていたはずのものを全部数え、列は元のまま。軽い枠を持って待つものがあっても、軽いものは始まる
+    #[test]
+    fn a_full_disk_holds_heavy_work_but_never_light() {
+        let (mut q, dir) = queue("full");
+        q.full = true;
+        let two = Limits { heavy: 2, light: 1, short: 0 };
+        let (ids, _turns): (Vec<u64>, Vec<_>) =
+            ["a", "b", "c"].iter().zip(1..).map(|(c, n)| q.add(job(c, Weight::Heavy, Priority::Normal, n))).unzip();
+        assert!(q.start_ready(two, &[], || true).is_empty());
+        assert_eq!(names(&q.held_now(two, &[], || true)), ["a", "b"]);
+        assert!(q.full && q.running().is_empty() && ids.iter().all(|id| q.is_waiting(*id)));
+        let (outer, _turn) = q.add(job("outer", Weight::Light, Priority::Normal, 10));
+        assert_eq!(names(&q.start_ready(two, &[], || true)), ["outer"]);
+        let (_light, _wait) = q.add(job("light", Weight::Light, Priority::Normal, 11));
+        assert!(q.start_ready(two, &[], || true).is_empty());
+        q.inside.insert(ids[0]);
+        assert_eq!(names(&q.start_ready(two, &[], || true)), ["light"]);
+        q.finish(outer);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
