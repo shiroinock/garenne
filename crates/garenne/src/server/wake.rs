@@ -17,7 +17,7 @@ pub(super) struct Wake {
     bell: tokio::sync::Notify,
     /// 窓口に、ほかのセッションから報告・質問・知らせが届いた
     pub(super) reported: tokio::sync::Notify,
-    /// クラウドに出す番のもので、まだ知らせていないものがある
+    /// クラウドに未依頼のもので、まだ知らせていないものがある
     cloud: std::sync::atomic::AtomicBool,
     /// チケットが変わったので、クラウドに出すかを見直す
     pub(super) placing: tokio::sync::Notify,
@@ -35,7 +35,7 @@ impl Wake {
         self.bell.notify_one();
     }
 
-    /// クラウドに出す番のものを、知らせる
+    /// クラウドに未依頼のものを、知らせる
     pub(super) fn cloud(&self) {
         if !self.cloud.swap(true, std::sync::atomic::Ordering::SeqCst) {
             self.bell.notify_one();
@@ -130,7 +130,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let (c, d) = (core.clone(), desk.clone());
         if tokio::task::spawn_blocking(move || c.lock().wake_waiting(&d, |body| !only_arrived(body))).await?? {
             // 余裕ができたことは、前の知らせの「始めない」と食い違うので、渡ってから知らせる
-            // クラウドに出す番のことも、残らず伝える
+            // クラウドに未依頼のことも、残らず伝える
             let again = !turns.is_empty() || pending.iter().any(|(c, _)| *c == Cause::Room);
             return Ok(again.then_some(Duration::ZERO));
         }
@@ -321,13 +321,13 @@ fn undecided_text(ready: &[Ticket]) -> Option<String> {
     })
 }
 
-/// クラウドに出す番のもので、まだ知らせていないもの。Mac の空きとは関わりなく知らせる。`told` は、前に知らせて、まだ残っている数
+/// クラウドに未依頼のもので、まだ知らせていないもの。Mac の空きとは関わりなく知らせる。`told` は、前に知らせて、まだ残っている数
 fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64, told: usize) -> String {
     let ids: Vec<&str> = turns.iter().map(|t| t.0.as_str()).collect();
     let mut s = format!(
-        "クラウドに出す番のチケットが {} 件ある({})。この Mac の空きは待たなくてよい。`garenne ticket cloud <ID>` で出る文を、クラウドの\
-         新しいセッションに頼み、`garenne ticket cloud <ID> --sent <セッションの番号> --branch <ブランチ>` で書く(書くまで、出す番のまま\
-         残る)。出さないなら `garenne ticket cloud <ID> --back --why <わけ>` で手元に戻す。",
+        "クラウドに未依頼のチケットが {} 件ある({})。この Mac の空きは待たなくてよい。`garenne ticket cloud <ID>` で出る文を、クラウドの\
+         新しいセッションに頼み、`garenne ticket cloud <ID> --sent <セッションの番号> --branch <ブランチ>` で書く(書くまで、未依頼のまま\
+         残る)。頼まないなら `garenne ticket cloud <ID> --back --why <わけ>` で手元に戻す。",
         ids.len(),
         listed(ids.iter().copied())
     );
@@ -336,7 +336,7 @@ fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64, told: u
     }
     let late: Vec<&str> = turns.iter().filter(|t| t.2).map(|t| t.0.as_str()).collect();
     if !late.is_empty() {
-        s.push_str(&format!("{} は、出す番のまま {limit} 分を過ぎている。", listed(late.iter().copied())));
+        s.push_str(&format!("{} は、クラウドに未依頼のまま {limit} 分を過ぎている。", listed(late.iter().copied())));
     }
     if !ask.is_empty() {
         s.push_str(&format!(

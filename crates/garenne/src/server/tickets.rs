@@ -238,9 +238,9 @@ pub(super) async fn ticket_change(
     let before = ready_ids(core).await?;
     let res = change(core, act, from, who.clone(), screen).await;
     if res.is_ok() {
-        // 当てはまらなくなった出す番のものを、窓口が出す前に取りやめる。新しく出すかは、裏で決める
+        // 当てはまらなくなった未依頼のものを、窓口が出す前に取りやめる。新しく出すかは、裏で決める
         if let Err(e) = with_tickets(core, |ts| ts.drop_turns(&Default::default(), None)).await {
-            eprintln!("garenne: クラウドに出す番のチケットを見直せない: {e:#}");
+            eprintln!("garenne: クラウドに未依頼のチケットを見直せない: {e:#}");
         }
     }
     // 直したあとの取りやめだけを記録できなかったときも、裏で取りやめる
@@ -720,10 +720,11 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
     Ok((t, asked))
 }
 
-/// クラウドに出す番か、出してあるものを、手元のリードに渡さない
+/// クラウドに未依頼か、出してあるものを、手元のリードに渡さない
 fn not_in_cloud(t: &Ticket) -> Result<()> {
     let Some(o) = &t.cloud else { return Ok(()) };
-    let now = if o.turn() { "クラウドに出す番な" } else { "クラウドのセッションに出してある" };
+    let now =
+        if o.turn() { "クラウドに未依頼(これから頼む)な" } else { "クラウドに依頼済みな" };
     bail!(
         "チケット {0} は、{now}ので、手元のリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
         t.id

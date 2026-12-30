@@ -1,4 +1,4 @@
-//! チケットをクラウドのセッションに出すこと
+//! チケットをクラウドのセッションに出すこと(「指摘」の番号は、#244 のレビューのもの)
 
 use crate::harness::*;
 use crate::tickets::{refused, unread};

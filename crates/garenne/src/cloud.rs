@@ -45,7 +45,7 @@ impl Where {
 pub struct Limits {
     /// クラウドに出しておく数の上限(0 なら出さない)
     pub max: usize,
-    /// 出す番のまま、これだけ過ぎたら、もう1度知らせる(分)
+    /// 未依頼のまま、これだけ過ぎたら、もう1度知らせる(分)
     pub remind_minutes: u64,
 }
 
@@ -100,7 +100,7 @@ pub struct Stay {
     pub why: String,
 }
 
-/// クラウドに出すと決めたこと。セッションの番号(`ran.sent`)が無いあいだは「出す番」
+/// クラウドに出すと決めたこと。セッションの番号(`ran.sent`)が無いあいだは「クラウドに未依頼」
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Out {
     #[serde(flatten)]
@@ -110,12 +110,12 @@ pub struct Out {
 }
 
 impl Out {
-    /// まだ出していない(出す番)か
+    /// まだ出していない(未依頼)か
     pub fn turn(&self) -> bool {
         self.ran.sent.is_none()
     }
 
-    /// 出す番になった時刻
+    /// 未依頼になった時刻
     pub fn since(&self) -> u64 {
         self.ran.at_ms.unwrap_or(0)
     }
@@ -125,7 +125,7 @@ impl Out {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "did", rename_all = "snake_case")]
 pub enum Did {
-    /// 出すと決めた(出す番になった)
+    /// 出すと決めた(未依頼になった)
     Turn { ran: Ran },
     /// 出さないと決めた
     Stay { stay: Stay },
@@ -144,7 +144,7 @@ pub enum Did {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
         why: String,
-        /// 手元に戻すと人か窓口が決めた(どこでできるかを付け直すまで、また出す番にしない)
+        /// 手元に戻すと人か窓口が決めた(どこでできるかを付け直すまで、また未依頼にしない)
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep: bool,
     },
@@ -157,7 +157,7 @@ pub struct Look<'a> {
     pub waiting: Vec<String>,
     /// 公開のリポジトリか。確かめられなければ、そのわけ
     pub public: Result<bool, String>,
-    /// クラウドに出してある数(出す番のものも、場所を取っているとみなして数える)
+    /// クラウドに出してある数(未依頼のものも、場所を取っているとみなして数える)
     pub out: usize,
     pub max: usize,
 }
@@ -184,7 +184,7 @@ pub fn decide(l: &Look) -> Result<Ran, Stay> {
     };
     let space = match l.out < l.max {
         true => Space::Free,
-        false => Space::Busy(format!("クラウドに {} 件出してあり、上限({} 件)に達している", l.out, l.max)),
+        false => Space::Busy(format!("クラウドに頼むものが {} 件あり、上限({} 件)に達している", l.out, l.max)),
     };
     let facts = [("os", "linux"), ("data", "public")].map(|(k, v)| (k.to_string(), v.to_string())).into();
     let hold = match places::choose(&needs, &[Offer { name: CLOUD.into(), facts, space }], None) {

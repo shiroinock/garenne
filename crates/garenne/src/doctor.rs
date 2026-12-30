@@ -84,13 +84,13 @@ pub struct Report {
     pub setups: Vec<crate::setup::Unused>,
     /// 残っている試しの置き場
     pub trials: Vec<crate::trial::Trial>,
-    /// クラウドに出す番のまま、決めた時間を過ぎたチケット
+    /// クラウドに未依頼のまま、決めた時間を過ぎたチケット
     pub cloud: Vec<LateTurn>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
 }
 
-/// クラウドに出す番のまま、決めた時間を過ぎたチケット
+/// クラウドに未依頼のまま、決めた時間を過ぎたチケット
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
 pub struct LateTurn {
     pub ticket: String,
@@ -187,7 +187,7 @@ pub async fn run(data: &Path) -> Result<Report> {
             let late = known.turns.late(at_ms, s.remind_ms()).into_iter().filter(|t| t.2);
             r.cloud = late.map(|(ticket, at, _)| LateTurn { ticket, age_ms: at_ms.saturating_sub(at) }).collect();
         }
-        Err(e) => r.unknown.push(format!("クラウドに出す番のチケットを見られない: {e:#}")),
+        Err(e) => r.unknown.push(format!("クラウドに未依頼のチケットを見られない: {e:#}")),
     }
     if data.is_dir() {
         let line = Line {
@@ -700,9 +700,9 @@ pub fn print(r: &Report) {
         line("  一覧は `garenne trials`。止まっていて2日より古いものを消すなら: garenne trials sweep".into());
     }
 
-    line(format!("クラウドに出す番のまま残っているチケット: {} 件", r.cloud.len()));
+    line(format!("クラウドに未依頼のまま残っているチケット: {} 件", r.cloud.len()));
     for t in &r.cloud {
-        line(format!("  {}: 出す番になって {}", t.ticket, length(t.age_ms)));
+        line(format!("  {}: 未依頼になって {}", t.ticket, length(t.age_ms)));
     }
     if !r.cloud.is_empty() {
         line("  出すなら `garenne ticket cloud <ID>`、手元に戻すなら `--back --why <わけ>` を付ける".into());

@@ -164,13 +164,13 @@ pub struct Ticket {
     /// どこでできるか
     #[serde(default, skip_serializing_if = "Where::undecided")]
     pub place: Where,
-    /// クラウドに出す番か、出してある(手元のリードには渡さない)
+    /// クラウドに未依頼か、出してある(手元のリードには渡さない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cloud: Option<Out>,
     /// クラウドに出さないと本体が決めたわけ(まだ決めていなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stay: Option<Stay>,
-    /// 人か窓口が、クラウドに出すのを取りやめて手元に戻した(`place` を付け直すまで、また出す番にしない。取りやめて未着手に戻しても
+    /// 人か窓口が、クラウドに出すのを取りやめて手元に戻した(`place` を付け直すまで、また未依頼にしない。取りやめて未着手に戻しても
     /// 同じ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub returned: bool,
@@ -226,7 +226,7 @@ impl Ticket {
         self.moves.last().filter(|_| self.state == State::Assigned)?.assignee.as_ref()
     }
 
-    /// クラウドに出す番で、まだ出していないか
+    /// クラウドに未依頼で、まだ出していないか
     pub fn cloud_turn(&self) -> bool {
         self.cloud.as_ref().is_some_and(Out::turn)
     }
@@ -478,7 +478,7 @@ pub enum TicketAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
     },
-    /// 出す番のチケットで、クラウドのセッションを立てた
+    /// 未依頼のチケットで、クラウドのセッションを立てた
     CloudSent {
         id: String,
         session: String,
@@ -514,7 +514,7 @@ pub struct Leads {
     /// 渡せるチケットの題か説明に、同じリポジトリのリードが変えているファイルが出てくるもの
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overlaps: Vec<Overlap>,
-    /// クラウドに出す番のチケット(`ready` には入れない)
+    /// クラウドに未依頼のチケット(`ready` には入れない)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud: Vec<Ticket>,
 }
@@ -644,7 +644,7 @@ pub struct Woke {
     pub causes: Vec<Cause>,
     /// そのとき渡せたものと、状態を変えた回数
     pub tickets: Vec<(String, usize)>,
-    /// 知らせた、クラウドに出す番のもの
+    /// 知らせた、クラウドに未依頼のもの
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cloud: Vec<Turn>,
     /// その回の印([`crate::proto::Notice::once`])
@@ -659,7 +659,7 @@ impl Woke {
     }
 }
 
-/// クラウドに出す番のチケットと、出す番になった時刻と、決めた時間を過ぎているか
+/// クラウドに未依頼のチケットと、未依頼になった時刻と、決めた時間を過ぎているか
 pub type Turn = (String, u64, bool);
 
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
@@ -705,7 +705,7 @@ pub struct Tickets {
     last_woke: u64,
     /// 最後に知らせた回の印
     last_once: Option<String>,
-    /// 窓口に知らせた、クラウドに出す番のもの(出す番になったときと、時間を過ぎたときの、1度ずつ)
+    /// 窓口に知らせた、クラウドに未依頼のもの(未依頼になったときと、時間を過ぎたときの、1度ずつ)
     told_turns: std::collections::BTreeSet<Turn>,
     /// 前の版への印([`ASKED`])を付けてあるもの
     marked: std::collections::BTreeSet<String>,
@@ -960,7 +960,7 @@ impl Tickets {
         self.record(id, Event::Cloud { id: id.into(), did })
     }
 
-    /// クラウドに出す番のもの(並んでいる順)
+    /// クラウドに未依頼のもの(並んでいる順)
     pub fn turns(&self) -> Vec<&Ticket> {
         let mut v = self.all();
         v.retain(|t| t.cloud_turn());
@@ -968,7 +968,7 @@ impl Tickets {
         v
     }
 
-    /// 出す番のまま `limit` を過ぎたか、を添えた、出す番のもの
+    /// 未依頼のまま `limit` を過ぎたか、を添えた、未依頼のもの
     pub fn late(&self, now: u64, limit: u64) -> Vec<Turn> {
         let since = |t: &&Ticket| t.cloud.as_ref().map_or(0, Out::since);
         self.turns().iter().map(|t| (t.id.clone(), since(t), now.saturating_sub(since(t)) >= limit)).collect()
@@ -989,7 +989,7 @@ impl Tickets {
         decide(&Look { ticket: t, waiting: self.waiting(t), public, out, max })
     }
 
-    /// クラウドに出してある数(出す番のものも数える)
+    /// クラウドに出してある数(未依頼のものも数える)
     fn out(&self) -> usize {
         self.list.values().filter(|t| t.cloud.is_some() && !t.state.closed()).count()
     }
@@ -1007,7 +1007,7 @@ impl Tickets {
         v
     }
 
-    /// 決めるのに、公開かどうかを確かめる要るリポジトリ(ほかのわけで出さないものは、聞かない)
+    /// 決めるのに、公開かどうかを確かめる必要のあるリポジトリ(ほかのわけで出さないものは、聞かない)
     pub fn to_verify(&self, max: usize) -> std::collections::BTreeSet<String> {
         let hangs = |t: &&Ticket| match self.look(t, Ok(true), self.out(), max) {
             Ok(_) => true,
@@ -1017,7 +1017,7 @@ impl Tickets {
         asked.chain(self.turns()).map(|t| t.repo.clone()).collect()
     }
 
-    /// 出す番のもののうち、もう当てはまらなくなったもの(先に済ませるものが増えた・この Mac が要ると付いた・公開と確かめられなくなった・
+    /// 未依頼のもののうち、もう当てはまらなくなったもの(先に済ませるものが増えた・この Mac が要ると付いた・公開と確かめられなくなった・
     /// 上限を下げた、など)を取りやめる。`public` に無いリポジトリと、無い `max` は、見ない
     pub fn drop_turns(&mut self, public: &BTreeMap<String, Result<bool, String>>, max: Option<usize>) -> Result<()> {
         let (mut out, mut gone) = (self.sent_out(), Vec::new());
@@ -1035,7 +1035,7 @@ impl Tickets {
         Ok(())
     }
 
-    /// 出す番か、頼んであるもの
+    /// 未依頼か、頼んであるもの
     pub fn in_cloud(&self, id: &str) -> Result<&Ticket> {
         let t = self.get(id)?;
         // 終わったものに、戻し方などを案内しても、通らない
@@ -1048,7 +1048,7 @@ impl Tickets {
         Ok(t)
     }
 
-    /// 出す番か頼んであるものを、いまクラウドに頼んでよいか。出す番になったときの答えは使わず、いまの様子と、呼び手がいま確かめた
+    /// 未依頼か依頼済みのものを、いまクラウドに頼んでよいか。未依頼になったときの答えは使わず、いまの様子と、呼び手がいま確かめた
     /// `public`・`max` で決め直す
     pub fn askable(&self, id: &str, public: Result<bool, String>, max: usize) -> Result<&Ticket> {
         let t = self.in_cloud(id)?;
@@ -1194,7 +1194,7 @@ impl Tickets {
     }
 
     pub fn shift(&mut self, id: &str, moved: Move) -> Result<Ticket> {
-        // 出す番だったことが、いつ・なぜ終わったかも残す
+        // 未依頼だったことが、いつ・なぜ終わったかも残す
         if self.get(id)?.cloud_turn() && moved.to != State::Todo {
             let why = format!("チケットが「{}」になった", moved.to.label());
             self.cloud(id, Did::Back { by: moved.by.clone(), why, keep: false })?;
@@ -1428,7 +1428,7 @@ mod tests {
         let n = lines();
         t.place(&public, 3).unwrap();
         assert_eq!(lines(), n);
-        // 時間を過ぎたかは、出す番になった時刻から
+        // 時間を過ぎたかは、未依頼になった時刻から
         let at = t.get(&a).unwrap().cloud.as_ref().unwrap().since();
         assert_eq!((t.late(at + 9, 10)[0].2, t.late(at + 10, 10)[0].2), (false, true));
 
@@ -1461,11 +1461,11 @@ mod tests {
         assert!(t.get(&b).unwrap().cloud_turn() && t.get(&a).unwrap().cloud.is_some());
         t.shift(&a, to(State::Todo, None)).unwrap();
         assert!(t.get(&a).unwrap().cloud.is_none());
-        // 出す番のまま取りやめたら、わけも残る
+        // 未依頼のまま取りやめたら、わけも残る
         t.shift(&b, to(State::Cancelled, None)).unwrap();
         assert!(t.get(&b).unwrap().cloud.is_none());
         assert!(std::fs::read_to_string(dir.join("tickets.jsonl")).unwrap().contains("チケットが「取りやめ」になった"));
-        // 戻したものは、どこでできるかを付け直すまで、出す番にしない
+        // 戻したものは、どこでできるかを付け直すまで、未依頼にしない
         t.place(&public, 1).unwrap();
         t.bring_back(&a, None, "x".into()).unwrap();
         t.place(&public, 1).unwrap();

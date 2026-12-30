@@ -1,4 +1,4 @@
-//! チケットをクラウドのセッションに出すかを決めて、記録に残す(決め方は `crate::cloud`)。本体からはセッションを立てず、出す番に
+//! チケットをクラウドのセッションに出すかを決めて、記録に残す(決め方は `crate::cloud`)。本体からはセッションを立てず、未依頼に
 //! なったことを、窓口に知らせる(`wake`)。
 
 use super::*;
@@ -9,7 +9,7 @@ const ASK_AGAIN: (u64, u64) = (10 * 60_000, 2 * 60_000);
 
 type Public = std::result::Result<bool, String>;
 
-/// リポジトリの場所ごとの、GitHub に聞いた時刻と、公開かどうか(出す番にするかを決めるときだけ使う。頼む直前には、聞き直す)
+/// リポジトリの場所ごとの、GitHub に聞いた時刻と、公開かどうか(未依頼にするかを決めるときだけ使う。頼む直前には、聞き直す)
 pub(super) type Asked = BTreeMap<String, (u64, Public)>;
 
 /// `repo` の origin と、公開のリポジトリかを、いま確かめる
@@ -131,7 +131,7 @@ async fn place(core: &Arc<Core>) -> Result<()> {
         };
         public.insert(repo, got);
     }
-    // 渡している途中のチケットを、出す番にしないように
+    // 渡している途中のチケットを、未依頼にしないように
     let one = core.giving.lock().await;
     let ready = ready_ids(core).await?;
     let (changed, due) = with_tickets(core, move |ts| {

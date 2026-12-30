@@ -991,7 +991,7 @@ fn a_done_ticket_with_a_later_plan_is_reopened_after_a_crash() {
     until(&l, "戻らない", || ticket(&l, &a)["state"] == "assigned");
 }
 
-/// 公開のリポジトリの「どこでも」のものは、出す番として残り、手元のリードには渡さず、書くか戻すまで消えない
+/// 公開のリポジトリの「どこでも」のものは、未依頼として残り、手元のリードには渡さず、書くか戻すまで消えない
 #[test]
 fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     const CLOUD: &[(&str, &str)] = &[
@@ -1011,7 +1011,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     std::fs::write(dir.join("gh-prs/priv"), "PRIVATE\n").unwrap();
     let settings = dir.join("config/garenne/cloud.toml");
     std::fs::write(&settings, "max = 1\n").unwrap();
-    // Mac に余裕が無くても、クラウドに出す番のものは知らせる
+    // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
     fake_mac(&dir, 30.0);
     let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
@@ -1046,31 +1046,31 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
-    // 知らせは、出す番のものと、どこでできるかが決まっていないものを分ける
-    until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに出す番のチケットが 1 件")));
+    // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
+    until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
     let all = wakes(&l).join("\n");
-    assert!(all.contains(&format!("クラウドに出す番のチケットが 1 件ある({a})")), "{all}");
+    assert!(all.contains(&format!("クラウドに未依頼のチケットが 1 件ある({a})")), "{all}");
     assert!(all.contains(&format!("決まっていないチケットが 1 件ある({c})")), "{all}");
     assert!(all.contains("始めない:5分の負荷"), "{all}");
     ok(&l.cli_as(desk_, &["inbox"]));
     std::thread::sleep(Duration::from_millis(1500));
     assert!(wakes(&l).is_empty(), "{:?}", wakes(&l));
 
-    // 出す番のものは、手元のリードに渡さない
+    // 未依頼のものは、手元のリードに渡さない
     let m = leads(&l);
     assert!(m["ready"].as_array().unwrap().iter().all(|t| t["id"] != a.as_str()), "{m}");
     assert_eq!(m["cloud"][0]["id"], a.as_str());
-    refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "クラウドに出す番");
-    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに出す番");
+    refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "クラウドに未依頼");
+    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに未依頼");
 
-    // 頼む文。出す番でないものの文は出さない
+    // 頼む文。未依頼でないものの文は出さない
     let o = l.cli_as(desk_, &["ticket", "cloud", &a]);
     let text = ok(&o);
     assert!(text.contains(body) && text.contains(&format!("o/cloud-{a}")) && text.contains("マージしない"), "{text}");
     assert!(String::from_utf8_lossy(&o.stderr).contains("/Users/me/x.md"), "{o:?}");
     refused(l.cli_as(desk_, &["ticket", "cloud", &d]), "公開のものしか渡せない");
 
-    // 過ぎたら、1度だけ知らせ直し、doctor にも出す。本体を立て直しても、出す番のまま残る
+    // 過ぎたら、1度だけ知らせ直し、doctor にも出す。本体を立て直しても、未依頼のまま残る
     std::fs::write(&settings, "max = 1\nremind_minutes = 0\n").unwrap();
     l.crash();
     l.restart_with(CLOUD);
@@ -1083,26 +1083,26 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     assert_eq!((&r["cloud"][0]["ticket"], r["cloud"].as_array().unwrap().len()), (&a.as_str().into(), 1), "{r}");
     std::fs::write(&settings, "max = 1\n").unwrap();
 
-    // 書いたら、出す番でなくなるが、手元には渡さず、上限にも数える。書けるのは人と窓口だけ
+    // 書いたら、未依頼でなくなるが、手元には渡さず、上限にも数える。書けるのは人と窓口だけ
     let sent = ["ticket", "cloud", &a, "--sent", "session_1", "--branch", "o/x"];
     refused(l.cli_as(imp_, &sent), "人と窓口だけ");
     ok(&l.cli_as(desk_, &sent));
     let got = ticket(&l, &a);
     assert_eq!((&got["cloud"]["ref"], &got["cloud"]["branch"]), (&"session_1".into(), &"o/x".into()));
-    assert!(ok(&l.cli(&["ticket", "list"])).contains("クラウドに出した:session_1"));
-    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "出してある");
+    assert!(ok(&l.cli(&["ticket", "list"])).contains("クラウドに依頼済み:session_1"));
+    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに依頼済み");
     // 候補に戻して選び直しても、二重に渡さない
     ok(&l.cli(&["ticket", "unpick", &a]));
     ok(&l.cli(&["ticket", "pick", &a]));
-    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "出してある");
+    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに依頼済み");
     assert_eq!(kind(&l, &b).as_deref(), Some("full"));
 
-    // 手元に戻すと、渡せるようになり、すぐにはまた出す番にしない。空いた分は、次のものが出す番になる
+    // 手元に戻すと、渡せるようになり、すぐにはまた未依頼にしない。空いた分は、次のものが未依頼になる
     ok(&l.cli_as(desk_, &["ticket", "cloud", &a, "--back", "--why", "手元で見たい"]));
-    until(&l, "次が出す番にならない", || turn(&l, &b));
+    until(&l, "次が未依頼にならない", || turn(&l, &b));
     assert_eq!(kind(&l, &a).as_deref(), Some("returned"));
     assert!(leads(&l)["ready"].as_array().unwrap().iter().any(|t| t["id"] == a.as_str()));
-    // 当てはまらなくなった出す番のものは、本体が取りやめる
+    // 当てはまらなくなった未依頼のものは、本体が取りやめる
     ok(&l.cli_as(desk_, &["ticket", "edit", &b, "--place", "mac"]));
     assert!(ticket(&l, &b)["cloud"].is_null());
 

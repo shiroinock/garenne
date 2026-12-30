@@ -39,7 +39,7 @@ pub enum TicketCmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
         /// どこでできるか。mac:この Mac が要る(画面・Xcode・人のファイルなど)、anywhere:どこでもできる(Linux で試せる。付け
-        /// られるのは人と窓口だけ)。anywhere で、公開のリポジトリの未着手のものは、本体がクラウドに出す番にする
+        /// られるのは人と窓口だけ)。anywhere で、公開のリポジトリの未着手のものは、本体が「クラウドに未依頼」にし、窓口に知らせる
         #[arg(long, value_enum, default_value = "undecided", hide_default_value = true, value_name = "どこ")]
         place: Where,
     },
@@ -83,10 +83,11 @@ pub enum TicketCmd {
         #[arg(long, value_enum, value_name = "どこ")]
         place: Option<Where>,
     },
-    /// クラウドに出す番のチケットを、クラウドのセッションに頼む文にして出す(セッションは立てない)
+    /// クラウドに未依頼のチケットを、クラウドのセッションに頼む文にして出す(セッションは立てない)
     ///
-    /// 出すかどうかは本体が決め、番になったら窓口に知らせる。窓口は、出した文でセッションを立て、--sent で番号とブランチを書く。
-    /// 出さないなら --back で手元に戻す(どこでできるかを付け直すまで、また出す番にはならない)。頼めるのは人と窓口
+    /// 頼むかどうかは本体が決め、「クラウドに未依頼」にして窓口に知らせる。窓口は、この文でセッションを立て、--sent で番号と
+    /// ブランチを書く(「クラウドに依頼済み」になる)。どちらのときも、公開のリポジトリか・上限・任せる範囲の表を、その場で
+    /// 確かめ直す。頼まないなら --back で手元に戻す(どこでできるかを付け直すまで、また未依頼にはならない)。使えるのは人と窓口
     #[command(verbatim_doc_comment)]
     Cloud {
         id: String,
@@ -406,12 +407,12 @@ fn warn_local_paths(text: &str) {
     }
 }
 
-/// クラウドに出す番か、出してあるかの一言
+/// クラウドに未依頼か、依頼済みかの一言
 fn cloud_note(t: &Ticket) -> Option<String> {
     let o = t.cloud.as_ref()?;
     Some(match &o.ran.sent {
-        None => "クラウドに出す番".into(),
-        Some(s) => format!("クラウドに出した:{}", visible_line(s)),
+        None => "クラウドに未依頼".into(),
+        Some(s) => format!("クラウドに依頼済み:{}", visible_line(s)),
     })
 }
 
@@ -607,7 +608,7 @@ fn print_leads(l: &Leads, names: &Names) {
     }
     if !l.cloud.is_empty() {
         println!(
-            "\nクラウドに出す番のチケット: {} 件(手元のリードには渡さない。`garenne ticket cloud <ID>`)",
+            "\nクラウドに未依頼のチケット: {} 件(手元のリードには渡さない。`garenne ticket cloud <ID>`)",
             l.cloud.len()
         );
         l.cloud.iter().for_each(|t| print_line(t, &[], names));
