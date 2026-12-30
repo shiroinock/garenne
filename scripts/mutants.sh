@@ -34,7 +34,7 @@ run)
   for f in "${FILES[@]}"; do files+=(--file "$f"); done
   code=0
   # 差分の組み立てを速くする(バックトレースの行番号は要らない)
-  export CARGO_PROFILE_DEV_DEBUG=false
+  export CARGO_PROFILE_DEV_DEBUG=false CARGO_INCREMENTAL=1
   # 先に1度組み立てて、並べる置き場のそれぞれに写す(外の部品を、置き場の数だけ組み立て直さないように)
   timeout --signal INT --kill-after 10 "$left" cargo test --package garenne --lib --no-run || code=$?
   left=$((until - $(date +%s)))
