@@ -1595,7 +1595,7 @@ async fn run() -> Result<()> {
             }
             let wanted = ticket.clone();
             let op = match (to, to_role) {
-                (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket, about: None },
+                (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket, about: None, once: None },
                 (None, Some(role)) => Op::NotifyRole { role, kind, body, ticket },
                 (None, None) if up => Op::NotifyUp { kind, body, ticket },
                 (None, None) => unreachable!(),
