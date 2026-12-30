@@ -68,10 +68,17 @@ final class AskPaneView: NSHostingView<AnyView> {
     /// 文の欄に移り、続きを書けるよう、カーソルを終わりに置く(移っただけだと全部が選ばれ、打つと消える)
     private func write() {
         memory.writes += 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let t = self?.responder as? NSTextView, t.isEditable, !t.hasMarkedText() else { return }
-            t.setSelectedRange(NSRange(location: (t.string as NSString).length, length: 0))
+        // 欄に移るのは、描き直したあと。混んでいると遅れるので、移るまで見る
+        func end(_ left: Int) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+                guard let self, memory.field != nil else { return }
+                guard let t = responder as? NSTextView, t.isEditable else { return left > 0 ? end(left - 1) : () }
+                // もう打ち始めていれば、触らない
+                guard !t.hasMarkedText(), t.selectedRange().length == (t.string as NSString).length else { return }
+                t.setSelectedRange(NSRange(location: (t.string as NSString).length, length: 0))
+            }
         }
+        end(100)
     }
 
     /// その受け手が、どれかの質問のペインの中にあるか
