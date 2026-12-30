@@ -262,10 +262,12 @@ async fn change(
             }
             Ok(Response { ok: true, leads: Some(l), ..Default::default() })
         }
-        TicketAct::Add { title, body, change, cwd, priority, after, said } => {
+        TicketAct::Add { title, short, body, change, cwd, priority, after, said } => {
             let said = crate::ask::check_note(said)?;
             let state = access::written(&who, said.as_deref())?;
             let title = check_title(&title, "チケットの題")?;
+            let short = short.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            short.as_deref().map(crate::ticket::check_short).transpose()?;
             let change = change.map(|c| check_title(&c, CHANGE)).transpose()?;
             if !Path::new(&cwd).is_absolute() {
                 bail!("作業フォルダが絶対パスでない: {cwd}");
@@ -274,6 +276,8 @@ async fn change(
             let t = Ticket {
                 id: String::new(),
                 title,
+                short,
+                short_auto: false,
                 body,
                 change,
                 repo: repo.top.to_string_lossy().into_owned(),
@@ -292,6 +296,8 @@ async fn change(
         }
         TicketAct::Edit { id, mut edit } => {
             edit.title = edit.title.map(|t| check_title(&t, "チケットの題")).transpose()?;
+            edit.short = edit.short.map(|s| s.trim().to_string());
+            edit.short.as_deref().filter(|s| !s.is_empty()).map(crate::ticket::check_short).transpose()?;
             // 空なら消す
             edit.change = edit
                 .change

@@ -134,10 +134,29 @@ pub(crate) struct Answer {
 const MAX_ANSWER: u64 = 64 << 10;
 
 /// コマンドを流して答えを受け取る。時間切れなら、子ごと止める
-pub(crate) fn ask(mut cmd: Command, limit: Limit) -> Result<Answer, String> {
+pub(crate) fn ask(cmd: Command, limit: Limit) -> Result<Answer, String> {
+    ask_from(cmd, Stdio::null(), limit)
+}
+
+/// 同じく。`input` を標準入力に渡す(パイプだと、読まずに終わるコマンドで詰まるので、`dir` に作ってすぐ名前を消したファイルで渡す)
+pub(crate) fn ask_with(cmd: Command, input: &[u8], dir: &Path, limit: Limit) -> Result<Answer, String> {
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = || -> std::io::Result<std::fs::File> {
+        let path = dir.join(format!("ask-{}.in", crate::session::random_base36(8).map_err(std::io::Error::other)?));
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path)?;
+        let _ = std::fs::remove_file(&path);
+        f.write_all(input)?;
+        f.rewind()?;
+        Ok(f)
+    };
+    ask_from(cmd, file().map_err(|e| format!("渡すものを書けない: {e}"))?.into(), limit)
+}
+
+fn ask_from(mut cmd: Command, input: Stdio, limit: Limit) -> Result<Answer, String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
