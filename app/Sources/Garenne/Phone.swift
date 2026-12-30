@@ -291,7 +291,7 @@ extension SelfTest {
 
     private static func phoneItem(_ m: NSMenu?) -> (NSMenu, Int)? {
         for (i, x) in (m?.items ?? []).enumerated() {
-            if x.title == PhoneMenuItem.title, let m { return (m, i) }
+            if x.title == PhoneState.menuTitle, let m { return (m, i) }
             if let got = phoneItem(x.submenu) { return got }
         }
         return nil
@@ -310,15 +310,8 @@ extension SelfTest {
             let w = NSApp.windows.first { $0.isVisible && AppDelegate.isPhone($0) }
             if let shots { shoot(w, "\(shots)/\(name).png") }
         }
-        func item(_ m: NSMenu?) -> (NSMenu, Int)? {
-            for (i, x) in (m?.items ?? []).enumerated() {
-                if x.title == PhoneState.menuTitle, let m { return (m, i) }
-                if let got = item(x.submenu) { return got }
-            }
-            return nil
-        }
         await wait("linked") { state.ask != nil }
-        guard let (menu, i) = item(NSApp.mainMenu) else { return log("SELFTEST BAD no-menu") }
+        guard let (menu, i) = phoneItem(NSApp.mainMenu) else { return log("SELFTEST BAD no-menu") }
         menu.performActionForItem(at: i)
         await wait("view") { state.view != nil }
         if state.view?.on != false { log("SELFTEST BAD not-off") }
