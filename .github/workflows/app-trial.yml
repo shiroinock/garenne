@@ -68,6 +68,6 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: shots
-          path: /tmp/gv.*/shots/
+          path: ${{ env.G }}/shots/
           retention-days: 1
           if-no-files-found: ignore
