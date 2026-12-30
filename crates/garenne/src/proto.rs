@@ -375,6 +375,18 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
     },
+    // AskPermit と ShowPermits も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 人に許しを聞く(`crate::permission`)。欠けがあれば断る。会話に貼る全文を `text` に、質問を `asks` に返す
+    AskPermit {
+        draft: crate::permission::Draft,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
+    /// 呼び手が聞いて、答えを待っている許しの質問(`ask` ならそれだけ)を、PR の様子を読み直して `text` に出し直す
+    ShowPermits {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<String>,
+    },
     // RequestReview も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 人にレビューを頼む(`crate::request`)。欠けがあれば断る。答えの `asks` に1つ返す。`print` なら、出さずに中身だけを返す
     RequestReview {
