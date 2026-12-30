@@ -2,8 +2,9 @@ name: Release
 
 # Builds a release candidate and leaves it as a draft release. A person publishes it.
 #
-# Started only by a tag candidate-<commit>, for a commit that is already on main. So the code and this file, as run,
-# are always what main has.
+# Started only by a tag candidate-<commit>, for a commit that is already on main. GitHub runs this file as it is in
+# the tagged commit, so for any other commit the checks below prove nothing. Whoever installs a release must see for
+# themselves that the commit in the attestation is on main.
 #
 # Not too often: a candidate within 3 hours of the last one that was built, or a fifth one within 24 hours, ends here
 # without building. candidate-<commit>-urgent skips the 3 hours, not the 4 a day.
@@ -14,14 +15,10 @@ on:
   push:
     tags: ["candidate-*"]
 
-# One at a time. A later one waits, and then ends at the check below.
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 permissions: {}
 
-# Nothing from a cache goes into a release: every part is built here.
+# Nothing from the GitHub cache goes into a release. Third-party parts come from their pinned sources, or from
+# cache.nixos.org, signed by Nix.
 cache-mode: read
 
 jobs:
@@ -50,25 +47,40 @@ jobs:
           esac
           status="$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)"
           case "$status" in identical | behind) ;; *) stop "the commit is not on main ($status)" ;; esac
-          # Runs that did build something, newest first. Those that ended at this check do not count.
-          since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
-          built=()
-          while IFS=$'\t' read -r id at; do
-            [ "$id" != "$GITHUB_RUN_ID" ] || continue
-            ran="$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?filter=all" \
-              --jq '[.jobs[] | select(.name == "build" and .conclusion != "skipped")] | length')"
-            [ "$ran" = 0 ] || built+=("$at")
-          done < <(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?per_page=100&created=>=$since" \
-            --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | [.id, .created_at] | @tsv')
-          [ "${#built[@]}" -lt 4 ] || stop "4 candidates were built in the last 24 hours"
-          if [ "${#built[@]}" -gt 0 ] && [ -z "$urgent" ]; then
-            [ $(($(date +%s) - $(date -d "${built[0]}" +%s))) -ge $((3 * 3600)) ] || stop "the last one started at ${built[0]}, less than 3 hours ago"
+          # When the builds of the last 24 hours started, newest first. A run that ended at this check does not count. One
+          # that is still at the check does: it may be about to build. A failed request stops this step (no build).
+          now="$(date +%s)"
+          runs="$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?per_page=100&created=>=$(date -u -d '48 hours ago' +%Y-%m-%dT%H:%M:%SZ)" \
+            --jq '.workflow_runs[] | [.id, .status, .created_at] | @tsv')"
+          starts=()
+          while IFS=$'\t' read -r id status created; do
+            [ -n "$id" ] && [ "$id" != "$GITHUB_RUN_ID" ] || continue
+            jobs="$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '[.jobs[] | select(.name == "build" and .conclusion != "skipped")]')"
+            if [ "$jobs" != "[]" ]; then
+              while read -r at; do
+                [ -n "$at" ] && at="$(date -d "$at" +%s)" || at="$now"
+                [ $((now - at)) -ge 86400 ] || starts+=("$at")
+              done < <(jq -r '.[] | .started_at // ""' <<< "$jobs")
+            elif [ "$status" != completed ] && [ "$id" -lt "$GITHUB_RUN_ID" ]; then
+              starts+=("$(date -d "$created" +%s)")
+            fi
+          done <<< "$runs"
+          [ "${#starts[@]}" -lt 4 ] || stop "4 candidates were built in the last 24 hours"
+          if [ "${#starts[@]}" -gt 0 ] && [ -z "$urgent" ]; then
+            last="$(printf '%s\n' "${starts[@]}" | sort -n | tail -n 1)"
+            [ $((now - last)) -ge $((3 * 3600)) ] || stop "the last one started at $(date -u -d "@$last" +%H:%M) UTC, less than 3 hours ago"
           fi
           echo "go=true" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
-    if: ${{ needs.check.outputs.go == 'true' }}
+    # Not when only this job is run again: the check would not run with it.
+    if: ${{ needs.check.outputs.go == 'true' && github.run_attempt == 1 }}
+    # One at a time. An urgent one waits for the one being built.
+    concurrency:
+      group: release-build
+      cancel-in-progress: false
     runs-on: xcode-27
     timeout-minutes: 90
     permissions:
@@ -107,12 +119,15 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
-          path: ${{ runner.temp }}/release/
+          path: ${{ runner.temp }}/release/*.tar.gz
           retention-days: 1
           if-no-files-found: error
 
   draft:
     needs: build
+    concurrency:
+      group: release-draft
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -134,20 +149,29 @@ jobs:
         run: |
           [[ "$BUILD" =~ ^[0-9]{8}\.[0-9]{1,6}$ ]]
           [ "$FILE" = "garenne-$BUILD-${GITHUB_SHA:0:8}-arm64.tar.gz" ]
-          [ "$(find release -mindepth 1 | sort | tr '\n' ' ')" = "release/$FILE release/release.json " ]
+          [ "$(find release -mindepth 1 | sort | tr '\n' ' ')" = "release/$FILE " ]
           echo "$SHA256  release/$FILE" | sha256sum --check --strict
+          jq -n --arg commit "$GITHUB_SHA" --arg build "$BUILD" --arg file "$FILE" --arg sha256 "$SHA256" \
+            --argjson size "$(stat -c %s "release/$FILE")" \
+            '{v: 1, commit: $commit, build: $build, file: $file, sha256: $sha256, size: $size}' > release/release.json
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: release/${{ needs.build.outputs.file }}
 
-      # Drafts only: a published release is never touched.
+      # A published release is never touched.
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft and (.tag_name | startswith("build-"))) | .id' |
-            while read -r id; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
+          list() { gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq "$1"; }
+          out="$(list ".[] | select(.tag_name == \"build-$BUILD\" and (.draft | not)) | .id")"
+          [ -z "$out" ] || { echo "build-$BUILD is already published"; exit 1; }
+          old="$(list '.[] | select(.draft and (.tag_name | startswith("build-"))) | .id')"
           gh release create "build-$BUILD" --draft --target "$GITHUB_SHA" --title "$BUILD (${GITHUB_SHA:0:7})" \
             --notes "Commit $GITHUB_SHA" "release/$FILE" release/release.json
+          # The older drafts go only after the new one is there. One may have been published in the meantime.
+          for id in $old; do
+            [ "$(gh api "repos/$GH_REPO/releases/$id" --jq .draft)" != true ] || gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done

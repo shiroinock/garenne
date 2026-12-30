@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 組み立てた画面を .app に包む(scripts/app.sh と scripts/release.sh が使う)。
 #
-# 使い方: scripts/app-bundle.sh <画面の実行ファイル> <できる .app> <版> <CFBundleVersion> [--core <本体のフォルダ>] [--links]
+# 使い方: scripts/app-bundle.sh <画面の実行ファイル> <できる .app> <版> <CFBundleVersion> [--core <本体のフォルダ>] [--links] [--ghostty <share>]
 #   --core   本体と持ち手の場所(その bin/garenne と bin/garenne-pty)を Info.plist に書く。無ければ書かない(リリースは、入れる
 #            場所を知らずに作るので)
 #   --links  garenne:// のリンクを受ける
+#   --ghostty  scripts/ghosttykit.sh が置いたテーマ・シェルの統合・terminfo を、中に入れる(それを流していない Mac でも動くように)
 # 署名はアドホック。
 set -euo pipefail
 
@@ -12,10 +13,11 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 [ $# -ge 4 ] || { echo "使い方: app-bundle.sh <実行ファイル> <.app> <版> <CFBundleVersion> [--core <フォルダ>] [--links]" >&2; exit 2; }
 bin="$1" app="$2" version="$3" build="$4"
 shift 4
-core='' urls=''
+core='' urls='' ghostty=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --core) core="$2"; shift 2 ;;
+    --ghostty) ghostty="$2"; shift 2 ;;
     --links)
       urls='<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>io.github.shiroinock.garenne.quote</string><key>CFBundleURLSchemes</key><array><string>garenne</string></array></dict></array>'
       shift
@@ -38,6 +40,12 @@ places=
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Garenne"
+if [ -n "$ghostty" ]; then
+  # terminfo は、Ghostty が share/ghostty の隣に探す
+  mkdir -p "$app/Contents/Resources/ghostty/share"
+  cp -R "$ghostty/ghostty" "$ghostty/terminfo" "$app/Contents/Resources/ghostty/share/"
+  cp "$root/app/ThirdParty/ghostty/LICENSE" "$app/Contents/Resources/ghostty/LICENSE"
+fi
 # アイコン:app/Icon/AppIcon.png(角を丸めて影を付けた 1024px)から、macOS の sips と iconutil で .icns を作る
 # (元の絵は app/Icon/artwork.png。Codex の画像生成で作った)
 work="$(mktemp -d)"

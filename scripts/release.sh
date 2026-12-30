@@ -11,10 +11,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 die() { echo "release.sh: $*" >&2; exit 1; }
 
 build() {
-  local out="$1" work store version id commit bin name
+  local out="$1" work store version id commit bin name share
   [ -z "$(git -C "$root" status --porcelain)" ] || die "コミットしていない変更がある"
   # ヘッダーだけの、組み立てて動かないものでないか
   [ -d "$root/app/Frameworks/GhosttyKit.xcframework" ] || die "GhosttyKit が無い。先に scripts/ghosttykit.sh を流す"
+  share="$(sed -n 's/^GHOSTTY_TAG="\(.*\)"$/\1/p' "$root/scripts/ghosttykit.sh")"
+  share="${XDG_DATA_HOME:-$HOME/.local/share}/garenne/ghostty/$share/share"
+  [ -d "$share/ghostty/themes" ] || die "Ghostty のテーマなどが無い: $share"
   mkdir -p "$out"
   [ -z "$(ls -A "$out")" ] || die "空のフォルダを渡す: $out"
   work="$(mktemp -d)/garenne"
@@ -28,7 +31,7 @@ build() {
   case "$version" in *"(${commit:0:7}"*) ;; *) die "版が commit と合わない: $version $commit" ;; esac
   (cd "$root/app" && swift build -c release)
   bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
-  "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" --links
+  "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" --links --ghostty "$share"
   inspect "$work"
   name="garenne-$id-${commit:0:8}-arm64.tar.gz"
   # 人の名前と、拡張属性を入れない
@@ -55,6 +58,7 @@ BAD = {
     # 続けて置かれた指定の名前(--ask-for-…)と見分けるため、大文字と数字のどちらもあるものだけ
     "Anthropic・OpenAI の鍵": rb"(?<![A-Za-z0-9])sk-(?=[A-Za-z_-]{0,39}[0-9])(?=[a-z0-9_-]{0,39}[A-Z])[A-Za-z0-9_-]{40}",
     "AWS の鍵": rb"AKIA[0-9A-Z]{16}",
+    "1Password のトークン": rb"ops_eyJ[A-Za-z0-9_-]{40}",
     "秘密鍵": rb"-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}",
 }
 bad = files = 0
