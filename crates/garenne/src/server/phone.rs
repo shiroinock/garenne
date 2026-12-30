@@ -123,6 +123,10 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
     match act {
         PhoneAct::Show => {}
         PhoneAct::Switch(on) => {
+            // 登録の記録の鍵は、ほかの行を書いているあいだ待たされるので、先にも切る(下の2つも同じ)
+            if !on {
+                core.phone.cut_all("口が切れた");
+            }
             let c = core.clone();
             // 続けて押されても、記録と口の様子が食い違わないように、記録の鍵を持ったまま伝える
             with_phone(core, move |p| {
@@ -162,6 +166,7 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             .await?
         }
         PhoneAct::Remove(id) => {
+            let _ = core.phone.cut.send(Cut::Device(id.clone()));
             let gone = id.clone();
             let c = core.clone();
             let removed = with_phone(core, move |p| {
@@ -180,6 +185,9 @@ pub(super) async fn phone_op(core: &Arc<Core>, act: PhoneAct) -> Result<PhoneVie
             removed?
         }
         PhoneAct::Stage(id, operate) => {
+            if !operate {
+                let _ = core.phone.cut.send(Cut::Device(id.clone()));
+            }
             let c = core.clone();
             // 登録の記録の鍵を持ったまま変える(取り消しと重なって、無い端末の段が残らないように)
             with_phone(core, move |p| match (operate, p.has_key(&id)) {

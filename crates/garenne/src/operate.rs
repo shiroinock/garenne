@@ -184,14 +184,23 @@ impl Stages {
 
     /// 上げる(書けてから効かせる)
     pub fn raise(&mut self, device: &str) -> Result<()> {
-        self.record(Event::Raised { device: device.into() })
+        let done = self.record(Event::Raised { device: device.into() });
+        if done.is_err() {
+            // 書けなかったと言っても、行がファイルに残ることがある。次に立ち上げたときに許さないように、下げたと書く
+            self.lowered(device);
+        }
+        done
+    }
+
+    fn lowered(&mut self, device: &str) {
+        let ev = Event::Lowered { device: device.into() };
+        self.unsaved.push(Line { v: LINE_VERSION, at_ms: now_ms(), ev });
     }
 
     /// 下げる。すぐ効く。記録には、このあと `settle` で書く(書くのを待つあいだに、つなぎを切れるように分けてある)
     pub fn forget(&mut self, device: &str) {
         if self.raised.remove(device) {
-            let ev = Event::Lowered { device: device.into() };
-            self.unsaved.push(Line { v: LINE_VERSION, at_ms: now_ms(), ev });
+            self.lowered(device);
         }
     }
 
@@ -350,6 +359,9 @@ mod tests {
         s.path = good;
         s.settle().unwrap();
         assert_eq!(Stages::load(&dir).unwrap().of("ph-a"), Stage::Answer);
+        // 許せなかったほうにも、下げた行を書く(書けなかったはずの行が、残っているかもしれない)
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        assert!(text.lines().any(|l| l.contains("lowered") && l.contains("ph-b")), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
