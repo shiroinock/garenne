@@ -88,6 +88,8 @@ impl Operating {
     pub(super) fn set(&self, n: u64, session: Option<&str>) {
         if let Some(v) = self.lock().1.get_mut(&n) {
             v.session = session.map(String::from);
+            // 開いているものの隣に出すので、いま開いているものを開いた時刻にする
+            v.since_ms = crate::store::now_ms();
         }
     }
 
@@ -709,7 +711,7 @@ async fn tell_stop(core: &Arc<Core>) -> bool {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return false };
     let body = "iPhone への通知を止めた。1Password の op を呼んだが、返らないか、返る前に本体が落ちた。人の画面に、許可を求める macOS の\
                 窓が出ているかもしれない。くり返し窓を出さないように、もう op を呼ばない。\n\
-                人に、窓が出ていないかを聞く。出ていれば、答えてもらう。そのあと `garenne push-check` を流す(何も送らない)。\
+                人に、窓が出ていないかを聞く。出ていれば、「許可」を押してもらう。そのあと `garenne push-check` を流す(何も送らない)。\
                 通れば、通知は自分で始め直す。";
     // 窓口に動いてほしいので、起きる種類で送る
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {

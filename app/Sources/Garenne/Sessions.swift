@@ -103,6 +103,10 @@ final class SessionsModel: ObservableObject {
     @Published var usage: [AgentUsage] = []
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(計算は本体がする)
     @Published var paces: [UsagePace] = []
+    /// いまスマホから操作しているもの
+    @Published var operating: [OperatingView] = []
+    /// 本体とのつなぎが切れていて、操作が続いているかが分からない
+    @Published var operatingUnsure = false
     /// 書きかけの答え(質問の ID ごと)
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
@@ -181,6 +185,8 @@ final class SessionsModel: ObservableObject {
         if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
         if let p = snap.paces, p != paces { paces = p }
+        if (snap.operating ?? []) != operating { operating = snap.operating ?? [] }
+        if operatingUnsure { operatingUnsure = false }
         settleDrafts()
         if back, error == nil { remindUnsent() }
         show()
@@ -216,6 +222,8 @@ final class SessionsModel: ObservableObject {
             // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
             asks = []
             queue = nil
+            // 操作は、画面とは別のつなぎなので、続いているかもしれない。消さずに、分からないと出す
+            operatingUnsure = true
             DeskWatch.shared.unlink()
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
