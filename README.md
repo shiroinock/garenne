@@ -1114,9 +1114,11 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのはメインエージェントだけで、のちに本体が条件で決める。タスクリードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
+- **GitHub で組み立てるリリース**([リリースの一覧](https://github.com/shiroinock/garenne/releases)。入れ方は、それぞれの版に書いてある。新しい版に入れ替える仕組みは、まだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのはメインエージェントだけで、のちに本体が条件で決める。タスクリードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。画面は、`Info.plist` に本体の場所が書いていなければ、隣の `core` の本体を使う(版が同じときだけ)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
+  - 変更点は、前に公開した版からの PR の題で書く(`scripts/release-notes.sh`)。配るものを変えた PR を先に並べ、ほかは畳む。人が公開する前に、画面で書き直してよい。
+  - 下書きは、書ける人にしか見えない。できた印に、その回の成果物 `ready-<版>`(中は `release.json`)を30日置く。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
-  - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマ・シェルの統合・terminfo は、アプリの中に入れる。
+  - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマと terminfo は、アプリの中に入れる。シェルの統合は、使わない(`shell-integration = none`)うえに GPL のファイルがあるので、入れない。
   - 置く前に、人の Mac のパスとシークレットの形が無いかを調べる(`scripts/release.sh inspect`)。下書きにする前のファイルも、公開リポジトリなので、GitHub にログインした人なら1日のあいだ取れる。
   - タグの付いた commit のワークフローが動くので、**入れる側で必ず確かめる**:`gh attestation verify <ファイル> --repo shiroinock/garenne --signer-workflow shiroinock/garenne/.github/workflows/release.yml --source-digest <commit> --deny-self-hosted-runners` が通り、その commit が main に入っていること。
 - 本体と持ち手は、`scripts/app.sh` が包むときに `nix build .#garenne` で作ったものを使う(その store の場所を `Info.plist` の独自のキーに書き、画面だけが読む。環境変数にしないので、ペインのシェルには受け継がれない。リポジトリの `result` は、ただの `nix build` で別のものを指すので使わない)。store から消されないように、置き場ごとの GC root を `app/build/roots/` に置く(`app/build` を消すと、`nix store gc` で本体が消えうる。そのときは包み直す)。新しい本体を使うには、包み直す。そこに無くなっていれば、PATH から探す(リポジトリの `result` は探さない)。環境変数 `GARENNE_BIN`・`GARENNE_PTY` があれば、そちらが先。
