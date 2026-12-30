@@ -185,115 +185,222 @@ const REDRAW_HOLD: Duration = Duration::from_millis(250);
 
 /// 手元の端末を、持ち手のセッションにつなぐ。セッションが終わるか、持ち手が切ったら戻る。
 /// セッションが終わっていれば、その終了コードを返す。SIGTERM・SIGHUP で止められたら 128+シグナル(セッションは生きている)
+///
+/// ほかの画面(スマホなど)が大きさを決めているあいだは、その大きさ向けの出力を崩して出さず、そう断って待つ。キーを打つか、
+/// ほかの画面が離れたら、つなぎ直して、手元の大きさで出し直す
 pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
-    let (cols, rows) = terminal_size();
-    let (res, stream) = request(path, Op::Attach { id: id.to_string(), cols, rows, follow: false }).await?;
-    // 答えの行のあとを BufReader が読みすぎていることがあるので、BufReader のまま読む
-    let (rd, wr) = tokio::io::split(stream);
-    let mut stdout = tokio::io::stdout();
-    let wr = Arc::new(Mutex::new(wr));
     // シグナルの受け取りを、raw にする前に用意する(あいだに届くと、端末を戻さずに死ぬので)
     let mut term = signal(SignalKind::terminate())?;
     let mut hup = signal(SignalKind::hangup())?;
+    let mut winch = signal(SignalKind::window_change())?;
     let tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
+    // つなげると分かってから raw にする(断られたわけが、崩れて出ないように)
+    let mut link = connect(path, id, tty).await?;
     let _raw = RawMode::enable();
-
-    // 入力:手元の stdin を枠にして送る
-    {
-        let wr = wr.clone();
-        tokio::spawn(async move {
-            let mut stdin = tokio::io::stdin();
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = stdin.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                let frame = proto::encode_frame(proto::FRAME_INPUT, &buf[..n]);
-                if wr.lock().await.write_all(&frame).await.is_err() {
-                    break;
-                }
+    // 入力は、つなぎ直しをまたいで読む
+    let (tx, mut typed) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+    tokio::spawn(async move {
+        let mut stdin = tokio::io::stdin();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdin.read(&mut buf).await {
+            if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
+                break;
             }
-        });
-    }
-    // 大きさ:SIGWINCH で送り直す
-    {
-        let wr = wr.clone();
-        tokio::spawn(async move {
-            let Ok(mut winch) = signal(SignalKind::window_change()) else { return };
-            let send = |c: u16, r: u16| {
-                let wr = wr.clone();
-                async move {
-                    let frame = proto::encode_frame(proto::FRAME_RESIZE, &proto::resize_payload(c, r));
-                    wr.lock().await.write_all(&frame).await
-                }
-            };
-            // 受け取りを始める前に大きさが変わっていたかもしれないので、まず今の大きさを送る
-            let (c, r) = terminal_size();
-            if send(c, r).await.is_err() {
-                return;
-            }
-            // 持ち手が端末の状態を戻したら、描き直させない(そのままで元の画面になっている)。戻せなかったときは、
-            // 前と同じ大きさでつなぎ直すと、SIGWINCH だけでは描き直さない TUI がある(Claude Code)。流し直しだけでは画面が
-            // 崩れるので、高さを一瞬だけ1行縮めて戻し、全体を描き直させる。立てたばかりの端末は大きさが落ち着いていないので、
-            // 少し待ってからにする。あいだに本当に大きさが変わったら、待たずに届ける
-            let steps: &[(Duration, u16)] =
-                if tty && !res.restored { &[(REDRAW_AFTER, 1), (REDRAW_HOLD, 0)] } else { &[] };
-            for &(wait, less) in steps {
-                let until = tokio::time::Instant::now() + wait;
-                loop {
-                    let (less, last) = tokio::select! {
-                        _ = tokio::time::sleep_until(until) => (less, true),
-                        w = winch.recv() => if w.is_some() { (0, false) } else { return },
-                    };
-                    let (c, r) = terminal_size();
-                    if send(c, r.saturating_sub(less).max(1)).await.is_err() {
-                        return;
-                    }
-                    if last {
-                        break;
-                    }
-                }
-            }
-            while winch.recv().await.is_some() {
-                let (c, r) = terminal_size();
-                if send(c, r).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-    // 出力:持ち手から来た出力の枠を stdout へ。終了コードの枠が来たら、それを返す。
-    // SIGTERM・SIGHUP で止められたら、端末を戻してから終える
-    let mut rd = rd;
+        }
+    });
     loop {
-        let frame = tokio::select! {
-            r = read_frame(&mut rd) => r?,
+        let end = tokio::select! {
+            r = carry(link, tty, &mut typed, &mut winch) => r?,
             _ = term.recv() => return Ok(Some(128 + 15)),
             _ = hup.recv() => return Ok(Some(128 + 1)),
         };
-        // 終了コードの枠の前に切れたら、持ち手を失った(正常の終わりと見分けられるように、失敗にする)
-        let Some((kind, payload)) = frame else {
-            bail!("持ち手が切った(セッションの終わりは届いていない)")
+        match end {
+            End::Exit(code) => return Ok(Some(code)),
+            End::Back => link = connect(path, id, tty).await?,
+        }
+        // 断りの文を消し、まっさらなところに、戻した画面を出す
+        show(RESET).await?;
+    }
+}
+
+/// つないでから、はじめの大きさの知らせが出そろうまで
+const SETTLE: Duration = Duration::from_secs(1);
+
+/// 端末を、立てたばかりの様子に戻す
+const RESET: &[u8] = b"\x1bc";
+
+enum End {
+    Exit(u32),
+    /// 手元の大きさで、つなぎ直す
+    Back,
+}
+
+struct Link {
+    res: Response,
+    size: (u16, u16),
+    stream: BufReader<UnixStream>,
+}
+
+async fn connect(path: &Path, id: &str, tty: bool) -> Result<Link> {
+    let (cols, rows) = terminal_size();
+    // 端末でなければ、大きさの知らせを受けても出し方を変えられないので、頼まない
+    let op = Op::Attach { id: id.to_string(), cols, rows, follow: tty };
+    let (res, stream) = request(path, op).await?;
+    Ok(Link { res, size: (cols, rows), stream })
+}
+
+async fn show(b: &[u8]) -> Result<()> {
+    let mut out = tokio::io::stdout();
+    out.write_all(b).await?;
+    Ok(out.flush().await?)
+}
+
+/// 1回つないだあいだの、入力・大きさ・出力を運ぶ
+async fn carry(
+    link: Link,
+    tty: bool,
+    typed: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+    winch: &mut tokio::signal::unix::Signal,
+) -> Result<End> {
+    let Link { res, size, stream } = link;
+    // 答えの行のあとを BufReader が読みすぎていることがあるので、BufReader のまま読む
+    let (mut rd, wr) = tokio::io::split(stream);
+    let wr = Mutex::new(wr);
+    let write = |kind: u8, body: Vec<u8>| {
+        let wr = &wr;
+        async move { wr.lock().await.write_all(&proto::encode_frame(kind, &body)).await }
+    };
+    // ほかの画面が大きさを決めているか
+    let away = std::cell::Cell::new(false);
+    // つなぐと持ち主になるが、その知らせの前に、流し直す出力の頃の(ほかの画面のものだった)大きさの知らせが届く。それは、いま
+    // ほかの画面が使っているのではない
+    let (owned, last) = (std::cell::Cell::new(false), std::cell::Cell::new(None));
+    let step_aside = async |(c, r): (u16, u16)| {
+        away.set(true);
+        show(&[RESET, elsewhere(c, r).as_bytes()].concat()).await
+    };
+
+    let input = async {
+        while let Some(b) = typed.recv().await {
+            if away.get() {
+                // 見えていないところに打たせない。打ったこと自体は、戻る合図にする(端末が自分で返す応答では戻らない)
+                if !reply_only(&b) {
+                    return End::Back;
+                }
+            } else if write(proto::FRAME_INPUT, b).await.is_err() {
+                break;
+            }
+        }
+        // 書けなくなったわけは、出力のほうで分かる
+        std::future::pending().await
+    };
+    // 大きさ:SIGWINCH で送り直す
+    let sizes = async {
+        let mut last = size;
+        // 持ち主を言える持ち手では、大きさを変えても持ち主にならないので、手元の窓を人が変えたら、そう言う
+        let follows = tty && res.size.is_some();
+        let mut send = async |less: u16| {
+            let (c, r) = terminal_size();
+            write(proto::FRAME_RESIZE, proto::resize_payload(c, r.saturating_sub(less).max(1)).to_vec()).await?;
+            if follows && std::mem::replace(&mut last, (c, r)) != (c, r) && !away.get() {
+                write(proto::FRAME_OWN, Vec::new()).await?;
+            }
+            std::io::Result::Ok(())
         };
-        match kind {
-            proto::OUT_DATA => {
-                // stdout が詰まっていても、止められたら抜ける
-                let write = async {
-                    stdout.write_all(&payload).await?;
-                    stdout.flush().await
+        // 受け取りを始める前に大きさが変わっていたかもしれないので、まず今の大きさを送る
+        let mut ok = send(0).await.is_ok();
+        // 持ち手が端末の状態を戻したら、描き直させない(そのままで元の画面になっている)。戻せなかったときは、
+        // 前と同じ大きさでつなぎ直すと、SIGWINCH だけでは描き直さない TUI がある(Claude Code)。流し直しだけでは画面が
+        // 崩れるので、高さを一瞬だけ1行縮めて戻し、全体を描き直させる。立てたばかりの端末は大きさが落ち着いていないので、
+        // 少し待ってからにする。あいだに本当に大きさが変わったら、待たずに届ける
+        let steps: &[(Duration, u16)] = if tty && !res.restored { &[(REDRAW_AFTER, 1), (REDRAW_HOLD, 0)] } else { &[] };
+        for &(wait, less) in steps {
+            let until = tokio::time::Instant::now() + wait;
+            loop {
+                let (less, last) = tokio::select! {
+                    _ = tokio::time::sleep_until(until) => (less, true),
+                    _ = winch.recv() => (0, false),
                 };
-                tokio::select! {
-                    r = write => r?,
-                    _ = term.recv() => return Ok(Some(128 + 15)),
-                    _ = hup.recv() => return Ok(Some(128 + 1)),
+                ok = ok && send(less).await.is_ok();
+                if last {
+                    break;
                 }
             }
-            proto::OUT_EXIT if payload.len() == 4 => {
-                return Ok(Some(u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]])));
-            }
-            _ => {}
         }
+        while ok && winch.recv().await.is_some() {
+            ok = send(0).await.is_ok();
+        }
+        std::future::pending().await
+    };
+    // 出力:持ち手から来た出力の枠を stdout へ。終了コードの枠が来たら、それを返す
+    let output = async {
+        loop {
+            // 終了コードの枠の前に切れたら、持ち手を失った(正常の終わりと見分けられるように、失敗にする)
+            let Some((kind, b)) = read_frame(&mut rd).await? else {
+                bail!("持ち手が切った(セッションの終わりは届いていない)")
+            };
+            match kind {
+                proto::OUT_DATA if !away.get() => show(&b).await?,
+                proto::OUT_SIZE if b.len() == 5 => {
+                    let at = (u16::from_be_bytes([b[0], b[1]]), u16::from_be_bytes([b[2], b[3]]));
+                    last.set(Some((b[4] == 1, at)));
+                    match (b[4] == 1, away.get()) {
+                        // ほかの画面が離れた
+                        (true, true) => return Ok(End::Back),
+                        (true, false) => owned.set(true),
+                        (false, _) if owned.get() => step_aside(at).await?,
+                        _ => {}
+                    }
+                }
+                proto::OUT_EXIT if b.len() == 4 => {
+                    return Ok(End::Exit(u32::from_be_bytes([b[0], b[1], b[2], b[3]])));
+                }
+                _ => {}
+            }
+        }
+    };
+    // つないだすぐあとにほかの画面が触ると、持ち主になった知らせは飛ばされる。流し直しが済むころになっても来なければ、譲る
+    let settle = async {
+        tokio::time::sleep(SETTLE).await;
+        if let (false, Some((false, at))) = (owned.replace(true), last.get()) {
+            step_aside(at).await?;
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        r = output => r,
+        e = settle => e,
+        e = input => Ok(e),
+        e = sizes => Ok(e),
     }
+}
+
+fn elsewhere(cols: u16, rows: u16) -> String {
+    format!("ほかの画面({cols}×{rows})で使っている。\r\nキーを打つと、ここに戻る(そのキーは、中には届かない)。\r\n")
+}
+
+/// 端末が自分で返す応答(カーソルの位置・端末の種類・色の問い合わせへの返事と、フォーカスの知らせ)だけか
+fn reply_only(b: &[u8]) -> bool {
+    let mut left = b;
+    while !left.is_empty() {
+        let n = match left {
+            [0x1b, b'[', b'I' | b'O', ..] => 3,
+            // CSI … R(カーソルの位置)・c(端末の種類)・n(様子)・y(モード)
+            [0x1b, b'[', rest @ ..] => match rest.iter().position(|c| (0x40..=0x7e).contains(c)) {
+                Some(i) if matches!(rest[i], b'R' | b'c' | b'n' | b'y') => i + 3,
+                _ => return false,
+            },
+            // OSC・DCS・APC は、ST か BEL まで
+            [0x1b, b']' | b'P' | b'_', rest @ ..] => match rest.iter().position(|c| matches!(c, 0x07 | 0x1b)) {
+                Some(i) if rest[i] == 0x07 => i + 3,
+                Some(i) if rest.get(i + 1) == Some(&b'\\') => i + 4,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        left = &left[n..];
+    }
+    true
 }
 
 /// 枠を1つ読む。持ち手が切っていれば None
@@ -310,4 +417,21 @@ async fn read_frame<R: tokio::io::AsyncRead + Unpin>(rd: &mut R) -> Result<Optio
     let mut payload = vec![0u8; len as usize];
     rd.read_exact(&mut payload).await?;
     Ok(Some((kind, payload)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_terminal_answers_is_not_a_touch() {
+        for b in
+            ["\x1b[12;40R", "\x1b[?62;22c", "\x1b]11;rgb:1/2/3\x07", "\x1bP>|ghostty\x1b\\\x1b[I", "\x1b[?2026;2$y"]
+        {
+            assert!(reply_only(b.as_bytes()), "{b:?}");
+        }
+        for b in ["a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[97;5u", "\x1b[12;40Ra", "あ"] {
+            assert!(!reply_only(b.as_bytes()), "{b:?}");
+        }
+    }
 }
