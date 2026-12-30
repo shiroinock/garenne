@@ -87,9 +87,9 @@ jobs:
   # GhosttyKit is headers only here, so the linker is told to leave its symbols undefined. The app built here cannot run.
   # Uses no cache and no secrets.
   # Not a required check. Before making it one, stop skipping it with `if` (see the note on the nix job).
-  apple:
-    # The short run must not leave a skipped check called apple: seen last, it would hide a failure in the full run.
-    name: ${{ github.event.pull_request.draft && 'apple (not in drafts)' || 'apple' }}
+  apps:
+    # The short run must not leave a skipped check of the same name: seen last, it would hide a failure in the full run.
+    name: ${{ github.event.pull_request.draft && 'apps(not in drafts)' || 'apps(mac, iphone)' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: xcode-27
     timeout-minutes: 40
