@@ -986,6 +986,11 @@ impl Tasks {
         self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into() })
     }
 
+    /// 仕事 `id` のマージに、人に見せることがある(前にもらった許しは、取り消す)
+    pub fn object(&mut self, id: &str, why: &str) -> Result<()> {
+        self.record(id, Event::Spoke { words: why.into() }).map(drop)
+    }
+
     /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、進めていて、許しが残っているものだけ
     pub fn take_back(&mut self, why: &str, hit: impl Fn(&TaskRec) -> bool) -> Result<()> {
         use crate::flow::Consent;
@@ -1261,6 +1266,11 @@ impl Tasks {
 }
 
 impl TaskRec {
+    /// マージに口を出したわけが、いま `why` か
+    pub fn objected(&self, why: &str) -> bool {
+        self.refused_merge.as_ref().is_some_and(|r| r.why == why)
+    }
+
     /// PR `p` の、予定の中の順。置き換えた先は、元の予定のところに入る
     pub fn place(&self, p: &PlannedPr) -> u32 {
         let mut p = p;
