@@ -470,6 +470,7 @@ extension MacTests {
         #expect(draft == "これは\n\n> • あ\n> い\n\n> う\n続き")
         #expect(Round.line(draft) == "これは 「• あ い」 「う」 続き")
         #expect(Round.line("> あ\n>\n> い") == "「あ い」")
+        #expect(Round.line("> \u{1B}[31m赤\u{7}\tい\n続\u{0}き") == "「[31m赤 い」 続き")
         // 自分で書いた記号は、消さない
         #expect(Round.line("5 > 3\n>") == "5 > 3 >" && Round.line(">") == ">")
         r.again()

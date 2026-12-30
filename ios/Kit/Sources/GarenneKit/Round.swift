@@ -150,6 +150,7 @@ final class Round {
     static func length(_ text: String) -> Int { text.unicodeScalars.count }
 
     /// 本体は1行の文だけを受け付けるので、改行は空白にする。続いている引用(`> `)は、どこまでかが分かるように、1つの「」でくくる
+    /// 色の指定などの制御文字は、本体が断るので落とす
     static func line(_ text: String) -> String {
         var out: [String] = [], quoted: [String] = []
         func close() {
@@ -157,7 +158,8 @@ final class Round {
             quoted = []
         }
         for raw in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
-            let l = raw.trimmingCharacters(in: .whitespaces)
+            let seen = raw.replacing("\t", with: " ").unicodeScalars.filter { $0.properties.generalCategory != .control }
+            let l = String(String.UnicodeScalarView(seen)).trimmingCharacters(in: .whitespaces)
             // 引用の中の、空の行
             if l == ">", !quoted.isEmpty { continue }
             if l.hasPrefix("> ") {
