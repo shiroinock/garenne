@@ -30,6 +30,7 @@ pub mod page;
 pub mod permit;
 pub mod phone;
 pub mod pick;
+pub mod places;
 pub mod policy;
 mod process;
 pub mod profile;
