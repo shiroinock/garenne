@@ -232,7 +232,11 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut HashMap<String, Str
 }
 
 async fn save_told(core: &Core, told: &HashMap<String, String>) -> Result<()> {
-    let (file, text) = (told_file(core), serde_json::to_vec(told)?);
+    keep_file(told_file(core), serde_json::to_vec(told)?).await
+}
+
+/// `file` の中身を、`text` に置き換える(途中で落ちても、書きかけにならない)
+pub(super) async fn keep_file(file: PathBuf, text: Vec<u8>) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, text).and_then(|()| crate::discard::swap(&tmp, &file))

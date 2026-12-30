@@ -240,6 +240,60 @@ fn what_was_taken_back_stays_here_after_it_is_cancelled_and_picked_again() {
     lab.until("付け直しても、番にならない", || lab.turn(&a));
 }
 
+/// 指摘 7
+#[test]
+fn the_desk_hears_when_the_core_gives_a_ticket_back() {
+    let mut lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    // 先に、手元に渡せるものとして知らせてある
+    let a = lab.add(&repo, &["Alpha"]);
+    lab.read_wake("渡せるチケットが");
+    ok(&lab.l.cli(&["ticket", "edit", &a, "--place", "anywhere"]));
+    lab.read_wake("ticket cloud");
+    // 裏の見直しが、非公開になったのを見る(立て直すと、覚えている答えが無くなる)
+    lab.l.crash();
+    lab.seen("pub", "PRIVATE");
+    lab.restart();
+    lab.until("取りやめない", || lab.kind(&a).as_deref() == Some("private"));
+    let got = lab.read_wake("渡せるチケットが");
+    assert!(got.contains(&a) && got.contains("取りやめ"), "{got}");
+}
+
+/// 指摘 8
+#[test]
+fn a_late_ticket_is_told_again_only_once() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    lab.setting("cloud.toml", "remind_minutes = 0\n");
+    let a = lab.add_turn(&repo, "Alpha");
+    let first = lab.read_wake("過ぎている");
+    assert!(first.contains(&a), "{first}");
+    let b = lab.add_turn(&repo, "Beta");
+    let second = lab.read_wake(&b);
+    assert!(!second.contains(&a), "また {a} を知らせた: {second}");
+}
+
+/// 指摘 9:知らせを書いてから、知らせたと記録するまでに、本体が落ちた
+#[test]
+fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
+    let mut lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    lab.read_wake(&a);
+    lab.l.crash();
+    let log = lab.dir.join("data/tickets.jsonl");
+    let text = std::fs::read_to_string(&log).unwrap();
+    let left: String = text.lines().filter(|l| !l.contains("\"t\":\"woke\"")).map(|l| format!("{l}\n")).collect();
+    assert_ne!(left, text);
+    std::fs::write(&log, left).unwrap();
+    lab.restart();
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(lab.wakes(), Vec::<String>::new());
+    // 次の新しいものは、知らせる
+    let b = lab.add_turn(&repo, "Beta");
+    lab.read_wake(&b);
+}
+
 /// 指摘 15
 #[test]
 fn a_finished_ticket_is_told_to_be_finished_before_anything_about_the_cloud() {

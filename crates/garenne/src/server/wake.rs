@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::store::only_arrived;
-use crate::ticket::{Cause, Ticket};
+use crate::ticket::{Cause, Ticket, Woke};
 
 /// 窓口を起こすきっかけを溜めて、まとめて知らせる
 #[derive(Default)]
@@ -99,20 +99,23 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     });
     let turns = async {
         if !cloud {
-            return Ok((Vec::new(), 0));
+            return Ok((Vec::new(), 0, 0));
         }
         let limits = crate::cloud::Limits::load()?;
+        // 並べるのは、まだ知らせていないものだけ(1つのチケットにつき、番になったときと、時間を過ぎたときの1度ずつ)
         let turns = with_tickets(core, move |t| {
             let all = t.late(crate::store::now_ms(), limits.remind_ms());
-            // 1つでも知らせていないものがあれば、いまの出す番のものを全部並べる
-            Ok(if all.iter().any(|x| !t.told_turn(x)) { all } else { Vec::new() })
+            let (told, new): (Vec<_>, Vec<_>) = all.into_iter().partition(|x| t.told_turn(x));
+            Ok((new, told.len()))
         });
-        anyhow::Ok((turns.await?, limits.remind_minutes))
+        let (new, told) = turns.await?;
+        anyhow::Ok((new, told, limits.remind_minutes))
     };
     let settled = async {
+        finish_telling(core).await?;
         let (fresh, ready, last) = look.await?;
         // 設定などが読めなくても、手元に渡せるもののことは知らせる
-        let (turns, limit) = turns.await.unwrap_or_else(|e| {
+        let (turns, told, limit) = turns.await.unwrap_or_else(|e| {
             eprintln!("garenne: クラウドに頼むチケットを、窓口に知らせられない: {e:#}");
             Default::default()
         });
@@ -191,16 +194,21 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
             let ids: Vec<String> = turns.iter().map(|t| t.0.clone()).collect();
             let all =
                 with_tickets(core, move |ts| ids.iter().map(|id| ts.get(id).cloned()).collect::<Result<Vec<_>>>());
-            body.push(cloud_text(&turns, &to_ask(core, &all.await?).await?, limit));
+            body.push(cloud_text(&turns, &to_ask(core, &all.await?).await?, limit, told));
         }
         let body = body.join("\n\n");
         let ready = if local { ready } else { Vec::new() };
-        let (c, d) = (core.clone(), desk.clone());
-        let status = tokio::task::spawn_blocking(move || c.lock().wake(&d, crate::TASK_SENDER, body)).await??;
+        let once = format!("{} wake", crate::store::now_ms());
+        let woke = Woke::of(&desk, causes, &ready, turns, once.clone());
+        // 印を残せなければ、知らせない
+        keep_file(telling_file(core), serde_json::to_vec(&woke)?).await?;
+        let c = core.clone();
+        let put = move || c.lock().wake(&desk, crate::TASK_SENDER, body, Some(once));
+        let status = tokio::task::spawn_blocking(put).await??;
         seen.into_iter().for_each(|(a, ok)| told_room(core, a, ok));
         let _ = core.changed.send(status);
         core.touch();
-        with_tickets(core, move |t| t.woke(&desk, causes, &ready, turns)).await?;
+        with_tickets(core, move |t| t.woke(woke)).await?;
         anyhow::Ok(None)
     };
     let wait = settled.await.unwrap_or_else(|e| {
@@ -215,6 +223,31 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         }
     }
     wait
+}
+
+/// 知らせかけている回の、印と中身。知らせを置く前に残す(`waits` の `tell_and_keep` と同じ)
+fn telling_file(core: &Core) -> PathBuf {
+    core.data_dir.join("wake-telling.json")
+}
+
+/// 知らせを置いてから、知らせたと記録するまでに本体が落ちたか、記録し損ねていれば、いま記録する(同じことを、重ねて知らせないように)
+async fn finish_telling(core: &Arc<Core>) -> Result<()> {
+    let (c, file) = (core.clone(), telling_file(core));
+    let left = tokio::task::spawn_blocking(move || {
+        let text = match std::fs::read(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        // 書きかけは残らない(置き換えて書く)。読めないのは、ほかの版のもの
+        let Ok(w) = serde_json::from_slice::<Woke>(&text) else { return Ok(None) };
+        let Some(once) = &w.once else { return Ok(None) };
+        // 受け取り箱を読めなければ、置いていないとみなす(重なるほうが、知らせないよりよい)
+        let placed = c.lock().has_once(&w.to, once).unwrap_or(false);
+        anyhow::Ok(placed.then_some(w))
+    });
+    let Some(w) = left.await?? else { return Ok(()) };
+    with_tickets(core, move |t| if t.last_once() == w.once.as_deref() { Ok(()) } else { t.woke(w) }).await
 }
 
 /// ほかのセッションから報告・質問・知らせが届いたら、少しまとめてから窓口を起こす
@@ -243,7 +276,7 @@ async fn tell_reported(core: &Arc<Core>, told: &mut (String, u64)) -> Result<()>
         if store.wake_waiting(&d, only_arrived)? {
             return Ok(None);
         }
-        Ok(Some((upto, store.wake(&d, crate::TASK_SENDER, text.into())?)))
+        Ok(Some((upto, store.wake(&d, crate::TASK_SENDER, text.into(), None)?)))
     })
     .await??;
     if let Some((upto, status)) = made {
@@ -288,8 +321,8 @@ fn undecided_text(ready: &[Ticket]) -> Option<String> {
     })
 }
 
-/// クラウドに出す番のもの。Mac の空きとは関わりなく知らせる
-fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64) -> String {
+/// クラウドに出す番のもので、まだ知らせていないもの。Mac の空きとは関わりなく知らせる。`told` は、前に知らせて、まだ残っている数
+fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64, told: usize) -> String {
     let ids: Vec<&str> = turns.iter().map(|t| t.0.as_str()).collect();
     let mut s = format!(
         "クラウドに出す番のチケットが {} 件ある({})。この Mac の空きは待たなくてよい。`garenne ticket cloud <ID>` で出る文を、クラウドの\
@@ -298,6 +331,9 @@ fn cloud_text(turns: &[crate::ticket::Turn], ask: &[String], limit: u64) -> Stri
         ids.len(),
         listed(ids.iter().copied())
     );
+    if told > 0 {
+        s.push_str(&format!("ほかに、前に知らせたものが {told} 件残っている(`garenne ticket leads` で見る)。"));
+    }
     let late: Vec<&str> = turns.iter().filter(|t| t.2).map(|t| t.0.as_str()).collect();
     if !late.is_empty() {
         s.push_str(&format!("{} は、出す番のまま {limit} 分を過ぎている。", listed(late.iter().copied())));

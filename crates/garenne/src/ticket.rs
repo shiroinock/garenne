@@ -317,6 +317,8 @@ pub enum Cause {
     Freed,
     /// 渡せるチケットがあるのに始める余裕が無かったあと、余裕ができた
     Room,
+    /// クラウドに頼むのを本体が取りやめて、手元に渡せるようになった
+    Withdrawn,
 }
 
 impl Cause {
@@ -328,6 +330,7 @@ impl Cause {
             Cause::Unblocked => "先に済ませるものが済んだ",
             Cause::Freed => "リードの手か、枠が空いた",
             Cause::Room => "新しいリードを始める余裕ができた",
+            Cause::Withdrawn => "クラウドに頼むのを取りやめた",
         }
     }
 }
@@ -619,21 +622,36 @@ enum Event {
     Swept {
         ids: Vec<String>,
     },
-    /// 窓口を起こした(`tickets` は、そのとき渡せたものと、状態を変えた回数)。多すぎるかを、あとで数える
-    Woke {
-        to: String,
-        causes: Vec<Cause>,
-        tickets: Vec<(String, usize)>,
-        /// 知らせた、クラウドに出す番のもの
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        cloud: Vec<Turn>,
-    },
+    /// 窓口を起こした。多すぎるかを、あとで数える
+    Woke(Woke),
     /// クラウドに出すこと(前の版の本体は、この行を飛ばす)
     Cloud {
         id: String,
         #[serde(flatten)]
         did: Did,
     },
+}
+
+/// 窓口を起こした知らせ
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Woke {
+    pub to: String,
+    pub causes: Vec<Cause>,
+    /// そのとき渡せたものと、状態を変えた回数
+    pub tickets: Vec<(String, usize)>,
+    /// 知らせた、クラウドに出す番のもの
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cloud: Vec<Turn>,
+    /// その回の印([`crate::proto::Notice::once`])
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<String>,
+}
+
+impl Woke {
+    pub fn of(to: &str, causes: Vec<Cause>, ready: &[Ticket], cloud: Vec<Turn>, once: String) -> Woke {
+        let tickets = ready.iter().map(|t| (t.id.clone(), t.moves.len())).collect();
+        Woke { to: to.into(), causes, tickets, cloud, once: Some(once) }
+    }
 }
 
 /// クラウドに出す番のチケットと、出す番になった時刻と、決めた時間を過ぎているか
@@ -680,6 +698,8 @@ pub struct Tickets {
     /// 窓口に知らせたもの(状態を変えた回数と組。同じ様子のものを、何度も知らせないように)と、最後に知らせた時刻
     woken: std::collections::BTreeSet<(String, usize)>,
     last_woke: u64,
+    /// 最後に知らせた回の印
+    last_once: Option<String>,
     /// 窓口に知らせた、クラウドに出す番のもの(出す番になったときと、時間を過ぎたときの、1度ずつ)
     told_turns: std::collections::BTreeSet<Turn>,
     /// 試験で、あと何回書いたら、書けなくするか
@@ -785,10 +805,10 @@ impl Tickets {
             }
             Event::Ordered { ids } => self.order = ids,
             Event::Swept { .. } => self.swept = true,
-            Event::Woke { tickets, cloud, .. } => {
-                self.woken.extend(tickets);
-                self.told_turns.extend(cloud);
-                self.last_woke = at_ms;
+            Event::Woke(w) => {
+                self.woken.extend(w.tickets);
+                self.told_turns.extend(w.cloud);
+                (self.last_woke, self.last_once) = (at_ms, w.once);
             }
             Event::Cloud { id, did } => {
                 let Some(t) = self.list.get_mut(&id) else { return };
@@ -796,6 +816,8 @@ impl Tickets {
                     Did::Turn { ran } => {
                         t.cloud = Some(Out { ran: crate::places::Ran { at_ms: Some(at_ms), ..ran }, branch: None });
                         t.stay = None;
+                        // 取りやめて手元に渡せるようになったら、前に知らせたものでも、また知らせる
+                        self.woken.retain(|w| w.0 != id);
                     }
                     Did::Stay { stay } => t.stay = Some(stay),
                     Did::Sent { session, branch, .. } => {
@@ -829,10 +851,13 @@ impl Tickets {
         Ok(())
     }
 
-    /// 渡せるチケット `ready` と、クラウドに出す番の `cloud` があると、窓口 `to` に知らせた
-    pub fn woke(&mut self, to: &str, causes: Vec<Cause>, ready: &[Ticket], cloud: Vec<Turn>) -> Result<()> {
-        let tickets = ready.iter().map(|t| (t.id.clone(), t.moves.len())).collect();
-        self.write(Event::Woke { to: to.into(), causes, tickets, cloud })
+    pub fn woke(&mut self, w: Woke) -> Result<()> {
+        self.write(Event::Woke(w))
+    }
+
+    /// 最後に知らせた回の印
+    pub fn last_once(&self) -> Option<&str> {
+        self.last_once.as_deref()
     }
 
     /// 今の様子のまま、もう窓口に知らせたか
@@ -914,8 +939,9 @@ impl Tickets {
         self.turns().iter().map(|t| (t.id.clone(), since(t), now.saturating_sub(since(t)) >= limit)).collect()
     }
 
+    /// 今の様子を、もう窓口に知らせたか。時間を過ぎたと知らせてあれば、決めた時間を延ばしても、また知らせない
     pub fn told_turn(&self, t: &Turn) -> bool {
-        self.told_turns.contains(t)
+        self.told_turns.contains(t) || self.told_turns.contains(&(t.0.clone(), t.1, true))
     }
 
     fn look(

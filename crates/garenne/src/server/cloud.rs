@@ -133,6 +133,7 @@ async fn place(core: &Arc<Core>) -> Result<()> {
     }
     // 渡している途中のチケットを、出す番にしないように
     let one = core.giving.lock().await;
+    let ready = ready_ids(core).await?;
     let (changed, due) = with_tickets(core, move |ts| {
         let before = ts.turns().len();
         ts.place(&public, max)?;
@@ -140,6 +141,11 @@ async fn place(core: &Arc<Core>) -> Result<()> {
         Ok((before != turns.len(), turns.iter().any(|t| !ts.told_turn(t))))
     })
     .await?;
+    let now = ready_ids(core).await?;
+    // 取りやめて手元に渡せるようになったものは、窓口に知らせる
+    if now.iter().any(|id| !ready.contains(id)) {
+        core.wake.note(&ready, &now, crate::ticket::Cause::Withdrawn, false, false);
+    }
     drop(one);
     if changed {
         core.touch();
