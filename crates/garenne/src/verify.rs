@@ -261,7 +261,7 @@ pub fn runner(profile: Option<&Profile>, tier: Tier) -> Reviewer {
 /// 流すコマンド。指示は標準入力から渡し、答えは標準出力に出る。`schema_file` は [`schema`] を書いたファイル。
 ///
 /// Claude は、使う道具だけを許して動かす(権限の確認を全部飛ばすオプションは使わない)。人の設定の `permissions.deny` と
-/// sandbox は効くが、`--safe-mode` なので、人の hook は動かない(hook で禁じているものは、止まらない)。Codex は、作業フォルダと証拠のフォルダだけに書ける sandbox の中で動かす
+/// sandbox は効くが、`--safe-mode` なので、人の hook は動かない(hook で禁じているものは、止まらない)。Codex は、作業フォルダ・証拠のフォルダ・試しの置き場だけに書ける sandbox の中で動かす
 pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<String>> {
     let adapter = Adapter::of(who.agent);
     let utf8 = |p: &Path| Ok::<_, anyhow::Error>(p.to_str().context("材料の場所が UTF-8 でない")?.to_string());
@@ -271,7 +271,7 @@ pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<S
             const TOOLS: &str = "Bash,Read,Grep,Glob";
             v.extend(["-p", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"].map(String::from));
             v.extend(["--setting-sources", "user", "--tools", TOOLS, "--allowedTools", TOOLS].map(String::from));
-            v.extend(["--add-dir".into(), utf8(evidence)?]);
+            v.extend(["--add-dir".into(), utf8(evidence)?, "--add-dir".into(), utf8(&crate::trial::root())?]);
             // 途中の行から、何に時間を使ったかを読む(見張り役が、受け取るときに縮める)
             v.extend(["--output-format".into(), "stream-json".into(), "--verbose".into()]);
             v.extend(["--json-schema".into(), schema().to_string()]);
@@ -282,6 +282,8 @@ pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<S
             v.extend(["-c", "sandbox_workspace_write.network_access=true"].map(String::from));
             v.extend(["-c", "project_doc_max_bytes=0"].map(String::from));
             v.extend(["--add-dir".into(), utf8(evidence)?]);
+            // 試しの置き場(`scripts/verify.sh new`)も、作業フォルダの外
+            v.extend(["--add-dir".into(), utf8(&crate::trial::root())?]);
             v.extend(["--ignore-user-config", "--ignore-rules", "--disable", "apps"].map(String::from));
             v.extend(["--ephemeral", "--color", "never", "--output-schema"].map(String::from));
             v.push(utf8(schema_file)?);

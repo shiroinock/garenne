@@ -1,21 +1,25 @@
-//! 試しの置き場(`scripts/verify.sh new` が作る `/tmp/gv.??????`)の片付け。
+//! 試しの置き場(`scripts/verify.sh new` が作る)の片付け。
 //!
-//! 置き場は、記録や画面の写しを見返せるように、止めても残す。組み立てたもの(cargo の target など)は大きいので、止めたとき・
-//! 段が終わったとき・古くなったときに消す。印([`MADE`])が置き場の中にあるものだけを扱い、動いているものと、git の作業場所には
-//! 触らない。消した量は `<データの置き場>/trials.jsonl` に残す。
+//! 置き場は、いつも garenne の管理下([`root`])に作る。その下のフォルダは garenne が作ったものなので、古さと量で片付けられる。
+//! 組み立てたもの(cargo の target など)は大きいので、止めたとき・段が終わったとき・しばらく経ったときに消し、記録や画面の写しは、
+//! 見返せるように長めに残す。動いているものと、外のリポジトリの git の作業場所には触らない。消した量は
+//! `<データの置き場>/trials.jsonl` に残す。
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// 置き場の頭。長さに上限のあるソケットを中に置くので、短い場所にしてある
-const ROOT: &str = "/tmp";
-const PREFIX: &str = "gv.";
-/// 置き場の印のファイル。1行目は [`MAGIC`]、2行目は作ったチェックアウト、3行目は作った段の印(段の外なら空)。試しが作る
-/// ファイルと取り違えると、消してはいけないものまで消すので、名前だけでは信じない
+/// 置き場に入れる、作ったチェックアウトと段の印のファイル。1行目は [`MAGIC`]、2行目はチェックアウト、3行目は段の印(段の外なら空)
 const MADE: &str = ".garenne-trial";
 const MAGIC: &str = "garenne trial 1";
+/// 組み立てたものを残す長さ(比べるのに、続けて使うことがある)
+const BUILT_MS: u64 = 6 * 3_600_000;
+/// 記録と画面の写しを残す長さ
+const KEEP_MS: u64 = 14 * 86_400_000;
+/// 全部で使ってよい量。超えたら、1日より古いものから消す
+const MAX_BYTES: u64 = 5 << 30;
+const DAY_MS: u64 = 86_400_000;
 /// 組み立てたものを探す深さ(`base/app/.build` など)
 const DEPTH: usize = 4;
 
@@ -47,16 +51,33 @@ struct Line {
 
 const LINE_VERSION: u32 = 1;
 
+/// 置き場を作るところ。`scripts/verify.sh` と同じ場所(置き場の中では、外と同じところを `GARENNE_TRIALS` で指す)
+pub fn root() -> PathBuf {
+    let abs = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let state = || abs("XDG_STATE_HOME").or_else(|| abs("HOME").map(|h| h.join(".local/state")));
+    abs("GARENNE_TRIALS").or_else(|| state().map(|s| s.join("garenne/trials"))).unwrap_or_else(|| "/nonexistent".into())
+}
+
+/// 同じところを指す、短い別名(ソケットの場所の長さに上限があるので、`scripts/verify.sh` が作ることがある)
+fn short() -> PathBuf {
+    PathBuf::from(format!("/tmp/garenne-{}-trials", unsafe { libc::getuid() }))
+}
+
 /// 置き場の一覧(古いものから)。大きさは `measure` のときだけ測る
 pub fn list(measure: bool) -> Result<Vec<Trial>> {
-    list_in(Path::new(ROOT), measure)
+    list_in(&root(), measure)
 }
 
 fn list_in(root: &Path, measure: bool) -> Result<Vec<Trial>> {
     let running = commands()?;
     let mut out = Vec::new();
-    for e in std::fs::read_dir(root)?.flatten() {
-        let Some(mut t) = read(&e.path()) else { continue };
+    let dir = match std::fs::read_dir(root) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e).with_context(|| format!("{} を読めない", root.display())),
+    };
+    for e in dir.flatten() {
+        let Some(mut t) = read(root, &e.path()) else { continue };
         t.alive = alive(&t.path, &running);
         if measure {
             t.bytes = bytes(&t.path);
@@ -67,21 +88,26 @@ fn list_in(root: &Path, measure: bool) -> Result<Vec<Trial>> {
     Ok(out)
 }
 
-/// 自分の置き場で、印のあるものだけを読む(リンクはたどらない)
-fn read(p: &Path) -> Option<Trial> {
-    let name = p.file_name()?.to_str()?.strip_prefix(PREFIX)?;
-    let m = std::fs::symlink_metadata(p).ok()?;
-    let ours = name.len() == 6 && m.is_dir() && m.uid() == unsafe { libc::getuid() };
-    let made = ours.then(|| std::fs::read_to_string(p.join(MADE)).ok())??;
-    let at = std::fs::metadata(p.join(MADE)).ok()?.mtime();
-    let mut lines = made.lines();
-    if lines.next() != Some(MAGIC) {
+/// `root` のすぐ下の、`verify.sh` が作った形の名前(6文字)のフォルダだけを読む(リンクはたどらない)
+fn read(root: &Path, p: &Path) -> Option<Trial> {
+    let name = p.file_name()?.to_str().filter(|n| n.len() == 6 && n.bytes().all(|b| b.is_ascii_alphanumeric()))?;
+    // 短い別名で渡されても、本当の場所で扱う
+    let real = std::fs::canonicalize(root).ok()?;
+    if std::fs::canonicalize(p.parent()?).ok()? != real {
         return None;
     }
-    let root = lines.next().map(PathBuf::from).filter(|r| r.is_absolute())?;
+    let path = real.join(name);
+    let m = std::fs::symlink_metadata(&path).ok()?;
+    if !m.is_dir() || m.uid() != unsafe { libc::getuid() } {
+        return None;
+    }
+    // 作りかけで印の無いものも、garenne のもの
+    let made = std::fs::read_to_string(path.join(MADE)).unwrap_or_default();
+    let mut lines = made.lines().skip_while(|l| *l != MAGIC).skip(1);
+    let checkout = lines.next().map(PathBuf::from).unwrap_or_default();
     let mark = lines.next().unwrap_or_default().to_string();
-    let made_ms = u64::try_from(at).ok()? * 1000;
-    Some(Trial { path: p.into(), root, mark, made_ms, bytes: 0, alive: false })
+    let at = std::fs::metadata(path.join(MADE)).unwrap_or(m).mtime();
+    Some(Trial { path, root: checkout, mark, made_ms: u64::try_from(at).ok()? * 1000, bytes: 0, alive: false })
 }
 
 /// 動いているプロセスの、コマンドの行
@@ -95,9 +121,13 @@ fn commands() -> Result<String> {
 
 /// 置き場の中のものを指すコマンドがあるか(置き場そのものを渡して片付けを頼む、`verify.sh stop` などは数えない)、置き場のソケットを待っているものがあれば、動いている
 fn alive(p: &Path, running: &str) -> bool {
-    let inside = format!("{}/", p.display());
-    let listens = |s: &str| std::os::unix::net::UnixStream::connect(p.join(s)).is_ok();
-    running.contains(&inside) || ["core.sock", "pty.sock", "tailscaled.sock"].iter().any(|s| listens(s))
+    // 短い別名で立てたものは、そちらの名前で動いている
+    let other = p.file_name().map(|n| short().join(n)).filter(|o| std::fs::canonicalize(o).is_ok_and(|o| o == p));
+    [Some(p.to_path_buf()), other].into_iter().flatten().any(|p| {
+        let listens = |s: &str| std::os::unix::net::UnixStream::connect(p.join(s)).is_ok();
+        let inside = format!("{}/", p.display());
+        running.contains(&inside) || ["core.sock", "pty.sock", "tailscaled.sock"].iter().any(|s| listens(s))
+    })
 }
 
 /// フォルダの中の、ディスクで使っている大きさ(リンクはたどらない)
@@ -126,7 +156,11 @@ fn built(p: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 /// 組み立てたものだけを消し、減った量を返す。動いていれば断る
 pub fn trim(data: &Path, p: &Path) -> Result<u64> {
-    let t = read(p).with_context(|| format!("試しの置き場でない(印が無い): {}", p.display()))?;
+    trim_in(&root(), data, p)
+}
+
+fn trim_in(root: &Path, data: &Path, p: &Path) -> Result<u64> {
+    let t = read(root, p).with_context(|| format!("試しの置き場でない: {}", p.display()))?;
     if alive(&t.path, &commands()?) {
         bail!("{} は、まだ動いている", t.path.display());
     }
@@ -153,9 +187,35 @@ pub fn trim_step(data: &Path, mark: &str) {
     }
 }
 
+/// 段の外で作った分と、片付けそこねた分を、決まりのとおりに片付ける(人にもエージェントにも頼まない)
+pub fn tidy(data: &Path) {
+    if let Err(e) = tidy_in(&root(), data, crate::store::now_ms()) {
+        eprintln!("garenne: 試しの置き場を片付けられない: {e:#}");
+    }
+}
+
+fn tidy_in(root: &Path, data: &Path, now: u64) -> Result<()> {
+    sweep_in(root, data, now.saturating_sub(KEEP_MS))?;
+    for t in list_in(root, false)?.iter().filter(|t| !t.alive && t.made_ms < now.saturating_sub(BUILT_MS)) {
+        trim_in(root, data, &t.path)?;
+    }
+    let all = list_in(root, true)?;
+    let mut over = all.iter().map(|t| t.bytes).sum::<u64>().saturating_sub(MAX_BYTES);
+    // 古いものから、収まるところまで
+    let until = all.iter().take_while(|t| {
+        let more = over > 0;
+        over = over.saturating_sub(t.bytes);
+        more
+    });
+    if let Some(last) = until.last() {
+        sweep_in(root, data, (last.made_ms + 1).min(now.saturating_sub(DAY_MS)))?;
+    }
+    Ok(())
+}
+
 /// `before_ms` より前に作られ、動いていない置き場を、丸ごと消す。消したものと、残したもの(わけ)を返す
 pub fn sweep(data: &Path, before_ms: u64) -> Result<(Vec<Trial>, Vec<(Trial, String)>)> {
-    sweep_in(Path::new(ROOT), data, before_ms)
+    sweep_in(&root(), data, before_ms)
 }
 
 fn sweep_in(root: &Path, data: &Path, before_ms: u64) -> Result<(Vec<Trial>, Vec<(Trial, String)>)> {
@@ -229,63 +289,69 @@ pub(crate) fn note(data: &Path, path: &Path, built_only: bool, bytes: u64) {
 mod tests {
     use super::*;
 
-    /// 置き場を作る。`made` が無ければ、印を付けない
-    fn place(root: &Path, name: &str, made: Option<&str>) -> PathBuf {
-        let p = root.join(format!("{PREFIX}{name}"));
+    /// 置き場 `name` を、`hours` 時間前に作る
+    fn place(root: &Path, name: &str, mark: &str, hours: u64) -> PathBuf {
+        let p = root.join(name);
         std::fs::create_dir_all(p.join("base/target/debug")).unwrap();
         std::fs::write(p.join("base/target/CACHEDIR.TAG"), "x").unwrap();
         std::fs::write(p.join("base/target/debug/big"), vec![1; 100_000]).unwrap();
         std::fs::create_dir_all(p.join("shots")).unwrap();
         std::fs::write(p.join("shots/1.png"), "x").unwrap();
-        if let Some(m) = made {
-            std::fs::write(p.join(MADE), format!("{MAGIC}\n{m}")).unwrap();
-        }
+        std::fs::write(p.join(MADE), format!("{MAGIC}\n/r\n{mark}\n")).unwrap();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+        std::fs::File::options().write(true).open(p.join(MADE)).unwrap().set_modified(at).unwrap();
         p
     }
 
-    #[test]
-    fn only_marked_and_stopped_places_are_cleaned() {
-        let dir = std::env::temp_dir().join(format!("garenne-trial-{}", std::process::id()));
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("garenne-trial-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let dir = std::fs::canonicalize(dir).unwrap();
-        let old = place(&dir, "aaaaaa", Some("/r\nm1\n"));
-        let plain = place(&dir, "bbbbbb", None);
-        // 試しが、たまたま同じような名前のファイルを作ったもの
-        std::fs::write(plain.join(MADE), "x\n").unwrap();
-        std::fs::write(plain.join("made"), "/r\n").unwrap();
-        let live = place(&dir, "cccccc", Some("/r\n\n"));
-        let tree = place(&dir, "dddddd", Some("/r\n\n"));
-        let own = place(&dir, "eeeeee", Some("/r\n\n"));
-        // 動いている本体の振り
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    /// 組み立てたものは早めに、記録は長めに残して消す。動いているもの・外のリポジトリの作業場所・置き場の形でないものは残す
+    #[test]
+    fn places_are_cleaned_by_age_without_asking() {
+        let d = dir("age");
+        let new = place(&d, "aaaaaa", "", 1);
+        let day = place(&d, "bbbbbb", "", 24);
+        let old = place(&d, "cccccc", "", 24 * 15);
+        let live = place(&d, "dddddd", "", 24 * 15);
+        let tree = place(&d, "eeeeee", "", 24 * 15);
+        let own = place(&d, "ffffff", "", 24 * 15);
         let _sock = std::os::unix::net::UnixListener::bind(live.join("core.sock")).unwrap();
         // 外のリポジトリの作業場所と、置き場の中で閉じている作業場所
         std::fs::write(tree.join("base/.git"), "gitdir: /r/.git/worktrees/base\n").unwrap();
         std::fs::create_dir_all(own.join("repo/.git/worktrees/w")).unwrap();
         std::fs::write(own.join("base/.git"), format!("gitdir: {}\n", own.join("repo/.git/worktrees/w").display()))
             .unwrap();
-        std::os::unix::fs::symlink(&old, dir.join("gv.ffffff")).unwrap();
+        let other = place(&d, "not-a-place", "", 24 * 15);
+        std::os::unix::fs::symlink(&other, d.join("gggggg")).unwrap();
 
-        let all = list_in(&dir, true).unwrap();
-        let names: Vec<_> = all.iter().map(|t| (t.path.clone(), t.alive)).collect();
-        assert_eq!(names.len(), 4, "{names:?}");
-        assert!(all.iter().all(|t| t.alive == (t.path == live) && t.bytes >= 100_000));
-        assert_eq!(all.iter().find(|t| t.path == old).unwrap().mark, "m1");
+        tidy_in(&d, &d, crate::store::now_ms()).unwrap();
+        let built = |p: &Path| p.join("base/target").exists();
+        assert!(built(&new) && built(&live) && built(&other));
+        assert!(!built(&day) && day.join("shots/1.png").exists());
+        assert!(!old.exists() && !own.exists());
+        // 作業場所は、組み立てたものだけを消す
+        assert!(!built(&tree) && tree.join("base/.git").exists());
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
-        // 止めたときは、組み立てたものだけを消す
-        assert!(trim(&dir, &plain).is_err() && trim(&dir, &live).is_err());
-        assert!(trim(&dir, &old).unwrap() >= 100_000);
-        assert!(!old.join("base/target").exists() && old.join("shots/1.png").exists());
-
-        // 新しいものは残し、古いものは丸ごと消す
-        assert!(sweep_in(&dir, &dir, 0).unwrap().0.is_empty());
-        let (gone, kept) = sweep_in(&dir, &dir, u64::MAX).unwrap();
-        let gone: Vec<_> = gone.into_iter().map(|t| t.path).collect();
-        assert!(gone.len() == 2 && gone.contains(&old) && gone.contains(&own), "{gone:?}");
-        let kept: Vec<_> = kept.into_iter().map(|(t, _)| t.path).collect();
-        assert!(kept.len() == 2 && kept.contains(&live) && kept.contains(&tree), "{kept:?}");
-        assert!(plain.exists() && live.exists() && tree.exists() && !own.exists());
-        assert_eq!(std::fs::read_to_string(dir.join("trials.jsonl")).unwrap().lines().count(), 3);
-        std::fs::remove_dir_all(dir).unwrap();
+    /// 段の終わりには、その段の分の組み立てたものを、古さによらず消す。別の場所は、置き場とみなさない
+    #[test]
+    fn a_place_is_trimmed_only_under_the_root() {
+        let d = dir("trim");
+        let p = place(&d, "aaaaaa", "m1", 0);
+        assert_eq!(list_in(&d, true).unwrap()[0].mark, "m1");
+        assert!(trim_in(&d, &d, &d.join("aaaaaa/base")).is_err());
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&d, &link).unwrap();
+        // 短い別名で渡しても、同じもの
+        assert!(trim_in(&d, &d, &link.join("aaaaaa")).unwrap() >= 100_000);
+        assert!(!p.join("base/target").exists() && p.join("shots/1.png").exists());
+        assert!(list_in(&d.join("none"), false).unwrap().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

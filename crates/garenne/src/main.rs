@@ -199,7 +199,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// 試しの置き場(`scripts/verify.sh new` が作る `/tmp/gv.…`):残っているものと大きさを出す
+    /// 試しの置き場(`scripts/verify.sh new` が作る):残っているものと大きさを出す
     Trials {
         #[arg(long)]
         json: bool,
@@ -2340,7 +2340,7 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
 enum TrialsCmd {
     /// 止まった置き場の、組み立てたもの(cargo の target など)だけを消す。記録・画面の写し・証拠は残す
     Trim { place: std::path::PathBuf },
-    /// 古い置き場を、丸ごと消す。動いているもの・印の無いもの・git の作業場所のあるものは消さない
+    /// 古い置き場を、丸ごと消す。動いているものと、外のリポジトリの git の作業場所のあるものは消さない
     Sweep {
         /// これより前に作ったもの(日)
         #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]

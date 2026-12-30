@@ -217,6 +217,7 @@ impl<'a> StepCtx<'a> {
             let _ = std::fs::remove_file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&c.data_dir, &mark);
+            crate::trial::tidy(&c.data_dir);
             // 使わなくなった古い組み立ての残りを消す
             crate::target::tidy(&dir, &c.data_dir);
             match ended {
@@ -626,6 +627,8 @@ fn prepare_verify(
     garenne_pty::create_private_dir(&evidence)?;
     std::fs::write(at.join(SCHEMA), verify::schema().to_string())?;
     std::fs::write(at.join(PROMPT), m.prompt(&evidence, purpose))?;
+    // sandbox の書ける場所に足すので、先に作っておく
+    let _ = std::fs::create_dir_all(crate::trial::root());
     let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
     let files = Some((at.join(PROMPT), at.join(ANSWER)));
     let shrink = who.agent == crate::session::Agent::Claude;

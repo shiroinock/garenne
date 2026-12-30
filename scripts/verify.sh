@@ -28,11 +28,16 @@ app_built="${GARENNE_SELFTEST_APP:-}"
 # macOS がクラッシュの報告を書くところ(この確かめ自体を試すときだけ、別のフォルダを指す)
 reports="${GARENNE_CRASH_REPORTS:-$HOME/Library/Logs/DiagnosticReports}"
 die() { echo "verify.sh: $*" >&2; exit 1; }
+# 置き場は、いつも garenne の管理下に作る(本体が、古さと量で片付ける。crates/garenne/src/trial.rs と同じ場所)。置き場の中から
+# 流したときも、外と同じところ
+trials="${GARENNE_TRIALS:-${XDG_STATE_HOME:-$HOME/.local/state}/garenne/trials}"
+# ソケットの場所は 104 バイトまでなので、長ければ、同じところを指す短い別名で開く
+short="/tmp/garenne-$(id -u)-trials"
 [ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"
 
 # 引数の置き場が、new で作ったものかを確かめて、環境を読む
 enter() {
-  case "${1:-}" in /tmp/gv.*) ;; *) die "置き場(new が出した /tmp/gv.…)を渡す: ${1:-無し}" ;; esac
+  case "${1:-}" in "$trials"/?????? | "$short"/??????) ;; *) die "置き場(new が出した場所)を渡す: ${1:-無し}" ;; esac
   [ -f "$1/env.sh" ] || die "置き場でない: $1"
   # shellcheck disable=SC1091
   . "$1/env.sh"
@@ -43,8 +48,13 @@ new() {
   for b in garenne garenne-pty garenne-vt; do
     [ -x "$root/target/debug/$b" ] || die "target/debug/$b が無い。先に nix develop -c cargo build を流す"
   done
-  # ソケットの場所の長さに上限があるので、短い場所にする
-  g="$(mktemp -d /tmp/gv.XXXXXX)"
+  mkdir -p "$trials"
+  g="$(mktemp -d "$trials/XXXXXX")"
+  if [ "$(printf %s "$trials" | wc -c)" -gt 70 ]; then
+    [ -L "$short" ] || ln -s "$trials" "$short"
+    { [ -O "$short" ] && [ "$short" -ef "$trials" ]; } || die "$short が、$trials を指していない"
+    g="$short/${g##*/}"
+  fi
   mkdir -p "$g/bin" "$g/work"
   # 本物の claude と codex を呼ばないための偽物。認証を聞かれたらサブスクリプションと答え、対話で立てられたら待つだけ。
   # 非対話(review と verify の段)では失敗する。決まった答えを返させたいときは書き換える
@@ -81,7 +91,7 @@ EOF
     # shellcheck disable=SC2016,SC2028
     echo 'for v in $(env | sed -n "s/^\(GARENNE_[A-Z_]*\)=.*/\1/p" | grep -v "^GARENNE_STEP_"); do unset "$v"; done'
     printf 'export %s=%q\n' \
-      G "$g" \
+      G "$g" GARENNE_TRIALS "$trials" \
       GARENNE_CORE_SOCK "$g/core.sock" GARENNE_SCREEN_SOCK "$g/screen.sock" GARENNE_PTY_SOCK "$g/pty.sock" \
       GARENNE_DATA_DIR "$g/data" GARENNE_WORKTREES "$g/wt" GARENNE_CODEX_BIN "$g/bin/codex" \
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
@@ -93,16 +103,19 @@ EOF
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
       PATH "$g/bin:$path"
   } > "$g/env.sh"
-  # 片付けてよい置き場の印:作ったチェックアウトと、作った段(crates/garenne/src/trial.rs が読む)
+  # 作ったチェックアウトと、作った段(本体が、段の終わりに片付けるのに使う)
   printf 'garenne trial 1\n%s\n%s\n' "$root" "${GARENNE_STEP_MARK:-}" > "$g/.garenne-trial"
   echo "$g"
 }
 
 # 立っている試しの画面の置き場
-running() { ps -axo command= | sed -n 's|^\(/tmp/gv\.[^/]*\)/app/Garenne$|\1|p'; }
+running() {
+  ps -axo command= | awk -v t="$trials/" -v a="$short/" -v e=/app/Garenne \
+    '(index($0, t) == 1 || index($0, a) == 1) && substr($0, length($0) - length(e) + 1) == e { print substr($0, 1, length($0) - length(e)) }'
+}
 
 # 試しの画面が2つより少なくなるまで待ち、立てるまでの番($turn)を取る(数えてから立てるまでに、ほかが割り込まないように)
-turn=/tmp/gv-app.turn
+turn="$trials/.app-turn"
 have_turn=
 take_turn() {
   local told=

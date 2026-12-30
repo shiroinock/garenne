@@ -6,7 +6,7 @@
 
 ```sh
 nix develop -c cargo build
-scripts/verify.sh new        # 置き場を作り、場所(/tmp/gv.…)を出す
+scripts/verify.sh new        # 置き場を作り、場所を出す(garenne の管理下。/tmp には作らない)
 ```
 
 置き場の `env.sh` を読むと、garenne の CLI・本体・持ち手が、どれもこのチェックアウトの `target/debug` のものになり、データもソケットも置き場の中に入る。`claude` と `codex` は、待つだけの偽物になる。
