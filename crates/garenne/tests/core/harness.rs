@@ -41,17 +41,26 @@ impl Core {
 /// (外の origin に取りに行くと、人の画面にキーチェーンのダイアログが出る)
 pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_ALLOW_PROTOCOL", "file")];
 
-/// 試験を流した人の 1Password の変数と、garenne の設定を、試験の本体と CLI に渡さない
-pub fn no_secrets(c: &mut Command, dir: &Path) {
-    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("OP_")) {
-        c.env_remove(k);
+/// 試験で garenne を立てる、ただ1つの入口。試験を流した人の環境(鍵が入っていることがある)と設定を渡さないように、環境を
+/// 空にして、要るものだけを入れる
+pub fn garenne() -> Command {
+    clean(env!("CARGO_BIN_EXE_garenne"))
+}
+
+/// garenne の写しや、garenne を呼ぶ包みを立てるときも、同じく環境を空にする
+pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new(exe);
+    c.env_clear().env("HOME", "/nonexistent");
+    for k in ["PATH", "TMPDIR", "GARENNE_PTY_BIN"] {
+        if let Some(v) = std::env::var_os(k) {
+            c.env(k, v);
+        }
     }
-    c.env("XDG_CONFIG_HOME", dir.join("config"));
+    c
 }
 
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
-    no_secrets(&mut c, dir);
+    let mut c = garenne();
     c.args(args)
         .envs(LOCAL_GIT)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
@@ -75,8 +84,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
 }
 
 pub fn spawn_core(dir: &Path) -> Child {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
-    no_secrets(&mut c, dir);
+    let mut c = garenne();
     c.arg("serve")
         .envs(LOCAL_GIT)
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
@@ -154,7 +162,7 @@ pub fn codex_log(dir: &Path, want: usize) -> Vec<String> {
 
 /// Codex の hook として呼ぶ(codex の場所は GARENNE_CODEX_BIN で振りを指す)
 pub fn codex_hook(dir: &Path, bin: &Path, input: &str) -> Output {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut c = garenne();
     c.args(["codex", "session-start"])
         .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
         .env("GARENNE_DATA_DIR", dir.join("data"))
@@ -261,7 +269,7 @@ impl Launcher {
         // 本体を、持ち手の場所を指して立て直す
         let _ = core.child.kill();
         let _ = core.child.wait();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut cmd = garenne();
         if codex_queue {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
         }
@@ -282,10 +290,6 @@ impl Launcher {
     }
 
     pub fn serve(mut cmd: Command, dir: &Path) -> Child {
-        // 試験がわざと入れたもの(作り物)は残す
-        let given: Vec<_> = cmd.get_envs().filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))).collect();
-        no_secrets(&mut cmd, dir);
-        cmd.envs(given);
         // 質問の文を書くのは、試すときだけ待つ
         if !cmd.get_envs().any(|(k, _)| k == "GARENNE_WORDS_MS") {
             cmd.env("GARENNE_WORDS_MS", "0");
@@ -298,6 +302,7 @@ impl Launcher {
             .env("GARENNE_PTY_BIN", dir.join("pty-holder"))
             .env("GARENNE_WORKTREES", dir.join("wt"))
             .env("GARENNE_GH", dir.join("gh"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("GARENNE_FAKE_MAC", dir.join("mac.json"))
             .env("PATH", format!("{}:{}", dir.join("core-bin").display(), std::env::var("PATH").unwrap_or_default()))
             .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
@@ -322,7 +327,7 @@ impl Launcher {
 
     pub fn restart_with(&mut self, env: &[(&str, &str)]) {
         self.core.child = {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_garenne"));
+            let mut cmd = garenne();
             cmd.env("GARENNE_USAGE_POLL_MS", "0")
                 .env("GARENNE_WINDOWS_POLL_MS", "0")
                 .env("GARENNE_REVERTS_POLL_MS", "0")
@@ -362,8 +367,7 @@ impl Launcher {
     fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
-        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
-        no_secrets(&mut c, dir);
+        let mut c = garenne();
         c.env_remove("GARENNE_SESSION_ID");
         if let Some(s) = session {
             c.env("GARENNE_SESSION_ID", s);
@@ -373,6 +377,7 @@ impl Launcher {
             .envs(LOCAL_GIT)
             .env("GARENNE_CORE_SOCK", dir.join("core.sock"))
             .env("GARENNE_DATA_DIR", dir.join("data"))
+            .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("PATH", path)
             .env("GARENNE_AUTH_TIMEOUT_MS", "60000")
             .env("GARENNE_REPORT_WAKE_MS", "3600000")

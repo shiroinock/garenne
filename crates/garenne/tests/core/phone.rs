@@ -118,18 +118,12 @@ pub fn launch() -> (Launcher, Tailnet) {
     launch_with(|_, _| {})
 }
 
-/// 試験を流した人の環境(鍵が入っていることがある)と設定を、本体と、その子に渡さない
-fn clean(cmd: &mut std::process::Command) {
-    cmd.env_clear().env("HOME", "/nonexistent").env("PATH", std::env::var_os("PATH").unwrap_or_default());
-}
-
 pub fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Command)) -> (Launcher, Tailnet) {
     // 振りのソケットの場所は、置き場が決まってから分かるので、本体を立て直して渡す
     let mut l = Launcher::new();
     let t = Tailnet::start(&l);
     l.crash();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
-    clean(&mut cmd);
+    let mut cmd = garenne();
     cmd.env("GARENNE_FAKE_TAILSCALED", l.core.dir.join("tailscaled.sock"))
         .env("GARENNE_PHONE_PORT", "0")
         .env("GARENNE_USAGE_POLL_MS", "0")
@@ -534,13 +528,14 @@ fn nothing_is_told_without_the_setting() {
 fn a_stuck_key_reader_is_called_only_once() {
     // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
     let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
-        // 残すのは、OP_ で始まる変数の名前・決まった値と同じか・引数の形だけ(値は、どこにも書かない)
+        // 残すのは、OP_ で始まる変数の名前と、引数と決まった値が合っていたかだけ(受け取った中身は、どこにも書かない)
         let op = format!(
             "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
-             [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && [ \"$5\" = '{}' ] && n=\"ok $n\"\n\
-             echo \"$n$# $1 $2 ${{3%%=*}} $4 $6\" >> {}/ops\nexec sleep 60\n",
-            env!("CARGO_BIN_EXE_garenne"),
-            dir.display()
+             [ \"$#|$1|$2|$3|$4|$5|$6\" = '6|run|--no-masking|--env-file={d}/config/garenne/push.env.tpl|--|{exe}|push-send' ] \\\n\
+             && [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && ok=同じ || ok=違う\n\
+             echo \"$n$ok\" >> {d}/ops\nexec sleep 60\n",
+            d = dir.display(),
+            exe = env!("CARGO_BIN_EXE_garenne")
         );
         std::fs::write(dir.join("op"), op).unwrap();
         std::fs::set_permissions(dir.join("op"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -583,14 +578,13 @@ fn a_stuck_key_reader_is_called_only_once() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         ops(),
-        "ok OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 6 run --no-masking --env-file -- push-send\n",
+        "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 同じ\n",
         "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ"
     );
 
     // 立て直しても、呼ばない
     l.crash();
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
-    clean(&mut cmd);
+    let mut cmd = garenne();
     cmd.env("GARENNE_FAKE_TAILSCALED", dir.join("tailscaled.sock")).env("GARENNE_PHONE_PORT", "0");
     cmd.env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
@@ -607,8 +601,7 @@ fn a_stuck_key_reader_is_called_only_once() {
     // 確かめが通らなければ、止めたまま。通れば、始め直す
     // 返らないほうはすぐ諦め、返るほうは、混んだ Mac でも待ちきる
     let check = |ms: &str| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
-        clean(&mut c);
+        let mut c = garenne();
         c.arg("push-check").env("GARENNE_DATA_DIR", l.core.data()).env("XDG_CONFIG_HOME", dir.join("config"));
         c.env("GARENNE_PUSH_WAIT_MS", ms).output().unwrap().status.success()
     };

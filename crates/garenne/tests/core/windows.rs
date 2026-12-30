@@ -37,7 +37,7 @@ fn only_the_browser_of_an_agent_is_stopped() {
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     // 人のブラウザ:同じ実行ファイルを、エージェントの外で立てる
     let person = ok(&l.cli(&["start", "claude", "x"])).trim().to_string();
-    let mut mine = Command::new(&exe)
+    let mut mine = clean(&exe)
         .args(["inbox", "--follow", "--session", &person])
         .env("GARENNE_CORE_SOCK", l.core.sock())
         .env("GARENNE_DATA_DIR", l.core.data())
@@ -188,7 +188,7 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     let run = |args: &[&str]| {
         let (a, b) = (gate.display(), twice.display());
         let path = format!("{a}:{b}:{a}:{b}:{}:/usr/bin:/bin", real.display());
-        let mut c = Command::new(gate.join("xcrun"));
+        let mut c = clean(gate.join("xcrun"));
         c.args(args).env("PATH", path).env("GARENNE_DATA_DIR", l.core.data()).env_remove("GARENNE_QUEUE_WEIGHT");
         c.stdin(Stdio::null()).output().unwrap()
     };
@@ -206,7 +206,7 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     std::fs::copy(gate.join("xcrun"), old.join("xcrun")).unwrap();
     std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない道具' >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut c = Command::new(old.join("xcrun"));
+    let mut c = clean(old.join("xcrun"));
     c.args(["simctl", "list"]).env("PATH", format!("{}:{}:/usr/bin:/bin", old.display(), real.display()));
     let o = c.stdin(Stdio::null()).output().unwrap();
     assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), o.stderr.len()), ("[simctl]\n[list]\n", 0), "{o:?}");

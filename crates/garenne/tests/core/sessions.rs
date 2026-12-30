@@ -260,7 +260,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
     assert_eq!(peek.len(), 2);
     // 割り込みの待ちは受け継がない(済んでいない知らせに声をかけ直せるように)
-    let follow = Command::new(env!("CARGO_BIN_EXE_garenne"))
+    let follow = garenne()
         .args(["inbox", "--follow", "--session", &a])
         .env("GARENNE_CORE_SOCK", &core_sock)
         .env("GARENNE_DATA_DIR", dir.join("data"))

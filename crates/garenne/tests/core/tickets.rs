@@ -373,7 +373,7 @@ fn a_cleaned_up_task_settles_its_tickets() {
     let start = |title: &str| {
         let id = ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
         // 振りの claude は、これがあると待っている(idle)と伝える
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         let d = &l.core.dir;
         let path = format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap());
         let o = c.args(["ticket", "start", &id, "--why", "試す"]).env_remove("GARENNE_SESSION_ID");

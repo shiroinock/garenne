@@ -25,7 +25,7 @@ impl Place {
     }
 
     fn policy(&self, cwd: &Path, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_garenne"))
+        garenne()
             .arg("policy")
             .args(args)
             .current_dir(cwd)
@@ -167,7 +167,7 @@ fn closing_the_output_early_is_quiet_but_never_hides_a_mistake() {
     let closed = |args: &[&str]| {
         let (r, w) = std::io::pipe().unwrap();
         drop(r);
-        let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         c.args(args).current_dir(&repo).env("XDG_CONFIG_HOME", p.0.join("config")).stdout(w);
         let o = c.output().unwrap();
         (o.status.code(), String::from_utf8(o.stderr).unwrap())
