@@ -15,6 +15,7 @@ pub mod client;
 pub mod codex;
 pub mod codex_gate;
 mod discard;
+pub mod disk;
 pub mod doctor;
 pub mod far;
 pub mod far_serve;

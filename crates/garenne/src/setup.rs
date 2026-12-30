@@ -591,7 +591,8 @@ mod tests {
     }
 
     /// 設定のフォルダから読むもののうち、人の好みを書くだけのもの(外に作るものは無く、消せば既定に戻る)
-    const PLAIN: [&str; 8] = [
+    const PLAIN: [&str; 9] = [
+        "disk.toml",
         "merge.toml",
         "policy.toml",
         "profiles.toml",
