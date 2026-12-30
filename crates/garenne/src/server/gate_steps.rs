@@ -205,6 +205,8 @@ pub(super) struct Looked {
     pub base: String,
     /// マージの順番待ち(merge queue)を使う
     pub queue: bool,
+    /// 最後に読んだ PR の様子(PR が無ければ無し)
+    pub seen: Option<Seen>,
     pub verdict: Verdict,
 }
 
@@ -225,7 +227,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             Some(p) => (p.url.clone(), github::see(dir, &at, &p.url)?),
             None => {
                 let verdict = Verdict::Stuck(format!("ブランチ {branch} の PR が無い"));
-                return Ok(Looked { url: String::new(), head: None, base, queue: false, verdict });
+                return Ok(Looked { url: String::new(), head: None, base, queue: false, seen: None, verdict });
             }
         },
     };
@@ -255,7 +257,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             verdict = Verdict::Stuck(why);
         }
     }
-    Ok(Looked { url, head: Some(last.head), base, queue: last.queue, verdict })
+    Ok(Looked { url, head: Some(last.head.clone()), base, queue: last.queue, seen: Some(last), verdict })
 }
 
 /// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る。GitHub で見る検査の名前も返す
@@ -376,7 +378,22 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let (r, h, known) = (require.clone(), head.clone(), t.flow.as_ref().and_then(|f| f.pr.clone()));
-        let got = blocking(move || look(&t, &r, &h, Waited { push: late, ci: late })).await;
+        let told = s.core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(&t.id);
+        let write = scope_of(s.core, crate::scope::Kind::Nits, &t.repo).await?;
+        let got = blocking(move || {
+            let mut l = look(&t, &r, &h, Waited { push: late, ci: late })?;
+            // 承認と一緒にマージも聞くなら、マージの質問と同じものを並べる(答えれば、マージの段ではもう聞かない)
+            let both = t.flow.as_ref().is_some_and(|f| f.before_merge());
+            if let (Verdict::Ask(Consent::Policy, why), Some(seen), true) = (&mut l.verdict, &l.seen, both) {
+                if !late && unsettled(seen) {
+                    l.verdict = Verdict::Wait("CI が全部終わるの".into());
+                } else {
+                    why.push_str(&notes(&t, &h, seen, &told, write)?);
+                }
+            }
+            Ok(l)
+        })
+        .await;
         let wait = match got {
             Err(e) => {
                 errors += 1;
