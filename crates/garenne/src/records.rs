@@ -105,17 +105,18 @@ pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
 /// 種類を足したときは、見えないだけで済むとわかっているものだけを、ここにも足す。答え(`answered` の `then`)の中に入る種類は、
 /// 読めないと答えごと消えるので、軽くない。軽くない種類に、使われなくても困らない欄を足したときは、`種類 の 欄` と書く
 const LIGHT: &[(&str, &[&str])] = &[
-    ("events.jsonl", &["pr_written", "pr_seen", "decided", "worded", "answer_told", "replied", "left_raised"]),
+    // 決めたことと、質問の題
+    ("events.jsonl", &["decided", "worded"]),
     ("decisions.jsonl", &["*"]),
-    ("tickets.jsonl", &["named", "ordered", "woke"]),
-    ("questions.jsonl", &["asked", "told"]),
-    ("sessions.jsonl", &["stopped", "conversation"]),
-    ("inbox.jsonl", &["notice", "held", "codex"]),
-    ("queue.jsonl", &["ended", "first"]),
-    ("routines.jsonl", &["on", "told"]),
+    // 短い呼び名
+    ("tickets.jsonl", &["named"]),
+    // 読める欄だけを拾って残す
+    ("inbox.jsonl", &["notice"]),
+    // 表示と集計だけに使う(待ちは、リードへの声かけが増えるだけ)
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
     ("subagents.jsonl", &["*"]),
+    // 見込みが出ないあいだ、余った枠での始めを見送る
     ("usage.jsonl", &["*"]),
     ("setup.json", &["*"]),
 ];
@@ -857,14 +858,35 @@ mod tests {
                 }
             }
         };
-        for t in ["pr_planned", "answered", "held", "flow", "spoke", "left_kept", "pr_stacked", "closed", "heard"] {
+        for t in [
+            "pr_planned",
+            "answered",
+            "held",
+            "flow",
+            "spoke",
+            "left_kept",
+            "pr_stacked",
+            "closed",
+            "heard",
+            "answer_told",
+            "pr_written",
+        ] {
             assert_eq!(old("events.jsonl", &without(t)).verdict, Verdict::Loses, "{t}");
         }
         assert_eq!(old("queue.jsonl", &without("started")).verdict, Verdict::Loses);
         assert_eq!(old("routines.jsonl", &without("off")).verdict, Verdict::Loses);
         assert_eq!(old("routines.jsonl", &without("wrote")).verdict, Verdict::Loses);
         assert_eq!(old("tickets.jsonl", &without("moved")).verdict, Verdict::Loses);
-        assert_eq!(old("sessions.jsonl", &without("started")).verdict, Verdict::Loses);
+        for (name, t) in [
+            ("sessions.jsonl", "started"),
+            ("sessions.jsonl", "stopped"),
+            ("sessions.jsonl", "conversation"),
+            ("questions.jsonl", "told"),
+            ("routines.jsonl", "told"),
+            ("tickets.jsonl", "woke"),
+        ] {
+            assert_eq!(old(name, &without(t)).verdict, Verdict::Loses, "{name} {t}");
+        }
         // 欄が使われないときも、種類で見る。困らない欄は、欄ごとに書ける
         let field = |t: &'static str, f: &'static str| {
             move |r: &mut Shape| {
@@ -914,7 +936,7 @@ mod tests {
             let when = &mut r.reads["$defs"]["RoutineConfig"]["properties"]["when"];
             when["x-words"].as_array_mut().unwrap().pop();
         });
-        assert_eq!(a.verdict, Verdict::Hides, "{a:?}");
+        assert_eq!(a.verdict, Verdict::Loses, "{a:?}");
     }
 
     #[test]

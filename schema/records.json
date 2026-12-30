@@ -5,13 +5,8 @@
     {
       "label": "タスク",
       "light": [
-        "pr_written",
-        "pr_seen",
         "decided",
-        "worded",
-        "answer_told",
-        "replied",
-        "left_raised"
+        "worded"
       ],
       "line": 1,
       "name": "events.jsonl",
@@ -3170,9 +3165,7 @@
     {
       "label": "チケット",
       "light": [
-        "named",
-        "ordered",
-        "woke"
+        "named"
       ],
       "line": 1,
       "name": "tickets.jsonl",
@@ -3667,10 +3660,7 @@
     },
     {
       "label": "質問",
-      "light": [
-        "asked",
-        "told"
-      ],
+      "light": [],
       "line": 1,
       "name": "questions.jsonl",
       "on_unknown": "skip",
@@ -4092,10 +4082,7 @@
     },
     {
       "label": "セッション",
-      "light": [
-        "stopped",
-        "conversation"
-      ],
+      "light": [],
       "line": 1,
       "name": "sessions.jsonl",
       "on_unknown": "skip",
@@ -4549,9 +4536,7 @@
     {
       "label": "知らせ",
       "light": [
-        "notice",
-        "held",
-        "codex"
+        "notice"
       ],
       "line": 1,
       "name": "inbox.jsonl",
@@ -4737,10 +4722,7 @@
     },
     {
       "label": "重い処理の列",
-      "light": [
-        "ended",
-        "first"
-      ],
+      "light": [],
       "line": 1,
       "name": "queue.jsonl",
       "on_unknown": "skip",
@@ -5378,10 +5360,7 @@
     },
     {
       "label": "定期の作業",
-      "light": [
-        "on",
-        "told"
-      ],
+      "light": [],
       "line": 1,
       "name": "routines.jsonl",
       "on_unknown": "skip",
