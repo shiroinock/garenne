@@ -105,6 +105,9 @@ enum Cmd {
     /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
     #[command(hide = true)]
     Remind,
+    /// 返事を書き終えたところで、窓口の返事が、`garenne ask permit` を通さずに許しを聞いていないかを見る(Claude Code の Stop の hook。標準入力の JSON を読む)
+    #[command(hide = true)]
+    AskStop,
     /// 中で動いている副エージェントの全部を、標準入力の JSON で本体に知らせる(Claude Code の mod が、変わるたびに使う)
     #[command(hide = true)]
     Subagents,
@@ -1653,10 +1656,15 @@ async fn run() -> Result<()> {
                 CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse => {
                     status(State::Working, None, None, None)
                 }
-                CodexHookEvent::PermissionRequest => {
-                    let msg = codex::permission_msg(&input);
-                    status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
-                }
+                // Codex の自動の審査に回るものは、人を待っていない。何も送らない(並んで動く別の道具が人を待っていたら、
+                // working で消さないように。待っていなければ、もう working になっている)
+                CodexHookEvent::PermissionRequest => match codex::reviewer(&input) {
+                    codex::Reviewer::Auto => return Ok(()),
+                    codex::Reviewer::Person => {
+                        let msg = codex::permission_msg(&input);
+                        status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
+                    }
+                },
                 CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
             };
             garenne::status::send(st).await;
@@ -1689,6 +1697,15 @@ async fn run() -> Result<()> {
             remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
             return Ok(());
         }
+        Cmd::AskStop => {
+            // うまくいかなければ、止めずに通す(人への返事が出なくなるのを防ぐ)。本体も立てない
+            if let Some(me) = client::caller_session()
+                && let Some(out) = garenne::ask_stop::hook(&sock, &data, &me, garenne::ask_stop::input()).await
+            {
+                println!("{out}");
+            }
+            return Ok(());
+        }
         Cmd::Codex { cmd: CodexCmd::SessionStart } => {
             // hook の失敗で Codex を止めないよう、いつも 0 で終わる(うまくいかなければ知らせるだけ)
             if let Err(e) = codex_session_start(&sock, &data).await {
@@ -1714,6 +1731,7 @@ async fn run() -> Result<()> {
         | Cmd::Mcp
         | Cmd::Auth { .. }
         | Cmd::Remind
+        | Cmd::AskStop
         | Cmd::Codex { .. }
         | Cmd::PtyServe
         | Cmd::Far { .. }

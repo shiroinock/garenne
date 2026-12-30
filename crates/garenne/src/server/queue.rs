@@ -36,6 +36,13 @@ pub(super) async fn with_queue<T: Send + 'static>(
 /// 実行先の様子を聞き直すまで。使えないものは、早めに聞き直す
 const ASK_AGAIN: Duration = Duration::from_secs(300);
 const ASK_DOWN_AGAIN: Duration = Duration::from_secs(15);
+
+/// 使えない実行先に聞き直すまで(`GARENNE_SITE_DOWN_POLL_MS`)
+fn ask_down_again() -> Duration {
+    let ms = std::env::var("GARENNE_SITE_DOWN_POLL_MS").ok().and_then(|v| v.parse().ok());
+    ms.map_or(ASK_DOWN_AGAIN, Duration::from_millis)
+}
+
 /// 列で流しているものの中から頼んだものと、中身を送れなかったものが、流せる先の無いまま待つ長さ
 const NESTED_WAIT: Duration = Duration::from_secs(60);
 
@@ -76,7 +83,7 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
             s.at.insert(p.name.clone(), p.connect.clone());
             let new = || (None, Err("まだ聞いていない".to_string()));
             let (at, got) = s.known.entry(p.connect.clone()).or_insert_with(new);
-            let stale = at.is_none_or(|t| t.elapsed() > if got.is_ok() { ASK_AGAIN } else { ASK_DOWN_AGAIN });
+            let stale = at.is_none_or(|t| t.elapsed() > if got.is_ok() { ASK_AGAIN } else { ask_down_again() });
             let got = got.clone();
             if stale {
                 // 答えを待つあいだに、重ねて聞かない

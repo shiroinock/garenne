@@ -433,7 +433,12 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     l.crash();
     kill(&f["proc"]["pid"], libc::SIGKILL);
     kill(&f["proc"]["cmd"][0], libc::SIGKILL);
-    l.restart();
+    // 殺したものが残っているうちに立て直すと、待つあいだに見張り役がいなくならず、わけに見張り役の PID が出ることがある
+    for pid in [&f["proc"]["pid"], &f["proc"]["cmd"][0]] {
+        wait_dead_within(pid.as_i64().unwrap(), Duration::from_secs(30));
+    }
+    // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
+    l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
     let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
     let reason = g["status"]["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
