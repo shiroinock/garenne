@@ -417,6 +417,8 @@ extension SelfTest {
             await rest(12)
             SelfTest.shoot(window(), "\(shots)/\(n + 1)-0-empty.png")
             check("empty", v.atPrompt)
+            // 立ち上がっていなければ、シェルのコマンドとして動きうるので、何も貼らない
+            guard v.atPrompt, GhosttyRuntime.shared.protectsPaste else { continue }
             for p in Quote.pieces(["> 1行だけ"], fresh: v.atPrompt) { paste(p) }
             await rest(1)
             SelfTest.shoot(window(), "\(shots)/\(n + 1)-1-line.png")
