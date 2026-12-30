@@ -245,7 +245,8 @@ fn what_runs_inside_a_stopped_one_is_not_a_failure() {
     let l = Launcher::new();
     let mut screen = Screen::subscribed(&l.core.dir);
     let me = env!("CARGO_BIN_EXE_garenne");
-    let script = format!("{me} queue run -- sleep 606; :");
+    // シグナルを受けて 0 で終わるものも、通ったことにしない
+    let script = format!("trap 'exit 0' TERM; {me} queue run -- sleep 606 & wait");
     let mut outer = queue_run(&l, None, &["--weight", "light", "--", "sh", "-c", &script]);
     let until = Instant::now() + Duration::from_secs(20);
     let q: serde_json::Value = loop {

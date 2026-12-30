@@ -127,13 +127,13 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
             }
         }
         QueueAct::Stop => {
-            let job = with_queue(core, move |q| q.stop(w)).await??;
+            let (job, _) = with_queue(core, move |q| q.stoppable(w)).await??;
             // 止める前に伝える(あとだと、シグナルで落ちたのを先に見て、流し直してしまう)
             tell_asker(core, &job, "を、流している途中で止める。流し直してよいかは、人に確かめる").await;
-            if job.proc.is_some_and(|(pid, start)| proc_gone(pid, start)) {
+            if let Err(e) = with_queue(core, move |q| q.stopping(w)).await? {
                 tell_asker(core, &job, "を止めようとしたが、その前に自分で終わっていた。結果はそのまま使ってよい")
                     .await;
-                anyhow::bail!("もう終わっている");
+                return Err(e);
             }
             let proc = job.proc;
             let stop = move || crate::runner::stop_left(proc, &[], None, false);

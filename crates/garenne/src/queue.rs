@@ -513,8 +513,8 @@ impl Queue {
         self.withdrawn.remove(&id)
     }
 
-    /// 人が、動いているものを止め始める。止めるものを返す
-    pub fn stop(&mut self, w: Which) -> Result<Job> {
+    /// 人が止めてよい、動いているもの
+    pub fn stoppable(&self, w: Which) -> Result<(Job, u32)> {
         let job = self.running.iter().find(|j| w.is(j)).context("もう終わっている")?.clone();
         let Some((pid, start)) = job.proc else {
             bail!("ワークフローの段は、ここからは止められない(タスクのほうで止める)");
@@ -523,6 +523,12 @@ impl Queue {
         if proc_gone(pid, start) {
             bail!("もう終わっている");
         }
+        Ok((job, pid))
+    }
+
+    /// シグナルを送る直前に、止めたと印を付ける(早く付けると、自分で終わったものまで、止めたことになる)
+    pub fn stopping(&mut self, w: Which) -> Result<()> {
+        let (_, pid) = self.stoppable(w)?;
         // 中から流しているもの(軽いものの中の重いもの、など)も一緒に止まる
         let parents: HashMap<u32, u32> = crate::process::running().iter().map(|p| (p.pid, p.parent)).collect();
         let inside = |mut at: u32| {
@@ -537,7 +543,7 @@ impl Queue {
         let all: Vec<u64> = jobs.filter(|j| j.proc.is_some_and(|p| inside(p.0))).map(|j| j.id).collect();
         self.stopped.extend(all);
         self.stopped.insert(w.id);
-        Ok(job)
+        Ok(())
     }
 
     fn waiting_mut(&mut self, w: Which) -> Result<&mut Job> {
@@ -665,9 +671,7 @@ impl Queue {
         let Some(job) = self.running.iter().find(|j| j.id == id).cloned() else { return };
         let started = job.started_ms.unwrap_or(job.queued_ms);
         let status = self.exits.remove(&id).filter(|_| now.is_some()).and_then(|w| w.status());
-        // 止める前に、自分で通って終わっていたものは、止めたことにしない(シグナルで止めたなら 0 にはならない)
-        let passed = status.is_some_and(|s| s.code() == Some(0));
-        let stopped = self.stopped.remove(&id) && !passed;
+        let stopped = self.stopped.remove(&id);
         self.record(Event::Ended {
             waited_ms: started.saturating_sub(job.queued_ms),
             ran_ms: now.map(|n| n.saturating_sub(started)),
@@ -1098,9 +1102,11 @@ mod tests {
         assert!(b_rx.try_recv().is_err() && order(&q) == ["step", "a"]);
         assert!(q.was_withdrawn(b.id) && !q.was_withdrawn(b.id) && !q.was_withdrawn(a.id));
         // 段・動いているもの・もう無いものは、断る
-        assert!(q.withdraw(step).is_err() && q.first(now).is_err() && q.first(b).is_err() && q.stop(a).is_err());
+        assert!(q.withdraw(step).is_err() && q.first(now).is_err() && q.first(b).is_err() && q.stopping(a).is_err());
         // 止めたものは、流す長さの見込みに入れない
-        assert_eq!(q.stop(now).unwrap().cmd, "now");
+        assert_eq!(q.stoppable(now).unwrap().0.cmd, "now");
+        assert!(q.stopped.is_empty());
+        q.stopping(now).unwrap();
         q.finish(now.id);
         assert!(q.past.is_empty() && q.ran.is_empty() && q.done.len() == 1);
         // 長引いて止めたものは、いつも短くても、しばらく短いものと見なさない
@@ -1125,7 +1131,7 @@ mod tests {
             id: 99,
             ..job("gone", Weight::Heavy, Priority::Normal, 7)
         });
-        assert!(q.stop(Which { id: 99, queued_ms: 7 }).is_err());
+        assert!(q.stopping(Which { id: 99, queued_ms: 7 }).is_err() && !q.stopped.contains(&99));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
