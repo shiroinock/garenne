@@ -213,7 +213,7 @@ impl<'a> StepCtx<'a> {
                 || running(lock().get(&id), n),
             );
             let got = read(&c.data_dir, &file);
-            let _ = std::fs::remove_file(&file);
+            let _ = crate::discard::file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&mark);
             crate::trial::tidy();
@@ -281,6 +281,12 @@ fn failed_check(file: &Path) -> Option<usize> {
     text.trim_end().lines().last()?.strip_prefix("garenne: 検査 ")?.strip_suffix(" が落ちた")?.parse().ok()
 }
 
+/// 今の段よりあとに、PR の検査を見る段(関門かマージ)があるか
+fn guarded(f: &Flow) -> Result<bool> {
+    let wf = crate::workflow::parse(&f.def)?;
+    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::guards))
+}
+
 /// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
 pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
@@ -290,15 +296,23 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
         None => {
             let (d, h) = (s.dir(), head.clone());
             let checks = tokio::task::spawn_blocking(move || {
-                crate::review::checks(&d, &h, crate::policy::user_file().as_deref())
+                crate::review::checks_and_ci(&d, &h, crate::policy::user_file().as_deref())
             });
             match checks.await? {
-                Ok(c) if c.is_empty() => return s.no_checks(n).await,
-                Ok(c) => {
+                // 済んだあとに、だれも GitHub の結果を見ないまま終わらないように
+                Ok((_, on_ci)) if !on_ci.is_empty() && !guarded(s.f)? => {
+                    let why = format!(
+                        "方針が GitHub で見るとした検査({})を、このワークフローは見ない。このあとに gate か merge の段を足す",
+                        on_ci.join("・")
+                    );
+                    return s.void(n, "を流せない", why, None, None).await;
+                }
+                Ok((c, on_ci)) if c.is_empty() => return s.no_checks(n, on_ci).await,
+                Ok((c, on_ci)) => {
                     let name = c.join(" && ");
                     many = c.len();
                     let checks = c.clone();
-                    s.end(n, move |_| FlowEvent::Checks { n, checks }).await?;
+                    s.end(n, move |_| FlowEvent::Checks { n, checks, on_ci }).await?;
                     let argv = ["sh", "-c", RUN_CHECKS, "checks"].map(String::from).into_iter().chain(c).collect();
                     (argv, name)
                 }
@@ -399,10 +413,15 @@ pub(super) async fn skip_step(s: &StepCtx<'_>) -> Result<bool> {
     s.write(ev).await.map(|_| true)
 }
 
+/// 段の材料を置くフォルダを作る
+fn step_dir(data: &Path, name: &str) -> Result<crate::discard::Made> {
+    let tmp = data.join(STEP_TMP);
+    garenne_pty::create_private_dir(&tmp)?;
+    crate::discard::Made::new(&tmp, name)
+}
+
 /// レビューを流す用意
 struct Prepared {
-    /// 材料のフォルダ
-    at: PathBuf,
     run: Run,
     reviewer: crate::review::Reviewer,
     tier: crate::workflow::Tier,
@@ -485,23 +504,21 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     };
     let looks = looks(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
-        let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, &purpose, step, made, &looks, &h, &at);
-        if got.is_err() {
-            let _ = std::fs::remove_dir_all(&at);
-        }
-        got
+        // 手を放すと消える(流せなくても、途中でやめても)
+        let at = step_dir(&data, &format!("{}-{n}-review", t.id))?;
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &looks, &h, at.path())?;
+        Ok::<_, anyhow::Error>((got, at))
     })
     .await?;
-    let p = match prepared {
-        Ok(p) => p,
+    let (p, at) = match prepared {
+        Ok(x) => x,
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     s.keep_picked(n, &p.reviewer, p.tier).await;
-    let (reviewer, count, at) = (p.reviewer.clone(), p.aspects.len(), p.at.clone());
+    let (reviewer, count) = (p.reviewer.clone(), p.aspects.len());
     let read = move |data: &Path, log: &Path| {
         // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
-        let out = std::fs::read(at.join(ANSWER)).unwrap_or_default();
+        let out = std::fs::read(at.path().join(ANSWER)).unwrap_or_default();
         let report = reviewer.answer(&out, count);
         let used = crate::review::usage(reviewer.agent, &out, &std::fs::read(log).unwrap_or_default());
         let kept = match &report {
@@ -512,7 +529,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
                 crate::blob::put_output(data, log).ok()
             }
         };
-        let _ = std::fs::remove_dir_all(&at);
+        drop(at);
         (report, reviewer.raised(&out), kept, used)
     };
     let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
@@ -629,7 +646,7 @@ fn prepare_review(
     let argv = reviewer.argv(at, &at.join(SCHEMA))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
-    Ok(Prepared { at: at.into(), run, reviewer, tier: m.tier, aspects })
+    Ok(Prepared { run, reviewer, tier: m.tier, aspects })
 }
 
 /// 題と説明
@@ -697,18 +714,14 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
     let (data, t, h) = (s.core.data_dir.clone(), s.t.clone(), head.clone());
-    let at = data.join(STEP_TMP).join(format!("{}-{n}-verify", t.id));
-    let to = at.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        let got = prepare_verify(&t, &purpose, tier, &h, &to);
-        if !matches!(got, Ok(Ok(_))) {
-            let _ = std::fs::remove_dir_all(&to);
-        }
-        got
+        let at = step_dir(&data, &format!("{}-{n}-verify", t.id))?;
+        let got = prepare_verify(&t, &purpose, tier, &h, at.path())?;
+        Ok::<_, anyhow::Error>(got.map(|(run, who, m)| (run, who, m, at)))
     })
     .await?;
     let wf = crate::workflow::parse(&s.f.def)?;
-    let (run, who, m) = match prepared {
+    let (run, who, m, tmp) = match prepared {
         Ok(Ok(x)) => x,
         Ok(Err(why)) => {
             let note = match why {
@@ -732,20 +745,20 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
     s.keep_picked(n, &who, tier).await;
-    let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
+    let (agent, count) = (who.agent, m.procedures.len());
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
         let ended = crate::store::now_ms();
-        let out = std::fs::read(tmp.join(ANSWER)).unwrap_or_default();
+        let out = std::fs::read(tmp.path().join(ANSWER)).unwrap_or_default();
         let used = crate::review::usage(agent, &out, &std::fs::read(log).unwrap_or_default());
-        let answer = crate::verify::receive(agent, &out, count, &tmp.join(EVIDENCE), data);
+        let answer = crate::verify::receive(agent, &out, count, &tmp.path().join(EVIDENCE), data);
         // 読めなければ、答えのままを記録に足して残す
         let kept = answer.is_err().then(|| {
             let add = std::fs::OpenOptions::new().append(true).open(log);
             let _ = add.and_then(|mut f| std::io::Write::write_all(&mut f, &out));
             crate::blob::put_output(data, log).ok()
         });
-        let _ = std::fs::remove_dir_all(&tmp);
+        drop(tmp);
         (answer, kept.flatten(), used, crate::spent::read(&out, ended))
     };
     let mut before = None;
@@ -944,16 +957,23 @@ impl StepCtx<'_> {
         self.void(n, "で、動かして確かめた答えを使えない", why, output, verify).await
     }
 
-    /// 方針に、変えたファイルの検査が無い。流さずに通す
-    async fn no_checks(&self, n: u32) -> Result<bool> {
+    /// 方針に、変えたファイルを手元で流す検査が無い。流さずに進む。GitHub で見る検査 `on_ci` があれば、関門がそれを見る
+    async fn no_checks(&self, n: u32, on_ci: Vec<String>) -> Result<bool> {
         let wf = crate::workflow::parse(&self.f.def)?;
+        let note = match on_ci.is_empty() {
+            true => "方針に、変えたファイルの検査(checks)が無いので飛ばした".to_string(),
+            false => format!("手元では流さず、マージの前に、GitHub で通ったかを見る: {}", on_ci.join("・")),
+        };
+        if !on_ci.is_empty() {
+            self.end(n, move |_| FlowEvent::Checks { n, checks: Vec::new(), on_ci }).await?;
+        }
         self.end(n, move |f| FlowEvent::Ended {
             n,
             result: RunResult::Skipped,
             head: None,
             exit: None,
             output: None,
-            note: Some("方針に、変えたファイルの検査(checks)が無いので飛ばした".into()),
+            note: Some(note),
             verify: None,
             skip: None,
             next: f.after(&wf, true),

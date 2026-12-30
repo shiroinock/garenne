@@ -165,7 +165,7 @@ fn edit<T>(data: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
         let tmp = data.join("setup.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&book)?)?;
         std::fs::File::open(&tmp)?.sync_all()?;
-        std::fs::rename(&tmp, path(data)).context("手で作った設定の記録を書けない")?;
+        crate::discard::swap(&tmp, &path(data)).context("手で作った設定の記録を書けない")?;
     }
     Ok(got)
 }
@@ -426,7 +426,7 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
             });
         }
         for p in &all {
-            std::fs::remove_file(p).with_context(|| format!("{} を消せない", p.display()))?;
+            crate::discard::file(p).with_context(|| format!("{} を消せない", p.display()))?;
         }
         let rest = refresh(book, config.as_deref(), data, now_ms())?;
         let rest: Vec<String> = rest.iter().filter(|u| u.id == id).flat_map(lines).map(|l| l + "\n").collect();

@@ -276,7 +276,7 @@ pub(super) async fn keep_acted(core: Arc<Core>) {
         let write = move || {
             let tmp = file.with_extension("tmp");
             std::fs::write(&tmp, serde_json::to_vec(&acted)?)?;
-            Ok::<_, anyhow::Error>(std::fs::rename(&tmp, &file)?)
+            Ok::<_, anyhow::Error>(crate::discard::swap(&tmp, &file)?)
         };
         let wrote = tokio::task::spawn_blocking(write).await.map_err(anyhow::Error::from).and_then(|r| r);
         if let Err(e) = &wrote

@@ -185,13 +185,27 @@ pub(crate) fn change(dir: &Path, head: &str, since: Since, user_policy: Option<&
 
 /// worktree `dir` の commit `head` までの、PR に入る変更の検査(方針の `checks`)を、重なりを除いて、方針に書いた順に集める
 pub fn checks(dir: &Path, head: &str, user_policy: Option<&Path>) -> Result<Vec<String>> {
-    let mut all: Vec<String> = Vec::new();
-    for d in change(dir, head, Since::Main, user_policy)?.effects.into_iter().flat_map(|e| e.checks) {
-        if !all.contains(&d.value) {
-            all.push(d.value);
+    Ok(each(&change(dir, head, Since::Main, user_policy)?.effects, |e| &e.checks))
+}
+
+/// 同じく、手元で流す検査と、GitHub で見る検査の名前(方針の `ci`)
+pub fn checks_and_ci(dir: &Path, head: &str, user_policy: Option<&Path>) -> Result<(Vec<String>, Vec<String>)> {
+    let e = change(dir, head, Since::Main, user_policy)?.effects;
+    Ok((each(&e, |e| &e.checks), each(&e, |e| &e.ci)))
+}
+
+/// ファイルごとの方針の値を、重なりを除いて、書いた順に集める
+pub fn each(
+    all: &[crate::policy::Effect],
+    of: impl Fn(&crate::policy::Effect) -> &Vec<crate::policy::Decided<String>>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for d in all.iter().flat_map(of) {
+        if !out.contains(&d.value) {
+            out.push(d.value.clone());
         }
     }
-    Ok(all)
+    out
 }
 
 /// worktree `dir` の commit `head` をレビューする材料を集める。方針と前提は、既定ブランチの先端から読む(前提をゆるめる

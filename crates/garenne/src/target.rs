@@ -6,6 +6,7 @@
 //!
 //! 置き場の並びは cargo の約束ではない。知っている並び(1.99 まで)でなければ、何も消さない。
 
+use crate::discard;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -143,7 +144,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
         // 実行ファイルが指すものは、差分の組み立ての控えと同じ実体(リンクが2つ以上)なので残す
         if p.extension().is_some_and(|e| e == "o") {
             let size = size(&p);
-            if size > 0 && old(changed(&p)) && std::fs::remove_file(&p).is_ok() {
+            if size > 0 && old(changed(&p)) && discard::file(&p).is_ok() {
                 got.objects += 1;
                 got.bytes += size;
             }
@@ -166,8 +167,8 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
     for (_, f, files) in kinds.into_values().flat_map(|v| surplus(v, UNITS, old)) {
         // 記録から先に消す(途中で落ちても、cargo が「できている」と思い違えない)
         let sum: u64 = files.iter().chain([&f]).map(|p| size(p)).sum();
-        if std::fs::remove_dir_all(&f).is_ok() {
-            files.iter().for_each(|p| _ = std::fs::remove_file(p));
+        if discard::unit(&slot.join("target"), &f).is_ok() {
+            files.iter().for_each(|p| _ = discard::file(p));
             got.units += 1;
             got.bytes += sum;
             got.gone.extend(under(slot, &f));
@@ -182,7 +183,7 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, got: &mut Swept) 
     }
     for (_, p, _) in kept.into_values().flat_map(|v| surplus(v, INCREMENTAL, old)) {
         let size = size(&p);
-        if std::fs::remove_dir_all(&p).is_ok() {
+        if discard::unit(&slot.join("target"), &p).is_ok() {
             got.incremental += 1;
             got.bytes += size;
             got.gone.extend(under(slot, &p));
@@ -399,17 +400,19 @@ mod tests {
         s.write("aarch64-apple-darwin/debug/.fingerprint/x", "", 0);
         s.write("aarch64-apple-darwin/debug/deps/a-0000000000000004.x.rcgu.o", "x", 9);
         for n in 0..10 {
-            s.write(&format!("debug/incremental/a-{n}/s-1/x.bin"), "x", 0);
+            s.write(&format!("debug/incremental/a-06gdfbme9qus{n}/s-1/x.bin"), "x", 0);
             let at = SystemTime::now() - Duration::from_secs((20 + n) * 3600);
             for p in ["/s-1", ""] {
-                let d = std::fs::File::open(s.at(&format!("debug/incremental/a-{n}{p}"))).unwrap();
+                let d = std::fs::File::open(s.at(&format!("debug/incremental/a-06gdfbme9qus{n}{p}"))).unwrap();
                 d.set_modified(at).unwrap();
             }
         }
         let got = s.sweep();
         assert_eq!((got.objects, got.incremental), (2, 2));
         assert!([2, 3].iter().all(|n| s.at(&format!("debug/deps/a-000000000000000{n}.x.rcgu.o")).exists()));
-        assert!(s.at("debug/incremental/a-7").exists() && !s.at("debug/incremental/a-8").exists());
+        assert!(
+            s.at("debug/incremental/a-06gdfbme9qus7").exists() && !s.at("debug/incremental/a-06gdfbme9qus8").exists()
+        );
     }
 
     /// 組み立てているあいだ・知らない並び・cargo の置き場でないもの・枠の外を指すリンクには、触らない

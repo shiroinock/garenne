@@ -184,7 +184,7 @@ fn run(r: &StepRun, name: &str) -> RunView {
     };
     RunView {
         n: r.n,
-        name: name.into(),
+        name: format!("{name}{}", r.on_ci_mark()),
         result: r.result,
         started_ms: r.started_ms,
         ended_ms: r.ended_ms,

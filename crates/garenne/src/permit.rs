@@ -57,6 +57,9 @@ pub fn unusual(x: &Facts) -> Vec<String> {
     }
     let open = x.pr.checks.iter().filter(|c| c.ok != Some(true));
     out.extend(open.map(|c| format!("CI が通っていない: {}", one_line(&c.name))));
+    // GitHub は、飛ばしたものも通ったものとして返す
+    let skipped = x.pr.checks.iter().filter(|c| c.required && c.skipped);
+    out.extend(skipped.map(|c| format!("必須の CI が、流されずに飛ばされた: {}", one_line(&c.name))));
     if x.pr.running > 0 {
         out.push("CI が、まだ終わっていない".into());
     }
@@ -194,15 +197,18 @@ mod tests {
     /// CI・検査・実機・レビュー・ファイル・人のほかの答えの、全部の組み合わせで、1つでも欠けたら人に見せ、どれでも、人が言うまで許しにならない
     #[test]
     fn only_the_human_gives_the_permit() {
-        let check = |name: &str, required, ok| Check { name: name.into(), required, ok, started: None };
+        let check = |name: &str, required, ok| Check { name: name.into(), required, ok, skipped: false, started: None };
         let (yes, no) = (Some(true), Some(false));
-        let ci: [Case<(Vec<Check>, usize)>; 8] = [
+        let skipped = |required| Check { skipped: true, ..check("b", required, yes) };
+        let ci: [Case<(Vec<Check>, usize)>; 10] = [
             ("緑", (vec![check("a", true, yes), check("b", false, yes)], 0), true),
             ("必須が無く緑", (vec![check("a", false, yes)], 0), true),
             ("赤", (vec![check("a", true, no)], 0), false),
             ("必須でないものが赤", (vec![check("a", true, yes), check("b", false, no)], 0), false),
             ("途中", (vec![check("a", true, None)], 0), false),
             ("必須でないものが途中", (vec![check("a", true, yes), check("b", false, None)], 0), false),
+            ("必須のものが飛ばされた", (vec![check("a", true, yes), skipped(true)], 0), false),
+            ("必須でないものが飛ばされた", (vec![check("a", true, yes), skipped(false)], 0), true),
             ("これから付く", (vec![check("a", true, yes)], 1), false),
             ("無し", (vec![], 0), false),
         ];
@@ -317,6 +323,64 @@ mod tests {
                 }
             }
         }
-        assert!(all == 8 * 10 * 7 * 4 * 2 * 5 * 4 && plain == 2 * 5 * 2 * 2, "{all} {plain}");
+        assert!(all == 10 * 10 * 7 * 4 * 2 * 5 * 4 && plain == 3 * 5 * 2 * 2, "{all} {plain}");
+    }
+
+    /// 許しは、人がマージをよいと言った commit のものだけで、その commit を指す
+    #[test]
+    fn a_permit_is_for_the_commit_the_human_said_yes_to() {
+        for (consents, head, want) in [
+            (json!([["merge", "h"]]), "h", Some("h")),
+            (json!([["merge", "old"], ["merge", "h"]]), "h", Some("h")),
+            (json!([["merge", "h"]]), "new", None),
+            (json!([["no_ci", "h"], ["policy", "h"], ["resend", "h"]]), "h", None),
+        ] {
+            let flow: Flow = serde_json::from_value(json!({"name": "x", "def": DEF, "at": "merge",
+                "status": {"state": "ready"}, "consents": consents}))
+            .unwrap();
+            let got = Permit::human(&flow, head);
+            assert_eq!(got.as_ref().map(Permit::head), want, "{consents} {head}");
+        }
+    }
+
+    /// マージを人に聞くときは、いまの中身のレビューの記録が無いことと、直していない重い指摘を、必ず並べる
+    #[test]
+    fn the_human_is_told_what_the_review_left() {
+        let (none, open) = ("いまの中身を見て通ったレビューが無い", "直していない重い指摘: s");
+        let heavy = json!({"review": {"agent": "claude", "tier": "heavy",
+            "judgements": [{"finding": 1, "accept": true, "reason": "r"}],
+            "findings": [{"severity": "important", "file": "a", "summary": "s", "scenario": "x"}]}});
+        let steps = crate::workflow::parse(DEF).unwrap().steps;
+        let pr = Seen {
+            state: crate::task::PrState::Open,
+            head: "h".into(),
+            base: "main".into(),
+            draft: false,
+            mergeable: "MERGEABLE".into(),
+            merge_state: "CLEAN".into(),
+            checks: vec![],
+            queue: false,
+            running: 0,
+        };
+        // (レビューの段の記録、古い順。言うこと)
+        for (runs, want) in [
+            (vec![run("review", "h", "passed", json!({"review": {"agent": "claude", "tier": "heavy"}}))], &[][..]),
+            // 通ったとあるだけで、レビューの中身が無い
+            (vec![run("review", "h", "passed", json!({}))], &[none]),
+            // 直さないまま、人が進めると決めた・上限で飛ばした
+            (vec![run("review", "h", "failed", heavy.clone()), run("review", "h", "waived", json!({}))], &[open, none]),
+            (
+                vec![run("review", "h", "failed", heavy.clone()), run("review", "h", "skipped", json!({}))],
+                &[open, none],
+            ),
+        ] {
+            let flow: Flow = serde_json::from_value(json!({"name": "x", "def": DEF, "at": "merge",
+                "status": {"state": "ready"}, "runs": runs}))
+            .unwrap();
+            let files = Some(&[][..]);
+            let x = Facts { head: "h", pr: &pr, flow: &flow, steps: &steps, files, nits_kept: true, words: None };
+            let told: Vec<_> = unusual(&x).into_iter().filter(|l| l == none || l == open).collect();
+            assert_eq!(told, want, "{runs:?}");
+        }
     }
 }

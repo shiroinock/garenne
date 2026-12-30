@@ -441,6 +441,11 @@ fn passed(f: &Flow) -> String {
     let now = f.runs.last().map_or("", |r| r.head.as_str());
     // 方針の承認は、関門がほかの条件(CI も)を全部見たあとに聞く
     let policy = matches!(&f.status, FlowStatus::Asking { consent: Some(Consent::Policy), .. });
+    let on_ci = steps.iter().any(|s| {
+        let last = f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some());
+        matches!(s.kind, StepKind::Gate { .. })
+            && (last.is_some_and(|r| r.head == now && r.result == Some(RunResult::Passed)) || (policy && s.id == f.at))
+    });
     for s in &steps {
         let Some(r) = f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()) else { continue };
         let result = r.result.unwrap_or(RunResult::Void);
@@ -464,7 +469,20 @@ fn passed(f: &Flow) -> String {
                 RunResult::Skipped if matches!(s.kind, StepKind::Review { .. }) && seen_before(f, s).is_some() => {
                     before.extend(seen_before(f, s));
                 }
+                // 関門まで通っていれば、GitHub で通ったのを見ている
+                RunResult::Skipped if r.head == now && !r.on_ci.is_empty() => match on_ci {
+                    true => ok.push(format!("{}(GitHub で見た)", name(s))),
+                    false => not.push(format!("{}(GitHub で見る。まだ結果を見ていない)", name(s))),
+                },
                 _ if r.head != now => not.push(format!("{}(そのあとに変えたところは、見ていない)", name(s))),
+                // 手元の分だけが通っている
+                RunResult::Passed if !r.on_ci.is_empty() => match on_ci {
+                    true => ok.push(format!("{}(GitHub でも見た)", name(s))),
+                    false => {
+                        ok.push(format!("{}(手元の分)", name(s)));
+                        not.push(format!("{}(GitHub で見る分。まだ結果を見ていない)", name(s)));
+                    }
+                },
                 RunResult::Passed => ok.push(name(s)),
                 RunResult::Waived => not.extend(waived(f, s, &r.head)),
                 RunResult::Skipped => {
@@ -489,6 +507,30 @@ mod tests {
     fn a_long_title_is_cut() {
         assert_eq!(work("短い"), "「短い」");
         assert_eq!(work(&"あ".repeat(41)), format!("「{}…」", "あ".repeat(40)));
+    }
+
+    /// GitHub で見る検査は、手元の分が通っていても、関門を通るまで「見た」と言わない
+    #[test]
+    fn what_github_checks_is_told_apart() {
+        let def = "description = \"x\"\n\
+            [[step]]\nid = \"checks\"\nlabel = \"テスト\"\nkind = \"script\"\nbuiltin = \"checks\"\n\
+            [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"checks\"]\n";
+        let words = |checks: &str, gate: &str| {
+            let run = |n: u32, step: &str, result: &str| {
+                let on_ci: &[&str] = if step == "checks" { &["test"] } else { &[] };
+                serde_json::json!({"n": n, "step": step, "head": "h", "started_ms": 0, "ended_ms": 1,
+                    "result": result, "on_ci": on_ci})
+            };
+            let f = serde_json::json!({"name": "x", "def": def, "at": "gate", "status": {"state": "ready"},
+                "runs": [run(1, "checks", checks), run(2, "gate", gate)]});
+            passed(&serde_json::from_value(f).unwrap())
+        };
+        assert!(words("skipped", "passed").contains("(GitHub で見た)"));
+        assert!(words("passed", "passed").contains("(GitHub でも見た)"));
+        for checks in ["skipped", "passed"] {
+            let w = words(checks, "void");
+            assert!(w.contains("まだ結果を見ていない") && !w.contains("見た)"), "{w}");
+        }
     }
 
     #[test]
