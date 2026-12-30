@@ -249,9 +249,12 @@ pub struct Seen {
     pub running: usize,
 }
 
+/// [`one_line`] で残す長さ(字)
+pub const NAME_MAX: usize = 100;
+
 /// ほかの人が付けた名前を、文の中に1行で出せる形にする
 pub fn one_line(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(100).collect();
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(NAME_MAX).collect();
     crate::visible(&s)
 }
 

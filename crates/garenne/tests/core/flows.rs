@@ -1303,7 +1303,7 @@ case "$1 $2" in
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
 'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
@@ -1443,8 +1443,9 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let f = asking();
     assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
     assert!(f["status"]["consent"].is_null(), "{f}");
-    // ほかの検査は通ったが、方針に書いた名前のものが無い
+    // ほかの検査は通ったが、方針に書いた名前のものが無い。GitHub も同じ検査を待ってマージを止めているが、待ち続けずに言う
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    std::fs::write(dir.join("blocked"), "").unwrap();
     ok(&run(&["task", "flow", "retry", "--task", &id]));
     let asked = f["asked"].clone();
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
@@ -1452,6 +1453,7 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let checks = f["runs"].as_array().unwrap().iter().find(|r| r["step"] == "checks").unwrap();
     assert_eq!((&checks["result"], &checks["on_ci"][0]), (&"skipped".into(), &"test".into()), "{f}");
     assert!(ok(&l.cli(&["task", "show", &id])).contains("GitHub で見る"));
+    std::fs::remove_file(dir.join("blocked")).unwrap();
     // GitHub が飛ばしたものは、通ったと数えない
     let test = |status: &str, conclusion: &str| {
         let both = format!("{},{}", ci("COMPLETED", "SUCCESS"), ci(status, conclusion).replace("nix", "test"));

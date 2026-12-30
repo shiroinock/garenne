@@ -157,6 +157,13 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     for name in names {
         // 同じ名前の検査が2つ以上あれば、その全部
         let shown = crate::github::one_line(name);
+        // 検査の名前は、見せる形に切り詰めて持っている。長い名前は、末尾だけ違う別の検査と見分けられない
+        if shown != *name || name.chars().count() >= crate::github::NAME_MAX {
+            return Verdict::Stuck(format!(
+                "方針が GitHub で見るとした検査「{shown}」は、名前が長すぎるか、見えない文字があって、見分けられない({} 字まで)",
+                crate::github::NAME_MAX - 1
+            ));
+        }
         let same: Vec<_> = pr.checks.iter().filter(|c| c.name == shown).collect();
         if same.is_empty() {
             // これから付くかもしれない
@@ -364,6 +371,12 @@ mod tests {
         // 同じ名前のものが2つあれば、どちらも通っていること
         let two = vec![check("test", Some(true), false), check("test", None, false), lint()];
         assert!(matches!(of(two, 0, DONE), Verdict::Wait(_)));
+        // 切り詰めると同じになる名前は、ほかの検査の結果で通さない
+        let long = "x".repeat(100);
+        let seen = Seen { checks: vec![check(&long, Some(true), false)], ..pr(&[]) };
+        for name in [long.clone(), format!("{long}-a")] {
+            assert!(matches!(on_ci(&[name], &seen, DONE), Verdict::Stuck(w) if w.contains("長すぎる")));
+        }
         // 方針に何も無ければ、見ない
         assert_eq!(on_ci(&[], &pr(&[]), DONE), Verdict::Pass);
     }

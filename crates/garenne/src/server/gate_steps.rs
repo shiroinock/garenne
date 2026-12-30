@@ -266,6 +266,13 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             }
         }
     }
+    // GitHub がマージを止めているわけが、方針の検査が付かない・落ちたことなら、待ち続けずにそう言う
+    if matches!(verdict, Verdict::Wait(_)) && last.merge_state == "BLOCKED" && waited.ci && last.running == 0 {
+        let (_, on_ci) = policy(t, require, head)?;
+        if let v @ (Verdict::Stuck(_) | Verdict::Fail(_)) = crate::gate::on_ci(&on_ci, &last, waited) {
+            verdict = v;
+        }
+    }
     // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
     if matches!(verdict, Verdict::Pass | Verdict::Ask(..)) {
         let mine = t.prs.iter().find(|p| p.url.as_ref() == Some(&url)).or_else(|| t.next_pr());
