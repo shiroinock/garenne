@@ -327,6 +327,11 @@ fn the_queue_sends_what_cannot_run_here() {
     std::fs::set_permissions(&cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |more: &[&str], script: &str| {
         let mut c = crate::queue::queue_command(&l, None, &[more, &["--", "sh", "-c", script]].concat());
+        // 組み立ての環境の印があると、送らない
+        for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("CARGO_") || k.starts_with("RUST")) {
+            c.env_remove(k);
+        }
+        c.env_remove("NIX_CONFIG");
         c.current_dir(f.repo()).env("XDG_CONFIG_HOME", &config).env("GARENNE_SSH", &ssh);
         c.spawn().unwrap()
     };

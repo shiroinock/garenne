@@ -297,6 +297,8 @@ fn find_all<'a>(b: &'a [u8], what: &'a [u8]) -> impl Iterator<Item = usize> + 'a
 pub enum Outcome {
     /// 流し始める前にだめだった(手元で流し直してよい)
     NotStarted(String),
+    /// 送ってはいけない中身なので、送っていない
+    Refused(String),
     /// つながらないので、流し始めていない
     Offline(String),
     Code(i32),
@@ -408,7 +410,7 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> 
     let made = snapshot(cwd).and_then(|s| Ok((s, new_job()?)));
     let (s, job) = match made {
         Ok(m) => m,
-        Err(e) => return Outcome::NotStarted(format!("{e:#}")),
+        Err(e) => return Outcome::Refused(format!("{e:#}")),
     };
     if let Err(e) = push(h, cwd, &s.commit, &job) {
         // 送ってよいかは、もう確かめてある。通信のせいかもしれないので、出し直せるものとする
@@ -553,7 +555,7 @@ pub fn finish(o: Outcome) -> ! {
             }
             128 + s
         }
-        Outcome::NotStarted(why) | Outcome::Offline(why) => {
+        Outcome::NotStarted(why) | Outcome::Refused(why) | Outcome::Offline(why) => {
             eprintln!("garenne: 別の Mac で流していない: {why}");
             FAILED
         }

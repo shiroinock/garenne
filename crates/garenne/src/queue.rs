@@ -448,7 +448,11 @@ impl Queue {
                 }
                 if let Some(ms) = ran_ms {
                     let start_ms = job.started_ms.unwrap_or(at_ms.saturating_sub(ms));
-                    self.done.push_back(Done { start_ms, end_ms: start_ms + ms, heavy: job.weight == Weight::Heavy });
+                    // この機械の重さと並べて見せるものなので、ほかで流したものは入れない
+                    if job.is_here() {
+                        let heavy = job.weight == Weight::Heavy;
+                        self.done.push_back(Done { start_ms, end_ms: start_ms + ms, heavy });
+                    }
                     while self.done.front().is_some_and(|d| d.end_ms + 2 * crate::monitor::SPAN_MS < at_ms) {
                         self.done.pop_front();
                     }
@@ -861,9 +865,9 @@ impl Queue {
         )
     }
 
-    /// 重いものの、動いている数と待っている数
+    /// 重いものの、この機械で動いている数と、待っている数
     pub fn heavy(&self) -> (usize, usize) {
-        let of = |all: &mut dyn Iterator<Item = &Job>| all.filter(|j| j.weight == Weight::Heavy).count();
+        let of = |all: &mut dyn Iterator<Item = &Job>| all.filter(|j| j.is_here() && j.weight == Weight::Heavy).count();
         (of(&mut self.running.iter()), of(&mut self.waiting.iter().map(|(j, _)| j)))
     }
 
@@ -1093,9 +1097,8 @@ impl Known {
         let outside = |w: &&str| {
             (w.starts_with('/') && *w != "/dev/null")
                 || w.starts_with('~')
-                || w.contains("=/")
-                || w.contains("=~")
-                || w.split(['/', '=']).any(|p| p == "..")
+                || w.split(['=', ':']).skip(1).any(|p| p.starts_with(['/', '~']))
+                || w.split(['/', '=', ':']).any(|p| p == "..")
         };
         let Some((name, args)) = words.split_first() else { return Some(none) };
         // シェルに渡す文は、中で見る
@@ -1257,15 +1260,29 @@ impl Ask {
     fn needs(&self) -> Vec<Need> {
         let mut needs = needs_of(&self.cmd());
         // 標準入力と環境変数は、ほかの先へは渡らない
-        const ENVS: [&str; 6] = [
+        // 向こうで効かないと、違うものを確かめることになるもの(`_` で終わるものは、その先が何でも)
+        const ENVS: [&str; 14] = [
             "RUSTFLAGS",
-            "CARGO_ENCODED_RUSTFLAGS",
             "RUSTDOCFLAGS",
-            "CARGO_BUILD_TARGET",
-            "CARGO_BUILD_RUSTFLAGS",
-            "RUST_TEST_THREADS",
+            "RUSTC",
+            "RUSTC_WRAPPER",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_BOOTSTRAP",
+            "RUSTUP_TOOLCHAIN",
+            "RUST_TEST_",
+            "CARGO_ENCODED_",
+            "CARGO_BUILD_",
+            "CARGO_PROFILE_",
+            "CARGO_UNSTABLE_",
+            "CARGO_INCREMENTAL",
+            "NIX_CONFIG",
         ];
-        if stdin_may_have_data() || ENVS.iter().any(|e| std::env::var_os(e).is_some()) {
+        let matters = |name: &str| {
+            // できたファイルの置き場は、送れば関係ない
+            (name.starts_with("CARGO_TARGET_") && name != "CARGO_TARGET_DIR")
+                || ENVS.iter().any(|e| name == *e || (e.ends_with('_') && name.starts_with(e)))
+        };
+        if stdin_may_have_data() || std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(matters)) {
             let own: Need = "human-files".parse().expect("決まった言葉");
             if !needs.contains(&own) {
                 needs.push(own);
@@ -1299,6 +1316,8 @@ fn stdin_may_have_data() -> bool {
 struct Tried {
     avoid: Vec<String>,
     down: Option<(String, String)>,
+    /// 始められなかった回数。つながるのに何度も始められないものを、いつまでも繰り返さない
+    fails: u32,
     /// 枠を持ったものの中から頼んでいる
     nested: bool,
 }
@@ -1352,11 +1371,16 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
                     tried.down = None;
                     match run_at(sock, at, &ask).await? {
                         Missed::Down(why) => {
+                            tried.fails += 1;
+                            if tried.fails >= 5 {
+                                let why = format!("{shown} で、{} 回続けて始められない: {why}", tried.fails);
+                                crate::far::finish(crate::far::Outcome::NotStarted(why))
+                            }
                             eprintln!("garenne: {shown} につながらない({why})。列に戻って待つ");
                             tried.down = Some((name, why));
                         }
                         Missed::Refused(why) if ask.at.is_some() => {
-                            crate::far::finish(crate::far::Outcome::NotStarted(why))
+                            crate::far::finish(crate::far::Outcome::Refused(why))
                         }
                         Missed::Refused(why) => {
                             eprintln!("garenne: {shown} には送れない({why})。ほかで流せるのを待つ");
@@ -1378,7 +1402,7 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
 
 /// 送って流せなかったわけ(コマンドは動いていない)
 enum Missed {
-    /// つながらない
+    /// つながらないか、向こうで始められない
     Down(String),
     /// この中身は送れない
     Refused(String),
@@ -1397,14 +1421,17 @@ async fn run_at(sock: &Path, to: crate::proto::At, ask: &Ask) -> Result<Missed> 
     let sent = move |s: &far::Start| {
         let op = crate::proto::Op::QueueSent { number: s.job.clone(), tree: s.tree.clone(), cwd: cwd_text };
         // 伝わらなくても流す(関門で数えられないだけ)
-        let told = rt.block_on(crate::client::request(&sock, op));
+        let told = rt.block_on(async {
+            let ask = crate::client::request(&sock, op);
+            tokio::time::timeout(std::time::Duration::from_secs(10), ask).await.context("本体が答えない")?
+        });
         if let Err(e) = told {
             eprintln!("garenne: 流す中身の番号を、本体に残せない: {}", crate::visible_line(&format!("{e:#}")));
         }
     };
     match tokio::task::spawn_blocking(move || far::run(&host, &cwd, &argv, sent)).await? {
-        far::Outcome::Offline(why) => Ok(Missed::Down(why)),
-        far::Outcome::NotStarted(why) => Ok(Missed::Refused(why)),
+        far::Outcome::Offline(why) | far::Outcome::NotStarted(why) => Ok(Missed::Down(why)),
+        far::Outcome::Refused(why) => Ok(Missed::Refused(why)),
         o => far::finish(o),
     }
 }
@@ -1699,6 +1726,8 @@ mod tests {
             "sh -c 'cargo test $(cat list)'",
             "sh -c 'cargo test &'",
             "nix build -o out",
+            "nix flake check --override-input lib path:../lib",
+            "nix build git+file:///abs",
             "nix develop",
         ] {
             assert!(has(cmd, "human-files"), "{cmd}: {:?}", needs_of(cmd));

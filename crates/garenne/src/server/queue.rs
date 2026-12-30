@@ -36,7 +36,7 @@ pub(super) async fn with_queue<T: Send + 'static>(
 /// 実行先の様子を聞き直すまで。使えないものは、早めに聞き直す
 const ASK_AGAIN: Duration = Duration::from_secs(300);
 const ASK_DOWN_AGAIN: Duration = Duration::from_secs(15);
-/// 列で流しているものの中から頼んだものが、流せる先の無いまま待つ長さ
+/// 列で流しているものの中から頼んだものと、中身を送れなかったものが、流せる先の無いまま待つ長さ
 const NESTED_WAIT: Duration = Duration::from_secs(60);
 
 /// 実行先ごとの、前に聞いた事実(だめだったなら、わけ)と、聞いた時刻
@@ -107,11 +107,25 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
     out
 }
 
-/// ほかで流しているものの呼び手に、止めるよう頼み、向こうに伝えて終わるのを待つ(すぐ落とすと、向こうで流れ続ける)
-async fn let_far_stop(pid: u32, start: u64) {
-    unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+/// `top` を落とす前に、その中(自分も含めて)の、ほかの実行先で流しているものの呼び手に、止めるよう頼み、向こうに伝えて終わるのを待つ
+/// (すぐ落とすと、向こうで流れ続ける)
+async fn let_far_stop(core: &Arc<Core>, top: (u32, u64)) {
+    let far = with_queue(core, move |q| {
+        let far: Vec<_> = q.running().iter().filter(|j| !j.is_here()).filter_map(|j| j.proc).collect();
+        if far.is_empty() {
+            return far;
+        }
+        let family = crate::process::Family::whole(top);
+        far.into_iter().filter(|p| *p == top || family.has(p.0)).collect()
+    });
+    let far = far.await.unwrap_or_default();
+    for (pid, start) in &far {
+        if !proc_gone(*pid, *start) {
+            unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+        }
+    }
     let begun = std::time::Instant::now();
-    while begun.elapsed() < Duration::from_secs(20) && !proc_gone(pid, start) {
+    while begun.elapsed() < Duration::from_secs(20) && !far.iter().all(|(pid, start)| proc_gone(*pid, *start)) {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
@@ -186,9 +200,7 @@ fn watch_job(core: &Arc<Core>, job: Job) {
                     if let Some(by) = job.by.clone() {
                         let _ = with_queue(&core, move |q| q.leave_all(&by)).await;
                     }
-                    if !job.is_here() {
-                        let_far_stop(pid, start).await;
-                    }
+                    let_far_stop(&core, (pid, start)).await;
                     let stop = move || crate::runner::stop_left(Some((pid, start)), &[], None, false);
                     let _ = tokio::task::spawn_blocking(stop).await;
                 }
@@ -259,9 +271,7 @@ pub(super) async fn queue_act(core: &Arc<Core>, act: QueueAct, w: crate::queue::
                 .await;
                 return Err(e);
             }
-            if !job.is_here() {
-                let_far_stop(proc.0, proc.1).await;
-            }
+            let_far_stop(core, proc).await;
             let left = tokio::task::spawn_blocking(move || crate::runner::stop_asked(proc)).await?;
             if let Some((pid, _)) = left.first() {
                 anyhow::bail!("止めたが、残っているものがある(PID {pid})");
@@ -382,7 +392,7 @@ pub(super) async fn queue_run(
         first_ms: None,
         needs,
         wish: at,
-        avoid,
+        avoid: avoid.clone(),
         sent: None,
         host: None,
     };
@@ -390,6 +400,7 @@ pub(super) async fn queue_run(
     pump(&core).await;
     let first = Response { ok: true, queue: Some(queue_view(&core).await?), queued: Some(id), ..Default::default() };
     let begun = std::time::Instant::now();
+    let cannot_send = !avoid.is_empty();
     let waited = async {
         send(&mut wr, &first).await?;
         let mut sink = [0u8; 64];
@@ -434,11 +445,11 @@ pub(super) async fn queue_run(
                 }
                 _ = look.tick() => {
                     pump(&core).await;
-                    // つながるのを少し待っても流せる先が無ければ、外側の枠を持ったまま待ち続けずに、断る
-                    if nested && begun.elapsed() > NESTED_WAIT {
+                    // 外側の枠を持ったまま待つものと、中身を送れなかったものは、しばらく待っても流せる先が無ければ、断る
+                    if (nested || cannot_send) && begun.elapsed() > NESTED_WAIT {
                         let sites = sites(&core).await;
                         if let Some(why) = with_queue(&core, move |q| q.stuck(id, &sites)).await? {
-                            let why = format!("列で流しているものの中から頼んだが、流せる先が無い({why})");
+                            let why = format!("流せる先が無い({why})");
                             return send(&mut wr, &Response::err(why)).await;
                         }
                     }
