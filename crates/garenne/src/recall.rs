@@ -57,27 +57,18 @@ fn left_behind(t: &TaskRec, tickets: &Tickets) -> Option<String> {
     (!left.is_empty()).then(|| left.join("・"))
 }
 
-/// 人の言葉などのあとに、チケットのことを並べて見せてあるか
-fn shows(r: &Refused, why: &str) -> bool {
-    r.why.ends_with(why)
-}
-
 /// マージの段と、マージも一緒に聞く関門の頭で:チケットがこの仕事のものでなくなっていて、いまの様子の全部と `head` を見せたあとの
 /// 許しでなければ、許しを取り消して、質問に出す
 pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str, head: &str) -> Result<()> {
     let why = tasks.get(id).and_then(|t| {
         let why = left_behind(t, tickets)?;
         let allowed = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, head));
-        let shown = t.refused_merge.as_ref().is_some_and(|r| shows(r, &why));
+        let shown = t.refused_merge.as_ref().is_some_and(|r| r.has(&why));
         if shown && (!allowed || settled(t, tickets, head)) {
             return None;
         }
         // 人が言ったことは、消さずに前に置く
-        Some(match &t.refused_merge {
-            Some(r) if shown => r.why.clone(),
-            Some(r) => format!("{}・{why}", r.why),
-            None => why,
-        })
+        Some(Refused::add(t.refused_merge.as_ref(), &why))
     });
     why.map_or(Ok(()), |w| tasks.object(id, &w))
 }
@@ -85,7 +76,7 @@ pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str, head: &str) 
 /// `head` のマージを頼む直前に:チケットのことで聞くことが残っていないか(いまの様子の全部を見せたあとで、人が `head` をよいと言った
 /// なら、残っていない)
 pub fn settled(t: &TaskRec, tickets: &Tickets, head: &str) -> bool {
-    let known = |w: &str| t.refused_merge.as_ref().is_some_and(|r| shows(r, w) && r.allowed.as_deref() == Some(head));
+    let known = |w: &str| t.refused_merge.as_ref().is_some_and(|r| r.has(w) && r.allowed.as_deref() == Some(head));
     left_behind(t, tickets).is_none_or(|w| known(&w))
 }
 
@@ -353,5 +344,42 @@ mod tests {
             assert!(p.go(head));
         }
         assert!(p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().why.starts_with("人が「Y"));
+    }
+
+    /// ほかの仕事のチケットが動いても、ほかの質問に答えても、人がこの仕事について言ったことは、質問から消えない
+    #[test]
+    fn taking_the_consent_back_keeps_what_the_human_said() {
+        let mut p = Pair::new("kept", true);
+        let id = p.two.ids[0].clone();
+        let said = "人が「Y の分を外してから」と答えた";
+        p.two.t.object(&id, said).unwrap();
+        let other = p
+            .ks
+            .add(serde_json::from_value(json!({"id": "", "title": "よそ", "repo": "/r", "state": "todo"})).unwrap());
+        let other = other.unwrap().id;
+        p.to(&other, State::Assigned, Some("t-other"));
+        let old = p.ks.get(&other).unwrap().clone();
+        for _ in 0..2 {
+            p.allow("h");
+            assert!(p.go("h"));
+            by_ticket(&mut p.two.t, &old, State::Cancelled).unwrap();
+            assert!(!p.go("h"));
+            p.allow("h");
+            by_answer(&mut p.two.t).unwrap();
+            assert!(!p.go("h"));
+        }
+        // 同じわけは、何度も並べない
+        let y = p.y.clone();
+        p.to(&y, State::Cancelled, None);
+        assert!(!p.go("h"));
+        p.allow("h");
+        by_answer(&mut p.two.t).unwrap();
+        assert!(!p.go("h"));
+        let why = p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().why;
+        assert!(why.starts_with(said), "{why}");
+        for w in ["「よそ」を取りやめた", "エージェントの質問に答えた", "「Y」を取りやめた"]
+        {
+            assert_eq!(why.matches(w).count(), 1, "{why}");
+        }
     }
 }

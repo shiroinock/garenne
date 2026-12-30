@@ -116,6 +116,20 @@ pub struct Refused {
 }
 
 impl Refused {
+    /// 前に人が言ったこと(`old`)を消さずに、後ろに `why` を足した文。もう書いてあれば、そのまま
+    pub fn add(old: Option<&Refused>, why: &str) -> String {
+        match old {
+            Some(r) if r.has(why) => r.why.clone(),
+            Some(r) => format!("{}・{why}", r.why),
+            None => why.into(),
+        }
+    }
+
+    /// `why` が、もう書いてある
+    pub fn has(&self, why: &str) -> bool {
+        self.why.contains(why)
+    }
+
     /// `head` のマージを聞くときに見せる文
     pub fn shown(&self, head: &str) -> String {
         let then = match &self.allowed {
@@ -999,9 +1013,10 @@ impl Tasks {
             let f = t.flow.as_ref().filter(|f| !t.closed && f.active());
             f.is_some_and(|f| f.consents.iter().any(|(c, _)| *c == Consent::Merge))
         };
-        let ids: Vec<String> = self.all().filter(|t| allowed(t) && hit(t)).map(|t| t.id.clone()).collect();
-        for id in ids {
-            self.record(&id, Event::Spoke { words: why.into() })?;
+        let hit = self.all().filter(|t| allowed(t) && hit(t));
+        let all: Vec<_> = hit.map(|t| (t.id.clone(), Refused::add(t.refused_merge.as_ref(), why))).collect();
+        for (id, words) in all {
+            self.record(&id, Event::Spoke { words })?;
         }
         Ok(())
     }
