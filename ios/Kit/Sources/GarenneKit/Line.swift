@@ -56,7 +56,7 @@ private struct WebLine: Line {
         if let r = task.closeReason.map({ String(decoding: $0, as: UTF8.self) }), !r.isEmpty { return .refused(r) }
         switch (task.response as? HTTPURLResponse)?.statusCode {
         case 401: return .unregistered
-        case 403: return .refused("この iPhone からの操作は、Mac でまだ許していない。")
+        case 403: return .refused("この iPhone からの操作は、まだ許していない。Mac の「スマホ」の窓で「操作も許す…」を押す。")
         case 404: return .mismatch
         default: return Door.trouble(e)
         }
