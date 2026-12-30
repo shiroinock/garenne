@@ -111,7 +111,11 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
     };
     let settled = async {
         let (fresh, ready, last) = look.await?;
-        let (turns, limit) = turns.await?;
+        // 設定などが読めなくても、手元に渡せるもののことは知らせる
+        let (turns, limit) = turns.await.unwrap_or_else(|e| {
+            eprintln!("garenne: クラウドに頼むチケットを、窓口に知らせられない: {e:#}");
+            Default::default()
+        });
         // 手元のリードに渡せるもののことも知らせるか
         let mut local = n > 0 && !ready.is_empty() && (fresh || freed);
         if !local && turns.is_empty() {

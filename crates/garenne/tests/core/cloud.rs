@@ -1,0 +1,118 @@
+//! チケットをクラウドのセッションに出すこと
+
+use crate::harness::*;
+use crate::tickets::unread;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// 本体と窓口と、公開・非公開を答える `gh` の振り
+struct Lab {
+    l: Launcher,
+    dir: PathBuf,
+    desk: String,
+    env: Vec<(&'static str, &'static str)>,
+}
+
+impl Lab {
+    /// `env` は、足すか替える環境変数
+    fn new(env: &[(&'static str, &'static str)]) -> Lab {
+        let mut all =
+            vec![("GARENNE_CLOUD_POLL_MS", "200"), ("GARENNE_WAKE_GATHER_MS", "300"), ("GARENNE_WAKE_GAP_MS", "0")];
+        all.extend(env);
+        let l = Launcher::with_env(&all);
+        let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+        let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+        Lab { l, dir, desk, env: all }
+    }
+
+    /// origin が GitHub の `o/<name>` のリポジトリ
+    fn repo(&self, name: &str, seen: &str) -> String {
+        let repo = self.dir.join(name);
+        git_in(&self.dir, &["init", "--quiet", "-b", "main", repo.to_str().unwrap()]);
+        git_in(&repo, &["remote", "add", "origin", &format!("https://github.com/o/{name}.git")]);
+        self.seen(name, seen);
+        repo.to_str().unwrap().into()
+    }
+
+    /// `gh` が答える、`o/<name>` の見え方
+    fn seen(&self, name: &str, seen: &str) {
+        std::fs::write(self.dir.join("gh-prs").join(name), format!("{seen}\n")).unwrap();
+    }
+
+    fn setting(&self, file: &str, text: &str) {
+        let to = self.dir.join("config/garenne").join(file);
+        std::fs::write(to.with_extension("new"), text).unwrap();
+        std::fs::rename(to.with_extension("new"), to).unwrap();
+    }
+
+    /// 人が書く
+    fn add(&self, repo: &str, args: &[&str]) -> String {
+        ok(&self.l.cli(&[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
+    }
+
+    fn desk(&self, args: &[&str]) -> std::process::Output {
+        self.l.cli_as(Some(&self.desk), &[&["ticket"], args].concat())
+    }
+
+    fn ticket(&self, id: &str) -> Value {
+        serde_json::from_str(&ok(&self.l.cli(&["ticket", "show", id, "--json"]))).unwrap()
+    }
+
+    fn kind(&self, id: &str) -> Option<String> {
+        self.ticket(id)["stay"]["kind"].as_str().map(String::from)
+    }
+
+    fn turn(&self, id: &str) -> bool {
+        let c = &self.ticket(id)["cloud"];
+        c.is_object() && c["ref"].is_null()
+    }
+
+    /// 書いて、クラウドに頼む番になるまで待つ
+    fn add_turn(&self, repo: &str, title: &str) -> String {
+        let id = self.add(repo, &[title, "--place", "anywhere", "--body", "秘密の本文"]);
+        self.until("クラウドに頼む番にならない", || self.turn(&id));
+        id
+    }
+
+    /// 窓口を起こす知らせで、まだ読んでいないもの
+    fn wakes(&self) -> Vec<String> {
+        let all = unread(&self.l, &self.desk).into_iter().filter(|n| n["wake"] == true);
+        all.map(|n| n["body"].as_str().unwrap().to_string()).collect()
+    }
+
+    /// `part` のある知らせが届くまで待って、届いているものを読む
+    fn read_wake(&self, part: &str) -> String {
+        self.until(&format!("「{part}」の知らせが無い"), || self.wakes().iter().any(|w| w.contains(part)));
+        let all = self.wakes().join("\n");
+        ok(&self.l.cli_as(Some(&self.desk), &["inbox"]));
+        all
+    }
+
+    fn until(&self, what: &str, f: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !f() {
+            assert!(Instant::now() < deadline, "{what}: {:?}\n{}", self.wakes(), self.l.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn restart(&mut self) {
+        let env = self.env.clone();
+        self.l.restart_with(&env);
+    }
+}
+
+/// 指摘 14
+#[test]
+fn a_broken_setting_does_not_drop_the_notice_of_local_tickets() {
+    let lab = Lab::new(&[("GARENNE_WAKE_GATHER_MS", "2000")]);
+    let repo = lab.repo("pub", "PUBLIC");
+    lab.add_turn(&repo, "Alpha");
+    let here = lab.add(&repo, &["Beta", "--place", "mac"]);
+    for file in ["tickets.toml", "cloud.toml"] {
+        lab.setting(file, "[nai]\nx = 1\n");
+    }
+    let got = lab.read_wake("渡せるチケットが");
+    assert!(got.contains(&format!("渡せるチケットが 1 件ある({here})")), "{got}");
+}
