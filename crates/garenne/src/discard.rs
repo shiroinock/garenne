@@ -189,13 +189,23 @@ fn only_built(b: &Path) -> Result<bool> {
     Ok(!known_above(b, &["ls-files", "--cached"])?)
 }
 
-/// `p` を入れているいちばん近いリポジトリに、`list` で、`p` の中のファイルを聞く。呼ぶ側が渡した範囲によらず、いちばん上まで探す
+/// `p` が、上にあるリポジトリの一部か:リポジトリそのものの中(`.git` か bare)か、`list` で聞いて、`p` の中のファイルが出る。呼ぶ側が
+/// 渡した範囲によらず、いちばん上まで、全部のリポジトリに聞く
 fn known_above(p: &Path, list: &[&str]) -> Result<bool> {
     let real = std::fs::canonicalize(p)?;
-    let Some(repo) = real.ancestors().skip(1).find(|a| a.join(".git").exists()) else { return Ok(false) };
-    let path = real.strip_prefix(repo)?.to_str().context("名前が UTF-8 でない")?;
-    let found = ask_git(repo, false, &[list, &["--", &format!(":(top,literal){path}")]].concat())?;
-    Ok(!found.trim().is_empty())
+    let bare = |a: &Path| a.join("HEAD").is_file() && a.join("objects").is_dir();
+    if real.components().any(|c| c.as_os_str() == ".git") || real.ancestors().skip(1).any(bare) {
+        return Ok(true);
+    }
+    for repo in real.ancestors().skip(1).filter(|a| a.join(".git").exists()) {
+        let path = real.strip_prefix(repo)?.to_str().context("名前が UTF-8 でない")?;
+        // 名前の大文字と小文字だけを変えてあっても見つける
+        let path = format!(":(top,literal,icase){path}");
+        if !ask_git(repo, false, &[list, &["--", &path]].concat())?.trim().is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `p` の中に、ほかに無い git の変更が無いことを確かめる。見分けられないものは、あるとみなす
@@ -451,6 +461,21 @@ mod tests {
         git(&["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
         assert!(work(&w, &w.join("src"), free).is_err());
         assert!(built(&d, &top, &target, free).unwrap() && !target.exists());
+        // リポジトリそのものの中
+        assert!(work(&r.join(".git"), &r.join(".git/objects"), free).is_err());
+        git(&["clone", "-q", "--bare", ".", d.join("x.git").to_str().unwrap()]);
+        assert!(work(&d.join("x.git"), &d.join("x.git/objects"), free).is_err());
+        // 外側のリポジトリだけが管理しているもの
+        let inner = r.join("in");
+        std::fs::create_dir_all(inner.join("old2")).unwrap();
+        std::fs::write(inner.join("old2/c"), "x").unwrap();
+        git(&["add", "in/old2/c"]);
+        crate::worktree::git(&inner, &["init", "-q"]).unwrap();
+        std::fs::write(inner.join(".gitignore"), "old2\n").unwrap();
+        assert!(work(&inner, &inner.join("old2"), free).is_err());
+        // 名前の大文字と小文字だけが、git の記録と違うもの
+        std::fs::rename(r.join("src"), r.join("SRC")).unwrap();
+        assert!(work(&r, &r.join("SRC"), free).is_err());
         // 無視しているものは、作業でない
         assert!(work(&r, &r.join("old"), free).unwrap());
         std::fs::remove_dir_all(&d).unwrap();
