@@ -14,6 +14,8 @@ pub mod client;
 pub mod codex;
 pub mod codex_gate;
 pub mod doctor;
+pub mod far;
+pub mod far_serve;
 pub mod flow;
 pub mod gate;
 pub mod github;

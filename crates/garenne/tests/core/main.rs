@@ -5,6 +5,7 @@ mod auth;
 mod board;
 mod codex;
 mod doctor;
+mod far;
 mod flows;
 mod harness;
 mod inbox;
