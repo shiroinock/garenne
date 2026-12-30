@@ -31,6 +31,7 @@ die() { echo "verify.sh: $*" >&2; exit 1; }
 # 置き場は、いつも garenne の管理下に作る(本体が、古さと量で片付ける。crates/garenne/src/trial.rs と同じ場所)。置き場の中から
 # 流したときも、外と同じところ
 trials="${GARENNE_TRIALS:-${XDG_STATE_HOME:-$HOME/.local/state}/garenne/trials}"
+case "$trials" in /*/garenne/trials) ;; *) die "GARENNE_TRIALS は、env.sh が決める。自分では決めない: $trials" ;; esac
 # ソケットの場所は 104 バイトまでなので、長ければ、同じところを指す短い別名で開く(指す先ごとに別の名前にする)
 short="/tmp/garenne-$(id -u)-$(printf %s "$trials" | cksum | cut -d" " -f1)"
 [ -z "$front" ] || [ "${#front}" -ge 2 ] || die "GARENNE_SELFTEST_FRONT には、人が「いま前に出してよい」と言った言葉をそのまま入れる(窓が出て、打っているキーを取るので)。言われていないなら、付けない"

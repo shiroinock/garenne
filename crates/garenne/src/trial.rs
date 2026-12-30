@@ -111,13 +111,12 @@ fn read(root: &Path, p: &Path) -> Option<Trial> {
 
 /// 動いているプロセスの、コマンドの行と、作業フォルダ(置き場の中で組み立てているだけのものは、コマンドに場所が出ない)
 fn commands() -> Result<String> {
-    let o = std::process::Command::new("ps").args(["-axo", "command="]).output().context("ps を流せない")?;
-    if !o.status.success() {
-        bail!("動いているものを調べられない(ps が落ちた)");
+    let all = crate::process::traces();
+    // 自分がいるはずなので、空なら読めていない
+    if all.is_empty() {
+        bail!("動いているものを調べられない");
     }
-    let mut all = String::from_utf8_lossy(&o.stdout).into_owned();
-    crate::process::cwds().iter().for_each(|d| all.push_str(&format!("\n{}/", d.display())));
-    Ok(all)
+    Ok(all.join("\n"))
 }
 
 /// 置き場 `p` の中のものを指すコマンドか、中を作業フォルダにしたプロセスがあるか(置き場そのものを渡して片付けを頼む
@@ -207,8 +206,11 @@ fn tidy_in(root: &Path, now: u64, max: u64) -> Result<()> {
         !dirs.is_empty() || t.path.join(APP).exists()
     };
     for t in list_in(root, false)?.iter().filter(|t| !t.alive && t.made_ms < now.saturating_sub(BUILT_MS)) {
-        if left(t) {
-            trim_in(root, &t.path)?;
+        // 1つ消せなくても、残りは片付ける
+        if left(t)
+            && let Err(e) = trim_in(root, &t.path)
+        {
+            eprintln!("garenne: 試しの置き場を片付けられない: {e:#}");
         }
     }
     // 量が多ければ、消せるものを、古いものから、収まるところまで
