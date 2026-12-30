@@ -54,6 +54,7 @@ struct CandidateView: View {
     /// 最後に見えた中身。選んだあとと、ほかで選ばれたあとも、読んでいる文を消さない
     @State private var seen: TicketShown?
     @State private var sideways = false
+    @State private var picking = Picking()
 
     var body: some View {
         let now = board.candidates?.first { $0.id == id }
@@ -68,7 +69,7 @@ struct CandidateView: View {
                             Label("先に済ませるもの:\(t.waiting.joined(separator: "、"))", systemImage: "hourglass").font(.subheadline)
                         }
                         if let b = t.body, !b.isEmpty {
-                            AskText(text: b, images: [], mac: mac, sideways: $sideways)
+                            AskText(text: b, images: [], mac: mac, sideways: $sideways, picking: picking)
                         } else {
                             Text("説明は無い").foregroundStyle(.secondary)
                         }
