@@ -70,9 +70,10 @@ pub struct Keep {
 }
 
 impl Level {
-    /// 数を取れなければ、越えていないとみなす(分からないのに、きつく消さない)
+    /// 数を取れなければ、越えていないとみなす(分からないのに、きつく消さない)。空きが分からなければ、量だけでは決めない
     fn of(used: Option<u64>, free: Option<u64>, l: &Limits) -> Level {
-        if free.is_some_and(|f| f < l.free_gb * GB) {
+        let Some(free) = free else { return Level::Fine };
+        if free < l.free_gb * GB {
             Level::Low
         } else if used.is_some_and(|u| u > l.budget_gb * GB) {
             Level::Over
@@ -115,45 +116,53 @@ struct Tight {
     free_after: Option<u64>,
     used_before: Option<u64>,
     used_after: u64,
-    /// `target` を丸ごと消した、使っていない枠
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    emptied: Vec<PathBuf>,
-    /// 前に空にした枠のうち、また組み立てられていた数(多ければ、線が低すぎる)
-    #[serde(default)]
-    back: usize,
+    /// 片付けても空きが足りないことを、窓口に知らせた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    told: bool,
+}
+
+/// 空きが足りないことを、続けて知らせない長さ
+const TELL_AGAIN_MS: u64 = 7 * 86_400_000;
+
+/// 空きが足りないことを、このあいだ知らせたか
+pub fn told_lately(data: &Path) -> bool {
+    let text = std::fs::read_to_string(data.join("tight.jsonl")).unwrap_or_default();
+    let from = crate::store::now_ms().saturating_sub(TELL_AGAIN_MS);
+    text.lines().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).any(|t| t.told && t.at_ms >= from)
+}
+
+/// 片付けても空きが足りないときの、知らせの文。`idle` は、使っていない枠の `target` と量
+pub fn low_text(mut idle: Vec<(PathBuf, u64)>, free: u64, limits: &Limits) -> String {
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / GB as f64);
+    idle.sort_by_key(|(_, b)| std::cmp::Reverse(*b));
+    let mut out = format!(
+        "ディスクの空きが足りない(空き {}。残しておく {} GB)。作り直せる古い組み立ては片付けたが、足りないまま。",
+        gb(free),
+        limits.free_gb
+    );
+    if idle.is_empty() {
+        return out + "使っていない枠の target は無い。";
+    }
+    out.push_str("使っていない枠の target は、次のとおり(大きい順)。丸ごと消すかは、中を見て、人に聞いてから決める。自動では消さない。");
+    for (p, b) in idle {
+        out.push_str(&format!("\n- {}\t{}", gb(b), crate::visible_line(&p.to_string_lossy())));
+    }
+    out
+}
+
+/// フォルダの大きさ
+pub fn size_of(p: &Path) -> u64 {
+    size(p, &mut HashSet::new()).0
 }
 
 /// きつく片付けたあとに、量り直して、前後を残す
-pub fn tightened(
-    data: &Path,
-    level: Level,
-    free_before: Option<u64>,
-    took: std::time::Duration,
-    emptied: Vec<PathBuf>,
-) {
-    let file = data.join("tight.jsonl");
-    let text = std::fs::read_to_string(&file).unwrap_or_default();
-    let before =
-        text.lines().rev().filter_map(|l| serde_json::from_str::<Tight>(l).ok()).find(|t| !t.emptied.is_empty());
-    // 今回また空にしたものも、組み立て直されていた
-    let built = |s: &&PathBuf| emptied.contains(s) || s.join("target").exists();
-    let back = before.map_or(0, |t| t.emptied.iter().filter(built).count());
+pub fn tightened(data: &Path, level: Level, free_before: Option<u64>, took: std::time::Duration, told: bool) {
     let used_before = last(data).map(|l| l.used());
     let look = measure(data);
     let (at_ms, took_ms) = (crate::store::now_ms(), took.as_millis() as u64);
-    let line = Tight {
-        v: 1,
-        at_ms,
-        took_ms,
-        level,
-        free_before,
-        free_after: look.free,
-        used_before,
-        used_after: look.used(),
-        emptied,
-        back,
-    };
-    if let Err(e) = crate::store::append_json(&file, &line) {
+    let (free_after, used_after) = (look.free, look.used());
+    let line = Tight { v: 1, at_ms, took_ms, level, free_before, free_after, used_before, used_after, told };
+    if let Err(e) = crate::store::append_json(&data.join("tight.jsonl"), &line) {
         eprintln!("garenne: 片付けた記録を書けない: {e:#}");
     }
 }
@@ -468,7 +477,11 @@ mod tests {
         assert_eq!(of(Some(101), Some(30)), Level::Over);
         assert_eq!(of(Some(101), Some(29)), Level::Low);
         assert_eq!(of(None, Some(29)), Level::Low);
-        assert_eq!((of(None, None), of(Some(101), None)), (Level::Fine, Level::Over));
+        assert_eq!(
+            (of(None, None), of(Some(101), None)),
+            (Level::Fine, Level::Fine),
+            "空きが分からないのに、きつくした"
+        );
         let [a, b, c] = [Level::Fine, Level::Over, Level::Low].map(Level::keep);
         for (more, less) in [(a, b), (b, c)] {
             assert!(more.units > less.units && more.incremental > less.incremental);

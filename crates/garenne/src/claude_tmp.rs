@@ -476,6 +476,7 @@ mod tests {
         assert_eq!(find(&root, "new", Some("31211364-3c64")), None);
         // 消せない、前の残り(ファイルなので、フォルダとして消せない)
         std::fs::write(root.join(format!("{GONE}x")), "").unwrap();
+        std::os::unix::fs::symlink(root.join("c"), root.join(format!("{GONE}x{FROM}"))).unwrap();
         let known = Known { ended: ["a".to_string()].into(), done: ["a".to_string()].into() };
         tidy_in(&root, &known, crate::store::now_ms() + KEEP_MS + 60_000, BUILT_MS).unwrap();
         assert!(!d.exists() && root.join(format!("{HELD}x")).exists());

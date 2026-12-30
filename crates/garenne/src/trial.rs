@@ -401,6 +401,7 @@ mod tests {
         std::fs::rename(p.join("base/target"), d.join(".held-x")).unwrap();
         std::os::unix::fs::symlink(p.join("base/target"), d.join(".held-x.from")).unwrap();
         std::fs::create_dir_all(d.join(".gone-y/in")).unwrap();
+        std::os::unix::fs::symlink(p.join("base/target"), d.join(".gone-y.from")).unwrap();
         tidy_in(&d, crate::store::now_ms(), BUILT_MS, u64::MAX).unwrap();
         let names: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
         assert!(!names.iter().any(|n| n.to_str().unwrap().starts_with('.')), "{names:?}");

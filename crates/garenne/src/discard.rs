@@ -163,30 +163,12 @@ pub fn unit(target: &Path, p: &Path) -> Result<()> {
 ///
 /// `busy` には、いまの場所を渡す(消す直前には、脇に置いた場所になる)
 pub fn built(root: &Path, top: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
-    match built_aside(root, top, p, busy)? {
-        Some(gone) => gone.remove().map(|()| true),
-        None => Ok(false),
-    }
-}
-
-/// [`built`] と同じに確かめて、脇に置くところまでをする(消すのは時間がかかるので、鍵を放してからにできるように)
-pub fn built_aside(root: &Path, top: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<Option<Gone>> {
     inside(root, top)?;
     inside(top, p)?;
     if !rebuildable(p) || busy(p)? || !only_built(p)? {
-        return Ok(None);
+        return Ok(false);
     }
-    aside(root, p, busy)
-}
-
-/// 消すと決めて、脇に置いたもの。消さずに手を放しても、次の [`resume`] で消える
-#[must_use]
-pub struct Gone(PathBuf);
-
-impl Gone {
-    pub fn remove(self) -> Result<()> {
-        remove(&self.0)
-    }
+    take(root, p, busy)
 }
 
 /// `root` のすぐ下の `p` を、丸ごと消す。使っていれば(`busy`)、消さずに false。ほかに無い git の変更があるか、見分けられなければ、
@@ -222,16 +204,8 @@ fn inside(root: &Path, p: &Path) -> Result<()> {
 /// 先に脇へ置いて(あとから使おうとしたものから見えなくして)から、もう一度確かめ、消すと決めたものだけを消す。確かめられないものと、
 /// 戻せないものは、脇に残す
 fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
-    match aside(root, p, busy)? {
-        Some(gone) => gone.remove().map(|()| true),
-        None => Ok(false),
-    }
-}
-
-/// `p` を脇に置き、消すと決める。使っていれば、元に戻して None
-fn aside(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<Option<Gone>> {
     if busy(p)? {
-        return Ok(None);
+        return Ok(false);
     }
     let mark = crate::session::random_base36(8)?;
     let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
@@ -243,17 +217,21 @@ fn aside(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<
     let used = busy(&held);
     if matches!(used, Ok(false)) && !p.exists() {
         std::fs::rename(&held, &gone)?;
-        let _ = std::fs::remove_file(&from);
-        return Ok(Some(Gone(gone)));
+        // 印も付け替える。途中で本体が終わったとき、印のあるものだけを、続きとして消す(名前だけでは、人の置いたものかもしれない)
+        let mine = root.join(format!("{GONE}{mark}{FROM}"));
+        std::fs::rename(&from, &mine)?;
+        remove(&gone)?;
+        let _ = std::fs::remove_file(&mine);
+        return Ok(true);
     }
     ensure!(!p.exists(), "片付けているあいだに作り直されたので、前のものを {} に残した", held.display());
     std::fs::rename(&held, p)?;
     let _ = std::fs::remove_file(&from);
-    used.map(|_| None)
+    used.map(|_| false)
 }
 
 /// 前に、消している途中で本体が終わったものを片付ける:脇に置いただけのものは元の場所に戻し(ふさがっていれば、触らない)、消すと決めた
-/// ものは消す。`busy` は、いま使っているものか
+/// ものは消す。どちらも、脇に置いたときの印(元の場所を指すリンク)があるものだけ。`busy` は、いま使っているものか
 pub fn resume(root: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<()> {
     for from in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
         let name = from.file_name().and_then(|n| n.to_str()).unwrap_or_default();
@@ -265,17 +243,31 @@ pub fn resume(root: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<()> {
             eprintln!("garenne: 片付けの途中のものを戻せない: {}(元は {})", held.display(), to.display());
             continue;
         }
+        // 消すと決めたあと、印を付け替える前に終わった
+        let mark = name.trim_start_matches(HELD).trim_end_matches(FROM);
+        if !held.exists() && root.join(format!("{GONE}{mark}")).exists() {
+            std::fs::rename(&from, root.join(format!("{GONE}{mark}{FROM}")))?;
+            continue;
+        }
         std::fs::remove_file(&from)?;
     }
-    for p in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
-        let gone = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(GONE));
-        // 1つ消せなくても、残りは片付ける
-        if gone
-            && !busy(&p)?
-            && let Err(e) = remove(&p)
-        {
-            eprintln!("garenne: {e:#}");
+    for mine in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
+        let name = mine.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let Some(p) = name.strip_suffix(FROM).filter(|n| n.starts_with(GONE)).map(|n| root.join(n)) else { continue };
+        if !std::fs::read_link(&mine).is_ok_and(|to| to.starts_with(root)) {
+            continue;
         }
+        // 1つ消せなくても、残りは片付ける
+        if std::fs::symlink_metadata(&p).is_ok() {
+            if busy(&p)? {
+                continue;
+            }
+            if let Err(e) = remove(&p) {
+                eprintln!("garenne: {e:#}");
+                continue;
+            }
+        }
+        std::fs::remove_file(&mine)?;
     }
     Ok(())
 }
@@ -476,6 +468,27 @@ mod tests {
         assert!(saved(&d).is_ok());
         git(&["remote", "set-url", "origin", "/tmp/r.git"]);
         assert!(saved(&d).is_err(), "この Mac の中だけ");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 途中で本体が終わったものの続きは、印のあるものだけ。名前が似ているだけの、人が置いたものは消さない
+    #[test]
+    fn only_marked_leftovers_are_finished() {
+        let d = dir("marked");
+        let put = |n: &str| {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+            std::fs::write(d.join(n).join("src.rs"), "x").unwrap();
+        };
+        let mark = |n: &str| std::os::unix::fs::symlink(d.join("slot/target"), d.join(n)).unwrap();
+        [".gone-backup", ".gone-a", ".gone-b"].into_iter().for_each(put);
+        mark(".gone-a.from");
+        // 消すと決めて、印を付け替える前に終わった
+        mark(".held-b.from");
+        resume(&d, |_| Ok(false)).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".gone-backup"], "印の無いものを消したか、印のあるものが残った");
+        assert!(d.join(".gone-backup/src.rs").exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
