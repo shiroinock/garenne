@@ -281,6 +281,9 @@ pub enum Op {
         tier: Option<crate::workflow::Tier>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<crate::pick::Why>,
+        /// プロファイルの候補の並び(`agent`・`model`・`effort` は、その先頭)。本体が、週の枠を見て選び直す
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<crate::profile::Assignment>,
         #[serde(default)]
         prompt: Option<String>,
         cwd: String,
