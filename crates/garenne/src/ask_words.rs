@@ -119,9 +119,7 @@ fn effect(checks: &[Check], or: &str) -> String {
 fn unanswered(r: Option<&StepRun>) -> usize {
     let Some(v) = r.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved) else { return 0 };
     (1..=v.procedures.len())
-        .filter(|n| {
-            !v.checks.iter().any(|c| c.procedure as usize == *n && c.result != Outcome::Noticed)
-        })
+        .filter(|n| !v.checks.iter().any(|c| c.procedure as usize == *n && c.result != Outcome::Noticed))
         .count()
 }
 
@@ -354,13 +352,7 @@ pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'st
         _ => "",
     };
     let said = reason.replace("関門を通った: ", "PR: ").replace("方針が人の承認を求めるファイル", "承認が要るファイル");
-    let passed = |s: String| {
-        [passed(f), s]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    };
+    let passed = |s: String| [passed(f), s].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
     match c {
         Consent::Push => (
             format!("{w}の変更を、ほかの人のリポジトリ({on})に送って、PR を出してよいですか?"),
