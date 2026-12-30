@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 /// 選んだわけ
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "by", rename_all = "snake_case")]
+#[schemars(extend("x-other" = true))]
 pub enum Why {
     /// 頼んだ側が、エージェントかモデルを名指しした
     Named,

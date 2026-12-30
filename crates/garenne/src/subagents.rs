@@ -33,6 +33,7 @@ pub struct Subagent {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(extend("x-other" = true))]
 pub enum Outcome {
     /// 答えて終わった
     Done,
@@ -85,8 +86,8 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 1行の形([`crate::records`])
-pub(crate) fn shape() -> schemars::Schema {
-    crate::records::of::<Line>()
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(1)
 }
 
 pub fn file(data: &Path) -> PathBuf {

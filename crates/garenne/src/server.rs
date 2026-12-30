@@ -31,6 +31,11 @@ mod pty;
 mod questions;
 mod queue;
 mod requests;
+/// 知らせたことの覚えの形([`crate::records`])
+pub(crate) fn told_shapes() -> [crate::records::Form; 2] {
+    [crate::records::of::<waits::Told>(0), crate::records::of::<reverts::Told>(0)]
+}
+
 mod reverts;
 mod roles;
 mod room;

@@ -1722,12 +1722,12 @@ pub(crate) fn check_decision(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 1行の形([`crate::records`])
-pub(crate) fn shape() -> schemars::Schema {
-    crate::records::of::<Line<Event>>()
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line<Event>>(LINE_VERSION)
 }
 
-pub(crate) fn decision_shape() -> schemars::Schema {
-    crate::records::of::<IndexedDecision>()
+pub(crate) fn decision_shape() -> crate::records::Form {
+    crate::records::of::<IndexedDecision>(LINE_VERSION)
 }
 
 fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {

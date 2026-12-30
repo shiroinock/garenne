@@ -61,8 +61,10 @@ impl Config {
 
 /// いつ。`FREQ=DAILY;BYHOUR=9` か `FREQ=WEEKLY;BYDAY=SA;BYHOUR=10`(`BYDAY` と `BYHOUR` は `,` で並べられる。`BYMINUTE` は無ければ 0)。
 /// 時刻はこの Mac の時刻
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
+// 書き方を足したら、ここにも足す(前の版が読めるかを比べる)
+#[schemars(extend("x-words" = ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY", "BYHOUR", "BYMINUTE"]))]
 pub struct When {
     /// 日曜から
     days: [bool; 7],
@@ -300,8 +302,8 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 1行の形([`crate::records`])
-pub(crate) fn shape() -> schemars::Schema {
-    crate::records::of::<Line>()
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 pub struct Routines {

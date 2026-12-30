@@ -157,8 +157,8 @@ pub struct Push {
 }
 
 /// ファイルの形([`crate::records`])
-pub(crate) fn shape() -> schemars::Schema {
-    crate::records::of::<Push>()
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Push>(0)
 }
 
 impl Push {

@@ -4,7 +4,8 @@
 //! 前の版の形は、前の版の `garenne records` に聞く。形が同じで意味だけが変わったものは、ここでは分からない。
 
 use anyhow::{Context, Result, ensure};
-use schemars::{JsonSchema, Schema, schema_for};
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,7 +31,23 @@ pub struct Shape {
     /// 人に見せる名前
     pub label: String,
     pub on_unknown: OnUnknown,
-    pub schema: Value,
+    /// 1行ずつ足すのでなく、丸ごと書き直す(知らない欄は、前の版が書き直したときに消える)
+    pub rewritten: bool,
+    /// 読めないまま前の版が書き足すと、番号などが重なって、新しい版に戻っても元どおりにならない種類
+    pub grave: Vec<String>,
+    /// 行の版。違う版の行は、どの版も読まない
+    pub line: u32,
+    /// この版が読める形
+    pub reads: Value,
+    /// この版が書く形(読めても書かないもの、書くときは必ずある欄があるので、分ける)
+    pub writes: Value,
+}
+
+/// 型から作った形
+pub(crate) struct Form {
+    line: u32,
+    reads: Value,
+    writes: Value,
 }
 
 /// この版の、口の版と記録の形
@@ -43,7 +60,7 @@ pub struct Shapes {
     pub records: Vec<Shape>,
 }
 
-/// 数えるためだけの記録(読めない行は飛ばし、どの決めごとにも使わない)。比べない
+/// 比べないもの:数えるためだけの記録(読めない行は飛ばし、どの決めごとにも使わない)
 #[cfg(test)]
 const COUNTED: &[&str] = &[
     "usage.jsonl",
@@ -53,40 +70,63 @@ const COUNTED: &[&str] = &[
     "codex-gates.jsonl",
     "stats.jsonl",
     "doctor.jsonl",
+    "targets.jsonl",
+    "trials.jsonl",
+    // 読めなければ、手の空いた時間を、立ち上がったところから数える
+    "acted.json",
 ];
 
-pub(crate) fn of<T: JsonSchema>() -> Schema {
-    schema_for!(T)
+pub(crate) fn of<T: JsonSchema>(line: u32) -> Form {
+    let form = |s: SchemaSettings| {
+        let mut v = s.into_generator().into_root_schema_for::<T>().to_value();
+        strip(&mut v);
+        v
+    };
+    let (reads, writes) = (SchemaSettings::default().for_deserialize(), SchemaSettings::default().for_serialize());
+    Form { line, reads: form(reads), writes: form(writes) }
 }
 
 pub fn shapes() -> Shapes {
     use OnUnknown::*;
-    let one = |name: &str, label: &str, on_unknown, schema: Schema| {
-        let mut schema = schema.to_value();
-        strip(&mut schema);
-        Shape { name: name.into(), label: label.into(), on_unknown, schema }
+    let one = |name: &str, label: &str, on_unknown, f: Form| Shape {
+        name: name.into(),
+        label: label.into(),
+        on_unknown,
+        rewritten: false,
+        grave: Vec::new(),
+        line: f.line,
+        reads: f.reads,
+        writes: f.writes,
     };
-    Shapes {
-        core: crate::proto::VERSION,
-        holder: garenne_pty::proto::VERSION,
-        records: vec![
-            one("tasks/events.jsonl", "タスク", Skip, crate::task::shape()),
-            one("projects/decisions.jsonl", "決めたこと", Skip, crate::task::decision_shape()),
-            one("tickets.jsonl", "チケット", Skip, crate::ticket::shape()),
-            one("questions.jsonl", "質問", Skip, crate::question::shape()),
-            one("sessions.jsonl", "セッション", Skip, crate::session::shape()),
-            one("inbox.jsonl", "知らせ", Skip, crate::store::shape()),
-            one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
-            one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
-            one("waits.jsonl", "リードの待ち", Skip, crate::waits::shape()),
-            one("starts.jsonl", "リードを始めた記録", Skip, crate::room::shape()),
-            one("subagents.jsonl", "副エージェント", Skip, crate::subagents::shape()),
-            one("scope.jsonl", "任せる範囲の表", Careful, crate::scope::shape()),
-            one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
-            one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
-            one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
-        ],
+    let [pr_told, reverts_told] = crate::server::told_shapes();
+    let mut records = vec![
+        one("events.jsonl", "タスク", Skip, crate::task::shape()),
+        one("events.jsonl の def", "ワークフローの段", Skip, crate::workflow::shape()),
+        one("decisions.jsonl", "決めたこと", Skip, crate::task::decision_shape()),
+        one("tickets.jsonl", "チケット", Skip, crate::ticket::shape()),
+        one("questions.jsonl", "質問", Skip, crate::question::shape()),
+        one("sessions.jsonl", "セッション", Skip, crate::session::shape()),
+        one("inbox.jsonl", "知らせ", Skip, crate::store::shape()),
+        one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
+        one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
+        one("waits.jsonl", "リードの待ち", Skip, crate::waits::shape()),
+        one("starts.jsonl", "リードを始めた記録", Skip, crate::room::shape()),
+        one("subagents.jsonl", "副エージェント", Skip, crate::subagents::shape()),
+        one("scope.jsonl", "任せる範囲の表", Careful, crate::scope::shape()),
+        one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
+        one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
+        one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
+        one("pr-told.json", "PR のことを知らせた覚え", Reset, pr_told),
+        one("reverts-told.json", "取り消しの PR を知らせた覚え", Reset, reverts_told),
+    ];
+    for r in &mut records {
+        r.rewritten = r.name.ends_with(".json");
+        if r.label == "タスク" {
+            // 立てた行が読めなければ、タスクごと見えない。予定の PR は、いちばん大きい番号の次を取る
+            r.grave = ["created", "pr_planned"].map(String::from).into();
+        }
     }
+    Shapes { core: crate::proto::VERSION, holder: garenne_pty::proto::VERSION, records }
 }
 
 /// 説明を除く(文を直しただけで、形が変わったことにならないように)
@@ -94,7 +134,7 @@ fn strip(v: &mut Value) {
     match v {
         Value::Object(m) => {
             // 値が文字列のものだけが説明(その名前の欄なら、値は形)
-            for k in ["description", "title", "$schema", "format"] {
+            for k in ["description", "title", "$schema"] {
                 if m.get(k).is_some_and(Value::is_string) {
                     m.remove(k);
                 }
@@ -161,11 +201,22 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             add(Verdict::Hides, format!("{}:前の版には無い記録なので、使われない", n.label));
             continue;
         };
-        let mut d =
-            Diff { old: &o.schema, new: &n.schema, seen: BTreeSet::new(), unread: Vec::new(), lost: Vec::new() };
-        d.walk(&o.schema, &n.schema, "");
+        let mut d = Diff { old: &o.reads, new: &n.writes, seen: BTreeSet::new(), unread: vec![], lost: vec![] };
+        d.walk(&o.reads, &n.writes, "");
+        if o.line != n.line {
+            d.unread = vec![format!("行の版が {} の、全部", n.line)];
+        }
         if !d.unread.is_empty() {
+            // 種類の決まった読めない行が、どれも重くない種類なら、重くない
+            let other: Vec<String> = shape(&n.writes, &n.writes).kinds.keys().map(|k| kind_name(k).into()).collect();
+            let light = |u: &String| {
+                let kind = u.split(" の ").next().unwrap_or(u);
+                other.iter().any(|k| k == kind) && !n.grave.iter().any(|g| g == kind)
+            };
             let (v, what) = match o.on_unknown {
+                OnUnknown::Skip if !n.grave.is_empty() && !d.unread.iter().all(light) => {
+                    (Verdict::Loses, "前の版が同じ番号を使って、取り違えることがある")
+                }
                 OnUnknown::Skip => (Verdict::Hides, "その行は見えなくなる"),
                 OnUnknown::Careful => {
                     (Verdict::Hides, "あれば、決めてあったことが分からないとみなし、聞くことが増える")
@@ -175,7 +226,11 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             add(v, format!("{}:前の版が読めない行がある({})。{what}", n.label, d.unread.join("、")));
         }
         if !d.lost.is_empty() {
-            add(Verdict::Hides, format!("{}:前の版が使わない欄がある({})", n.label, d.lost.join("、")));
+            let (v, what) = match n.rewritten {
+                true => (Verdict::Loses, "。前の版が書き直すと、消える"),
+                false => (Verdict::Hides, ""),
+            };
+            add(v, format!("{}:前の版が使わない欄がある({}){what}", n.label, d.lost.join("、")));
         }
     }
     Answer { verdict, notes }
@@ -190,7 +245,9 @@ pub fn ask(old: &Path) -> Answer {
 }
 
 fn shapes_of(garenne: &Path) -> Result<Shapes> {
-    let out = Command::new(garenne).arg("records").stdin(Stdio::null()).output();
+    // 名前だけを渡されても、PATH の garenne(いまの版かもしれない)を動かさない
+    let garenne = std::path::absolute(garenne)?;
+    let out = Command::new(&garenne).arg("records").stdin(Stdio::null()).output();
     let out = out.with_context(|| format!("前の版を動かせない: {}", garenne.display()))?;
     ensure!(out.status.success(), "前の版は、記録の形を出せない(この仕組みが入る前の版)");
     serde_json::from_slice(&out.stdout).context("前の版の出した形が読めない")
@@ -235,6 +292,44 @@ struct Flat {
     closed: bool,
     /// 名前の決まっていない欄の形
     map: Option<Value>,
+    /// 並びの決まった組
+    tuple: Vec<Value>,
+    /// 整数の幅
+    range: Option<(i128, i128)>,
+    /// 知らない種類・値を、「分からない」として読む
+    other: bool,
+    /// 文字の中で使う言葉(読むときに、知らない言葉を断るもの)
+    words: BTreeSet<String>,
+}
+
+fn range(format: &str) -> Option<(i128, i128)> {
+    let (signed, bits) = match format.strip_prefix('u') {
+        Some(f) => (false, f),
+        None => (true, format),
+    };
+    let bits: u32 = match bits.strip_prefix("int")? {
+        "" => 64,
+        b => b.parse().ok().filter(|b| (1..=64).contains(b))?,
+    };
+    Some(if signed { (-(1 << (bits - 1)), (1 << (bits - 1)) - 1) } else { (0, (1 << bits) - 1) })
+}
+
+/// [`flat`] に、「無くてもよい」だけの選び方をほどいたもの
+fn shape(root: &Value, v: &Value) -> Flat {
+    let mut out = Flat::default();
+    flat(root, v, &mut out);
+    if out.kinds.len() == 1 && out.props.is_empty() && out.values.is_empty() {
+        let one = out.kinds.pop_first().expect("1つある").1;
+        let mut f = shape(root, &one);
+        f.types.append(&mut out.types);
+        return f;
+    }
+    out
+}
+
+/// 種類の印から、人に見せる名前
+fn kind_name(key: &str) -> &str {
+    key.rsplit_once('=').map_or(key, |(_, v)| v)
 }
 
 fn text(v: &Value) -> String {
@@ -261,6 +356,10 @@ fn flat(root: &Value, v: &Value, out: &mut Flat) {
     if !v["items"].is_null() {
         out.items = Some(v["items"].clone());
     }
+    out.tuple.extend(v["prefixItems"].as_array().into_iter().flatten().cloned());
+    out.range = v["format"].as_str().and_then(range).or(out.range);
+    out.other |= v["x-other"] == true;
+    out.words.extend(v["x-words"].as_array().into_iter().flatten().map(text));
     match &v["additionalProperties"] {
         Value::Bool(false) => out.closed = true,
         m @ Value::Object(_) => out.map = Some(m.clone()),
@@ -269,7 +368,8 @@ fn flat(root: &Value, v: &Value, out: &mut Flat) {
     for one in ["oneOf", "anyOf"].iter().flat_map(|k| v[k].as_array().into_iter().flatten()) {
         let mut f = Flat::default();
         flat(root, one, &mut f);
-        let plain = f.props.is_empty() && f.kinds.is_empty() && f.items.is_none() && f.map.is_none();
+        let plain =
+            f.props.is_empty() && f.kinds.is_empty() && f.items.is_none() && f.map.is_none() && f.tuple.is_empty();
         if plain && !f.values.is_empty() {
             // 決まった値の1つ
             out.values.extend(f.values);
@@ -292,7 +392,7 @@ fn key(f: &Flat) -> String {
     match (fixed.is_empty(), f.required.first()) {
         (false, _) => fixed.join(" "),
         // `{"名前": …}` の形
-        (true, Some(k)) if f.required.len() == 1 => k.clone(),
+        (true, Some(k)) if f.closed && f.props.len() == 1 => k.clone(),
         _ => f.types.iter().cloned().collect::<Vec<_>>().join("|"),
     }
 }
@@ -304,75 +404,83 @@ impl Diff<'_> {
         {
             return;
         }
-        let (mut o, mut n) = (Flat::default(), Flat::default());
-        flat(self.old, old, &mut o);
-        flat(self.new, new, &mut n);
-        self.compare(&o, &n, at);
+        self.compare(&shape(self.old, old), &shape(self.new, new), at);
     }
 
     fn compare(&mut self, o: &Flat, n: &Flat, at: &str) {
         let here = |k: &str| if at.is_empty() { k.to_string() } else { format!("{at} の {k}") };
+        // 受けられる種類(選べるものは、その全部)
+        let mut takes = o.types.clone();
+        for k in o.kinds.values() {
+            takes.extend(shape(self.old, k).types);
+        }
         // 何でもよい形(版の無い値など)は、何が来ても読める
-        let any = |f: &Flat| f.types.is_empty() && f.kinds.is_empty() && f.values.is_empty() && f.props.is_empty();
-        if any(o) {
+        if takes.is_empty() && o.values.is_empty() && o.props.is_empty() {
             return;
         }
-        if !o.values.is_empty() || !n.values.is_empty() {
-            if n.values.is_empty() && !n.types.is_empty() && n.kinds.is_empty() {
+        if !o.values.is_empty() && !o.other {
+            if n.values.is_empty() && n.types.contains("string") {
                 self.unread.push(here("決まっていない値"));
             }
             for v in n.values.difference(&o.values) {
                 self.unread.push(here(v));
             }
         }
-        let widened = |t: &&String| !(t.as_str() == "integer" && o.types.contains("number"));
-        if o.kinds.is_empty() {
-            for t in n.types.difference(&o.types).filter(widened) {
-                self.unread.push(here(if t == "null" { "空の値" } else { t }));
-            }
-        } else if n.types.contains("null") && !o.types.contains("null") {
-            self.unread.push(here("空の値"));
+        for t in n.types.difference(&takes).filter(|t| *t != "integer" || !takes.contains("number")) {
+            self.unread.push(here(if t == "null" { "空の値" } else { t }));
+        }
+        if let (Some(a), Some(b)) = (o.range, n.range)
+            && (b.0 < a.0 || b.1 > a.1)
+        {
+            self.unread.push(here("幅の広い数"));
+        }
+        for w in n.words.difference(&o.words) {
+            self.unread.push(here(w));
         }
         for (k, p) in &n.props {
             match (o.props.get(k), &o.map) {
-                (Some(q), _) => self.walk(q, p, &here(k)),
-                (None, Some(q)) => self.walk(q, p, &here(k)),
+                (Some(q), _) | (None, Some(q)) => self.walk(q, p, &here(k)),
+                // 選べたものが、1つの形になったときは、下で比べる
+                (None, None) if !o.kinds.is_empty() && n.kinds.is_empty() => {}
                 (None, None) if o.closed => self.unread.push(here(k)),
                 (None, None) => self.lost.push(here(k)),
             }
         }
         // 前の版には要る欄が、無いことがある
-        for k in o.required.difference(&n.required) {
+        for k in o.required.difference(&n.required).filter(|_| n.types.contains("object")) {
             self.unread.push(here(&format!("{k} の無い行")));
         }
         if let (Some(q), Some(p)) = (&o.items, &n.items) {
             self.walk(q, p, at);
         }
+        match (&o.items, o.tuple.len(), n.tuple.len()) {
+            (_, a, b) if a > 0 && a == b => {
+                for (q, p) in o.tuple.iter().zip(&n.tuple) {
+                    self.walk(q, p, at);
+                }
+            }
+            (Some(q), 0, _) => n.tuple.iter().for_each(|p| self.walk(q, p, at)),
+            (_, a, b) if a != b && n.types.contains("array") => self.unread.push(here("項目の数の違う組")),
+            _ => {}
+        }
         if let (Some(q), Some(p)) = (&o.map, &n.map) {
             self.walk(q, p, at);
         }
         for (k, p) in &n.kinds {
-            let name = k.rsplit_once('=').map_or(k.as_str(), |(_, v)| v);
             match o.kinds.get(k) {
-                Some(q) => self.walk(q, p, &here(name)),
+                Some(q) => self.walk(q, p, &here(kind_name(k))),
                 // 1つの形だったものが、選べるようになった
-                None if o.kinds.is_empty() => {
-                    let mut f = Flat::default();
-                    flat(self.new, p, &mut f);
-                    self.compare(o, &f, at);
-                }
-                None => self.unread.push(here(name)),
+                None if o.kinds.is_empty() => self.compare(o, &shape(self.new, p), at),
+                None if o.other => {}
+                None => self.unread.push(here(kind_name(k))),
             }
         }
         // 選べたものが、1つの形になった
         if n.kinds.is_empty() && !o.kinds.is_empty() && !n.props.is_empty() && o.props.is_empty() {
             match o.kinds.get(&key(n)) {
-                Some(q) => {
-                    let mut f = Flat::default();
-                    flat(self.old, q, &mut f);
-                    self.compare(&f, n, at);
-                }
-                None => self.unread.push(here(&key(n))),
+                Some(q) => self.compare(&shape(self.old, q), n, at),
+                None if o.other => {}
+                None => self.unread.push(here(kind_name(&key(n)))),
             }
         }
     }
@@ -433,15 +541,40 @@ mod tests {
 
     #[test]
     fn records_schema_file_is_up_to_date() {
-        crate::screen::check_file("schema/records.json", &(serde_json::to_string_pretty(&shapes()).unwrap() + "\n"));
+        // 差分を読めるように、読む形だけを書き出す(比べるのは、いつも動いている garenne の出すもの)
+        let mut file = serde_json::to_value(shapes()).unwrap();
+        for r in file["records"].as_array_mut().unwrap() {
+            r.as_object_mut().unwrap().remove("writes");
+        }
+        crate::screen::check_file("schema/records.json", &(serde_json::to_string_pretty(&file).unwrap() + "\n"));
     }
 
-    /// `garenne doctor` が確かめる記録は、どれも比べるか、数えるためだけだと言ってあるか
+    /// データの置き場に書くファイルは、どれも比べるか、数えるためだけだと言ってあるか
     #[test]
     fn every_record_is_covered() {
+        fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                match e.path() {
+                    p if p.is_dir() => sources(&p, out),
+                    p if p.extension().is_some_and(|x| x == "rs") => out.push(p),
+                    _ => {}
+                }
+            }
+        }
+        // データの置き場のものでない
+        const OTHERS: &[&str] = &["start.json", "schema.json", "credentials.json", "records.json"];
         let known: Vec<String> = shapes().records.into_iter().map(|r| r.name).collect();
-        for name in crate::doctor::names() {
-            assert!(known.iter().any(|k| k == name) || COUNTED.contains(&name), "{name} の形を records.rs に足す");
+        let covered = |n: &str| known.iter().any(|k| k == n) || COUNTED.contains(&n) || OTHERS.contains(&n);
+        let mut files = Vec::new();
+        sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 40);
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for word in text.split('"').filter(|w| w.ends_with(".json") || w.ends_with(".jsonl")) {
+                let name = word.len() > 6 && word.bytes().all(|b| b.is_ascii_lowercase() || b"-.".contains(&b));
+                assert!(!name || word.starts_with('.') || covered(word), "{word}({})を records.rs に足す", f.display());
+            }
         }
     }
 
@@ -457,7 +590,7 @@ mod tests {
         let new = shapes();
         let note = |change: &dyn Fn(&mut Value)| {
             let mut old = new.clone();
-            change(&mut old.records.iter_mut().find(|r| r.name == "tickets.jsonl").unwrap().schema);
+            change(&mut old.records.iter_mut().find(|r| r.name == "tickets.jsonl").unwrap().reads);
             let a = compare(&old, &new);
             assert_eq!(a.verdict, Verdict::Hides, "{a:?}");
             assert_eq!(a.notes.len(), 1, "{a:?}");
@@ -552,14 +685,115 @@ mod tests {
         }
     }
 
-    fn with(on_unknown: OnUnknown, schema: Schema) -> Shapes {
-        let rec = Shape { name: "x".into(), label: "見本".into(), on_unknown, schema: schema.to_value() };
+    fn with(on_unknown: OnUnknown, f: Form) -> Shapes {
+        let (name, label) = ("x".into(), "見本".into());
+        let Form { line, reads, writes } = f;
+        let rec = Shape { name, label, on_unknown, rewritten: false, grave: vec![], line, reads, writes };
         Shapes { core: 1, holder: 1, records: vec![rec] }
+    }
+
+    /// `A` の版が読み、`B` の版が書いたときの、読めないものと使わない欄
+    fn diff<A: JsonSchema, B: JsonSchema>() -> (Vec<String>, Vec<String>) {
+        let (o, n) = (of::<A>(1), of::<B>(1));
+        let mut d = Diff { old: &o.reads, new: &n.writes, seen: BTreeSet::new(), unread: vec![], lost: vec![] };
+        d.walk(&o.reads, &n.writes, "");
+        (d.unread, d.lost)
+    }
+
+    #[derive(JsonSchema)]
+    #[allow(dead_code)]
+    struct One<T> {
+        x: T,
+    }
+
+    #[derive(JsonSchema)]
+    #[allow(dead_code)]
+    struct Two<T> {
+        x: T,
+        y: T,
+    }
+
+    #[test]
+    fn small_changes_of_types() {
+        let unread = |d: (Vec<String>, Vec<String>)| d.0;
+        let none: Vec<String> = vec![];
+        // 数の幅
+        assert_eq!(unread(diff::<One<u32>, One<u64>>()), ["x の 幅の広い数"]);
+        assert_eq!(unread(diff::<One<u64>, One<i64>>()), ["x の 幅の広い数"]);
+        assert_eq!(unread(diff::<One<u64>, One<u32>>()), none);
+        assert_eq!(unread(diff::<One<f64>, One<u32>>()), none);
+        // 組
+        assert_eq!(unread(diff::<One<(u32, u64)>, One<(u32, u64, String)>>()), ["x の 項目の数の違う組"]);
+        assert_eq!(unread(diff::<One<(u32, u64)>, One<(u32, String)>>()), ["x の string"]);
+        // 文字だったものが、決まった値になった・その逆
+        assert_eq!(unread(diff::<One<String>, One<v1::Kind>>()), none);
+        assert_eq!(unread(diff::<One<v1::Kind>, One<String>>()), ["x の 決まっていない値"]);
+        // 無くてもよいものの、中身が変わった
+        assert_eq!(diff::<Option<One<u32>>, Option<Two<u32>>>(), (vec![], vec!["y".to_string()]));
+        assert_eq!(unread(diff::<One<Option<One<u32>>>, One<Option<String>>>()), ["x の string"]);
+        assert_eq!(unread(diff::<One<String>, One<Option<String>>>()), ["x の 空の値"]);
+        assert_eq!(unread(diff::<One<v1::Ev>, One<String>>()), ["x の string"]);
+    }
+
+    /// 新しい版が必ず書く欄は、読むときに無くてよくなっても、前の版が困らない
+    #[test]
+    fn what_is_always_written_is_not_missing() {
+        #[derive(JsonSchema)]
+        #[allow(dead_code)]
+        struct Relaxed {
+            #[serde(default)]
+            x: u32,
+        }
+        assert_eq!(diff::<One<u32>, Relaxed>(), (vec![], vec![]));
+    }
+
+    /// 知らない値を「分からない」と読む版には、値が増えても困らない
+    #[test]
+    fn unknown_values_may_have_a_place() {
+        #[derive(JsonSchema)]
+        #[schemars(extend("x-other" = true))]
+        #[allow(dead_code)]
+        enum Old {
+            A,
+            Other,
+        }
+        #[derive(JsonSchema)]
+        #[allow(dead_code)]
+        enum New {
+            A,
+            B,
+        }
+        assert_eq!(diff::<One<Old>, One<New>>().0, Vec::<String>::new());
+    }
+
+    #[test]
+    fn records_differ_in_what_is_lost() {
+        let new = shapes();
+        let old = |name: &str, change: &dyn Fn(&mut Shape)| {
+            let mut old = new.clone();
+            change(old.records.iter_mut().find(|r| r.name == name).unwrap());
+            compare(&old, &new)
+        };
+        // 行の版が違えば、前の版は1行も読まない
+        assert_eq!(old("tickets.jsonl", &|r| r.line = 0).verdict, Verdict::Hides);
+        assert_eq!(old("phone.jsonl", &|r| r.line = 0).verdict, Verdict::Loses);
+        // 番号を振る行が読めないと、取り違える。ほかの行なら、見えないだけ
+        let without = |t: &'static str| {
+            move |r: &mut Shape| r.reads["oneOf"].as_array_mut().unwrap().retain(|k| k["properties"]["t"]["const"] != t)
+        };
+        assert_eq!(old("events.jsonl", &without("pr_planned")).verdict, Verdict::Loses);
+        assert_eq!(old("events.jsonl", &without("closed")).verdict, Verdict::Hides);
+        // 丸ごと書き直すものは、知らない欄を消す
+        let a = old("push.json", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove("open")));
+        assert_eq!(a.verdict, Verdict::Loses, "{a:?}");
+        // 文字の中の言葉
+        let a = old("queue.jsonl", &|r| drop(r.reads["$defs"]["Need"]["x-words"].as_array_mut().unwrap().pop()));
+        assert_eq!(a.verdict, Verdict::Hides, "{a:?}");
     }
 
     #[test]
     fn what_the_old_version_cannot_read_is_listed() {
-        let (old, new) = (with(OnUnknown::Skip, of::<v1::Line>()), with(OnUnknown::Skip, of::<v2::Line>()));
+        let (old, new) = (with(OnUnknown::Skip, of::<v1::Line>(1)), with(OnUnknown::Skip, of::<v2::Line>(1)));
         let a = compare(&old, &new);
         assert_eq!(a.verdict, Verdict::Hides);
         // 足した種類(named)・足した値(c)・無いことがある欄(why)は行ごと、足した欄(new)は欄だけ
@@ -569,9 +803,9 @@ mod tests {
         }
         assert!(a.notes[0].contains("named") && !a.notes[0].contains("made の new"), "{all}");
         // 減らしたものは、前の版が読むのに困らない
-        assert_eq!(compare(&with(OnUnknown::Skip, of::<v2::Line>()), &old).verdict, Verdict::Clean, "{all}");
+        assert_eq!(compare(&with(OnUnknown::Skip, of::<v2::Line>(1)), &old).verdict, Verdict::Clean, "{all}");
         // 覚えていたことを捨てる記録なら、失うものがある
-        assert_eq!(compare(&with(OnUnknown::Reset, of::<v1::Line>()), &new).verdict, Verdict::Loses);
+        assert_eq!(compare(&with(OnUnknown::Reset, of::<v1::Line>(1)), &new).verdict, Verdict::Loses);
     }
 
     #[test]

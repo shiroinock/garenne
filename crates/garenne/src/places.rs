@@ -63,6 +63,7 @@ pub type Facts = BTreeMap<String, String>;
 /// 要ること1つ。文字では `display`・`os = macos`・`xcode >= 27` と書く
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
+#[schemars(extend("x-words" = WORDS.map(|w| w.0)))]
 pub struct Need {
     pub(crate) word: String,
     value: String,

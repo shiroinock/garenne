@@ -588,8 +588,8 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 }
 
 /// 1行の形([`crate::records`])
-pub(crate) fn shape() -> schemars::Schema {
-    crate::records::of::<Line>()
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)

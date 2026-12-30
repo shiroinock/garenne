@@ -467,8 +467,8 @@ pub(crate) fn check_line<T: serde::de::DeserializeOwned>(raw: &[u8], version: Op
 }
 
 /// 1行の形([`crate::records`])
-pub(crate) fn shape() -> schemars::Schema {
-    crate::records::of::<Line>()
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 /// 受け取り箱の記録が読めるか。飛ばす行を、番号(1 から)とわけで `skipped` に渡す。箱ごと使えなければ Err

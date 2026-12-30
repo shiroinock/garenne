@@ -34,7 +34,7 @@ pub enum Tier {
 }
 
 /// 本体が持つスクリプト
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Builtin {
     /// 方針から集めた検査を流す
@@ -48,7 +48,7 @@ pub enum Builtin {
 }
 
 /// レビューの上限に達したときの扱い
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OnLimit {
     /// 止めて人に聞く
@@ -120,7 +120,7 @@ pub struct Workflow {
 
 // ---- 読み込み ----
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum RawKind {
     Agent,
@@ -131,8 +131,13 @@ enum RawKind {
     Approval,
 }
 
+/// 段の形([`crate::records`])。定義は、始めたときのものがタスクの記録に入る
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<RawStep>(0)
+}
+
 /// 段の TOML のままの形。種類ごとに使える項目が違うのは `step` で確かめる(どの段の何が違うのかを、段の名前で言うため)
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
     id: String,

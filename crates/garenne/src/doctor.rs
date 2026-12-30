@@ -137,12 +137,6 @@ const FILES: &[(&str, Check)] = &[
     ("doctor.jsonl", check_line),
 ];
 
-/// 確かめる記録の名前
-#[cfg(test)]
-pub(crate) fn names() -> impl Iterator<Item = &'static str> {
-    FILES.iter().map(|(n, _)| *n)
-}
-
 pub async fn run(data: &Path) -> Result<Report> {
     let at_ms = now_ms();
     let mut r = Report { version: crate::version(), ..Default::default() };
