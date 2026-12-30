@@ -156,6 +156,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<routine_cmd::RoutineCmd>,
     },
+    /// 重い検査を、別の Mac に送って流す(相手は `far.toml` に書く。いまは手で試すだけで、列からは使わない)
+    Far {
+        #[command(subcommand)]
+        cmd: FarCmd,
+    },
     /// 重い処理(ビルド・試験・検査)の列。何も付けなければ、動いているものと待っているものを出す。流すのは
     /// `garenne queue run -- <コマンド>`
     #[command(args_conflicts_with_subcommands = true)]
@@ -393,6 +398,30 @@ pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
         bail!("説明に、NUL が入っている");
     }
     Ok(text)
+}
+
+#[derive(Subcommand)]
+enum FarCmd {
+    /// 相手につながり、使えるかを確かめる
+    Check,
+    /// いまの作業フォルダの中身を送って流す。出力と終わり方は、手元で流したときと同じ。流せないか、結果が分からなければ 125
+    Run {
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// 受ける側の口(SSH の鍵に、これだけを許す形で書く)
+    #[command(hide = true)]
+    Serve {
+        #[arg(long)]
+        root: Option<std::path::PathBuf>,
+    },
+    /// 受ける側で、1つの頼みを流す
+    #[command(hide = true)]
+    Work {
+        #[arg(long)]
+        root: std::path::PathBuf,
+        job: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1333,6 +1362,26 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Far { cmd } => {
+            use garenne::{far, far_serve};
+            let host = || far::Host::load()?.context("相手が決まっていない(~/.config/garenne/far.toml の host)");
+            match cmd {
+                FarCmd::Serve { root } => {
+                    far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?)?;
+                }
+                FarCmd::Work { root, job } => far_serve::work(root, job)?,
+                FarCmd::Check => {
+                    let h = host()?;
+                    far::hello(&h)?;
+                    println!("使える: {}", visible(&h.host));
+                }
+                FarCmd::Run { argv } => far::finish(match host() {
+                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv),
+                    Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
+                }),
+            }
+            return Ok(());
+        }
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
             if *alone && *weight == garenne::queue::Weight::Light {
@@ -1485,6 +1534,7 @@ async fn run() -> Result<()> {
         | Cmd::Auth { .. }
         | Cmd::Codex { .. }
         | Cmd::PtyServe
+        | Cmd::Far { .. }
         | Cmd::ShellSetup { .. }
         | Cmd::RestartStaleCore
         | Cmd::Workflow { .. }

@@ -3,7 +3,7 @@
 use crate::harness::*;
 use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// ブラウザの振り。場所と名前だけが Chrome で、中身は知らせを待ち続ける garenne(窓は出さない)
@@ -37,7 +37,7 @@ fn only_the_browser_of_an_agent_is_stopped() {
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     // 人のブラウザ:同じ実行ファイルを、エージェントの外で立てる
     let person = ok(&l.cli(&["start", "claude", "x"])).trim().to_string();
-    let mut mine = Command::new(&exe)
+    let mut mine = clean(&exe)
         .args(["inbox", "--follow", "--session", &person])
         .env("GARENNE_CORE_SOCK", l.core.sock())
         .env("GARENNE_DATA_DIR", l.core.data())
@@ -136,7 +136,7 @@ fn codex_run_by_agents_leaves_no_history() {
     std::fs::set_permissions(real.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |dirs: &[&std::path::Path], args: &[&str]| {
         let path: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
-        let o = Command::new("codex")
+        let o = clean("codex")
             .args(args)
             .env("PATH", format!("{}:{}", path.join(":"), std::env::var("PATH").unwrap()))
             .env("GARENNE_WRAP_DIR", &wrap)
@@ -159,7 +159,7 @@ fn codex_run_by_agents_leaves_no_history() {
     std::fs::copy(gate.join("codex"), twice.join("codex")).unwrap();
     std::os::unix::fs::symlink(&garenne, twice.join("garenne")).unwrap();
     let path = [&gate, &twice, &wrap, &real].map(|d| d.display().to_string()).join(":");
-    let mut other = Command::new(gate.join("codex"))
+    let mut other = clean(gate.join("codex"))
         .arg("app-server")
         // 包みは `dirname` などを使う(Nix の検査の中では、元の PATH にしか無い)
         .env("PATH", format!("{path}:{}", std::env::var("PATH").unwrap()))
@@ -214,7 +214,7 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     let run = |args: &[&str]| {
         let (a, b) = (gate.display(), twice.display());
         let path = format!("{a}:{b}:{a}:{b}:{}:/usr/bin:/bin", real.display());
-        let mut c = Command::new(gate.join("xcrun"));
+        let mut c = clean(gate.join("xcrun"));
         c.args(args).env("PATH", path).env("GARENNE_DATA_DIR", l.core.data()).env_remove("GARENNE_QUEUE_WEIGHT");
         c.stdin(Stdio::null()).output().unwrap()
     };
@@ -232,7 +232,7 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     std::fs::copy(gate.join("xcrun"), old.join("xcrun")).unwrap();
     std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない道具' >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut c = Command::new(old.join("xcrun"));
+    let mut c = clean(old.join("xcrun"));
     c.args(["simctl", "list"]).env("PATH", format!("{}:{}:/usr/bin:/bin", old.display(), real.display()));
     let o = c.stdin(Stdio::null()).output().unwrap();
     assert_eq!((String::from_utf8_lossy(&o.stdout).as_ref(), o.stderr.len()), ("[simctl]\n[list]\n", 0), "{o:?}");
@@ -257,7 +257,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     let config = || std::fs::read_to_string(repo.join(".git/config")).unwrap();
     let before = config();
     let run = |dir: &std::path::Path, script: &str| {
-        let mut c = Command::new("/bin/sh");
+        let mut c = clean("/bin/sh");
         c.args(["-c", script]).current_dir(dir).stdin(Stdio::null());
         // `git` という名前のフォルダがあっても、本物と間違えない
         c.env("PATH", format!("{}:{}:{}", gate.display(), odd.display(), std::env::var("PATH").unwrap()));
@@ -315,7 +315,6 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない' >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", old.display(), std::env::var("PATH").unwrap());
-    let o =
-        Command::new("git").args(["config", "user.name", "t"]).current_dir(&toy).env("PATH", path).output().unwrap();
+    let o = clean("git").args(["config", "user.name", "t"]).current_dir(&toy).env("PATH", path).output().unwrap();
     assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
 }

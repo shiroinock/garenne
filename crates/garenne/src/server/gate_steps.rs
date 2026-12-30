@@ -38,8 +38,9 @@ struct Place {
     base: String,
 }
 
-fn place(dir: &Path) -> Result<Place> {
-    let at = github::origin(dir)?;
+fn place(t: &TaskRec) -> Result<Place> {
+    let dir = Path::new(&t.worktree);
+    let at = github::origin_as(dir, t.origin.as_deref())?;
     let branch = git(dir, &["branch", "--show-current"])?;
     let base = Repo::find(dir)?.default_tip(false)?.branch;
     if branch.is_empty() {
@@ -95,7 +96,7 @@ fn stacked(t: &TaskRec, p: Option<&crate::task::PlannedPr>) -> Result<Option<Str
 fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> {
     let dir = Path::new(&t.worktree);
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
-    let Place { at, branch, base } = place(dir)?;
+    let Place { at, branch, base } = place(t)?;
     let have = current(github::prs_of(dir, &at, &branch)?, head)?;
     if let Some(p) = have.as_ref().filter(|p| p.state == "MERGED") {
         return Ok(Opened::Done {
@@ -149,6 +150,8 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     if !going() {
         return Ok(Opened::Stopped);
     }
+    // GitHub に聞いているあいだに、変わったかもしれない
+    github::origin_as(dir, t.origin.as_deref())?;
     github::push(dir, head, &branch)?;
     let Some((n, title, body)) = text else {
         let url = have.map(|p| p.url).unwrap_or_default();
@@ -209,7 +212,7 @@ pub(super) struct Looked {
 pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) -> Result<Looked> {
     let dir = Path::new(&t.worktree);
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
-    let Place { at, branch, base } = place(dir)?;
+    let Place { at, branch, base } = place(t)?;
     // このワークフローで出した PR(どの head で手でマージされていても、それと分かる)。閉じたか、出していなければ、
     // ブランチから探す
     let ours: Option<(String, Seen)> = match &f.pr {
