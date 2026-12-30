@@ -115,7 +115,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         if k.untold
             && let Err(e) = tell_off(core, &name, k.off_why.as_deref().unwrap_or("-")).await
         {
-            eprintln!("garenne: routine {name} をオフに戻したことを窓口に知らせられない: {e:#}");
+            eprintln!("garenne: routine {name} をオフに戻したことをメインエージェントに知らせられない: {e:#}");
         }
         let (Some(config), Some(next)) = (&k.on, k.next_ms()) else { continue };
         if next > at {
@@ -208,7 +208,7 @@ async fn pick_spare(
     let why = match shut {
         None => looks.iter().map(Look::text).collect::<Vec<_>>().join("。"),
         Some(room) => {
-            let why = format!("新しいリードを始める余裕が無い({})", room.why());
+            let why = format!("新しいタスクリードを始める余裕が無い({})", room.why());
             let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()), taken: false };
             keep_look(core, ev, room).await;
             why
@@ -266,7 +266,7 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
     let mut body = c.goal.clone();
     if let Some(l) = spare {
         let note = format!(
-            "\n\n(本体から)週の枠が余りそうなので始めた:{}。新しいリードは {} で立てる。",
+            "\n\n(本体から)週の枠が余りそうなので始めた:{}。新しいタスクリードは {} で立てる。",
             l.text(),
             l.agent.name()
         );

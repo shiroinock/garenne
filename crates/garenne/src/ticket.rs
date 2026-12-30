@@ -46,7 +46,7 @@ impl Priority {
 pub enum State {
     /// 人が着手してよいと言っていない。人が選ぶまで渡せない
     Candidate,
-    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)
+    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・メインエージェントが人の言葉を添えた・人がオンにした routine が書いた)
     Todo,
     /// 渡した
     Assigned,
@@ -61,7 +61,7 @@ impl State {
         match self {
             State::Candidate => "候補",
             State::Todo => "未着手",
-            State::Assigned => "担当あり",
+            State::Assigned => "タスクリードあり",
             State::Done => "済み",
             State::Cancelled => "取りやめ",
         }
@@ -307,8 +307,8 @@ impl Cause {
             Cause::Picked => "候補が選ばれた",
             Cause::Edited => "チケットが直された",
             Cause::Unblocked => "先に済ませるものが済んだ",
-            Cause::Freed => "リードの手か、枠が空いた",
-            Cause::Room => "新しいリードを始める余裕ができた",
+            Cause::Freed => "タスクリードの手か、枠が空いた",
+            Cause::Room => "新しいタスクリードを始める余裕ができた",
         }
     }
 }

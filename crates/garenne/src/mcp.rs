@@ -22,7 +22,7 @@ struct Ask {
     background: String,
     /// 答えが届くまで止める作業だけを1行で
     blocks: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -33,7 +33,7 @@ struct Notify {
     kind: Kind,
     /// 伝える本文
     body: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -180,7 +180,7 @@ fn tools() -> Vec<Tool> {
         // 許しを聞く ask_permission は専用の頼みが入ってからここに足す
         tool(
             "notify_desk",
-            "上の担当（リードか窓口）に知らせる、報告する、質問する。",
+            "上の相手（タスクリードかメインエージェント）に知らせる、報告する、質問する。",
             true,
             |a: Notify| {
                 client::check_notice(&a.body)?;
@@ -193,9 +193,12 @@ fn tools() -> Vec<Tool> {
             false,
             |a: Inbox| Ok(Query::Inbox(a)),
         ),
-        tool("show_task", "タスク ID で担当や PR の予定、進み具合を見る。", false, |a: Id| {
-            Ok(send(Op::Task { id: a.id }))
-        }),
+        tool(
+            "show_task",
+            "タスク ID でタスクリードや PR の予定、進み具合を見る。",
+            false,
+            |a: Id| Ok(send(Op::Task { id: a.id })),
+        ),
         tool(
             "plan_pr",
             "タスクで出す PR の予定を足す、または未作成の予定を取りやめる。",

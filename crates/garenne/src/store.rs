@@ -630,7 +630,7 @@ mod tests {
         let mut s = Store::new(dir.clone()).unwrap();
         s.notify("desk", "claude-a", Kind::Report, "報告".into(), None, None, None).unwrap();
         s.notify("desk", "claude-a", Kind::Info, "知らせ".into(), None, None, None).unwrap();
-        s.notify("desk", "human", Kind::Info, "リードの代わりに受けた答え".into(), None, None, None).unwrap();
+        s.notify("desk", "human", Kind::Info, "タスクリードの代わりに受けた答え".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "答え".into(), Some("q-1".into()), None, None).unwrap();
         s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into()).unwrap();
         s.wake("desk", crate::TASK_SENDER, REPORTED.into()).unwrap();

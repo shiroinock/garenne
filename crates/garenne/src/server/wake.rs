@@ -120,10 +120,9 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
             seen.push((a, look.as_ref().is_ok_and(|l| l.open())));
             match look {
                 Ok(l) if l.open() => can.push((a.name(), l.text())),
-                Ok(l) => {
-                    cannot.push(format!("いまは、新しいリードを始めない:{}。余裕ができたら、また知らせる。", l.why()))
-                }
-                Err(e) => cannot.push(format!("新しいリードを始めてよいかは分からない:{e:#}。")),
+                Ok(l) => cannot
+                    .push(format!("いまは、新しいタスクリードを始めない:{}。余裕ができたら、また知らせる。", l.why())),
+                Err(e) => cannot.push(format!("新しいタスクリードを始めてよいかは分からない:{e:#}。")),
             }
         }
         // 間を空けるうちに、また余裕が無くなった。次に余裕ができるのを待つ
@@ -133,7 +132,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let room = match can.first() {
             Some((_, text)) => {
                 let names: Vec<_> = can.iter().map(|(a, _)| *a).collect();
-                format!("いまは、{} で新しいリードを始める余裕がある({text})。", names.join("と "))
+                format!("いまは、{} で新しいタスクリードを始める余裕がある({text})。", names.join("と "))
             }
             None => {
                 causes.retain(|c| *c != Cause::Room);
@@ -156,7 +155,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         anyhow::Ok(None)
     };
     let wait = settled.await.unwrap_or_else(|e| {
-        eprintln!("garenne: 渡せるチケットを窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 渡せるチケットをメインエージェントに知らせられない: {e:#}");
         None
     });
     if wait.is_none() {
@@ -174,7 +173,7 @@ pub(super) async fn wake_for_reports(core: Arc<Core>) {
         core.wake.reported.notified().await;
         tokio::time::sleep(gather).await;
         if let Err(e) = tell_reported(&core, &mut told).await {
-            eprintln!("garenne: 知らせが届いたことを窓口に知らせられない: {e:#}");
+            eprintln!("garenne: 知らせが届いたことをメインエージェントに知らせられない: {e:#}");
         }
     }
 }
@@ -227,7 +226,7 @@ fn text(ready: &[Ticket], ask: &[String], causes: &[Cause], room: &str) -> Strin
     };
     format!(
         "渡せるチケットが {} 件ある({}{more})。きっかけ:{}。\n{room}\n`garenne ticket leads` で材料を見て、続けて頼む(give)か、新しい\
-         リードを立てる(start)か、順番を待つかを決める。{may}並んでいる順に始める。\
+         タスクリードを立てる(start)か、順番を待つかを決める。{may}並んでいる順に始める。\
          どこまで聞かずに進めてよいかは `garenne scope` で見る。",
         ready.len(),
         ids.join("・"),

@@ -68,20 +68,21 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     let mut spawned: Option<String> = None;
     let joined: Result<(String, crate::task::TaskRec)> = async {
         let r = started?;
-        let lead = r.session.context("リードの ID が返らなかった")?;
+        let lead = r.session.context("タスクリードの ID が返らなかった")?;
         spawned = Some(lead.clone());
         // 役が付かなかったら、動いているかを聞き直す。終わったと分かったものだけリードにせず、聞けなかった
         // だけなら役を付け直す(持ち手の答えが遅れただけで、動いているリードを止めないように)
         if r.role != Some(Role::Lead) {
             let l2 = lead.clone();
-            let srec = with_sessions(core, move |s, _| s.get(&l2).cloned().context("立てたリードの記録が無い")).await?;
+            let srec =
+                with_sessions(core, move |s, _| s.get(&l2).cloned().context("立てたタスクリードの記録が無い")).await?;
             if let Ok(false) = agent_running(core, &srec).await {
                 bail!("{lead} は立ったが、すぐ終わった");
             }
             let l2 = lead.clone();
             with_sessions(core, move |s, _| s.set_role(&l2, Some(Role::Lead)))
                 .await
-                .with_context(|| format!("{lead} は立ったが、リードの役を付けられない"))?;
+                .with_context(|| format!("{lead} は立ったが、タスクリードの役を付けられない"))?;
         }
         let (id2, lead2) = (id.clone(), lead.clone());
         let rec = with_tasks(core, move |t| t.join(&id2, &lead2, true)).await?;
@@ -103,10 +104,10 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             {
                 eprintln!("garenne: タスク {id} のために立てた {s} を止められない: {se:#}");
             }
-            let (id2, why) = (id.clone(), format!("リードを立てられなかった: {e:#}"));
+            let (id2, why) = (id.clone(), format!("タスクリードを立てられなかった: {e:#}"));
             let _ = with_tasks(core, move |t| t.close(&id2, &why)).await;
             bail!(
-                "タスク {id} の worktree は {} に用意したが、リードを立てられなかった(タスクは終わりにした): {e:#}",
+                "タスク {id} の worktree は {} に用意したが、タスクリードを立てられなかった(タスクは終わりにした): {e:#}",
                 rec.worktree
             )
         }
@@ -260,7 +261,7 @@ pub(super) async fn make_task(core: &Arc<Core>, plan: Plan, from: &Option<String
 
 /// リードに渡す最初のプロンプト
 pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
-    let mut p = format!("garenne のタスク {} のリードとして動く。\n\n題: {}\n", t.id, t.title);
+    let mut p = format!("garenne のタスク {} のタスクリードとして動く。\n\n題: {}\n", t.id, t.title);
     if let Some(b) = &t.body {
         p.push_str(&format!("\n{b}\n"));
     }

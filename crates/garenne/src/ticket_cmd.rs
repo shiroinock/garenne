@@ -13,13 +13,13 @@ const SHOW_FILES: usize = 30;
 #[derive(Subcommand)]
 pub enum TicketCmd {
     /// 書いて、ID を出す。人が書いたものは未着手(着手してよいもの。すぐ渡せる)、ほかは候補(人が選ぶまで渡せない)から
-    /// 始まる。窓口は、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
+    /// 始まる。メインエージェントは、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
     Add {
         title: String,
-        /// 短い名前(12字まで。一覧やリードの呼び名に使う)。書かなければ、本体が付ける
+        /// 短い名前(12字まで。一覧やタスクリードの呼び名に使う)。書かなければ、本体が付ける
         #[arg(long, value_name = "名前")]
         short: Option<String>,
-        /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
+        /// 説明(渡すときにタスクリードへ届く)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// 済むと、人にとって何が変わるか(1文。例:「看板のカードを引っ張って並べ替えられる」)。作業のことを人に聞くときに、
@@ -34,11 +34,11 @@ pub enum TicketCmd {
         /// リポジトリの中のフォルダ(既定は今のフォルダ)
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// 着手してよいと人が言った言葉(窓口が添える)。人が実際に言った言葉を写す。言われていないのに添えない
+        /// 着手してよいと人が言った言葉(メインエージェントが添える)。人が実際に言った言葉を写す。言われていないのに添えない
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 一覧(状態・優先度・リポジトリ・題と担当・ID)
+    /// 一覧(状態・優先度・リポジトリ・題とタスクリード・ID)
     List {
         /// 済み・取りやめも出す
         #[arg(long)]
@@ -75,32 +75,32 @@ pub enum TicketCmd {
         #[arg(long)]
         no_after: bool,
     },
-    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
+    /// 未着手にする:候補を選ぶ、タスクリードを外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
     /// 人が決める
     Pick {
         id: String,
-        /// 人に言われたこと(窓口が代わりに頼むときに要る)。人が実際に言った言葉を写す。言われていないのに添えない
+        /// 人に言われたこと(メインエージェントが代わりに頼むときに要る)。人が実際に言った言葉を写す。言われていないのに添えない
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
     /// 未着手のものを候補に戻す(着手してよいと言ったのを、取り消す)。人が決める
     Unpick {
         id: String,
-        /// 人に言われたこと(窓口が代わりに頼むときに要る)
+        /// 人に言われたこと(メインエージェントが代わりに頼むときに要る)
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 渡す先を決める材料を出す:開いているタスクごとの、リードの様子・抱えているチケット・変えているファイル・開いている PR と、
+    /// 渡す先を決める材料を出す:開いているタスクごとの、タスクリードの様子・抱えているチケット・変えているファイル・開いている PR と、
     /// いま渡せるチケット
     ///
-    /// 渡し方の目安:同じファイルを触っているリードがいれば、そのリードに続けて頼む(give)。近いが、そのリードの仕事が
-    /// 溜まっていれば、急ぎなら新しいリード(start)、急がなければ順番を待つ。どれとも重ならなければ新しいリード(start)。
+    /// 渡し方の目安:同じファイルを触っているタスクリードがいれば、そのタスクリードに続けて頼む(give)。近いが、そのタスクリードの仕事が
+    /// 溜まっていれば、急ぎなら新しいタスクリード(start)、急がなければ順番を待つ。どれとも重ならなければ新しいタスクリード(start)。
     #[command(verbatim_doc_comment)]
     Leads {
         #[arg(long)]
         json: bool,
     },
-    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるとき・始める前に人に聞く
+    /// 開いているタスクのタスクリードに、続けて頼む(知らせで届く)。タスクリードの付け替えにも使う(メインエージェントが付け替えるとき・始める前に人に聞く
     /// ことにしてあるときは、--human が要る)
     Give {
         id: String,
@@ -113,7 +113,7 @@ pub enum TicketCmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 待っているリードが、もう1つのタスクとして自分で始める(リードのセッションから)。タスクの ID を出す
+    /// 待っているタスクリードが、もう1つのタスクとして自分で始める(タスクリードのセッションから)。タスクの ID を出す
     ///
     /// 同じリポジトリの未着手のものを、元のタスクのほかに1つまで。別の worktree を用意するので、元のタスクのフォルダとブランチには
     /// 触らない。余裕の見方は start と同じ。始めたら、そのタスクのコマンドは、その worktree で打つ
@@ -131,12 +131,12 @@ pub enum TicketCmd {
         #[arg(long)]
         name: Option<String>,
     },
-    /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のリードが上限(既定は 8 人)に
-    /// 達していれば断る(人の言葉を --human に添えれば通す。担当を変える・始める前に人に聞くことに
+    /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のタスクリードが上限(既定は 8 人)に
+    /// 達していれば断る(人の言葉を --human に添えれば通す。タスクリードを変える・始める前に人に聞くことに
     /// してあるときは、その許しとしてだけ扱い、余裕が無ければ断る)。しきい値は設定の tickets.toml
     Start {
         id: String,
-        /// 新しいリードにする理由(1行。チケットに残る)
+        /// 新しいタスクリードにする理由(1行。チケットに残る)
         #[arg(long)]
         why: String,
         #[arg(long, value_name = "言われたこと")]
@@ -155,9 +155,9 @@ pub enum TicketCmd {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// PR の無い仕事(調べもの・見本など)を、済ませたと伝える(担当のタスクのリード・窓口・人)。PR を出した仕事は、最後の PR が
+    /// PR の無い仕事(調べもの・見本など)を、済ませたと伝える(担当するタスクリード・メインエージェント・人)。PR を出した仕事は、最後の PR が
     /// マージされたら本体が済みにするので、伝えなくてよい。片付いていない PR があれば断る。
-    /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(窓口・リード・人)
+    /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(メインエージェント・タスクリード・人)
     Done {
         id: String,
         /// 片付けた PR の URL。チケットのリポジトリの、マージ済みのもの
@@ -215,7 +215,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             }
             if t.state == State::Candidate {
                 eprintln!(
-                    "garenne: 候補として書いた(人が選ぶまで渡せない)。窓口は、人が着手してよいと言ったら、その言葉を写して `garenne ticket pick {} --human \"<人の言葉>\"` を頼む",
+                    "garenne: 候補として書いた(人が選ぶまで渡せない)。メインエージェントは、人が着手してよいと言ったら、その言葉を写して `garenne ticket pick {} --human \"<人の言葉>\"` を頼む",
                     t.id
                 );
             }
@@ -269,7 +269,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Give { id, to, why, human } => {
             ask(sock, TicketAct::Give { id, task: to.clone(), why, said: human }).await?;
-            eprintln!("garenne: {}のリードに頼んだ", Names::load(sock, None).await?.task(&to));
+            eprintln!("garenne: {}のタスクリードに頼んだ", Names::load(sock, None).await?.task(&to));
         }
         TicketCmd::Take { id, why, human, base, name } => {
             let res = ask(sock, TicketAct::Take { id, why, said: human, base, name }).await?;
@@ -313,7 +313,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 TicketAct::Start { id, why, said: human, base, name, agent, named, model, effort, env, cols, rows };
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
-            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
+            eprintln!("garenne: 「{}」のタスクリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {
@@ -381,10 +381,10 @@ impl Names {
             return "本体".into();
         }
         if self.desk.as_deref() == Some(id) {
-            return "窓口".into();
+            return "メインエージェント".into();
         }
         match self.tasks.iter().rev().find(|t| t.sessions.iter().any(|s| s == id)) {
-            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", self.name(t)),
+            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のタスクリード", self.name(t)),
             Some(t) => format!("「{}」の中のセッション", self.name(t)),
             None => "ほかのセッション".into(),
         }
@@ -398,7 +398,7 @@ fn on_screen(screen: bool) -> &'static str {
 fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
     let mut notes = Vec::new();
     if let Some(a) = t.assignee() {
-        notes.push(format!("{}のリードが担当", names.task(&a.task)));
+        notes.push(format!("{}のタスクリードに渡してある", names.task(&a.task)));
     }
     if !waiting.is_empty() {
         notes.push(format!("先に {}", waiting.join("・")));
@@ -433,7 +433,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
         println!("人の言葉: {}", visible_line(s));
     }
     if let Some(a) = t.spare {
-        println!("枠: {} の週の枠が余りそうなので書いた(新しいリードは {} で立てる)", a.name(), a.name());
+        println!("枠: {} の週の枠が余りそうなので書いた(新しいタスクリードは {} で立てる)", a.name(), a.name());
     }
     if !t.after.is_empty() {
         let left =
@@ -441,7 +441,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
         println!("先に済ませるもの: {}({left})", t.after.join("・"));
     }
     if let Some(a) = t.assignee() {
-        println!("担当: {}のリード(タスク {})", names.task(&a.task), a.task);
+        println!("渡した先: {}のタスクリード(タスク {})", names.task(&a.task), a.task);
     }
     if let Some(c) = &t.change {
         println!("人にとって変わること: {}", visible(c));
@@ -454,7 +454,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
         println!("これまで:");
     }
     for m in &t.moves {
-        let to = m.assignee.as_ref().map(|a| format!("({}のリード)", names.task(&a.task))).unwrap_or_default();
+        let to = m.assignee.as_ref().map(|a| format!("({}のタスクリード)", names.task(&a.task))).unwrap_or_default();
         println!("  {}{to}\t{}{}", m.to.label(), names.who(m.by.as_deref()), on_screen(m.screen));
         if let Some(w) = &m.why {
             println!("    理由: {}", visible_line(w));
@@ -466,13 +466,13 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
 }
 
 fn print_leads(l: &Leads, names: &Names) {
-    println!("動いているリード: {} 人(作業中のものの上限 {} 人)", l.running, l.max);
+    println!("動いているタスクリード: {} 人(作業中のものの上限 {} 人)", l.running, l.max);
     if let Some(r) = &l.room {
         let can = if r.open() { "始めてよい".into() } else { format!("始めない:{}", visible_line(&r.why())) };
-        println!("新しいリード: {can}\n  {}", visible_line(&r.text()));
+        println!("新しいタスクリード: {can}\n  {}", visible_line(&r.text()));
         let kinds = r.kinds();
         if !kinds.is_empty() && kinds.into_iter().all(garenne::room::fine_for_second) {
-            println!("  待っているリードが自分で始めるもう1つ(`garenne ticket take`)は、列と負荷では断らない");
+            println!("  待っているタスクリードが自分で始めるもう1つ(`garenne ticket take`)は、列と負荷では断らない");
         }
     }
     for t in &l.tasks {
@@ -482,7 +482,7 @@ fn print_leads(l: &Leads, names: &Names) {
             _ => "作業中",
         };
         // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
-        println!("\n{}のリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
+        println!("\n{}のタスクリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
         println!("  タスク: {}(リポジトリ {}、ブランチ {})", t.task, repo_name(&t.repo), visible_line(&t.branch));
         for h in &t.tickets {
             println!("  チケット: {}(優先度 {})\t{}", visible_line(&h.title), h.priority.label(), h.id);
@@ -507,7 +507,7 @@ fn print_leads(l: &Leads, names: &Names) {
         print_line(t, &[], names);
         for o in l.overlaps.iter().filter(|o| o.ticket == t.id) {
             let files: Vec<_> = o.files.iter().map(|f| visible_line(f)).collect();
-            println!("  重なりそう: {}のリードが {} を変えている", names.task(&o.task), files.join("・"));
+            println!("  重なりそう: {}のタスクリードが {} を変えている", names.task(&o.task), files.join("・"));
         }
     }
 }

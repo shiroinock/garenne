@@ -83,7 +83,7 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         let (id, why) = (&key.0, &key.2);
         let how = if let Some(h) = t.as_ref().and_then(|t| t.heard_on(&key.1)) {
             format!(
-                "人は「{}」と文で答えている(許しではない)。リードがいれば聞き、いなければ代わりに受ける。返事は `garenne task word {}` で文を書き直してから `garenne task raise {} \"<返事>\"`。このまま動かなければ、人にもう一度出る。",
+                "人は「{}」と文で答えている(許しではない)。タスクリードがいれば聞き、いなければ代わりに受ける。返事は `garenne task word {}` で文を書き直してから `garenne task raise {} \"<返事>\"`。このまま動かなければ、人にもう一度出る。",
                 h.text, key.1, key.1
             )
         } else if idle.is_some() {
@@ -93,11 +93,11 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
             )
         } else if why == crate::ask::LEAD {
             format!(
-                "リード(いなければ窓口)が決めるのを待っている。`garenne task show {id}` で様子を見て、リードがいれば聞き、いなければ代わりに決める。"
+                "タスクリード(いなければメインエージェント)が決めるのを待っている。`garenne task show {id}` で様子を見て、タスクリードがいれば聞き、いなければ代わりに決める。"
             )
         } else {
             format!(
-                "進んでいるかをリードに確かめ、要らなくなった条件は `garenne task hold done <番号> --task {id}` で外す(番号は `garenne task show {id}` で見る)。"
+                "進んでいるかをタスクリードに確かめ、要らなくなった条件は `garenne task hold done <番号> --task {id}` で外す(番号は `garenne task show {id}` で見る)。"
             )
         };
         let min = now.saturating_sub(since) / 60_000;
@@ -106,7 +106,9 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         let kind = if idle.is_some() { crate::proto::Kind::Question } else { crate::proto::Kind::Info };
         match core_notify(core, desk, kind, body).await {
             Ok(_) => _ = waited.insert(key, now),
-            Err(e) => eprintln!("garenne: タスク {id} が長く待っていることを、窓口に知らせられない: {e:#}"),
+            Err(e) => {
+                eprintln!("garenne: タスク {id} が長く待っていることを、メインエージェントに知らせられない: {e:#}")
+            }
         }
     }
 }
@@ -334,7 +336,7 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             if let Ok(desk) = holder_of(core, crate::session::Role::Desk).await {
                 let body = format!("タスク {id}「{}」を、本体が片付けた。枠 {} は空いた。", rec.title, rec.worktree);
                 if let Err(e) = core_notify(core, desk, Kind::Info, body).await {
-                    eprintln!("garenne: タスク {id} を片付けたことを、窓口に知らせられない: {e:#}");
+                    eprintln!("garenne: タスク {id} を片付けたことを、メインエージェントに知らせられない: {e:#}");
                 }
             }
         }
@@ -364,7 +366,9 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             // 宛て先は選び直す(片付けが止めたリードに送らないように)
             let to = contact(core, &t).await;
             let Some(to) = &to else {
-                eprintln!("garenne: タスク {id} を片付けられないが、知らせる先(リードか窓口)が無い: {msg}");
+                eprintln!(
+                    "garenne: タスク {id} を片付けられないが、知らせる先(タスクリードかメインエージェント)が無い: {msg}"
+                );
                 return;
             };
             // 残った変更は、聞くことの ID で見分ける(ファイルの名前が同じまま中身が変わると、文は変わらないので)

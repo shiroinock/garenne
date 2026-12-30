@@ -1560,7 +1560,7 @@ fn tell_waiting(res: &crate::proto::Response) {
 pub fn print(q: &QueueView) {
     let who = |j: &JobView| match (&j.title, j.role, &j.job.by) {
         (Some(t), ..) => format!("タスク「{}」", crate::visible_line(t)),
-        (None, Some(crate::session::Role::Desk), _) => "窓口".into(),
+        (None, Some(crate::session::Role::Desk), _) => "メインエージェント".into(),
         (None, _, Some(_)) => "タスクの外のセッション".into(),
         (None, _, None) => "人".into(),
     };

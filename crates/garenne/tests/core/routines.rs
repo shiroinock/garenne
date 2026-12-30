@@ -269,7 +269,7 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     until(&l, "書かない", || !tickets(&l).is_empty() && looked("more").len() == 1);
     let t = tickets(&l).remove(0);
     assert_eq!((&t["title"], &t["spare"], tickets(&l).len()), (&"care".into(), &"codex".into(), 1));
-    assert!(t["body"].as_str().unwrap().contains("新しいリードは codex で立てる"), "{t}");
+    assert!(t["body"].as_str().unwrap().contains("新しいタスクリードは codex で立てる"), "{t}");
     // 平均の速さなら 86% 余るが、前の数字からの 5% を1日で使ったと見て、少なめに見込む
     let wrote = looked("care").pop().unwrap();
     assert_eq!(

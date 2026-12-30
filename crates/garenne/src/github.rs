@@ -105,7 +105,7 @@ pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
         if now.as_deref() != Some(was) {
             bail!(
                 "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
-                 取り違えなら、人か窓口が戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
+                 取り違えなら、人かメインエージェントが戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
                  このタスクは手で push・マージするか、立て直す",
                 now.as_deref().unwrap_or("GitHub のリポジトリでない")
             );
