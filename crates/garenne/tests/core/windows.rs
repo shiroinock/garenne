@@ -226,12 +226,15 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     let toy = l.core.dir.join("toy");
     std::fs::create_dir(&toy).unwrap();
     git_in(&toy, &["init", "-q"]);
+    let odd = l.core.dir.join("odd");
+    std::fs::create_dir_all(odd.join("git")).unwrap();
     let config = || std::fs::read_to_string(repo.join(".git/config")).unwrap();
     let before = config();
     let run = |dir: &std::path::Path, script: &str| {
         let mut c = Command::new("/bin/sh");
         c.args(["-c", script]).current_dir(dir).stdin(Stdio::null());
-        c.env("PATH", format!("{}:{}", gate.display(), std::env::var("PATH").unwrap()));
+        // `git` という名前のフォルダがあっても、本物と間違えない
+        c.env("PATH", format!("{}:{}:{}", gate.display(), odd.display(), std::env::var("PATH").unwrap()));
         // 試しのために置き場を変えても、守るリポジトリは変わらない
         c.env("GARENNE_WORKTREES", "/nowhere").env("GARENNE_DATA_DIR", l.core.data());
         c.env("REPO", &repo).env("TOY", &toy).output().unwrap()
@@ -242,6 +245,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
         "git config user.email t@example.com",
         "git config core.hooksPath hooks",
         "git remote add other /tmp/x",
+        "git config user.name t --global",
         "GIT_CONFIG=/dev/null git remote set-url origin /tmp/x",
         "cd / && git config -f\"$REPO/.git/config\" user.name t",
         "git config --file \"$REPO/.git/config\" user.name t",
@@ -267,7 +271,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     assert!(config().contains("[branch \"work\"]"), "{}", config());
     assert_eq!(git_in(&toy, &["remote", "get-url", "origin"]), "/tmp/y");
     let kept = std::fs::read_to_string(l.core.data().join("window-gates.jsonl")).unwrap();
-    assert!(kept.lines().count() == 9 && !kept.contains("/tmp/x"), "{kept}");
+    assert!(kept.lines().count() == 10 && !kept.contains("/tmp/x"), "{kept}");
     // 本物の終わり方を、そのまま返す
     assert_eq!(run(&slot, "git rev-parse --verify -q nothing").status.code(), Some(1));
     // 包みを知らない前の版に戻しても、止まらない

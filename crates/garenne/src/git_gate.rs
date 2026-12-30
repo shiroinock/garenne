@@ -29,6 +29,9 @@ const CONFIG_WRITES: &[&str] =
 /// `git config` の、書き込む語(新しい書き方)
 const CONFIG_WRITE_WORDS: &[&str] = &["set", "unset", "rename-section", "remove-section", "edit"];
 
+/// `git config` の、読むだけの語
+const CONFIG_READ_WORDS: &[&str] = &["get", "list"];
+
 /// `git remote` の、設定に書き込む語
 const REMOTE_WRITES: &[&str] = &["add", "remove", "rm", "rename", "set-url", "set-branches"];
 
@@ -91,7 +94,14 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
         at += 1;
         if !w.starts_with('-') || w == "-" {
             plain.push(w.as_str());
-            continue;
+            // 新しい書き方の語(`set` など)のあとには、まだ指定が続く。名前が出たら、git は後ろを全部、値として読む
+            // (`git config user.name x --global` は、共用の設定に書く)
+            if plain.len() == 1 && (CONFIG_WRITE_WORDS.contains(&w.as_str()) || CONFIG_READ_WORDS.contains(&w.as_str()))
+            {
+                continue;
+            }
+            plain.extend(words[at..].iter().map(String::as_str));
+            break;
         }
         if w == "--" {
             plain.extend(words[at..].iter().map(String::as_str));
@@ -118,7 +128,7 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
         }
     }
     let key = match plain.as_slice() {
-        ["list" | "get", ..] => return None,
+        [word, ..] if CONFIG_READ_WORDS.contains(word) => return None,
         [word, rest @ ..] if CONFIG_WRITE_WORDS.contains(word) => rest.first().copied().unwrap_or(""),
         [key, ..] if write => key,
         // 名前だけなら読む。値もあれば書く
@@ -223,7 +233,7 @@ pub(crate) fn script(exe: &str, root: &Path) -> Option<String> {
          me=${{0%/*}}; past=; real=; any=; old=$IFS; IFS=:; set -f\n\
          for d in $PATH; do\n\
          if [ \"$d\" = \"$me\" ]; then past=1; real=\n\
-         elif [ -x \"$d/git\" ]; then\n\
+         elif [ -f \"$d/git\" ] && [ -x \"$d/git\" ]; then\n\
          [ -e \"$d/{mark}\" ] || any=${{any:-$d/git}}\n\
          [ -z \"$past\" ] || real=${{real:-$d/git}}\n\
          fi\n\
@@ -267,6 +277,10 @@ mod tests {
             ("config --type path core.hooksPath x", "config core.hooksPath"),
             ("config -t bool core.bare true", "config core.bare"),
             ("config -f/r/.git/config user.name t", "config user.name"),
+            ("config user.name t --global", "config user.name"),
+            ("config user.name t -f /tmp/x", "config user.name"),
+            ("config remote.origin.tagOpt --no-tags", "config remote.origin.tagOpt"),
+            ("config set user.name --worktree", "config user.name"),
             ("config -e", "config"),
             ("config edit", "config"),
         ] {
@@ -290,6 +304,8 @@ mod tests {
             "config --default x user.name",
             "config --worktree user.name t",
             "config --global user.name t",
+            "config set --global user.name t",
+            "config get --all remote.origin.url",
             "config branch.a.merge refs/heads/a",
             "config --remove-section branch.a",
             "config lfs.https://github.com/o/r.git/info/lfs.locksverify true",
