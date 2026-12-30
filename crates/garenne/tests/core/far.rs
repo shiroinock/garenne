@@ -308,10 +308,12 @@ fn the_queue_sends_what_cannot_run_here() {
     let f = Far::new("queue");
     let places = "[place.here]\nconnect = \"local\"\nexcept = [\"build\"]\n\
                   [place.studio]\nconnect = \"ssh\"\nhost = \"ci@mini\"\ndata = \"private\"\n";
-    f.write("config/garenne/places.toml", places);
-    let (config, ssh) = (f.dir.join("config"), f.dir.join("ssh"));
-    let l =
-        Launcher::with_env(&[("XDG_CONFIG_HOME", config.to_str().unwrap()), ("GARENNE_SSH", ssh.to_str().unwrap())]);
+    let ssh = f.dir.join("ssh");
+    let l = Launcher::with_env(&[("GARENNE_SSH", ssh.to_str().unwrap())]);
+    // 本体は、列を見るたびに設定を読む
+    let config = l.core.dir.join("config");
+    std::fs::create_dir_all(config.join("garenne")).unwrap();
+    std::fs::write(config.join("garenne/places.toml"), places).unwrap();
     let run = |more: &[&str], script: &str| {
         let mut c = crate::queue::queue_command(&l, None, &[more, &["--", "sh", "-c", script]].concat());
         c.current_dir(f.repo()).env("XDG_CONFIG_HOME", &config).env("GARENNE_SSH", &ssh);

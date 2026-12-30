@@ -404,23 +404,18 @@ pub fn new_job() -> Result<String> {
 
 /// 送って流し、出力をそのまま標準出力と標準エラーに出す
 pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> Outcome {
-    let start = (|| {
-        let s = snapshot(cwd)?;
-        let job = new_job()?;
-        push(h, cwd, &s.commit, &job).context("中身を送れない")?;
-        let keep = KEEP.iter().map(|k| k.to_string()).collect();
-        anyhow::Ok(Start { job, commit: s.commit, tree: s.tree, dir: s.dir, argv: argv.to_vec(), keep })
-    })();
-    let start = match start {
-        Ok(s) => s,
-        // つながらないだけなら、待って出し直せる
-        Err(e) => {
-            return match ask(h, Op::Hello, SILENT) {
-                Ok(Some(_)) => Outcome::NotStarted(format!("{e:#}")),
-                _ => Outcome::Offline(format!("{e:#}")),
-            };
-        }
+    let made = snapshot(cwd).and_then(|s| Ok((s, new_job()?)));
+    let (s, job) = match made {
+        Ok(m) => m,
+        Err(e) => return Outcome::NotStarted(format!("{e:#}")),
     };
+    if let Err(e) = push(h, cwd, &s.commit, &job) {
+        let why = format!("中身を送れない: {e:#}");
+        // つながらないだけなら、待って出し直せる
+        return if hello(h).is_ok() { Outcome::NotStarted(why) } else { Outcome::Offline(why) };
+    }
+    let keep = KEEP.iter().map(|k| k.to_string()).collect();
+    let start = Start { job, commit: s.commit, tree: s.tree, dir: s.dir, argv: argv.to_vec(), keep };
     sent(&start);
     unsafe {
         for sig in SIGNALS {

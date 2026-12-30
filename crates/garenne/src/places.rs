@@ -302,6 +302,20 @@ pub fn ssh(name: &str) -> Result<crate::far::Host> {
     }
 }
 
+/// 選んである Xcode の版。`xcodebuild -version` は、初めて動かすときに何十秒もかかることがあるので、書いてあるファイルを読む
+fn xcode() -> Option<String> {
+    let out = |c: &mut std::process::Command| {
+        let o = c.stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8(o.stdout).ok()?.trim().to_string())
+    };
+    // Nix の開発環境は、DEVELOPER_DIR を自分の SDK に向けている
+    let dir = out(std::process::Command::new("/usr/bin/xcode-select").arg("-p").env_remove("DEVELOPER_DIR"))?;
+    // `<Xcode>/Contents/Developer` の隣。コマンドラインの道具だけなら無い
+    let plist = std::path::Path::new(&dir).parent()?.join("version.plist");
+    let mut read = std::process::Command::new("/usr/bin/plutil");
+    out(read.args(["-extract", "CFBundleShortVersionString", "raw"]).arg(plist))
+}
+
 /// この機械の事実。道具は、あるものだけを入れる(無いものは「分からない」になり、満たさない)
 pub fn facts_here() -> Facts {
     let mut f = Facts::from([
@@ -309,12 +323,8 @@ pub fn facts_here() -> Facts {
         ("arch".into(), std::env::consts::ARCH.into()),
         ("build".into(), "true".into()),
     ]);
-    // 1行目が `Xcode 27.3`。コマンドラインの道具だけのときは失敗する
-    let xcode = std::process::Command::new("xcodebuild").arg("-version").stdin(std::process::Stdio::null()).output();
-    let xcode = xcode.ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok());
-    let v = xcode.as_deref().and_then(|t| t.lines().next()?.strip_prefix("Xcode ")).map(str::trim);
-    if let Some(v) = v.filter(|v| version(v).is_some()) {
-        f.insert("xcode".into(), v.into());
+    if let Some(v) = xcode().filter(|v| version(v).is_some()) {
+        f.insert("xcode".into(), v);
     }
     f
 }
