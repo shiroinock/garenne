@@ -482,6 +482,10 @@ fn a_silent_phone_is_let_go() {
     let site = on(&mut s);
     let p = pair(&site, &mut s);
     done(stage(&mut s, &p, true));
+    // 長い履歴を出すエージェント
+    let agent = l.core.dir.join("bin/claude");
+    let text = std::fs::read_to_string(&agent).unwrap().replace("exec sleep 600", "seq 1 60000; exec cat");
+    std::fs::write(&agent, text).unwrap();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let rec = l.sessions().into_iter().find(|s| s["id"] == desk.as_str()).unwrap();
     let op =
@@ -489,6 +493,8 @@ fn a_silent_phone_is_let_go() {
     let mut mac = std::os::unix::net::UnixStream::connect(rec["pty_sock"].as_str().unwrap()).unwrap();
     let req = serde_json::to_string(&garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op }).unwrap();
     std::io::Write::write_all(&mut mac, format!("{req}\n").as_bytes()).unwrap();
+    let mut out = mac.try_clone().unwrap();
+    std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
     // 返事(pong)をしているあいだは続く
     let mut ws = begin(&p, &site);
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
@@ -499,6 +505,25 @@ fn a_silent_phone_is_let_go() {
             m => assert!(!m.unwrap().is_close()),
         }
     }
+    // 遅い回線で長い履歴を受け取っているあいだは、離されない
+    let small: libc::c_int = 16 << 10;
+    let fd = std::os::fd::AsRawFd::as_raw_fd(ws.get_ref());
+    let set = unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, (&raw const small).cast(), 4) };
+    assert_eq!(set, 0);
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    let (from, mut got) = (Instant::now(), Vec::new());
+    while !String::from_utf8_lossy(&got[got.len().saturating_sub(40_000)..]).contains("60000") {
+        match ws.read() {
+            Ok(Message::Binary(b)) => {
+                got.extend_from_slice(&b);
+                std::thread::sleep(Duration::from_millis(b.len() as u64 / 50));
+            }
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            m => assert!(!m.unwrap().is_close()),
+        }
+        assert!(from.elapsed() < Duration::from_secs(40), "{}", got.len());
+    }
+    assert!(from.elapsed() > Duration::from_secs(3));
     // 読むのをやめると、小さい出力が流れ続けていても、離される
     tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
     let from = Instant::now();

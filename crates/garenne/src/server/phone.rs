@@ -326,6 +326,7 @@ async fn listen(core: &Arc<Core>) -> Result<std::convert::Infallible> {
         tokio::select! {
             got = listener.accept(), if conns.len() < MAX_CONNS => match got {
                 Ok((stream, peer)) => {
+                    small_buffer(&stream);
                     conns.spawn(conn(core.clone(), stream, peer, host.clone()));
                 }
                 Err(e) => {
@@ -1216,6 +1217,17 @@ async fn image(core: &Arc<Core>, key: String) -> Res {
         Ok(Some((kind, buf))) => body(StatusCode::OK, kind, buf),
         Ok(None) => refuse(StatusCode::NOT_FOUND, "画像が無いか、大きすぎる"),
         Err(e) => failed(&e.into()),
+    }
+}
+
+/// 送るものを、手元(カーネル)に溜めすぎないようにする。溜まると、遅い回線では、生きているかの確かめ(Ping)がその後ろに並び、
+/// 返事が間に合わない。変えられなくても、つなぎは使える
+fn small_buffer(stream: &tokio::net::TcpStream) {
+    use std::os::fd::AsRawFd;
+    let size: libc::c_int = 64 << 10;
+    let len = std::mem::size_of_val(&size) as libc::socklen_t;
+    unsafe {
+        libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF, (&raw const size).cast(), len);
     }
 }
 

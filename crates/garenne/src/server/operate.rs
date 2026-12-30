@@ -341,6 +341,8 @@ const MAX_TYPED: usize = 1 << 20;
 /// 開いているターミナル。捨てると、まだ渡していないものごと、すぐに持ち手から離れる(中のものは動き続け、大きさは、残った画面の
 /// ものに戻る)
 struct Terminal {
+    /// 開いているセッション
+    id: String,
     to: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     /// 溢れて、打ったものを捨てた。続きだけが届いて、真ん中の抜けた文にならないように、開き直すまで受け取らない
     full: bool,
@@ -407,7 +409,7 @@ impl Terminal {
             }
         });
         Ok((
-            Terminal { to: Some(to), full: false, typed, from, reader, writer: Some(writer) },
+            Terminal { id: id.to_string(), to: Some(to), full: false, typed, from, reader, writer: Some(writer) },
             res.size.unwrap_or(size),
         ))
     }
@@ -431,24 +433,32 @@ impl Terminal {
     }
 
     /// 人が閉じた:打ってあったものを、渡し終えてから離れる(詰まっていれば、少しであきらめる。取り消されたら、すぐ捨てる)
-    fn finish(mut self, session: &Session) {
+    /// 離れ終えるのを待つものを返す
+    fn finish(mut self, session: &Session) -> (String, tokio::task::JoinHandle<()>) {
         self.to = None;
         let (writer, id) = (self.writer.take(), session.device.id.clone());
         // 取り消しの知らせは、いま待ち始めたあとのものしか届かない。その前のものは、`over` で分かる
         let (mut cut, mut over) = (session.core.phone.cut.subscribe(), session.over.subscribe());
-        tokio::spawn(async move {
+        let session = self.id.clone();
+        let left = tokio::spawn(async move {
             let Some(mut w) = writer else { return };
-            tokio::select! {
+            let done = tokio::select! {
                 biased;
-                _ = cut_off(&mut cut, &id) => {}
+                // 溢れて途中までしか無いものは、渡しきっても役に立たない
+                () = std::future::ready(()), if self.full => false,
+                _ = cut_off(&mut cut, &id) => false,
                 // つなぎがふつうに終わって、伝える相手がいなくなっただけなら、待ち続ける
-                Ok(_) = over.wait_for(|o| *o) => {}
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-                _ = &mut w => {}
+                Ok(_) = over.wait_for(|o| *o) => false,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => false,
+                _ = &mut w => true,
+            };
+            if !done {
+                w.abort();
+                let _ = w.await;
             }
-            w.abort();
             drop(self);
         });
+        (session, left)
     }
 }
 
@@ -498,6 +508,8 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
     let mut look = tokio::time::interval(lost / 6);
     let mut heard = tokio::time::Instant::now();
     let mut term: Option<Terminal> = None;
+    // 閉じたが、打ってあったものをまだ渡しているもの
+    let mut leaving = Vec::new();
     loop {
         // 端末から届いているものを、流れ続ける出力と、黙っているかを見るのより先に読む
         let got = tokio::select! {
@@ -525,7 +537,7 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                 let ask = match m {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     None | Some(Err(_) | Ok(Message::Close(_) | Message::Frame(_))) => {
-                        term.take().into_iter().for_each(|t| t.finish(session));
+                        leaving.extend(term.take().map(|t| t.finish(session)));
                         return GONE;
                     }
                     Some(Ok(Message::Binary(b))) => {
@@ -551,12 +563,18 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                         session.touched();
                         // 開けなくても、前のものは閉じる(新しいほうに打ったつもりの文が、前のほうに届かないように)
                         if let Some(t) = term.take() {
-                            t.finish(session);
+                            leaving.push(t.finish(session));
                             let out = leave(&mut term, session, None);
                             if let Err(why) = session.say(ws, &out).await {
                                 return why;
                             }
                         }
+                        // 同じものを開き直すときは、前に打ったものの続きが、新しく打ったものに混ざらないように、離れ終えるのを待つ
+                        leaving.retain(|(_, left)| !left.is_finished());
+                        for (_, left) in leaving.iter_mut().filter(|(old, _)| *old == id) {
+                            let _ = left.await;
+                        }
+                        leaving.retain(|(old, _)| *old != id);
                         match open(session, &id, (cols, rows)).await {
                             Ok((t, (cols, rows))) => {
                                 term = Some(t);
@@ -573,7 +591,7 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                         continue;
                     }
                     Ok(Ok(OperateIn::Close)) => {
-                        term.take().into_iter().for_each(|t| t.finish(session));
+                        leaving.extend(term.take().map(|t| t.finish(session)));
                         leave(&mut term, session, None)
                     }
                     // 確かめは1度きり。知らない頼みは、後の版のアプリのものかもしれないので、断るだけにする
@@ -585,8 +603,11 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
             Got::Frame(f) => match f {
                 Some((OUT_DATA, b)) => {
                     let from = tokio::time::Instant::now();
-                    if let Err(why) = session.push(ws, Message::binary(b)).await {
-                        return why;
+                    // 遅い回線でも時間切れにならないように、小さく分けて送る
+                    for part in b.chunks(16 << 10) {
+                        if let Err(why) = session.push(ws, Message::binary(part.to_vec())).await {
+                            return why;
+                        }
                     }
                     // 待たされてから送れたのは、端末が前の分を受け取ったから(遅い回線で長い履歴を流しているあいだは、返事が届かない)。
                     // すぐ送れたのは、手元に溜まっただけかもしれない
