@@ -108,11 +108,10 @@ pub fn reviewer(input: &serde_json::Value) -> Reviewer {
     if input["tool_name"].as_str().is_none_or(|t| t.starts_with("mcp__")) {
         return Reviewer::Person;
     }
-    let path = input["transcript_path"].as_str().map(Path::new);
-    match path.and_then(|p| auto_in(p, input["turn_id"].as_str())) {
-        Some(true) => Reviewer::Auto,
-        _ => Reviewer::Person,
-    }
+    let (Some(path), Some(turn)) = (input["transcript_path"].as_str(), input["turn_id"].as_str()) else {
+        return Reviewer::Person;
+    };
+    if auto_in(Path::new(path), turn) == Some(true) { Reviewer::Auto } else { Reviewer::Person }
 }
 
 /// 設定 `v` で、権限の要る操作が自動の審査に回るか。`approvals_reviewer` のほかに、承認の方針も要る(`untrusted` などでは、
@@ -124,34 +123,32 @@ fn is_auto(v: &serde_json::Value) -> bool {
     reviewer && (policy == "on-request" || policy["granular"].is_object())
 }
 
-/// 会話の記録から、ターン `turn` の操作が自動の審査に回るか。ターンの始まり(`turn_context`)と、そのあとの設定の変更
-/// (`thread_settings_applied`)の、どちらかでも人なら人とする(途中の変更が、いまのターンから効くかは分からないので)。
-/// 会話の中身は読み解かない
-fn auto_in(path: &Path, turn: Option<&str>) -> Option<bool> {
-    use std::io::BufRead;
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let (mut line, mut auto, mut found) = (Vec::new(), None, false);
-    while file.read_until(b'\n', &mut line).ok()? > 0 {
-        let has = |w: &[u8]| line.windows(w.len()).any(|x| x == w);
-        if has(b"\"approvals_reviewer\"")
-            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&line)
-        {
-            let p = &v["payload"];
-            match (v["type"].as_str(), p["type"].as_str()) {
-                // このターンのもの。無ければ、最後のターンのもの
-                (Some("turn_context"), _) => {
-                    let this = turn.is_some() && p["turn_id"].as_str() == turn;
-                    if this || !found {
-                        (auto, found) = (Some(is_auto(p)), this);
-                    }
-                }
-                (Some("event_msg"), Some("thread_settings_applied")) => {
-                    auto = auto.map(|a| a && is_auto(&p["thread_settings"]));
-                }
-                _ => {}
+/// 会話の記録の、終わりから読む長さ。hook は 10 秒で切られ、Codex はそのあいだ待つので、長い会話を全部は読まない
+const TAIL: u64 = 32 << 20;
+
+/// 会話の記録から、ターン `turn` の操作が自動の審査に回るか。そのターンの設定(`turn_context`)と、そのあとの設定の変更
+/// (`thread_settings_applied`)の、どれか1つでも人なら人とする(途中の変更が、いまのターンから効くかは分からないので)。
+/// そのターンの設定が、終わりの [`TAIL`] の中に無ければ、分からない。会話の中身は読み解かない
+fn auto_in(path: &Path, turn: &str) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL).read_to_end(&mut tail).ok()?;
+    let key = b"\"approvals_reviewer\"";
+    let mut auto = None;
+    // 途中から読んだ1行めは、JSON として読めないので飛ぶ
+    for line in tail.split(|b| *b == b'\n').filter(|l| l.windows(key.len()).any(|w| w == key)) {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        let p = &v["payload"];
+        match (v["type"].as_str(), p["type"].as_str()) {
+            (Some("turn_context"), _) if p["turn_id"] == turn => auto = Some(auto.unwrap_or(true) && is_auto(p)),
+            (Some("event_msg"), Some("thread_settings_applied")) => {
+                auto = auto.map(|a| a && is_auto(&p["thread_settings"]));
             }
+            _ => {}
         }
-        line.clear();
     }
     auto
 }
@@ -294,8 +291,10 @@ mod tests {
         // 自動の審査を指していても、承認の方針によっては、人に聞く
         assert_eq!(said(&[turn("t2", with("auto_review", "untrusted".into()))]), p);
         assert_eq!(said(&[turn("t2", with("auto_review", json!({"granular": {"rules": true}})))]), a);
-        // このターンの行がまだ無ければ、最後のターンのもの
-        assert_eq!(said(&[turn("t0", person), turn("t1", auto)]), a);
+        // 途中で人に変えたあと、同じターンの設定がもう一度書かれても、人のまま
+        assert_eq!(said(&[turn("t2", auto.clone()), change(person), turn("t2", auto.clone())]), p);
+        // このターンの設定がまだ無ければ、前のターンのものでは決めない
+        assert_eq!(said(&[turn("t1", auto)]), p);
         // MCP の道具は、道具ごとの設定が分からないので人
         said(&[turn("t2", with("auto_review", "on-request".into()))]);
         assert_eq!(reviewer(&input), a);

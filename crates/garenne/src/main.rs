@@ -1653,9 +1653,10 @@ async fn run() -> Result<()> {
                 CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse => {
                     status(State::Working, None, None, None)
                 }
-                // Codex の自動の審査に回るものは、人を待っていない
+                // Codex の自動の審査に回るものは、人を待っていない。何も送らない(並んで動く別の道具が人を待っていたら、
+                // working で消さないように。待っていなければ、もう working になっている)
                 CodexHookEvent::PermissionRequest => match codex::reviewer(&input) {
-                    codex::Reviewer::Auto => status(State::Working, None, None, None),
+                    codex::Reviewer::Auto => return Ok(()),
                     codex::Reviewer::Person => {
                         let msg = codex::permission_msg(&input);
                         status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)

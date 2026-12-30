@@ -162,38 +162,42 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     assert_eq!(codex_log(&dir, 2).len(), 2);
 }
 
-/// 権限の要る操作の hook が来たあとの、セッションの様子。`reviewer` は、Codex が会話の記録に書く、審査する側
-fn after_a_request_reviewed_by(reviewer: &str) -> serde_json::Value {
+/// 権限の要る操作の hook が、道具 `tools` の順に来たあとの、セッションの様子。`reviewer` は、Codex が会話の記録に書く、審査する側
+fn after_requests_reviewed_by(reviewer: &str, tools: &[&str]) -> serde_json::Value {
     let l = Launcher::new();
     let log = l.core.dir.join("rollout.jsonl");
-    let ctx = serde_json::json!({"type": "turn_context", "payload": {"turn_id": "t", "approval_policy": "on-request", "approvals_reviewer": reviewer}});
+    let set = serde_json::json!({"turn_id": "t", "approval_policy": "on-request", "approvals_reviewer": reviewer});
+    let ctx = serde_json::json!({"type": "turn_context", "payload": set});
     std::fs::write(&log, format!("{ctx}\n")).unwrap();
-    let input = serde_json::json!({
-        "hook_event_name": "PermissionRequest", "turn_id": "t", "transcript_path": log,
-        "tool_name": "Bash", "tool_input": {"command": "gh pr checks --watch"},
-    });
-    std::fs::write(l.core.dir.join("permission.json"), input.to_string()).unwrap();
+    for (i, tool) in tools.iter().enumerate() {
+        let input = serde_json::json!({
+            "hook_event_name": "PermissionRequest", "turn_id": "t", "transcript_path": log,
+            "tool_name": tool, "tool_input": {"command": "gh pr checks --watch"},
+        });
+        let n = if i == 0 { String::new() } else { i.to_string() };
+        std::fs::write(l.core.dir.join(format!("permission.json{n}")), input.to_string()).unwrap();
+    }
     let id = ok(&l.cli(&["start", "codex"])).trim().to_string();
     let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let s = l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap();
-        if !s["activity"].is_null() {
-            return s["activity"].clone();
-        }
-        assert!(Instant::now() < deadline, "状態が出ない: {s}");
+    while !l.core.dir.join("hooks-sent").exists() {
+        assert!(Instant::now() < deadline, "hook を送り終えない: {}", l.log());
         std::thread::sleep(Duration::from_millis(50));
     }
+    l.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["activity"].clone()
 }
 
 #[test]
 fn a_request_reviewed_by_codex_itself_is_not_waiting() {
-    let a = after_a_request_reviewed_by("auto_review");
+    let a = after_requests_reviewed_by("auto_review", &["Bash"]);
     assert_eq!(a["state"], "working", "{a}");
+    // 並んで動く別の道具が人を待っていれば、それは消さない
+    let a = after_requests_reviewed_by("auto_review", &["mcp__x__y", "Bash"]);
+    assert_eq!(a["state"], "blocked", "{a}");
 }
 
 #[test]
 fn a_request_a_person_reviews_is_waiting() {
-    let a = after_a_request_reviewed_by("user");
+    let a = after_requests_reviewed_by("user", &["Bash"]);
     assert_eq!((&a["state"], &a["kind"]), (&"blocked".into(), &"permission".into()), "{a}");
     assert_eq!(a["msg"], "Bash: gh pr checks --watch");
 }
