@@ -13,7 +13,15 @@ enum HandedText {
     static let busy = "ほかの引用を入れている途中なので、渡された資料は入れていない。もう一度渡す"
     static let noTerrier = "terrier が見つからないので、渡された資料を読めない(ログインシェルの PATH に入れて、garenne を立て直す)"
     static let odd = "terrier の答えを読めない(garenne か terrier が古いかもしれない)"
-    static func refused(_ why: String) -> String { "terrier の資料を入れられない:\(why)" }
+    /// terrier が断ったわけ。よくある2つは、何をすればよいかが分かる文にし、ほかは1行目をそのまま出す(古い版は、使い方の全文を付けてくる)
+    static func refused(_ why: String) -> String {
+        if why.localizedCaseInsensitiveContains("operation not permitted") {
+            return "terrier の資料を読めない:macOS が、置き場(iCloud Drive)を garenne に読ませていない。terrier のアプリを新しくしてから、もう一度渡す"
+        }
+        if why.contains("知らないコマンド: show") { return "terrier が古く、渡された資料を読めない。terrier を新しくしてから、もう一度渡す" }
+        let first = why.split(whereSeparator: \.isNewline).first.map(String.init) ?? "わけは分からない"
+        return "terrier の資料を入れられない:\(Handed.oneLine(first.replacing(#/^terrier: */#, with: ""), 200))"
+    }
     static let noDesk = "窓口のセッションがまだ無いので、渡された資料を入れられない。⌘P の切り替えの画面で、セッションを右クリックして役を付けてから、もう一度渡す"
     static let unlinked = "本体につながらないので、渡された資料を入れられない"
     static let noTitle = "(題は無い)"
@@ -162,9 +170,7 @@ final class HandedInbox: NSObject {
         do {
             data = try await GarenneCLI.run(["show", "--json"] + ids, timeout: 20, program: "terrier")
         } catch {
-            // わけは1行目だけを出す(古い版は、使い方の全文を付けてくる)
-            let why = error.localizedDescription.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-            return refuse(HandedText.refused(Handed.oneLine(why.replacing(#/^terrier: */#, with: ""), 200)), "terrier")
+            return refuse(HandedText.refused(error.localizedDescription), "terrier")
         }
         guard let items = Handed.read(data, ids) else { return refuse(HandedText.odd, "odd-answer") }
         return await Quote.shared.hand(Handed.lines(items), to: desk, at: link, count: ["from": "terrier", "items": items.count])

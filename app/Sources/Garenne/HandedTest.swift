@@ -31,6 +31,9 @@ extension SelfTest {
             ("many", "garenne://quote?\(many)", nil),
         ]
         for (name, link, want) in links { check("ids-\(name)", Handed.ids(link) == want) }
+        check("why-denied", HandedText.refused("terrier: 置き場を読めない: open /x: operation not permitted").contains("macOS"))
+        check("why-old", HandedText.refused("terrier: 知らないコマンド: show\n使い方:").contains("古く"))
+        check("why-other", HandedText.refused("terrier: 見本のわけ\n使い方:") == "terrier の資料を入れられない:見本のわけ")
         await rest(3)
         window()?.setFrame(NSRect(x: 60, y: 60, width: 1200, height: 760), display: true)
         guard let desk = model.desk else { return log("SELFTEST BAD no-desk") }
