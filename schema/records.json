@@ -4,10 +4,7 @@
   "records": [
     {
       "label": "タスク",
-      "light": [
-        "decided",
-        "worded"
-      ],
+      "light": [],
       "line": 1,
       "name": "events.jsonl",
       "on_unknown": "skip",
@@ -6087,9 +6084,7 @@
     },
     {
       "label": "副エージェント",
-      "light": [
-        "*"
-      ],
+      "light": [],
       "line": 1,
       "name": "subagents.jsonl",
       "on_unknown": "skip",

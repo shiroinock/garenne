@@ -105,15 +105,13 @@ pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
 /// 種類を足したときは、見えないだけで済むとわかっているものだけを、ここにも足す。答え(`answered` の `then`)の中に入る種類は、
 /// 読めないと答えごと消えるので、軽くない。軽くない種類に、使われなくても困らない欄を足したときは、`種類 の 欄` と書く
 const LIGHT: &[(&str, &[&str])] = &[
-    // 決めたことと、質問の題
-    ("events.jsonl", &["decided", "worded"]),
-    ("decisions.jsonl", &["*"]),
-    // 短い呼び名
+    // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
-    // 表示と集計だけに使う(待ちは、リードへの声かけが増えるだけ)
+    // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
+    ("decisions.jsonl", &["*"]),
+    // 同じことを重ねて書かないためと、集計だけに使う
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
-    ("subagents.jsonl", &["*"]),
 ];
 
 pub fn shapes() -> Shapes {
@@ -939,6 +937,7 @@ mod tests {
             "heard",
             "answer_told",
             "pr_written",
+            "decided",
         ] {
             assert_eq!(old("events.jsonl", &without(t)).verdict, Verdict::Loses, "{t}");
         }
@@ -954,6 +953,7 @@ mod tests {
             ("routines.jsonl", "told"),
             ("tickets.jsonl", "woke"),
             ("inbox.jsonl", "notice"),
+            ("subagents.jsonl", "started"),
         ] {
             assert_eq!(old(name, &without(t)).verdict, Verdict::Loses, "{name} {t}");
         }
@@ -996,7 +996,7 @@ mod tests {
                 assert!(kinds.into_iter().any(|k| k["properties"]["t"]["const"] == kind), "{} の {l}", r.name);
             }
         }
-        assert_eq!(old("events.jsonl", &without("worded")).verdict, Verdict::Hides);
+        assert_eq!(old("tickets.jsonl", &without("named")).verdict, Verdict::Hides);
         // 丸ごと書き直すものは、知らない欄を消す
         let a = old("push.json", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove("open")));
         assert_eq!(a.verdict, Verdict::Loses, "{a:?}");
