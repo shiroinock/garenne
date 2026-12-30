@@ -23,13 +23,16 @@ import Backstage
     switch CommandLine.arguments.last {
     case "beep": NSSound.beep()
     case "key": w.sendEvent(key("q", 12))
+    // キーを受ける窓が無いまま、アプリに届いたキー(画面の試し asks で、本当に鳴った)
+    case "app": app.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                                               characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)!)
     case "menu":
         let bar = NSMenu(), menu = NSMenu()
         bar.addItem(withTitle: "x", action: nil, keyEquivalent: "").submenu = menu
         menu.addItem(withTitle: "off", action: #selector(Off.go), keyEquivalent: "k").target = off
         app.mainMenu = bar
         _ = bar.performKeyEquivalent(with: key("k", 40, .command))
-    default: return print("beep・key・menu のどれか")
+    default: return print("beep・key・app・menu のどれか")
     }
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3))
     print("裏=\(Backstage.isOn) 止める部品=\(Backstage.isHushed)")

@@ -34,7 +34,7 @@ struct HushTests {
     private func stops(_ text: String) -> [Substring] { text.split(separator: "\n").filter { $0.hasPrefix("BACKSTAGE 止めた 音 ") } }
 
     @Test func a_test_app_never_plays_the_alert_sound() throws {
-        for what in ["beep", "key", "menu"] {
+        for what in ["beep", "key", "app", "menu"] {
             let text = try check(what, trial: true)
             #expect(text.contains("裏=true 止める部品=true"), "\(text)")
             #expect(stops(text).count == 1, "\(what): \(text)")
@@ -49,7 +49,7 @@ struct HushTests {
 
     @Test func an_unhandled_key_in_a_test_app_is_recorded() throws {
         // どこから鳴ったかも残る
-        for (what, from) in [("key", "-[NSWindow keyDown:]"), ("menu", "performKeyEquivalent")] {
+        for (what, from) in [("key", "-[NSWindow keyDown:]"), ("app", "-[NSApplication(NSEventRouting) sendEvent:]"), ("menu", "performKeyEquivalent")] {
             let text = try check(what, trial: true)
             #expect(stops(text).contains { $0.contains(from) }, "\(what): \(text)")
         }
@@ -57,7 +57,7 @@ struct HushTests {
 
     @Test func the_real_app_still_beeps() throws {
         // 試しの印が無ければ、Backstage は音に触らない(音を出す関数まで届く。ここでは、届いたことを部品で数える)
-        for what in ["beep", "key", "menu"] {
+        for what in ["beep", "key", "app", "menu"] {
             let text = try check(what, trial: false)
             #expect(text.contains("裏=false") && stops(text).count == 1, "\(what): \(text)")
         }
