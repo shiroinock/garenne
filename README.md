@@ -445,16 +445,37 @@ garenne queue                                             # 動いているも�
   jq -rs 'map(select(.t=="ended" or .t=="left")) | group_by(.task)[] | [.[0].task // "-", length, (map(.waited_ms)|add/60000|round)] | @tsv' queue.jsonl
   ```
 
-### 重い検査を別の Mac に送る
+### 実行先:重い処理をどこで流すか
 
-いまの作業フォルダの中身を別の Mac に送り、そこで検査を流す。いまは手で試すだけで、列(`garenne queue run`)からは使わない。
+`garenne queue run` は、動かせる先がいくつかあるとき、要ることを満たす先を選んで、そこで流す。使い方・出力・終わり方は、手元で流したときと同じ。実行先は `$XDG_CONFIG_HOME/garenne/places.toml` に書く。無ければ、いままでどおり、この機械だけで流す。
 
-```sh
-garenne far check                    # 相手につながるか
-garenne far run -- nix flake check   # 送って流す。出力と終わり方は、手元で流したときと同じ
+```toml
+order = ["here", "studio"]   # 選びたい順(書かなければ here が先)
+
+[place.here]                 # この機械。書かなくてもある
+connect = "local"
+except = ["build"]           # ここではさせないこと(新しい実行ファイルを作って動かすこと)
+
+[place.studio]
+connect = "ssh"              # 相手は、送られたものを流すだけ
+host = "ci@studio"
+key = "/Users/me/.ssh/studio" # 無ければ SSH の設定にまかせる
+slots = 2                    # 同時に流す数
+data = "private"             # 渡してよいもの。書かなければ、公開のものだけ
 ```
 
-- **相手:** `$XDG_CONFIG_HOME/garenne/far.toml` に `host = "garenne-ci@mini"` と、要れば `key = "<SSH の鍵のファイル>"` を書く。ファイルを消せば、別の Mac は使わない。
+```sh
+garenne queue run -- nix flake check             # 満たす先を選んで流す
+garenne queue run --at here -- cargo test one    # はっきり指す(`except` も外れる)
+garenne far check studio                         # 相手につながるか、相手に何があるか
+garenne far run studio -- nix flake check        # 列を通さず、じかに送って試す
+```
+
+- **要ること:** コマンドの文から決める。同じ種類の OS と CPU は、いつも要る。`cargo`・`nix build`・`swift build` などが見えれば `build`、`xcodebuild` などは Xcode も要る。絶対パスに触れるものと、何をするか分からないものは、この機械で流す。渡すものは、いつも非公開とみなす。
+- **選び方:** 満たすと分かっている先だけから、選びたい順に、空いているところを選ぶ。OS や道具の版は、相手に聞いて埋める(5 分ごとに聞き直す)。分からないものは、満たさないとみなす。
+- **満たす先が無い・つながらないとき:** ほかへは回さずに待つ。わけは `garenne queue` に出る。`places.toml` が読めないときも、どこでも流さずに待つ。
+- **関門:** 送った中身が、きれいな checkout の commit と同じなら、向こうで通ったものも、その commit で通ったと数える。
+- **ワークフローの段は、** まだこの機械だけで流す。
 - **送るもの:** commit していない変更と新しいファイルも含めた、いまの中身(`.gitignore` のものは除く)。git の tree にして SSH の上の git で送るので、手元の index にも HEAD にも触らず、GitHub も通らない。名前とアドレスは入れない。
 - **送らないもの:** HEAD から変わったファイルに、鍵らしい名前(`.env`・`.p8` など)、鍵らしい中身(秘密鍵の頭の行、`ops_` など)、50 MB を超えるものがあれば、全部を送らずに止める(もう commit してあるものは見ない)。サブモジュールか Git LFS のファイルのあるリポジトリも、まだ送れない。
 - **向こうの作業場所:** 3つを使い回す。流す前に、送られてきた中身とちょうど同じにし、同じにならなければ流さない。残すのは、組み立ての途中のもの(`target`・`app/.build`・`app/Frameworks`)だけ。環境変数と標準入力は渡さない(標準入力は、いつも空)。

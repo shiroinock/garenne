@@ -48,7 +48,11 @@ pub fn serve(root: &Path) -> Result<()> {
     let answer = match serde_json::from_str::<Request>(&line) {
         Ok(r) if r.v != VERSION => Err(anyhow::anyhow!("口の版が違う(向こう {VERSION}、手元 {})", r.v)),
         Ok(r) => match r.op {
-            Op::Hello => repo(root).map(drop),
+            Op::Hello => {
+                return repo(root)
+                    .and_then(|_| say(&Line::Here { facts: crate::places::facts_here() }))
+                    .or_else(refuse);
+            }
             Op::Start(s) => start(root, &s),
             Op::Stop { job, sig } => stop(root, &job, sig),
             Op::Read { job, from } => return job_dir(root, &job).and_then(|d| read(&d, from)).or_else(refuse),

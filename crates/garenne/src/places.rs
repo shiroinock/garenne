@@ -137,7 +137,7 @@ impl Need {
 }
 
 /// つなぎ方
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Connect {
     /// この機械
     Local,
@@ -152,7 +152,7 @@ pub enum Connect {
 pub struct Place {
     pub name: String,
     pub connect: Connect,
-    /// 同時に流す重いものの数
+    /// 同時に任せる数(ssh なら重い処理、handoff なら仕事)
     pub slots: usize,
     /// 手で書いた事実と決めごと
     pub written: Facts,
@@ -281,6 +281,42 @@ impl Place {
         f.extend(self.except.iter().map(|w| (w.clone(), "false".into())));
         f
     }
+}
+
+/// 実行先を分けていないか(設定が読めないときは、分けているものとみなす)
+pub fn only_here() -> bool {
+    load().is_ok_and(|all| plain(&all))
+}
+
+/// この機械だけで、させないことも無い。いままでどおりに流せる
+pub fn plain(all: &[Place]) -> bool {
+    all.iter().all(|p| p.name == HERE && p.except.is_empty())
+}
+
+/// SSH でつなぐ実行先 `name` の相手
+pub fn ssh(name: &str) -> Result<crate::far::Host> {
+    let p = load()?.into_iter().find(|p| p.name == name);
+    match p.map(|p| p.connect) {
+        Some(Connect::Ssh { host, key }) => Ok(crate::far::Host { host, key }),
+        _ => bail!("SSH でつなぐ実行先 {} が、設定に無い", crate::visible_line(name)),
+    }
+}
+
+/// この機械の事実。道具は、あるものだけを入れる(無いものは「分からない」になり、満たさない)
+pub fn facts_here() -> Facts {
+    let mut f = Facts::from([
+        ("os".to_string(), std::env::consts::OS.to_string()),
+        ("arch".into(), std::env::consts::ARCH.into()),
+        ("build".into(), "true".into()),
+    ]);
+    // 1行目が `Xcode 27.3`。コマンドラインの道具だけのときは失敗する
+    let xcode = std::process::Command::new("xcodebuild").arg("-version").stdin(std::process::Stdio::null()).output();
+    let xcode = xcode.ok().filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok());
+    let v = xcode.as_deref().and_then(|t| t.lines().next()?.strip_prefix("Xcode ")).map(str::trim);
+    if let Some(v) = v.filter(|v| version(v).is_some()) {
+        f.insert("xcode".into(), v.into());
+    }
+    f
 }
 
 /// いま空いているか。文は、人に見せるわけ

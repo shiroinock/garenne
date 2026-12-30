@@ -17,7 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// 口の版。合わなければ流さない
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// 向こうの口を呼ぶ言葉。向こうの鍵では、これと git の受け取りだけが通る
 pub const WORD: &str = "garenne-far";
@@ -40,33 +40,16 @@ pub const FAILED: i32 = 125;
 /// 向こうの作業場所に、流し終わっても残すもの(組み立ての途中のもの。ほかの .gitignore のものは、流す前に消す)
 pub const KEEP: &[&str] = &["/target", "/app/.build", "/app/Frameworks"];
 
-/// 相手(`$XDG_CONFIG_HOME/garenne/far.toml`)。ファイルか `host` が無ければ、別の Mac は使わない
-#[derive(Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
+/// SSH の相手([`crate::places`] の、つなぎ方 `ssh`)
+#[derive(Clone, Debug, PartialEq)]
 pub struct Host {
-    /// SSH の相手(`garenne-ci@mini` など)
+    /// SSH の相手(`ci@studio` など)
     pub host: String,
     /// SSH の鍵のファイル。無ければ SSH の設定にまかせる
-    #[serde(default)]
     pub key: Option<String>,
 }
 
 impl Host {
-    pub fn load() -> Result<Option<Host>> {
-        let Some(path) = crate::config_dir().map(|d| d.join("far.toml")) else { return Ok(None) };
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("{} が読めない", path.display())),
-        };
-        let h: Host = toml::from_str(&text).with_context(|| format!("{} の書き方が違う", path.display()))?;
-        // `-` で始まると、SSH が指定と取り違える
-        if h.host.is_empty() || h.host.starts_with('-') || h.host.contains(|c: char| c.is_whitespace() || c == ':') {
-            bail!("{} の host が SSH の相手の形でない", path.display());
-        }
-        Ok(Some(h))
-    }
-
     /// ssh の指定。人に聞かず、つながらなければすぐあきらめ、手元の口は何も渡さない
     fn ssh(&self) -> Vec<String> {
         let mut v = vec![std::env::var("GARENNE_SSH").unwrap_or_else(|_| "ssh".into()), "-T".into()];
@@ -126,6 +109,8 @@ pub struct Request {
 pub enum Line {
     /// 頼みを受けた
     Ok,
+    /// 使える。受ける側の事実(OS・道具の版など)
+    Here { facts: crate::places::Facts },
     /// 断った
     No { why: String },
     /// 生きている
@@ -311,6 +296,8 @@ fn find_all<'a>(b: &'a [u8], what: &'a [u8]) -> impl Iterator<Item = usize> + 'a
 pub enum Outcome {
     /// 流し始める前にだめだった(手元で流し直してよい)
     NotStarted(String),
+    /// つながらないので、流し始めていない
+    Offline(String),
     Code(i32),
     Signal(i32),
     /// 流れたか、どう終わったかが分からない(通ったことにしない)
@@ -373,10 +360,10 @@ fn ask(h: &Host, op: Op, silent: Duration) -> Result<Option<Line>> {
     Ok(answer)
 }
 
-/// 相手が使えるかを確かめる
-pub fn hello(h: &Host) -> Result<()> {
+/// 相手が使えるかを確かめ、相手の事実を聞く
+pub fn hello(h: &Host) -> Result<crate::places::Facts> {
     match ask(h, Op::Hello, SILENT)? {
-        Some(Line::Ok) => Ok(()),
+        Some(Line::Here { facts }) => Ok(facts),
         Some(Line::No { why }) => bail!("向こうが断った: {}", crate::visible_line(&why)),
         _ => bail!("つながらない"),
     }
@@ -416,7 +403,7 @@ pub fn new_job() -> Result<String> {
 }
 
 /// 送って流し、出力をそのまま標準出力と標準エラーに出す
-pub fn run(h: &Host, cwd: &Path, argv: &[String]) -> Outcome {
+pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> Outcome {
     let start = (|| {
         let s = snapshot(cwd)?;
         let job = new_job()?;
@@ -426,8 +413,15 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String]) -> Outcome {
     })();
     let start = match start {
         Ok(s) => s,
-        Err(e) => return Outcome::NotStarted(format!("{e:#}")),
+        // つながらないだけなら、待って出し直せる
+        Err(e) => {
+            return match ask(h, Op::Hello, SILENT) {
+                Ok(Some(_)) => Outcome::NotStarted(format!("{e:#}")),
+                _ => Outcome::Offline(format!("{e:#}")),
+            };
+        }
     };
+    sent(&start);
     unsafe {
         for sig in SIGNALS {
             // `nohup` などで無視することになっているものは、そのまま無視する
@@ -487,7 +481,7 @@ fn follow(h: &Host, start: Start) -> Outcome {
                     }
                     // 番号が飛んでいたら、つなぎ直して読み直す
                     Line::Out { .. } | Line::End { .. } | Line::Failed { .. } => return true,
-                    Line::Ok | Line::Beat => {}
+                    Line::Ok | Line::Beat | Line::Here { .. } => {}
                 }
                 end.is_some()
             });
@@ -556,7 +550,7 @@ pub fn finish(o: Outcome) -> ! {
             }
             128 + s
         }
-        Outcome::NotStarted(why) => {
+        Outcome::NotStarted(why) | Outcome::Offline(why) => {
             eprintln!("garenne: 別の Mac で流していない: {why}");
             FAILED
         }
