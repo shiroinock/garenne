@@ -242,6 +242,11 @@ impl Ticket {
         self.cloud.as_ref().is_some_and(|o| !o.turn())
     }
 
+    /// 頼んだセッションの番号
+    fn session(&self) -> Option<String> {
+        self.cloud.as_ref()?.ran.sent.clone()
+    }
+
     /// 時刻 `at` に、タスク `task` の担当だったか
     pub fn held_at(&self, task: &str, at: u64) -> bool {
         let last = self.moves.iter().rfind(|m| m.at_ms <= at);
@@ -1064,7 +1069,7 @@ impl Tickets {
             }
         }
         for (id, stay) in gone {
-            self.cloud(&id, Did::Back { by: Some(by.into()), why: stay.why.clone(), keep: false })?;
+            self.cloud(&id, Did::Back { by: Some(by.into()), why: stay.why.clone(), keep: false, session: None })?;
             self.cloud(&id, Did::Stay { stay })?;
         }
         Ok(())
@@ -1159,10 +1164,10 @@ impl Tickets {
         self.cloud(id, Did::Sent { by, session, branch, said })
     }
 
-    /// 人か窓口が、クラウドに出すのを取りやめて、手元に戻す
-    pub fn bring_back(&mut self, id: &str, by: Option<String>, why: String) -> Result<Ticket> {
-        self.in_cloud(id)?;
-        self.cloud(id, Did::Back { by, why, keep: true })
+    /// 人か窓口が、クラウドに出すのを取りやめて、手元に戻す。記録に残した、手放したセッションの番号も返す
+    pub fn bring_back(&mut self, id: &str, by: Option<String>, why: String) -> Result<(Ticket, Option<String>)> {
+        let session = self.in_cloud(id)?.session();
+        Ok((self.cloud(id, Did::Back { by, why, keep: true, session: session.clone() })?, session))
     }
 
     /// タスク `task` が抱えているもの
@@ -1257,7 +1262,7 @@ impl Tickets {
         // 頼むのが終わるなら、いつ・なぜ終わったかも残す(頼んであるものは、済んでも、戻すまで覚えておく)
         if t.cloud_turn() && moved.to != State::Todo || t.asked() && (t.state.closed() || moved.to == State::Assigned) {
             let why = format!("チケットが「{}」になった", moved.to.label());
-            self.cloud(id, Did::Back { by: moved.by.clone(), why, keep: false })?;
+            self.cloud(id, Did::Back { by: moved.by.clone(), why, keep: false, session: t.session() })?;
         }
         self.record(id, Event::Moved { id: id.into(), moved })
     }

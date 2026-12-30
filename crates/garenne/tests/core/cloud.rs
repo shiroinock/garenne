@@ -574,3 +574,41 @@ fn a_second_request_needs_again() {
     refused(o, "--again");
     assert!(ok(&lab.desk(&["cloud", &a, "--again"])).contains("秘密の本文"));
 }
+
+/// 3回目の指摘 3:取りやめを頼む直前に、別の者が `--sent` を書いた
+#[test]
+fn back_names_the_session_the_core_let_go() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    // CLI と本体のあいだに入り、取りやめの頼みを通す直前に、番号を書く
+    let between = lab.dir.join("between.sock");
+    let (listener, real) = (UnixListener::bind(&between).unwrap(), lab.l.core.sock());
+    let (dir, desk, id) = (lab.dir.clone(), lab.desk.clone(), a.clone());
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            let mut c = c.unwrap();
+            let mut line = String::new();
+            // つながるかを見るだけのものは、何も送らない
+            if BufReader::new(c.try_clone().unwrap()).read_line(&mut line).unwrap() == 0 {
+                continue;
+            }
+            if line.contains("cloud_back") {
+                let sent = ["ticket", "cloud", &id, "--sent", "s-late", "--branch", "o/x"];
+                ok(&cli_at(&dir, Some(&desk), &sent, None));
+            }
+            let mut core = UnixStream::connect(&real).unwrap();
+            core.write_all(line.as_bytes()).unwrap();
+            let mut answer = String::new();
+            BufReader::new(core).read_line(&mut answer).unwrap();
+            c.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    let args = ["ticket", "cloud", &a, "--back", "--why", "手元で見たい"];
+    let o = lab.l.cli_at(&lab.dir, None, &args, &[("GARENNE_CORE_SOCK", between.to_str().unwrap())]);
+    ok(&o);
+    assert!(lab.ticket(&a)["cloud"].is_null());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("s-late"), "止める番号を言わない: {o:?}");
+}

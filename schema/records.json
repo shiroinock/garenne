@@ -3388,6 +3388,12 @@
                   "keep": {
                     "type": "boolean"
                   },
+                  "session": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "why": {
                     "type": "string"
                   }

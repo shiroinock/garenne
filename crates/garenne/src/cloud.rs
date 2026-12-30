@@ -161,6 +161,9 @@ pub enum Did {
         /// 手元に戻すと人か窓口が決めた(どこでできるかを付け直すまで、また未依頼にしない)
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         keep: bool,
+        /// 手放したセッション(本体からは止められない)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session: Option<String>,
     },
 }
 

@@ -303,10 +303,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                     ask(sock, TicketAct::CloudSent { id, session, branch, said: human }).await?;
                 }
                 (None, Some(why)) => {
-                    let list = ask(sock, TicketAct::List).await?.tickets.unwrap_or_default();
-                    let was = list.into_iter().find(|t| t.id == id).and_then(|t| t.cloud?.ran.sent);
-                    ask(sock, TicketAct::CloudBack { id, why }).await?;
-                    tell_running(was);
+                    tell_running(ask(sock, TicketAct::CloudBack { id, why }).await?.let_go);
                 }
                 (None, None) => {
                     let text = ask(sock, TicketAct::CloudPrompt { id, said: human, again }).await?.text;

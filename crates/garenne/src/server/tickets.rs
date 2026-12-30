@@ -457,7 +457,8 @@ async fn change(
         TicketAct::CloudBack { id, why } => {
             access::cloud_ticket(&who)?;
             let why = crate::ask::check_note(Some(why))?.context("手元に戻すわけを、1行で書く(--why)")?;
-            with_tickets(core, move |ts| ts.bring_back(&id, from, why)).await.map(one)
+            let (t, let_go) = with_tickets(core, move |ts| ts.bring_back(&id, from, why)).await?;
+            Ok(Response { let_go, ..one(t) })
         }
         TicketAct::Give { id, task, why, said } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);

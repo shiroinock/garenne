@@ -704,6 +704,9 @@ pub struct Response {
     /// Ticket の Add・Edit の答え:どこでできるかを、こう記録した(前の版の本体は返さないので、指したのに違えば、記録されていない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<crate::cloud::Where>,
+    /// Ticket の CloudBack の答え:手放した、クラウドのセッションの番号(本体からは止められない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_go: Option<String>,
     /// 頼んだ人に見せる一言(タスクを2つ持つときの、どちらのこととして扱ったか・どのチケットのものかの付け方)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
