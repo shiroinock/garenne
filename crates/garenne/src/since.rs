@@ -2,8 +2,9 @@
 //!
 //! 出来事は、本体の記録(タスク・チケット・質問・知らせ・PR の CI)から、そのたびに読み出す。同じものを別に書き写さない。
 //! 読んだ印は `read.json` に、いまの様子だけを持つ(上書きする)。**いつ読んだかは書かない**(人がいつ席にいたかの記録にしない)。
-//! 印を動かせるのは人だけで、本体が自分で「読んだ」に進めることは無い。画面に出ていた・スクロールした・文字を打った、は、読んだ
-//! 証拠にしない(目がどこで止まったかは分からない)。
+//! 印を動かせるのは人だけ:一覧で行を指したときと、そのものに直に手を付けたとき(質問に答えた・チケットを選んだ)。画面に出ていた・
+//! スクロールした・文字を打った、は、読んだ証拠にしない(目がどこで止まったかは分からない)。受け取るのも残すのも、出来事の名前だけで、
+//! 打った文字・キー・座標は、ここに来ない。
 
 use crate::store::read_only;
 use anyhow::{Context, Result};
@@ -369,7 +370,20 @@ fn marks(data: &Path, all: &All) -> Result<Marks> {
 pub fn mark(data: &Path, act: &MarkAct) -> Result<Since> {
     let all = All::load(data);
     let old = marks(data, &all)?;
-    let mut now = old.act(&all.keys(), act)?;
+    let now = old.act(&all.keys(), act)?;
+    keep(data, &all, old, now)
+}
+
+/// 人が `thing` に直に手を付けた(答えた・選んだ・取りやめた)。そこまでの、そのものの出来事を読んだとする
+pub fn touched(data: &Path, thing: &Thing) -> Result<Since> {
+    let all = All::load(data);
+    let old = marks(data, &all)?;
+    let mine: BTreeSet<&Key> = all.list.iter().filter(|(_, f)| f.thing == *thing).map(|(k, _)| k).collect();
+    let now = Marks::of(&all.keys(), |k| old.has(k) || mine.contains(k));
+    keep(data, &all, old, now)
+}
+
+fn keep(data: &Path, all: &All, old: Marks, mut now: Marks) -> Result<Since> {
     // 読めなかった記録の印は、前のまま残す
     for (file, f) in old.files {
         now.files.entry(file).or_insert(f);
@@ -482,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn no_history_of_presence_is_kept() {
+    fn the_read_mark_file_holds_only_event_ids() {
         let d = tmp("history");
         sample(&d);
         look(&d).unwrap();

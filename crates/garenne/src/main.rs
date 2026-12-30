@@ -197,9 +197,9 @@ enum Cmd {
     /// 人がまだ読んでいない出来事を、起きた順に出す(PR・CI・チケット・質問・メインエージェントへの知らせ)。出しただけでは、
     /// 読んだことにならない。印を動かせるのは人だけ
     Since {
-        /// この出来事を読んだとする(行の終わりの名前。いくつでも)
-        #[arg(long, value_name = "名前", num_args = 1.., conflicts_with_all = ["read_to", "unread_from"])]
-        read: Vec<String>,
+        /// この出来事を読んだとする(行の終わりの名前。いくつでも)。名前を書かなければ、いま出ているものの全部
+        #[arg(long, value_name = "名前", num_args = 0.., conflicts_with_all = ["read_to", "unread_from"])]
+        read: Option<Vec<String>>,
         /// この出来事までを、全部読んだとする
         #[arg(long, value_name = "名前", conflicts_with = "unread_from")]
         read_to: Option<String>,
@@ -2118,8 +2118,15 @@ async fn run() -> Result<()> {
             let act = match (read_to, unread_from) {
                 (Some(key), _) => Some(MarkAct::ReadTo { key }),
                 (_, Some(key)) => Some(MarkAct::UnreadFrom { key }),
-                _ if !read.is_empty() => Some(MarkAct::Read { keys: read }),
-                _ => None,
+                _ => match read {
+                    // いま出ているものだけ(頼むあいだに起きたものは、残る)
+                    Some(keys) if keys.is_empty() => {
+                        let (res, _) = client::request(&sock, Op::Since { act: None }).await?;
+                        let all = res.since.context("本体が、読んでいない出来事を返さなかった")?;
+                        Some(MarkAct::Read { keys: all.unread.into_iter().map(|e| e.key).collect() })
+                    }
+                    keys => keys.map(|keys| MarkAct::Read { keys }),
+                },
             };
             let (res, _) = client::request(&sock, Op::Since { act }).await?;
             let s = res.since.context("本体が、読んでいない出来事を返さなかった")?;

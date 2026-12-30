@@ -205,8 +205,17 @@ pub(super) async fn ticket_op(
         (act, _) => act,
     };
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
-    let _one = core.giving.lock().await;
-    ticket_change(core, act, from, screen).await
+    let res = {
+        let _one = core.giving.lock().await;
+        ticket_change(core, act, from.clone(), screen).await?
+    };
+    // 人が自分で変えたものは、そこまでを見ている
+    if screen || caller(core, &from).await?.human() {
+        for t in res.tickets.iter().flatten() {
+            super::questions::touched(core, crate::since::Thing::Ticket(t.id.clone())).await;
+        }
+    }
+    Ok(res)
 }
 
 /// チケットを変える(`giving` の鍵を持って呼ぶ)

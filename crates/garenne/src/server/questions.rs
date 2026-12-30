@@ -55,6 +55,19 @@ pub(super) async fn asker(core: &Arc<Core>, from: &Option<String>, ticket: Optio
     Ok(Asker { me, role: rec.role, task, ticket, hint: super::tickets::both(which, hint) })
 }
 
+/// 人が `thing` に直に手を付けたので、そこまでのその出来事は読んだとする。できなくても、読んでいないまま残るだけなので、頼みは失敗に
+/// しない
+pub(super) async fn touched(core: &Arc<Core>, thing: crate::since::Thing) {
+    let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
+    let mark = move || {
+        let _one = reading.lock().unwrap_or_else(|e| e.into_inner());
+        crate::since::touched(&dir, &thing).map(drop)
+    };
+    if let Err(e) = tokio::task::spawn_blocking(mark).await.map_err(Into::into).flatten() {
+        eprintln!("garenne: 人が手を付けたものを、読んだとできない: {e:#}");
+    }
+}
+
 /// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす
 pub(super) async fn since_op(
     core: &Arc<Core>,

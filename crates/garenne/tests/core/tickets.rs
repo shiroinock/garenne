@@ -1045,18 +1045,19 @@ fn the_mark_survives_a_restart_of_the_server() {
     let since = |l: &Launcher| -> Value { serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap() };
     let dids = |v: &Value| v["unread"].as_array().unwrap().iter().map(|e| e["did"].clone()).collect::<Vec<_>>();
     assert_eq!(dids(&since(&l)), Vec::<Value>::new());
-    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
-    ok(&l.cli(&["ticket", "cancel", &a]));
-    let q = ["ask", "どちら", "--choice", "あ", "--choice", "い"];
-    let asked = ok(&l.cli_as(Some(&desk), &q)).trim().to_string();
-    ok(&l.cli(&["answer", &asked, "1", "--human", "あで"]));
+    for title in ["Alpha", "Beta"] {
+        ok(&l.cli_as(Some(&desk), &["ticket", "add", title, "--cwd", repo]));
+    }
+    for q in ["どちら", "いつ"] {
+        ok(&l.cli_as(Some(&desk), &["ask", q, "--choice", "あ", "--choice", "い"]));
+    }
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "--kind", "report", "済んだ"]));
-    // 人の答えの写しは、質問の出来事と同じことなので、2度出さない
     let all = since(&l);
-    assert_eq!(dids(&all), ["ticket_written", "ticket_moved", "asked", "answered", "noticed"], "{all:#}");
+    assert_eq!(dids(&all), ["ticket_written", "ticket_written", "asked", "asked", "noticed"], "{all:#}");
     // エージェントは、見られるが、印は動かせない
     let key = |v: &Value, i: usize| v["unread"][i]["key"].as_str().unwrap().to_string();
     refused(l.cli_as(Some(&desk), &["since", "--read-to", &key(&all, 4)]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--read"]), "人だけ");
     assert_eq!(ok(&l.cli_as(Some(&desk), &["since", "--count"])).trim(), "5");
     ok(&l.cli(&["since", "--read-to", &key(&all, 1)]));
     ok(&l.cli(&["since", "--read", &key(&all, 3)]));
@@ -1065,5 +1066,52 @@ fn the_mark_survives_a_restart_of_the_server() {
     l.crash_and_restart();
     assert_eq!(since(&l), left);
     ok(&l.cli(&["since", "--unread-from", &key(&all, 3)]));
-    assert_eq!(dids(&since(&l)), ["asked", "answered", "noticed"]);
+    assert_eq!(dids(&since(&l)), ["asked", "asked", "noticed"]);
+}
+
+#[test]
+fn answering_a_question_marks_that_question_as_read() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let left = || -> Vec<(String, String)> {
+        let v: Value = serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap();
+        let say = |e: &Value| (e["did"].as_str().unwrap().to_string(), e["title"].as_str().unwrap().to_string());
+        v["unread"].as_array().unwrap().iter().map(say).collect()
+    };
+    assert_eq!(left(), []);
+    let ask = |q: &str| ok(&l.cli_as(desk_, &["ask", q, "--choice", "あ", "--choice", "い"])).trim().to_string();
+    let (first, _second) = (ask("どちら"), ask("いつ"));
+    let add = |t: &str| ok(&l.cli_as(desk_, &["ticket", "add", t, "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let (a, _b) = (add("Alpha"), add("Beta"));
+    assert_eq!(left().len(), 4);
+    // 人が答えた質問と、人が選んだチケットは、そこまでを読んでいる。答えの写しの知らせも、別に出さない
+    ok(&l.cli(&["answer", &first, "1", "--human", "あで"]));
+    ok(&l.cli(&["ticket", "pick", &a]));
+    let two = [("asked".into(), "いつ".into()), ("ticket_written".into(), "Beta".into())];
+    assert_eq!(left(), two);
+    // エージェントが変えたことは、また読んでいないものになる
+    ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 2"]));
+    assert_eq!(left().last().unwrap(), &("ticket_edited".into(), "Alpha 2".into()));
+    // 1回で、いまの所まで読んだことにできる
+    ok(&l.cli(&["since", "--read"]));
+    assert_eq!(left(), []);
+}
+
+#[test]
+fn one_act_marks_everything_up_to_now_as_read() {
+    let l = Launcher::new();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let count = || ok(&l.cli(&["since", "--count"])).trim().to_string();
+    assert_eq!(count(), "0");
+    for _ in 0..3 {
+        ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
+    }
+    assert_eq!(count(), "3");
+    ok(&l.cli(&["since", "--read"]));
+    assert_eq!(count(), "0");
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
+    assert_eq!(count(), "1");
 }
