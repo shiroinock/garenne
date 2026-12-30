@@ -156,7 +156,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<routine_cmd::RoutineCmd>,
     },
-    /// 重い検査を、別の Mac に送って流す(相手は `far.toml` に書く。いまは手で試すだけで、列からは使わない)
+    /// 重い検査を、別の Mac に送って流す(相手は `places.toml` に書く。いつもは `garenne queue run` が選んで送る。これは、じかに試すとき)
     Far {
         #[command(subcommand)]
         cmd: FarCmd,
@@ -198,6 +198,13 @@ enum Cmd {
         timeout: u64,
         #[arg(long)]
         json: bool,
+    },
+    /// 試しの置き場(`scripts/verify.sh new` が作る):残っているものと大きさを出す
+    Trials {
+        #[arg(long)]
+        json: bool,
+        #[command(subcommand)]
+        cmd: Option<TrialsCmd>,
     },
     /// この Mac の重さ:負荷・CPU・メモリと、「どの仕事の、何が」重いか。本体が10秒ごとに残した記録から出す
     Load {
@@ -402,10 +409,15 @@ pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
 
 #[derive(Subcommand)]
 enum FarCmd {
-    /// 相手につながり、使えるかを確かめる
-    Check,
+    /// 相手につながるかを確かめ、相手の事実(OS・道具の版)を出す
+    Check {
+        /// 実行先の名前
+        at: String,
+    },
     /// いまの作業フォルダの中身を送って流す。出力と終わり方は、手元で流したときと同じ。流せないか、結果が分からなければ 125
     Run {
+        /// 実行先の名前
+        at: String,
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
@@ -438,6 +450,9 @@ enum QueueCmd {
         /// ほかの重いものが、いつも短いものも含めて、どれも動いていないときだけ流す(長さを測るときに付ける)
         #[arg(long)]
         alone: bool,
+        /// 流す実行先(`places.toml` の名前。この機械は here)。付けなければ、要ることを満たす先から選ぶ
+        #[arg(long, value_name = "実行先")]
+        at: Option<String>,
         #[arg(last = true, required = true)]
         argv: Vec<std::ffi::OsString>,
     },
@@ -1316,6 +1331,7 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Trials { json, cmd } => return trials_cmd(*json, cmd.as_ref()),
         Cmd::Load { minutes, json } => {
             let now = garenne::routine::now();
             let span = u64::from(*minutes) * 60_000;
@@ -1363,30 +1379,45 @@ async fn run() -> Result<()> {
         }
         Cmd::Far { cmd } => {
             use garenne::{far, far_serve};
-            let host = || far::Host::load()?.context("相手が決まっていない(~/.config/garenne/far.toml の host)");
             match cmd {
                 FarCmd::Serve { root } => {
                     far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?)?;
                 }
                 FarCmd::Work { root, job } => far_serve::work(root, job)?,
-                FarCmd::Check => {
-                    let h = host()?;
-                    far::hello(&h)?;
-                    println!("使える: {}", visible(&h.host));
+                FarCmd::Check { at } => {
+                    let facts = far::hello(&garenne::places::ssh(at, false)?)?;
+                    println!("使える: {}", visible(at));
+                    facts.iter().for_each(|(k, v)| println!("  {} = {}", visible(k), visible(v)));
                 }
-                FarCmd::Run { argv } => far::finish(match host() {
-                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv),
+                FarCmd::Run { at, argv } => far::finish(match garenne::places::ssh(at, true) {
+                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv, |_| {}),
                     Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
                 }),
             }
             return Ok(());
         }
         // 本体を使えなくても流す
-        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, argv }), .. } => {
+        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, at, argv }), .. } => {
             if *alone && *weight == garenne::queue::Weight::Light {
                 bail!("--alone は、重いもの(--weight heavy)にだけ付けられる");
             }
-            let ask = garenne::queue::Ask { argv: argv.clone(), weight: *weight, priority: *priority, alone: *alone };
+            // 読めない設定のわけは、列に並んでから `garenne queue` に出す
+            if let (Some(at), Ok(all)) = (at, garenne::places::load()) {
+                match all.iter().find(|p| p.name == *at).map(|p| &p.connect) {
+                    None => bail!("{} という実行先は、places.toml に無い", visible(at)),
+                    Some(garenne::places::Connect::Handoff) => {
+                        bail!("{} では、コマンドを流せない(仕事だけを任せる先)", visible(at))
+                    }
+                    _ => {}
+                }
+            }
+            let ask = garenne::queue::Ask {
+                argv: argv.clone(),
+                weight: *weight,
+                priority: *priority,
+                alone: *alone,
+                at: at.clone(),
+            };
             return garenne::queue::run(&sock, &data, ask).await;
         }
         Cmd::ShellSetup { current } => {
@@ -1542,6 +1573,7 @@ async fn run() -> Result<()> {
         | Cmd::StepRun { .. }
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
+        | Cmd::Trials { .. }
         | Cmd::Doctor { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
@@ -2327,6 +2359,50 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
 }
 
 /// 見立てを添えて人に上げたあとの、人に出たかの返事
+#[derive(Subcommand)]
+enum TrialsCmd {
+    /// 止まった置き場の、組み立てたもの(cargo の target など)だけを消す。記録・画面の写し・証拠は残す
+    Trim { place: std::path::PathBuf },
+    /// 古い置き場を、丸ごと消す。動いているものと、外のリポジトリの git の作業場所のあるものは消さない
+    Sweep {
+        /// これより前に作ったもの(日)
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..))]
+        days: u32,
+    },
+}
+
+fn trials_cmd(json: bool, cmd: Option<&TrialsCmd>) -> Result<()> {
+    use garenne::trial;
+    let mb = |b: u64| format!("{} MB", b.div_ceil(1 << 20));
+    match cmd {
+        Some(TrialsCmd::Trim { place }) => {
+            println!("組み立てたものを消した: {}", mb(trial::trim(place)?));
+        }
+        Some(TrialsCmd::Sweep { days }) => {
+            let before = garenne::routine::now().saturating_sub(u64::from(*days) * 86_400_000);
+            let (gone, kept) = trial::sweep(before)?;
+            println!("消した: {} 個、{}", gone.len(), mb(gone.iter().map(|t| t.bytes).sum()));
+            for (t, why) in kept {
+                println!("残した: {}({})", visible(&t.path.to_string_lossy()), visible(&why));
+            }
+        }
+        None => {
+            let all = trial::list(true)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+                return Ok(());
+            }
+            for t in &all {
+                let state = if t.alive { "動いている" } else { "止まっている" };
+                let (p, r) = (t.path.to_string_lossy(), t.root.to_string_lossy());
+                println!("{}\t{state}\t{}\t{}", visible(&p), mb(t.bytes), visible(&r));
+            }
+            eprintln!("garenne: {} 個、合わせて {}", all.len(), mb(all.iter().map(|t| t.bytes).sum()));
+        }
+    }
+    Ok(())
+}
+
 fn print_raised(t: &garenne::task::TaskRec) {
     let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
     match left.is_empty() {

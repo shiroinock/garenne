@@ -108,6 +108,10 @@ impl<'a> StepCtx<'a> {
         {
             bail!("前に流したコマンドが残っている({left})");
         }
+        // 前の本体が落ちて、片付けられなかった試しの置き場
+        if let Some(mark) = self.f.proc.as_ref().and_then(|p| p.mark.clone()) {
+            tokio::task::spawn_blocking(move || crate::trial::trim_step(&mark)).await?;
+        }
         let d = self.dir();
         let head = match tokio::task::spawn_blocking(move || clean_head(&d)).await?? {
             Ok(h) => h,
@@ -210,7 +214,10 @@ impl<'a> StepCtx<'a> {
             );
             let got = read(&c.data_dir, &file);
             let _ = std::fs::remove_file(&file);
-            // 使わなくなった古い組み立ての残りを消す(終わり方によらない)
+            // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
+            crate::trial::trim_step(&mark);
+            crate::trial::tidy();
+            // 使わなくなった古い組み立ての残りを消す
             crate::target::tidy(&dir, &c.data_dir);
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
@@ -625,6 +632,8 @@ fn prepare_verify(
     garenne_pty::create_private_dir(&evidence)?;
     std::fs::write(at.join(SCHEMA), verify::schema().to_string())?;
     std::fs::write(at.join(PROMPT), m.prompt(&evidence, purpose))?;
+    // sandbox の書ける場所に足すので、先に作っておく
+    let _ = std::fs::create_dir_all(crate::trial::root());
     let argv = verify::argv(&who, &evidence, &at.join(SCHEMA))?;
     let files = Some((at.join(PROMPT), at.join(ANSWER)));
     let shrink = who.agent == crate::session::Agent::Claude;

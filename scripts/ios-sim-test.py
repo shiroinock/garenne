@@ -165,7 +165,7 @@ class SimTest(unittest.TestCase):
         self.assertEqual(self.go("with", "true")[0], 0)
         self.assertEqual(self.text("queue"), "queue run -- -\n")
         # 試しの置き場の列には、並ばせない
-        code, _, err = self.go("with", "true", GARENNE_CORE_SOCK="/tmp/gv.x/core.sock")
+        code, _, err = self.go("with", "true", GARENNE_TRIALS="/x/trials")
         self.assertNotEqual(code, 0)
         self.assertIn("env.sh を読む前", err)
         self.assertEqual(self.text("queue"), "queue run -- -\n")

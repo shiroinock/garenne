@@ -150,11 +150,22 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     Ok(out)
 }
 
+/// チケットの様子を見て、この仕事を離れたものがあれば、質問に出す(取りやめの取り消しを書く前に、本体が落ちていることがある)。鍵は、
+/// いつもタスク → チケットの順
+pub(super) async fn see_tickets(s: &StepCtx<'_>, head: &str) -> Result<()> {
+    let (c, id, h) = (s.core.clone(), s.t.id.clone(), head.to_string());
+    with_tasks(s.core, move |t| {
+        crate::recall::note_tickets(t, &c.tickets.lock().unwrap_or_else(|e| e.into_inner()), &id, &h)
+    })
+    .await
+}
+
 pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let from = tokio::time::Instant::now();
     let mut errors = 0;
     let (at, url, base, permit) = loop {
+        see_tickets(s, &head).await?;
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();
@@ -168,10 +179,13 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
             Ok(Ready::Go { at, url, base, permit }) => {
                 // やめるのと頼むのを、同じ鍵の中でする。先に「頼んだ」と書くので、ここから先で落ちても、頼んだかもしれないと
                 // 分かる。確かめているあいだに人が許しを取り消していたら、書かずに確かめ直す(聞く側に回る)
-                let (id, h) = (s.t.id.clone(), head.clone());
+                let (id, h, c) = (s.t.id.clone(), head.clone(), s.core.clone());
                 let sent = with_tasks(s.core, move |t| {
+                    // 「頼む」と書き終わるまで持つ(あいだに取りやめられないように)
+                    let tickets = c.tickets.lock().unwrap_or_else(|e| e.into_inner());
                     t.flow(&id, |t| {
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
+                        let ok = ok && crate::recall::settled(t, &tickets, &h);
                         let go = running(Some(t), n) && ok && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h }))
                     })
