@@ -4,6 +4,7 @@ import {
   DELIVER_MAX_CHARS,
   DRAFT_RECHECK_MS,
   NUDGE,
+  RESTART_MS,
   SUBS_RECHECK_MS,
   SUBS_TRIES,
   type Notice,
@@ -41,12 +42,19 @@ function fakeCore(
     // 動いている副エージェントと、garenne subagents の終了コード
     agents?: () => AgentInfo[]
     subagentsExit?: () => number
+    // garenne turn begun の終了コード
+    begunExit?: () => number
+    // session.start の、下の hook がすること
+    onStart?: () => Promise<void>
+    // 環境を読むあいだにすること
+    onEnv?: () => Promise<void>
   } = {},
 ) {
   const shown: string[] = []
   const given: string[] = []
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
   const turns: string[] = []
+  const begun: (string | undefined)[] = []
   const contexts: (readonly string[] | undefined)[] = []
   const conversations: { id: string; session: string | undefined }[] = []
   let summaryCalls = 0
@@ -56,11 +64,19 @@ function fakeCore(
   let draft = ''
   const queue: Status[] = []
   let wake: (() => void) | undefined
-  on('env.get', async (_$, e) => ({ value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }))
+  on('env.get', async (_$, e) => {
+    await opts.onEnv?.()
+    return { value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }
+  })
   on('process.run', async (_$, e) => {
     if (e.argv[1] === 'subagents') {
       const exitCode = opts.subagentsExit?.() ?? 0
       if (exitCode === 0) subagents.push(JSON.parse(String(e.init?.stdin)))
+      return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[1] === 'turn' && e.argv[2] === 'begun') {
+      begun.push(e.init?.env?.GARENNE_SESSION_ID)
+      const exitCode = opts.begunExit?.() ?? 0
       return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
@@ -106,7 +122,10 @@ function fakeCore(
   on('agent.spawn', () => ({ model: 'm', agentId: 'a' }))
   on('prompt.read', async () => ({ value: { text: draft, cursor: draft.length } }))
   // エンジンの代わりに、テストが起こす出来事に答える
-  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.start', async (_$, e) => {
+    await opts.onStart?.()
+    return { cwd: e.cwd }
+  })
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
@@ -127,6 +146,7 @@ function fakeCore(
     shown,
     given,
     turns,
+    begun,
     statuses,
     subagents,
     submitted,
@@ -181,6 +201,76 @@ test('ターンが動いているあいだは渡さず、終わってから渡�
   await $.turn.complete(done('t1'))
   await clock.settle()
   expect(core.submitted).toEqual([NUDGE])
+})
+
+test('最初の頼みを受け取ったら、届くまで本体に知らせ、届いたあとは知らせない', async ($, on) => {
+  const clock = mock.clock(on)
+  let exit = 1
+  const core = fakeCore(on, { session: 'lead', begunExit: () => exit })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // サブエージェントのターンは数えない
+  await $.turn.start({ text: 'x', turnId: 't0', agentId: 'a1' })
+  await clock.settle()
+  expect(core.begun).toEqual([])
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  // 最初のターンが動いているあいだに、送り直す
+  exit = 0
+  await clock.advance(RESTART_MS)
+  expect(core.begun).toEqual(['lead', 'lead'])
+  await $.turn.complete(done('t1'))
+  await $.turn.start({ text: 'x', turnId: 't2' })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead', 'lead'])
+})
+
+test('最初のターンのあいだ続けて届かなければ、道具が終わったときに、もう一度知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  let exit = 1
+  const core = fakeCore(on, { session: 'lead', begunExit: () => exit })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.advance(RESTART_MS * 10)
+  const tries = core.begun.length
+  expect(tries).toBeGreaterThan(1)
+  exit = 0
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {} })
+  await clock.settle()
+  expect(core.begun.length).toBe(tries + 1)
+})
+
+test('ほかの hook を待つあいだに最初のターンが始まっても、始まったと知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, {
+    session: 'lead',
+    // 始まるだけでなく、終わっていても
+    onStart: async () => {
+      await $.turn.start({ text: '最初の頼み', turnId: 't1' })
+      await $.turn.complete(done('t1'))
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  expect(core.statuses.at(-1)).toEqual(['idle'])
+})
+
+test('立ち上がりの途中で最初のターンが始まっても、始まったと知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  let first = true
+  const core = fakeCore(on, {
+    session: 'lead',
+    onEnv: async () => {
+      if (!first) return
+      first = false
+      await $.turn.start({ text: '最初の頼み', turnId: 't1' })
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  expect(core.statuses.at(-1)).toEqual(['working'])
 })
 
 test('人の割り込みのあとは、人の次の1行まで待ち、そのあと声をかけ直す', async ($, on) => {
