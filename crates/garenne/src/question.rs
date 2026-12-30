@@ -62,7 +62,7 @@ pub struct Question {
 pub struct Said {
     /// マージは人が決める、となるわけ(レビュー依頼に、まだよいと言っていない)
     pub hold: Option<String>,
-    /// 質問への言葉。マージのことが書いてあるかは本体には分からないので、だれも読まずにはマージしない
+    /// 質問と、人の答え(選んだものと、添えた言葉)。マージのことが書いてあるかは本体には分からないので、だれも読まずにはマージしない
     pub told: Vec<String>,
 }
 
@@ -264,15 +264,25 @@ impl Questions {
             match &q.answer {
                 None if q.review.is_none() => told.push(format!("「{}」→ まだ答えていない", cut(&q.question))),
                 None => {}
+                // 言葉を添えたかで絞らない(「まだマージしない」を選んだだけの答えも、窓口に見せる)
                 Some(a) => {
-                    let words: Vec<String> =
-                        [&a.text, &a.note, &a.said].into_iter().flatten().map(|w| cut(w)).collect();
-                    if !words.is_empty() {
-                        told.push(format!("「{}」→「{}」", cut(&q.question), words.join("。")));
+                    let picked = (a.choice != crate::ask::OTHER).then_some(&a.label);
+                    let words = [picked, a.text.as_ref(), a.note.as_ref(), a.said.as_ref()].into_iter().flatten();
+                    let mut all: Vec<String> = Vec::new();
+                    for w in words.map(|w| cut(w)) {
+                        if !all.contains(&w) {
+                            all.push(w);
+                        }
                     }
+                    // 印は目立たせるためだけ。並べるかどうかは変えない
+                    let own = a.choice == crate::ask::OTHER || a.text.is_some() || a.note.is_some() || a.said.is_some();
+                    let mark = if own { "【言葉つき】" } else { "" };
+                    told.push(format!("{mark}「{}」→「{}」", cut(&q.question), all.join("。")));
                 }
             }
         }
+        // 新しいものを上に
+        told.reverse();
         if self.list.values().any(other) {
             hold.get_or_insert("別の仕事が、この PR の commit を人のレビューに出している".into());
         }
@@ -479,20 +489,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// マージの前に見る人の言葉:聞いたことと組にし、まだ答えていないものも出す。読めない行があれば、人が決める
+    /// マージの前に窓口に見せる人の答え:答え方で絞らず、新しいものから、聞いたことと組で並べる。読めない行があれば、人が決める
     #[test]
-    fn what_the_human_said_is_gathered_for_the_merge() {
+    fn every_answer_is_gathered_for_the_merge() {
         let dir = std::env::temp_dir().join(format!("garenne-said-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut q = Questions::load(&dir).unwrap();
         let of = |t: &str| Some((t.to_string(), "題".to_string()));
-        let two = ["青".to_string(), "赤".into()];
-        let a = q.add("s-1", of("t-1"), None, "色は?", None, None, &two).unwrap();
-        q.add("s-1", of("t-1"), None, "大きさは?", None, None, &two).unwrap();
+        let two = ["よい".to_string(), "まだマージしない".into()];
+        let on = |note: Option<&str>| crate::task::Answering {
+            screen: true,
+            note: note.map(Into::into),
+            ..Default::default()
+        };
+        let by =
+            |s: &str| crate::task::Answering { by: Some("s-9".into()), said: Some(s.into()), ..Default::default() };
+        // 答え方と、窓口に出る文(無ければ出ない)
+        type Reply = (&'static str, Option<&'static str>, crate::task::Answering);
+        let cases: [(&str, Option<Reply>, Option<&str>); 6] = [
+            ("選んだだけ", Some(("2", None, on(None))), Some("「選んだだけ」→「まだマージしない」")),
+            (
+                "ひとことつき",
+                Some(("1", None, on(Some("見せてから")))),
+                Some("【言葉つき】「ひとことつき」→「よい。見せてから」"),
+            ),
+            (
+                "窓口が伝えた",
+                Some(("2", None, by("待って"))),
+                Some("【言葉つき】「窓口が伝えた」→「まだマージしない。待って」"),
+            ),
+            (
+                "文だけ",
+                Some(("other", Some("直したら見せて"), on(None))),
+                Some("【言葉つき】「文だけ」→「直したら見せて」"),
+            ),
+            ("未回答", None, Some("「未回答」→ まだ答えていない")),
+            // 人は何も言っていない
+            ("取り下げ", None, None),
+        ];
+        let mut want = Vec::new();
+        for (ask, reply, line) in cases {
+            let id = q.add("s-1", of("t-1"), None, ask, None, None, &two).unwrap().id;
+            // 並ぶ順が決まるように
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            match reply {
+                Some((choice, text, who)) => drop(q.answer(&id, choice, text.map(Into::into), who).unwrap()),
+                None if ask == "取り下げ" => q.withdraw(&id, "s-1").unwrap(),
+                None => {}
+            }
+            want.extend(line.map(String::from));
+        }
+        want.reverse();
         q.add("s-2", of("t-2"), None, "よその話", None, None, &two).unwrap();
-        let who = crate::task::Answering { screen: true, ..Default::default() };
-        q.answer(&a.id, "other", Some("マージの前に見せて".into()), who).unwrap();
         let t: crate::task::TaskRec =
             serde_json::from_value(serde_json::json!({"id": "t-1", "title": "題", "repo": "/r",
             "base": "main", "start": "origin/main", "branch": "b", "worktree": "/w", "sessions": [], "created_ms": 0,
@@ -500,11 +549,12 @@ mod tests {
             .unwrap();
         let none = BTreeSet::new();
         let said = q.said(&t, &none, &none);
-        assert_eq!(said.told, ["「色は?」→「マージの前に見せて」", "「大きさは?」→ まだ答えていない"]);
-        assert_eq!(said.hold, None);
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().append(true).open(dir.join("questions.jsonl")).unwrap();
-        f.write_all(b"{broken}\n").unwrap();
+        assert_eq!((said.told, said.hold), (want, None));
+        for i in 0..MAX_TOLD {
+            q.add("s-1", of("t-1"), None, &format!("質問 {i}"), None, None, &two).unwrap();
+        }
+        assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("全部は見せられない")));
+        std::fs::write(dir.join("questions.jsonl"), "{broken}\n").unwrap();
         let q = Questions::load(&dir).unwrap();
         assert!(q.said(&t, &none, &none).hold.is_some_and(|h| h.contains("読めない")));
         let _ = std::fs::remove_dir_all(&dir);
