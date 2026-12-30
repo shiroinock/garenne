@@ -9,7 +9,7 @@
 
 use crate::session::Role;
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ const MAX_STEPS: usize = 64;
 const BUNDLED: &[(&str, &str)] = &[("change", include_str!("../workflows/change.toml"))];
 
 /// 重さの段階。どのエージェントとモデルに当てるかは、プロファイルが決める
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     Light,

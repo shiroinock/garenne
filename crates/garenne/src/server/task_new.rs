@@ -32,7 +32,7 @@ pub(super) async fn task_new_asked(core: &Arc<Core>, op: Op, from: Option<String
 /// タスクを立てる:worktree の枠を用意し、その中にリードを立てる
 pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     use crate::session::Role;
-    let Op::TaskNew { title, body, cwd, base, name, agent, model, effort, env, cols, rows, said: _ } = op else {
+    let Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: _ } = op else {
         unreachable!()
     };
     let rec = make_task(core, Plan { title, body, cwd, base, name, take: None }, &from).await?;
@@ -49,6 +49,8 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             agent,
             model,
             effort,
+            tier: None,
+            why: Some(crate::pick::Why::of(named)),
             prompt: Some(prompt),
             cwd: rec.worktree.clone(),
             env,

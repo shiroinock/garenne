@@ -332,6 +332,7 @@ async fn route(core: &Arc<Core>, node: &Node, host: &str, req: hyper::Request<In
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
+        (false, "/api/push") => push_to_phone(core, device, &token, node, req).await,
         (false, "/api/answer") => answer_from_phone(core, device, &token, node, busy, req).await,
         _ => refuse(StatusCode::NOT_FOUND, "無い"),
     }
@@ -432,6 +433,157 @@ async fn answer_from_phone(
         Ok(Err(e)) => failed(&e),
         Err(e) => failed(&e.into()),
     }
+}
+
+/// 通知の届け先
+#[derive(Deserialize, JsonSchema)]
+struct PushReq {
+    /// Apple が端末に渡した番号(16進)。無ければ、もう送らない
+    #[serde(default)]
+    token: Option<String>,
+    /// アプリの ID
+    topic: String,
+}
+
+async fn push_to_phone(
+    core: &Arc<Core>,
+    device: Device,
+    token: &str,
+    node: &Node,
+    req: hyper::Request<Incoming>,
+) -> Res {
+    let PushReq { token: to, topic } = match read(req).await {
+        Ok(r) => r,
+        Err(r) => return *r,
+    };
+    // 本文が届くのを待つあいだに、取り消されているかもしれない
+    if let Err(r) = registered(core, token, node).await {
+        return *r;
+    }
+    let to = to.map(|token| crate::push::Address { token, topic });
+    if to.as_ref().is_some_and(|a| a.check().is_err()) {
+        return refuse(StatusCode::BAD_REQUEST, "通知の届け先の形が違う");
+    }
+    match with_push(core, move |p| p.set(&device.id, to)).await {
+        Ok(()) => json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Err(e) => failed(&e),
+    }
+}
+
+async fn with_push<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&mut crate::push::Push) -> T + Send + 'static,
+) -> T {
+    let c = core.clone();
+    let r = tokio::task::spawn_blocking(move || f(&mut c.push.lock().unwrap_or_else(|e| e.into_inner()))).await;
+    r.expect("通知の届け先を扱う途中で落ちた")
+}
+
+/// 答え待ちの数を見る間(`GARENNE_PUSH_POLL_MS`。0 なら、通知を送らない)
+fn push_interval() -> Option<Duration> {
+    let ms = std::env::var("GARENNE_PUSH_POLL_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(5_000);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// 答え待ちの数が変わったら、登録した iPhone に知らせる
+pub(super) async fn run_push(core: Arc<Core>) {
+    let Some(every) = push_interval() else { return };
+    // 続けてしくじったら、送るのは間を空ける(鍵が無い、つながらない、など)。答え待ちは見続ける
+    let (mut failed, mut wait) = (0usize, 0u32);
+    let mut said = String::new();
+    loop {
+        tokio::time::sleep(every).await;
+        wait = wait.saturating_sub(1);
+        match push_once(&core, wait == 0).await {
+            Ok(false) => {}
+            Ok(true) => (failed, said) = (0, String::new()),
+            Err(e) => {
+                failed += 1;
+                wait = [12, 60, 180][failed.min(3) - 1];
+                let why = format!("{e:#}");
+                if why != said {
+                    eprintln!("garenne: iPhone に知らせられない: {why}");
+                    said = why;
+                }
+            }
+        }
+    }
+}
+
+/// 1回見て、要るなら送る。送ったら true
+async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
+    let (on, alive) = with_phone(core, |p| Ok((p.on(), p.ids()))).await?;
+    // 取り消した端末の番号は、口が切れていても、ここで捨てる
+    if !with_push(core, move |p| p.keep(&alive)).await? || !on {
+        return Ok(false);
+    }
+    let Some(settings) = tokio::task::spawn_blocking(crate::push::Settings::load).await?? else { return Ok(false) };
+    if !see_asks(core).await? || !send {
+        return Ok(false);
+    }
+    // 鍵を取り出すには数秒かかるので、そのあとの様子で、何を送るかを決め直す
+    let mut sender = tokio::task::spawn_blocking(move || settings.open()).await??;
+    if !see_asks(core).await? {
+        return Ok(false);
+    }
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || {
+        let push = || c.push.lock().unwrap_or_else(|e| e.into_inner());
+        let due = push().due(crate::push::away);
+        let mut trouble = None;
+        for (id, note) in due {
+            // 送れたかが分かるまで、本体の入れ替えを待たせる
+            let _busy = Busy::new(&c.busy);
+            if c.stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let Some((to, old)) = push().begin(&id, note)? else { continue };
+            let given = {
+                // 記録の鍵を持ったまま頼む。取り消しか切ることが済んだあとに、送り始めることは無い
+                let p = c.phone.rec.lock().unwrap_or_else(|e| e.into_inner());
+                if p.on() && p.ids().contains(&id) { sender.give(note, &to).map(|()| true) } else { Ok(false) }
+            };
+            let got = match given {
+                Ok(true) => sender.answer(),
+                Ok(false) => {
+                    push().undo(&id, old);
+                    continue;
+                }
+                Err(e) => Err(e),
+            };
+            match got {
+                Ok(a) if a.gone => {
+                    eprintln!("garenne: iPhone の通知の届け先を捨てた: {}", a.why.unwrap_or_default());
+                    push().gone(&id, &to)?;
+                }
+                Ok(crate::push::Answer { why: None, .. }) => {}
+                Ok(a) => {
+                    push().undo(&id, old);
+                    trouble = a.why;
+                }
+                // 子が答えないなら、ほかの端末にも送れない
+                Err(e) => {
+                    push().undo(&id, old);
+                    return Err(e);
+                }
+            }
+        }
+        match trouble {
+            Some(why) => bail!("{why}"),
+            None => Ok(true),
+        }
+    })
+    .await?
+}
+
+/// いまの答え待ちを見て、知らせるものがあるか
+async fn see_asks(core: &Arc<Core>) -> Result<bool> {
+    let open = asks(core).await?.0.into_iter().filter(|a| a.for_human()).map(|a| a.id).collect();
+    with_push(core, move |p| {
+        p.see(open)?;
+        Ok(!p.due(crate::push::away).is_empty())
+    })
+    .await
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -557,6 +709,7 @@ struct PhoneProtocol {
     board: BoardReply,
     answer: AnswerReq,
     pick: PickReq,
+    push: PushReq,
     refused: Refused,
 }
 

@@ -48,6 +48,10 @@ pub(super) async fn flow_act(
                 anyhow::anyhow!("今の worktree では、段を終えられない。直してから、もう一度頼む。{why}")
             })?;
             recheck_caller(core, from, &id).await?;
+            // だれが進めたかも残す(書けなくても、段は終える)
+            if let Err(e) = keep_made(core, &t, run).await {
+                eprintln!("garenne: タスク {id} の {run} 番の段を、だれが進めたかを書けない: {e:#}");
+            }
             with_tasks(core, move |t| {
                 t.flow(&id, |t| {
                     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
@@ -410,6 +414,24 @@ pub(super) fn flow_notice(
     }
 }
 
+/// 動いているエージェントの段 `run` を、だれが進めたかを記録に残す
+async fn keep_made(core: &Arc<Core>, t: &crate::task::TaskRec, run: u32) -> Result<()> {
+    use crate::flow::{FlowEvent, FlowStatus};
+    let Some(f) = t.flow.as_ref().filter(|f| f.agent().is_some()) else { return Ok(()) };
+    let Some(since) = f.runs.iter().find(|r| r.n == run).map(|r| r.started_ms) else { return Ok(()) };
+    let Some(by) = super::steps::made_by(core, t, since).await? else { return Ok(()) };
+    let made = crate::pick::Made { session: Some(by.id), agent: by.agent, pick: by.pick };
+    let id = t.id.clone();
+    with_tasks(core, move |t| {
+        t.flow(&id, |t| {
+            let now = t.flow.as_ref().is_some_and(|f| matches!(f.status, FlowStatus::Running { run: r } if r == run));
+            Ok(now.then_some(FlowEvent::Made { n: run, made }))
+        })
+    })
+    .await
+    .map(|_| ())
+}
+
 /// 段に当たるエージェントとモデルと、それをタスクの worktree `dir` に立てるコマンド。`dir` が無ければ(タスクのリード宛てで
 /// なければ)、コマンドの代わりに、立てるのはリードだと言う。プロファイルが無いときと、リードが自分で進める段には、何も
 /// 言わない。引くのは本体の環境の設定なので、立てるときに引き直したものと違えば、立てるときの方が勝つ
@@ -490,6 +512,21 @@ pub(super) async fn new_head(core: &Arc<Core>, t: &crate::task::TaskRec) -> Resu
     Ok((!same && !raised && !heard).then_some(head))
 }
 
+/// 止まって聞いた commit(直してから上げたなら、上げたときのもの)のあとに進んでいるなら、中身も変わったか。進んでいなければ無し
+/// (`FlowProceed` が断る形と合わせる)
+pub(super) async fn moved(t: &crate::task::TaskRec) -> Option<bool> {
+    let f = t.flow.as_ref()?;
+    let crate::flow::FlowStatus::Asking { head: asked, .. } = &f.status else { return None };
+    let asked = f.raised_head.as_ref().or(asked.as_ref())?.clone();
+    let dir = PathBuf::from(&t.worktree);
+    let look = move || {
+        let git = |a: &str| crate::worktree::git(&dir, &["rev-parse", a]).ok();
+        let head = git("HEAD")?;
+        (head != asked).then(|| git("HEAD^{tree}") != git(&format!("{asked}^{{tree}}")))
+    };
+    tokio::task::spawn_blocking(look).await.ok().flatten()
+}
+
 /// 上限まで落ちた段が、直してコミットされたら、やり直すかを窓口に聞く(人の画面からは引っ込める)
 pub(super) async fn watch_fixed(core: Arc<Core>) {
     let every = std::env::var("GARENNE_FIXED_POLL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000);
@@ -505,10 +542,12 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
         for t in tasks.await.unwrap_or_default() {
             let Some(id) = t.flow.as_ref().map(|f| crate::ask::flow_id(&t.id, f.asked)) else { continue };
             let desk = holder_of(&core, crate::session::Role::Desk).await.ok();
+            let no_desk = desk.is_none();
             let to = desk.filter(|_| t.open_holds().next().is_none());
             // コミットしていない変更が残っていても、人からは引っ込むので、窓口には知らせる。片付いたら、やり直せると知らせ直す
             let head = new_head(&core, &t).await.unwrap_or_default();
             let clean = head.is_some() && fixed_head(&core, &t).await.is_ok_and(|h| h.is_some());
+            let seen = head.clone();
             let before: Option<(String, String, bool)> = told.get(&id).cloned().flatten();
             let known = |to: &String, head: &String| {
                 before.as_ref().is_some_and(|(t, h, c)| (t, h) == (to, head) && (*c || !clean))
@@ -528,6 +567,10 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                     continue;
                 }
                 now.insert(id, Some((to, head, clean)));
+            } else if no_desk && let Some(head) = seen {
+                // 窓口がいなければ人に出すので、画面に流し直す
+                let ready = clean && super::tasks::task_state(&core, &t).await == super::tasks::Doing::Rested;
+                now.insert(id, Some((String::new(), head, ready)));
             } else {
                 now.insert(id, before);
             }
