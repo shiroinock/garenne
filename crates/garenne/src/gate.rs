@@ -150,6 +150,18 @@ fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
     Verdict::Pass
 }
 
+/// 実機チェックが「後の PR で入れる」とした予定のうち、`later`(いまの、後の PR の予定の番号)に無いもの。取りやめたか、いまの
+/// PR になったので、落とさなかった根拠が無い
+pub fn stale_later(f: &Flow, require: &[String], later: &[u32]) -> Option<String> {
+    let wf = crate::workflow::parse(&f.def).ok()?;
+    let runs = wf.steps.iter().filter(|s| require.contains(&s.id)).filter_map(|s| {
+        // 人が進めると決めた段は、そのまま(結果を持たない)
+        f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some())?.verify.as_ref()
+    });
+    let gone = runs.flat_map(|v| &v.checks).filter_map(|c| c.later).find(|n| !later.contains(n))?;
+    Some(format!("実機チェックが「後の PR(予定 {gone})で入れる」としたが、その予定が変わった"))
+}
+
 /// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`all` は PR に入る変更の全部の、
 /// `own` はこのタスクの変更の、今の方針(実機チェックは、タスクの変更だけを確かめるので)
 pub fn lacking(
@@ -320,5 +332,21 @@ mod tests {
         assert!(matches!(of(&f, &Seen { mergeable: "CONFLICTING".into(), ..green.clone() }), Verdict::Fail(_)));
         assert!(matches!(of(&f, &Seen { mergeable: "UNKNOWN".into(), ..green.clone() }), Verdict::Wait(_)));
         assert!(matches!(of(&f, &Seen { draft: true, ..green }), Verdict::Wait(_)));
+    }
+
+    /// 後の PR に分けたと言った予定が、取りやめになるか、いまの PR になれば、実機チェックからやり直す
+    #[test]
+    fn a_later_plan_that_changed_is_not_an_excuse() {
+        let def = "description = \"x\"\n[[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n[[step]]\nid = \"ver\"\nkind = \"verify\"\ntier = \"light\"\non_fail = \"impl\"\n";
+        let mut f: Flow = serde_json::from_value(serde_json::json!({"name": "x", "def": def, "at": "gate", "asked": 0,
+            "status": {"state": "ready"}, "runs": [{"n": 1, "step": "ver", "head": "h", "started_ms": 1, "ended_ms": 1,
+                "result": "passed", "verify": {"agent": "claude", "tier": "light", "procedures": ["a.md"], "checks": [
+                    {"procedure": 1, "did": "a", "result": "noticed", "later": 2}]}}]}))
+        .unwrap();
+        let require = ["ver".to_string()];
+        assert_eq!(stale_later(&f, &require, &[2, 3]), None);
+        assert!(stale_later(&f, &require, &[3]).is_some_and(|w| w.contains("予定 2")));
+        (f.runs[0].verify, f.runs[0].result) = (None, Some(RunResult::Waived));
+        assert_eq!(stale_later(&f, &require, &[]), None);
     }
 }

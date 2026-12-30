@@ -1219,8 +1219,8 @@ impl TaskRec {
         self.past_flows.iter().map(|f| &**f).chain(&self.flow)
     }
 
-    /// いまのワークフローで進めている PR の予定。出したものは、その URL で見る(置き換えたら、置き換えた先)。始め直したばかりなら、
-    /// やめた前の流れが出した、まだ開いている PR の続きとみる
+    /// いまのワークフローで進めている PR の予定。出したものは、その URL で見る(置き換えたら、置き換えた先)。始め直したばかり
+    /// で、やめた前の流れの PR がまだ残っていれば、その続きか次の PR かが分からないので、無しとする
     pub fn this_pr(&self) -> Option<&PlannedPr> {
         let f = self.flow.as_ref()?;
         let of = |url: &String| {
@@ -1232,24 +1232,27 @@ impl TaskRec {
             }
             Some(p).filter(|p| !matches!(p.state, PrState::Cancelled | PrState::Superseded))
         };
-        let before = || {
-            // PR の段に着く前にやめた流れは、飛ばす
-            let mut old = self.past_flows.iter().rev().filter(|p| p.ticket == f.ticket);
-            let last = old.find(|p| p.pr.is_some() || p.status != crate::flow::FlowStatus::Stopped)?;
-            let stopped = last.status == crate::flow::FlowStatus::Stopped;
-            let open =
-                |p: &&PlannedPr| p.state == PrState::Open || p.replaces.is_some() && p.state == PrState::NotCreated;
-            last.pr.as_ref().filter(|_| stopped).and_then(of).filter(open)
-        };
-        f.pr.as_ref().and_then(of).or_else(before).or_else(|| self.next_pr())
+        if let Some(p) = f.pr.as_ref().and_then(of) {
+            return Some(p);
+        }
+        // PR の段に着く前にやめた流れは、飛ばす
+        let mut old = self.past_flows.iter().rev().filter(|p| p.ticket == f.ticket);
+        let last = old.find(|p| p.pr.is_some() || p.status != crate::flow::FlowStatus::Stopped);
+        let left =
+            last.filter(|l| l.status == crate::flow::FlowStatus::Stopped).and_then(|l| l.pr.as_ref()).and_then(of);
+        match left.is_some_and(|p| p.state != PrState::Merged) {
+            true => None,
+            false => self.next_pr(),
+        }
     }
 
     /// 同じ仕事のうち、後の PR に分けた予定(まだ出していないもの)。どのチケットのものか分からなければ、別の仕事の予定を
     /// 言いわけに使えないように、無しとする
     pub fn later_prs(&self) -> Vec<crate::verify::Later> {
         let Some(of) = self.flow.as_ref().and_then(|f| f.ticket.as_ref()) else { return Vec::new() };
-        let this = self.this_pr().map(|p| p.n);
-        let left = self.prs.iter().filter(|p| p.state == PrState::NotCreated && Some(p.n) != this && p.is_for(of));
+        // どれを進めているのかが分からなければ、いまの PR の分まで「後で」にしてしまうので、無しとする
+        let Some(this) = self.this_pr().map(|p| p.n) else { return Vec::new() };
+        let left = self.prs.iter().filter(|p| p.state == PrState::NotCreated && p.n != this && p.is_for(of));
         left.map(|p| crate::verify::Later { n: p.n, title: p.title.clone(), body: p.body.clone() }).collect()
     }
 
@@ -2072,16 +2075,16 @@ mod tests {
         assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題2", vec![3, 5]));
         t.flow.as_mut().unwrap().pr = None;
         assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題3", vec![5]));
-        // 始め直したら、前の流れが出した PR の続き
+        // 始め直したら、前の流れの PR の続きか、次の PR かが分からないので、決めつけない
         let mut old = t.flow.clone().unwrap();
         (old.pr, old.status) = (Some("u2".into()), crate::flow::FlowStatus::Stopped);
         t.past_flows.push(std::sync::Arc::new(old));
-        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("題2", vec![3, 5]));
+        assert_eq!((t.work_name(t.flow.as_ref().unwrap()).as_str(), later(&t)), ("チケットの言葉", vec![]));
         // PR の段に着く前に、もう一度やめても同じ
         let mut early = t.flow.clone().unwrap();
         early.status = crate::flow::FlowStatus::Stopped;
         t.past_flows.push(std::sync::Arc::new(early));
-        assert_eq!(later(&t), vec![3, 5]);
+        assert_eq!(later(&t), Vec::<u32>::new());
         t.past_flows.clear();
         // 置き換えたら、置き換えた先がいまの PR。取りやめたら、次の予定
         let mut r = t.clone();

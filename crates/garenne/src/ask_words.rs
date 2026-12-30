@@ -103,17 +103,16 @@ fn checked(checks: &[Check], show: Show) -> String {
 }
 
 /// 目的のうち、後の PR に分けてあるもの
-fn later(prs: &[crate::task::PlannedPr], checks: &[Check]) -> String {
-    use crate::task::PrState::Cancelled;
+fn later(plans: &[u32], checks: &[Check]) -> String {
     let one = |c: &Check| match &c.plain {
         Some(p) => format!("{}:{}", p.tried, p.actual),
         None => c.did.clone(),
     };
-    // 予定は、確かめたあとで取りやめることがある
-    let planned = |c: &&Check| c.later.is_some_and(|n| prs.iter().any(|p| p.n == n && p.state != Cancelled));
+    // 予定は、確かめたあとで変わることがある(取りやめた・いまの PR になった)
+    let planned = |c: &&Check| c.later.is_some_and(|n| plans.contains(&n));
     let (still, gone): (Vec<_>, Vec<_>) = checks.iter().filter(|c| c.later.is_some()).partition(planned);
     list("この変更にはまだ入っていないもの(後の変更で入れる予定)", still.into_iter().map(one))
-        + &list("この変更に入っていないもの(後で入れる予定は、取りやめになった)", gone.into_iter().map(one))
+        + &list("この変更に入っていないもの(後で入れる予定だったが、その予定が変わった)", gone.into_iter().map(one))
 }
 
 /// 直さずに進めると、使う人に何が起きるか。書いてなければ `or`
@@ -238,10 +237,11 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
     }
     let checks = run.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved).map_or(&[][..], |v| &v.checks);
     let mut listed = String::new();
+    let plans: Vec<u32> = t.later_prs().iter().map(|l| l.n).collect();
     let lost = unanswered(run);
     // 返ってきた分だけを見て、全部を確かめたと読まれないようにする
     let checked = |checks: &[Check]| {
-        let s = (checked(checks, show) + &later(&t.prs, checks)).trim().to_string();
+        let s = (checked(checks, show) + &later(&plans, checks)).trim().to_string();
         match lost {
             0 => s,
             n => format!("結果が返ってこなかった手順が、ほかに {n} つあります(何も分かっていません)。\n\n{s}"),
@@ -368,8 +368,13 @@ pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'st
         _ => "",
     };
     let said = reason.replace("関門を通った: ", "PR: ").replace("方針が人の承認を求めるファイル", "承認が要るファイル");
-    let passed =
-        |s: String| [passed(&t.prs, f), s].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let passed = |s: String| {
+        [passed(&t.later_prs().iter().map(|l| l.n).collect::<Vec<_>>(), f), s]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
     match c {
         Consent::Push => (
             format!("{w}の変更を、ほかの人のリポジトリ({on})に送って、PR を出してよいですか?"),
@@ -422,6 +427,14 @@ fn saw_now(f: &Flow, s: &Step, now: &str) -> bool {
     last.is_some_and(|r| r.head == now && r.result == Some(RunResult::Passed))
 }
 
+/// いちばん新しく見たレビューが、いまの中身 `now` に、直すと決めた重い指摘を残しているか
+fn left_now(f: &Flow, s: &Step, now: &str) -> bool {
+    let last = f.runs.iter().rev().find(|r| r.step == s.id && r.review.is_some());
+    last.filter(|r| r.head == now)
+        .and_then(|r| r.review.as_ref())
+        .is_some_and(|v| v.accepted_important().next().is_some())
+}
+
 /// 前の中身だけを見たレビュー。何回見て、出たものをどうしたかを、記録から数える
 fn seen_before(f: &Flow, s: &Step) -> Option<String> {
     let runs: Vec<_> = f.runs.iter().filter(|r| r.step == s.id).filter_map(|r| r.review.as_ref()).collect();
@@ -442,7 +455,7 @@ fn seen_before(f: &Flow, s: &Step) -> Option<String> {
 }
 
 /// マージの前に、通ったものと、通っていないのに進めたもの
-fn passed(prs: &[crate::task::PlannedPr], f: &Flow) -> String {
+fn passed(plans: &[u32], f: &Flow) -> String {
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
     let (mut ok, mut not, mut before, mut rest) = (Vec::new(), Vec::new(), Vec::new(), String::new());
     let now = f.runs.last().map_or("", |r| r.head.as_str());
@@ -464,6 +477,9 @@ fn passed(prs: &[crate::task::PlannedPr], f: &Flow) -> String {
             | StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => match result {
                 // 決めた回数を見たあとに省いたが、いまの中身を見て通っている(CI だけを流し直した、など)
                 RunResult::Skipped if saw_now(f, s, now) => ok.push(name(s)),
+                RunResult::Skipped if left_now(f, s, now) => {
+                    not.push(format!("{}(いまの中身に、直すと決めた重い指摘が残っている)", name(s)));
+                }
                 // 決めた回数を見たあとなので、直したところは見せていない。落ちたのではない
                 RunResult::Skipped if matches!(s.kind, StepKind::Review { .. }) && seen_before(f, s).is_some() => {
                     before.extend(seen_before(f, s));
@@ -481,7 +497,7 @@ fn passed(prs: &[crate::task::PlannedPr], f: &Flow) -> String {
         // 人が進めると決めた印には結果が無いので、その手前の回を見る
         let seen = f.runs.iter().rev().find(|r| r.step == s.id && r.head == now && r.verify.is_some());
         if let Some(v) = seen.and_then(|r| r.verify.as_ref()).filter(|v| !v.moved) {
-            rest.push_str(&later(prs, &v.checks));
+            rest.push_str(&later(plans, &v.checks));
         }
     }
     let ok = if ok.is_empty() { String::new() } else { format!("通ったもの:{}", ok.join("・")) };
@@ -805,25 +821,27 @@ mod tests {
             "runs": [run(1, "second-eye", "old", "failed", review), run(2, "verify", "new", "passed", verify),
                 run(3, "second-eye", "new", "skipped", json!({})), run(4, "merge", "new", "void", json!({}))]}))
             .unwrap();
-        let mut prs: Vec<crate::task::PlannedPr> =
-            serde_json::from_value(json!([{"n": 3, "title": "a", "state": "not_created"}])).unwrap();
-        let got = passed(&prs, &f);
+        let got = passed(&[3], &f);
         assert!(
             got.contains("前の中身を 1 回見て、重い指摘 1 件を直すと決めた") && !got.contains("通っていないもの"),
             "{got}"
         );
         assert!(got.contains("後の変更で入れる予定):\n- 画面で表を変えようとした:まだ入り口が無い"), "{got}");
+        let mut left = f.clone();
+        left.runs[0].head = "new".into();
+        let got = passed(&[3], &left);
+        assert!(got.contains("直すと決めた重い指摘が残っている") && !got.contains("前の中身だけ"), "{got}");
         let mut same = f.clone();
+        same.runs[0].review.as_mut().unwrap().judgements.clear();
         (same.runs[0].head, same.runs[0].result) = ("new".into(), Some(RunResult::Passed));
-        let got = passed(&prs, &same);
+        let got = passed(&[3], &same);
         assert!(got.starts_with("通ったもの:") && !got.contains("前の中身だけ"), "{got}");
         // 人が実機チェックを進めても、残る。取りやめた予定は、そう書く
         let mut f = f;
         let mut waived = f.runs[1].clone();
         (waived.verify, waived.result) = (None, Some(RunResult::Waived));
         f.runs.insert(2, waived);
-        prs[0].state = crate::task::PrState::Cancelled;
-        let got = passed(&prs, &f);
-        assert!(got.contains("取りやめになった):\n- 画面で表を変えようとした"), "{got}");
+        let got = passed(&[4], &f);
+        assert!(got.contains("その予定が変わった):\n- 画面で表を変えようとした"), "{got}");
     }
 }

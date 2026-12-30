@@ -712,9 +712,9 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         verified.moved = true;
         return s.unverified(n, moved, Some(output), Some(verified)).await;
     }
-    // 確かめているあいだに予定が変わったなら、「後の PR で入れる」と言った根拠が無い
+    // 確かめているあいだに予定が変わったなら、「後の PR で入れる」と言った根拠が無い(落ちたものがあれば、そちらを先に直す)
     let used: Vec<u32> = verified.checks.iter().filter_map(|c| c.later).collect();
-    if !used.is_empty() {
+    if !used.is_empty() && !matches!(verdict, Verdict::Failed) {
         let now = now(s, n).await?.map(|t| t.later_prs()).unwrap_or_default();
         let same = |n: &u32| planned.iter().find(|p| p.n == *n) == now.iter().find(|p| p.n == *n);
         if !used.iter().all(same) {
