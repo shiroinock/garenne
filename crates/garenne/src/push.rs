@@ -319,24 +319,48 @@ fn wait() -> Duration {
     std::env::var(WAIT_ENV).ok().and_then(|v| v.parse().ok()).map_or(WAIT, Duration::from_millis)
 }
 
-/// op を呼ぶのをやめているか(呼び直すたびに、人の画面に窓を出しうるので)
-pub fn stopped(data_dir: &Path) -> bool {
-    data_dir.join(STOPPED).exists()
+/// op を呼ぶ前に書き、返ったら消す印(`push.stopped`)。残っていれば、返らなかったか、呼んでいるあいだに本体が落ちたので、
+/// もう呼ばない(呼び直すたびに、人の画面に窓を出しうる)。中身は、窓口に知らせ終えたか
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    /// 窓口に、まだ知らせていない
+    Untold,
+    Told,
 }
 
-pub fn stop(data_dir: &Path) -> Result<()> {
-    std::fs::write(data_dir.join(STOPPED), format!("{}\n", now_ms())).context("通知を止めた印を書けない")
+pub fn stopped(data_dir: &Path) -> Option<Stop> {
+    match std::fs::read_to_string(data_dir.join(STOPPED)) {
+        Ok(t) if t.trim() == "told" => Some(Stop::Told),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(Stop::Untold),
+    }
+}
+
+/// 印を書く(None なら消す)。書けなければ、op を呼ばない
+pub fn mark(data_dir: &Path, to: Option<Stop>) -> Result<()> {
+    let p = data_dir.join(STOPPED);
+    let done = match to {
+        Some(Stop::Untold) => std::fs::write(&p, "untold\n"),
+        Some(Stop::Told) => std::fs::write(&p, "told\n"),
+        None => std::fs::remove_file(&p).or_else(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Ok(()),
+            _ => Err(e),
+        }),
+    };
+    done.context("通知の op を呼んでいる印を書けない")
 }
 
 /// `garenne push-check`:鍵を読めて、署名できるかだけを確かめる(何も送らない)。通れば、やめていた通知を始め直す
 pub fn check(data_dir: &Path) -> Result<&'static str> {
     let Some(s) = Settings::load()? else { return Ok("通知は使わない(設定の push.toml が無い)") };
     drop(s.open()?);
-    match std::fs::remove_file(data_dir.join(STOPPED)) {
-        Ok(()) => Ok("通知の鍵を読めて、署名もできる(何も送っていない)。止めていた通知を、始め直す"),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("通知の鍵を読めて、署名もできる(何も送っていない)"),
-        Err(e) => Err(e).context("通知を止めた印を消せない"),
-    }
+    let was = stopped(data_dir).is_some();
+    mark(data_dir, None)?;
+    Ok(if was {
+        "通知の鍵を読めて、署名もできる(何も送っていない)。止めていた通知を、始め直す"
+    } else {
+        "通知の鍵を読めて、署名もできる(何も送っていない)"
+    })
 }
 
 /// 鍵を読み終えて、届け先を待っている子
