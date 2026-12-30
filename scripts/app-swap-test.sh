@@ -178,6 +178,38 @@ CLAUDECODE=1 SECRET_FOR_TEST=1 "$back" 20260104 --yes --no-open < /dev/null > /d
 case "$(ps -E -o command= -p "$(core_pid)")" in *SECRET_FOR_TEST* | *CLAUDECODE*) bad clean-env ;; *) ok clean-env ;; esac
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1
 
+# 本体を版のフォルダに持つアプリ(リリースで配る形。Info.plist に本体の場所が無い)を、広げた所から置く・戻す
+make g 20260107.80000
+/usr/libexec/PlistBuddy -c "Delete :GarenneGARENNE_BIN" "$g/g/Garenne.app/Contents/Info.plist"
+codesign --force --sign - --timestamp=none "$g/g/Garenne.app" 2>/dev/null
+key="20260107.80000-$(cat "$g/g/Garenne.app/Contents/Info.plist" "$g/g/Garenne.app/Contents/MacOS/Garenne" | shasum -a 256 | cut -c1-6)"
+ours="$g/data/apps/$key"
+mkdir -p "$ours/core/share/mods"
+cp -R "$g/g/bin" "$ours/core/bin"
+cp -R "$g/g/Garenne.app" "$ours/Garenne.app"
+has release-check "$("$swap" check "$ours/core/bin/garenne" "$app")" "前の版に戻せる"
+"$swap" install "$ours/Garenne.app" "$app"
+is release "$(now)" "見本 g"
+"$back" --no-open < /dev/null > /dev/null 2>&1
+is release-back "$(now)" "見本 b"
+"$back" --no-open < /dev/null > /dev/null 2>&1
+is release-forward "$(now)" "見本 g"
+is release-core "$(runs)" "$ours/core/bin/garenne"
+
+# 動いているものが使っている版は、数を超えても消さない。使い終われば消える
+/bin/bash -c 'exec -a "$0" /bin/sleep 300' "$ours/core/share/mods" > /dev/null &
+using=$!
+for v in b c d e a; do "$swap" install "$g/$v/Garenne.app" "$app" 2>/dev/null; done
+[ -d "$ours/core" ] && ok used-stays || bad used-stays
+kill "$using"
+wait "$using" 2>/dev/null || true
+core_was="$(core_pid)"
+"$g/b/bin/garenne" shell-setup --current > /dev/null
+"$g/b/bin/garenne" restart-stale-core > /dev/null 2>&1
+[ "$(core_pid)" != "$core_was" ] || bad core-left
+"$swap" install "$g/b/Garenne.app" "$app"
+[ -d "$ours" ] && bad unused-goes || ok unused-goes
+
 # 口の版が新しい本体は、ふつうは止めず、戻すときだけ止める
 kill -TERM "$(core_pid)"
 for _ in $(seq 100); do [ -n "$(core_pid)" ] || break; sleep 0.1; done

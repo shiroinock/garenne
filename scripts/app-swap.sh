@@ -10,7 +10,7 @@
 #     --app <場所>       アプリの場所(既定は、最後に置いた場所)
 #     --no-open          アプリを開かない
 #   app-swap.sh check <新しい版の garenne> <アプリ>     入れ替える前に、いまの版に戻せるかを言う(0 戻せる、3 分からない、4 失うものがある)
-#   app-swap.sh install <新しいアプリ> <置く場所>       いまのアプリを残してから、置く
+#   app-swap.sh install <新しいアプリ> <置く場所>       いまのアプリを残してから、置く(新しいアプリは、もう版のフォルダにあるものでもよい)
 #
 # 動いているエージェントは、持ち手の中で動き続ける(持ち手は替えない)。画面は閉じて開き直し、本体は立て直す。
 set -euo pipefail
@@ -25,7 +25,6 @@ keep=3
 die() { echo "$*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 name_of() { plist "$1" GarenneVersion || echo "版の分からないアプリ"; }
-core_of() { plist "$1" GarenneGARENNE_BIN; }
 
 # アプリの版と、中身の印。未コミットのまま組み立てたものは、版が同じでも中身が違うので、印でも見分ける
 key_of() {
@@ -34,6 +33,13 @@ key_of() {
   case "$build" in "" | *[!0-9.]*) return 1 ;; esac
   sum="$(cat "$1/Contents/Info.plist" "$1/Contents/MacOS/Garenne" 2>/dev/null | shasum -a 256 | cut -c1-6)" || return 1
   echo "$build-$sum"
+}
+
+# そのアプリの本体。Info.plist に無ければ(リリースで配るもの)、自分の版のフォルダの core
+core_of() {
+  local key
+  plist "$1" GarenneGARENNE_BIN && return
+  [ -d "$1" ] && key="$(key_of "$1")" && echo "$apps/$key/core/bin/garenne"
 }
 
 # 残してある版(使ったのが新しい順)
@@ -96,14 +102,16 @@ nix_store() {
 save() {
   local app="$1" dir="$apps/$2" tmp="$apps/.new.$$" core
   if [ ! -d "$dir/Garenne.app" ]; then
-    rm -rf "$tmp" "$dir"
-    mkdir -p "$tmp" || return 1
+    rm -rf "$tmp"
+    mkdir -p "$tmp" "$dir" || return 1
     # APFS なら、中身を写さずに済む(-c)。使えなければ、ふつうに写す
     if ! cp -Rc "$app" "$tmp/Garenne.app" 2>/dev/null; then
       rm -rf "$tmp/Garenne.app"
       cp -R "$app" "$tmp/Garenne.app" || return 1
     fi
-    mv "$tmp" "$dir" || return 1
+    # 本体(core)が先にあることがあるので、フォルダごとは替えない
+    mv "$tmp/Garenne.app" "$dir/Garenne.app" || return 1
+    rm -rf "$tmp"
   fi
   { wc -l < "$apps/log.jsonl" 2>/dev/null || echo 0; } | tr -d ' ' > "$dir/used"
   # この版で使っていた画面の並び(前の版が、新しい版の書いた並びを読めないとき、人が手で戻せるように)
@@ -121,13 +129,24 @@ save() {
   esac
 }
 
+# その版を、動いているものが使っているか:本体や持ち手そのものと、エージェントが立つときに渡された部品(mod など)の場所。
+# 持ち手は会話を落とさないために替えないので、何版も前のものが動いていることがある
+in_use() {
+  local core
+  if grep -qF "$apps/$1/" <<< "$running"; then return 0; fi
+  core="$(readlink "$apps/$1/core" 2>/dev/null || true)"
+  [ -n "$core" ] && grep -qF "$core/" <<< "$running"
+}
+
 # 使ったのが古いものから消し、`keep` 個だけ残す。$1 は、いま置いてある版(数えず、消さない)
 prune() {
-  local n=0 k
+  local n=0 k running
+  # 見られなければ、消さない
+  running="$(ps -axww -o comm= -o command=)" && [ -n "$running" ] || return 0
   for k in $(kept); do
     [ "$k" != "$1" ] || continue
     n=$((n + 1))
-    [ "$n" -le "$keep" ] || rm -rf "${apps:?}/$k"
+    if [ "$n" -gt "$keep" ] && ! in_use "$k"; then rm -rf "${apps:?}/$k"; fi
   done
 }
 
