@@ -96,6 +96,16 @@ is mark "$(sed -n 2p "$g/data/current-garenne")" "$g/a/bin/garenne"
 is forward "$(now)" "見本 b"
 is core-forward "$(runs)" "$g/b/bin/garenne"
 
+# 日と時刻があとでも、先に入れてあった版(別の枝のもの)へは、進むのでなく、戻るとみなす
+make x 20260109.80000
+make y 20260108.80000
+"$swap" install "$g/x/Garenne.app" "$app"
+"$swap" install "$g/y/Garenne.app" "$app"
+has branch "$("$back" 20260109 --no-open < /dev/null 2>&1)" "前の版に戻せる"
+rm -rf "$g"/data/apps/2026010[89].*
+"$swap" install "$g/b/Garenne.app" "$app"
+rm -rf "$g"/data/apps/2026010[89].*
+
 # 残すのは3つ。いま置いてあるものは数えない
 for v in c d e; do "$swap" install "$g/$v/Garenne.app" "$app"; done
 is newest "$(now)" "見本 e"
@@ -121,6 +131,21 @@ mv "$g/b/bin/garenne.real" "$g/b/bin/garenne"
 out="$("$back" 20260102.80000 --no-open < /dev/null 2>&1)" || bad ahead "$out"
 has ahead "$out" "新しい版に進める"
 is ahead-now "$(now)" "見本 c"
+
+# --newer-too を知らない版(この仕組みの前のもの)に戻しても、替わったことを確かめる(包みは、Nix と同じ形にする)
+mv "$g/b/bin/garenne" "$g/b/bin/.garenne-wrapped"
+printf '#!/bin/sh\n[ "$1 $2" = "restart-stale-core --help" ] && exit 0\nexec "%s" "$@"\n' "$g/b/bin/.garenne-wrapped" > "$g/b/bin/garenne"
+chmod 755 "$g/b/bin/garenne"
+"$back" 20260101.100000 --no-open < /dev/null > "$g/out" 2>&1 || bad flagless "$(cat "$g/out")"
+is flagless "$(runs)" "$g/b/bin/.garenne-wrapped"
+# 立て直しを頼んでも、黙って何もしない版なら、できたと言わない
+"$back" 20260102.80000 --yes --no-open < /dev/null > /dev/null 2>&1
+printf '#!/bin/sh\n[ "$1" = restart-stale-core ] && exit 0\nexec "%s" "$@"\n' "$g/b/bin/.garenne-wrapped" > "$g/b/bin/garenne"
+if "$back" 20260101.100000 --no-open < /dev/null > "$g/out" 2>&1; then bad silent; fi
+has silent "$(cat "$g/out")" "本体を替えなかった"
+mv "$g/b/bin/.garenne-wrapped" "$g/b/bin/garenne"
+"$back" 20260102.80000 --yes --no-open < /dev/null > /dev/null 2>&1
+is flagless-back "$(now)" "見本 c"
 
 # いまの garenne が壊れていても戻せる
 rm "$g/c/bin/garenne"
@@ -188,6 +213,11 @@ is stuck-stays "$(now)" "見本 b"
 # もう一度流しても、また頼んで閉じさせない
 if GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --no-open --app "$app" < /dev/null > "$g/out" 2>&1; then bad stuck-again; fi
 has stuck-again "$(cat "$g/out")" "前に、閉じるのを断った"
+# 人が cmd+Q で1度断られているときも、頼まない
+rm -f "$g/data/apps/refused"
+echo "$stuck" > "$XDG_STATE_HOME/garenne/screen/quit-stopped"
+if GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --no-open --app "$app" < /dev/null > "$g/out" 2>&1; then bad quit-stopped; fi
+has quit-stopped "$(cat "$g/out")" "前に、閉じるのを断った"
 GARENNE_SWAP_WAIT=5 bash "$g/back-ps" --yes --kill --no-open --app "$app/" < /dev/null > /dev/null 2>&1
 kill -0 "$stuck" 2>/dev/null && bad stuck-killed || ok stuck-killed
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1 || true

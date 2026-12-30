@@ -18,7 +18,8 @@ PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 data="${GARENNE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/garenne}"
 apps="$data/apps"
-layout="${XDG_STATE_HOME:-$HOME/.local/state}/garenne/screen/layout.json"
+screen="${XDG_STATE_HOME:-$HOME/.local/state}/garenne/screen"
+layout="$screen/layout.json"
 # 残す数(いま置いてあるものは数えない)
 keep=3
 app="" yes="" no_open="" want="" kill_it="" do_list=""
@@ -220,7 +221,8 @@ quit() {
   for pid in $(pids "$1"); do
     # 1度断ったアプリは、2度目の頼みでは、送れていない答えがあっても閉じる(applicationShouldTerminate)ので、もう頼まない
     born="$pid $(ps -o lstart= -p "$pid" || true)"
-    if [ -z "$kill_it" ] && [ "$(cat "$apps/refused" 2>/dev/null)" = "$born" ]; then
+    # (人が cmd+Q で1度断られているときは、アプリが quit-stopped に自分の番号を書いている)
+    if [ -z "$kill_it" ] && { [ "$(cat "$apps/refused" 2>/dev/null)" = "$born" ] || [ "$(cat "$screen/quit-stopped" 2>/dev/null)" = "$pid" ]; }; then
       die "前に、閉じるのを断ったアプリが動いたまま(PID $pid)。画面で、送れていない答えを片付けてから自分で終えて(cmd+Q)、もう一度流す。答えを捨ててよければ --kill。まだ何も替えていない"
     fi
     if [ -n "${GARENNE_SWAP_TEST:-}" ]; then
@@ -324,10 +326,15 @@ list() {
   for k in $(kept); do [ "$k" = "$now" ] || echo "$k  $(name_of "$apps/$k/Garenne.app")"; done
 }
 
-# 版 $1 が $2 より新しいか(日と時刻を、数として比べる。同じ版の、中身だけ違うものは、どちらとも言えないので、新しいとしない)
-newer() {
+# 版 $1 は、$2 のあとに入れたものか(日と時刻も、入れ替えの記録の順も、あと)。そうなら、$1 はもう $2 の書いたものの上で動いたことが
+# ある。日と時刻だけでは決めない(別の枝の版は、あとに作っても、$2 の書くものを知らないことがある)
+later() {
   local a="${1%-*}" b="${2%-*}"
-  [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -t. -k1,1n -k2,2n | tail -1)" = "$a" ]
+  [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -t. -k1,1n -k2,2n | tail -1)" = "$a" ] || return 1
+  awk -v a="\"$1\"" -v b="\"$2\"" '
+    !sb && index($0, b) { sb = NR }
+    !sa && index($0, "\"did\":\"install\"") && index($0, "\"to\":" a) { sa = NR }
+    END { exit !(sa && sb && sb <= sa) }' "$apps/log.jsonl" 2>/dev/null
 }
 
 # 戻す先:指された版か、直前まで使っていた版(最後の入れ替えの前のもの。無くなっていれば、使ったのがいちばん新しいもの)
@@ -365,7 +372,7 @@ back() {
   echo "戻す先: $(name_of "$old")"
   cur="$(core_of "$app" || true)"
   local ahead=""
-  if [ -n "$now" ] && newer "$want" "$now"; then ahead=--ahead; fi
+  if [ -n "$now" ] && later "$want" "$now"; then ahead=--ahead; fi
   compare "$cur" "$core" $ahead || code=$?
   # 口の版が下がるときも、本体を替える。--newer-too を知らない版(口の版 5 まで)は、自分より新しい本体を止められない
   case "$("$core" restart-stale-core --help 2>/dev/null)" in
@@ -395,6 +402,15 @@ back() {
   # 本体を、その版で立て直す
   clean "$core" shell-setup --current > /dev/null || failed=1
   clean "$core" restart-stale-core ${more[@]+"${more[@]}"} || failed=1
+  # --newer-too を知らない版は、替えなかったときも黙って 0 で終わるので、替わったかを、いままでの版に見てもらう
+  if [ -z "${more[*]-}" ]; then
+    # (印は、Nix の包みの中身を指すことがあるので、フォルダで比べる)
+    [ "$(dirname "$(sed -n 2p "$data/current-garenne" 2>/dev/null)")" = "$(dirname "$core")" ] || { echo "どれが今の garenne かを、書き替えられなかった: $data/current-garenne" >&2; failed=1; }
+    case "$("$cur" restart-stale-core --help 2>/dev/null)" in
+      *--newer-too*) clean "$cur" restart-stale-core --newer-too || failed=1 ;;
+      *) echo "本体がその版に替わったかは、確かめられない(garenne doctor の「本体」で見る)" >&2 ;;
+    esac
+  fi
   # その版の garenne が、いま動いている本体と話せるか
   clean "$core" sessions > /dev/null || failed=1
   if [ -n "$failed" ]; then
