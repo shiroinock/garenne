@@ -86,7 +86,7 @@ const GIT: Duration = Duration::from_secs(20);
 const AGAIN_MS: u64 = 86_400_000;
 /// 消す前に、脇に置いたもの(動いていれば戻す)
 const HELD: &str = ".held-";
-/// 脇に置いたものの、元の場所を書いたファイルの名前の終わり
+/// 脇に置いたものの、元の場所を指すリンクの名前の終わり
 const FROM: &str = ".from";
 /// 消すと決めたもの
 const GONE: &str = ".gone-";
@@ -215,9 +215,10 @@ fn take(root: &Path, dir: &Path, p: &Path) -> Result<bool> {
     }
     let mark = crate::session::random_base36(8)?;
     let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
-    // 確かめているあいだに本体が終わっても、次の回に戻せるように、元の場所を書いておく
+    // 確かめているあいだに本体が終わっても、次の回に戻せるように、元の場所を指すリンクを置いておく(ディスクが
+    // 一杯でも作れるように、中身のあるファイルにしない)
     let from = root.join(format!("{HELD}{mark}{FROM}"));
-    std::fs::write(&from, p.to_str().context("場所が UTF-8 でない")?)?;
+    std::os::unix::fs::symlink(p, &from)?;
     std::fs::rename(p, &held)?;
     // 中を作業フォルダにしたものは、脇の名前で見える
     let used = Running::now().map(|now| alive(dir, &now) || alive(&held, &now));
@@ -240,7 +241,7 @@ fn put_back(root: &Path) -> Result<()> {
         let Some(held) = name.strip_suffix(FROM).filter(|n| n.starts_with(HELD)).map(|n| root.join(n)) else {
             continue;
         };
-        let to = PathBuf::from(std::fs::read_to_string(&from)?);
+        let Ok(to) = std::fs::read_link(&from) else { continue };
         if held.exists() && (to.exists() || !to.starts_with(root) || std::fs::rename(&held, &to).is_err()) {
             eprintln!("garenne: 片付けの途中のものを戻せない: {}(元は {})", held.display(), to.display());
             continue;
@@ -397,7 +398,13 @@ fn pushed(p: &Path, bare: bool) -> Result<()> {
     let set = ask(&["config", "--local", "--includes", "--name-only", "--list"])?;
     let odd = |k: &str| k.starts_with("filter.") || k == "core.worktree";
     ensure!(!set.lines().any(odd), "設定のせいで、変更を確かめられない: {}", p.display());
+    // 作業フォルダを外したサブモジュールの、送っていないコミットが残っていることがある
+    let modules = if bare { p.join("modules") } else { p.join(".git/modules") };
+    ensure!(!modules.exists(), "サブモジュールがある: {}", p.display());
     if !bare {
+        // 「変更を見ない」印の付いたファイルの変更は、status に出ない
+        let quiet = |l: &str| l.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase());
+        ensure!(!ask(&["ls-files", "-v"])?.lines().any(quiet), "変更を見ない印がある: {}", p.display());
         none(&["status", "--porcelain", "--untracked-files=all"], "コミットしていない変更がある")?;
         none(&["stash", "list"], "stash がある")?;
     }
@@ -610,11 +617,13 @@ mod tests {
             Unsent,
             Tree,
             InBuilt,
+            Hidden,
+            Module,
         }
         use Work::*;
         let base = PathBuf::from("/tmp").join(format!("gcm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let kinds = [Notes, Sent, Changed, Unsent, Tree, InBuilt];
+        let kinds = [Notes, Sent, Changed, Unsent, Tree, InBuilt, Hidden, Module];
         for w in kinds {
             let r = base.join(format!("{w:?}"));
             std::fs::create_dir_all(r.join("target/debug")).unwrap();
@@ -634,6 +643,11 @@ mod tests {
             match w {
                 Changed => std::fs::write(r.join("new"), "x").unwrap(),
                 Tree => _ = git(&["worktree", "add", "-q", "--detach", base.join("out").to_str().unwrap()]),
+                Hidden => {
+                    git(&["update-index", "--assume-unchanged", ".gitignore"]);
+                    std::fs::write(r.join(".gitignore"), "target\nmine\n").unwrap();
+                }
+                Module => std::fs::create_dir_all(r.join(".git/modules/sub")).unwrap(),
                 InBuilt => std::fs::create_dir_all(r.join("target/debug/wt/.git")).unwrap(),
                 _ => {}
             }
@@ -696,7 +710,7 @@ mod tests {
         // 脇に残したものは、次の回にも消さない。元の場所が分かれば、戻す
         std::fs::create_dir(root.join(format!("{HELD}x"))).unwrap();
         std::fs::create_dir_all(root.join(format!("{HELD}y/claude-501/-w/31211364-3c64"))).unwrap();
-        std::fs::write(root.join(format!("{HELD}y{FROM}")), root.join("b").to_str().unwrap()).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), root.join(format!("{HELD}y{FROM}"))).unwrap();
         // 途中のものは、続きの会話に渡さない
         assert_eq!(find(&root, "new", Some("31211364-3c64")), None);
         // 消せない、前の残り(ファイルなので、フォルダとして消せない)
