@@ -62,11 +62,11 @@ prepare() {
   "$GARENNE_BIN" notify --to "$desk" メモ
   case "$1" in
   sessions) ;;
-  quote) GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 並べ方をどちらにするか --option 左 "左と、こうなる" --option 右 "右と、こうなる" --background 左がよい。 ;;
+  quote) GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 並べ方をどちらにするか --option 左 "一覧と近い" --option 右 "本文と近い" --background 左がよい。 ;;
   pictures)
     sips -s format png "$icon" --out "$G/a.png"
     sips -s format png "$icon" --out "$G/b.png"
-    GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 画像はよいか --option はい "はいと、こうなる" --option いいえ "いいえと、こうなる" --background "$(printf '前:%s\n後:%s' "$G/a.png" "$G/b.png")"
+    GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 画像はよいか --option はい "この画像のまま出す" --option いいえ "撮り直す" --background "$(printf '前:%s\n後:%s' "$G/a.png" "$G/b.png")"
     ;;
   viewer)
     mkdir -p "$G/files" "$G/linked"
