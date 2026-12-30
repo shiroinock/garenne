@@ -36,6 +36,7 @@ extension SelfTest {
         check("why-other", HandedText.refused("terrier: 見本のわけ\n使い方:") == "terrier の資料を入れられない:見本のわけ")
         func line(_ url: String) -> String { Handed.lines([Handed.Shown.Item(id: a, title: "題", url: url)])[1] }
         check("url-japanese", line("https://example.com/日本語") == "題 https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E (\(a))")
+        check("url-mixed", line("https://example.com/%20a/日本?q=%26x&r=@$") == "題 https://example.com/%20a/%E6%97%A5%E6%9C%AC?q=%26x&r=%40%24 (\(a))")
         check("url-bad", ["javascript:alert(1)", "https://a@example.com/", "https://example.com/ x", "https://example.com/\u{200B}x"].allSatisfy { line($0) == "題 \(HandedText.noUrl) (\(a))" })
         check("protected", GhosttyRuntime.shared.protectsPaste)
         await rest(3)

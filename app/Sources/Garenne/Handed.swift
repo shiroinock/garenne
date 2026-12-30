@@ -94,12 +94,14 @@ enum Handed {
 
     /// 載せてよい URL(ふつうのウェブの場所だけ)。題と同じわけで、`@` と `$` は、開く先の変わらない書き方に替える
     private static func web(_ s: String) -> String? {
-        guard !s.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isDefaultIgnorableCodePoint }),
-              // 日本語の入ったものは、開く先の変わらない書き方(%E6… など)になる
-              let u = URL(string: s), ["http", "https"].contains(u.scheme?.lowercased()), u.host != nil, u.user == nil, u.password == nil else { return nil }
-        let a = u.absoluteString
-        guard a.count <= urlLimit, a.unicodeScalars.allSatisfy({ $0.isASCII && $0.value > 0x20 && $0.value != 0x7F }) else { return nil }
-        return a.replacingOccurrences(of: "@", with: "%40").replacingOccurrences(of: "$", with: "%24")
+        guard !s.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control || $0.properties.isDefaultIgnorableCodePoint }) else { return nil }
+        // そのままでは URL に書けない字(日本語など)だけを替える。もう替えてある `%20` などは、二重に替えると別の場所になるので触らない
+        let a = s.unicodeScalars.map { u in
+            u.isASCII && !"@$\"<>\\^`{|}".unicodeScalars.contains(u) ? String(u) : String(u).utf8.map { String(format: "%%%02X", $0) }.joined()
+        }.joined()
+        guard a.count <= urlLimit, let given = URL(string: s), given.user == nil, given.password == nil,
+              let u = URL(string: a, encodingInvalidCharacters: false), ["http", "https"].contains(u.scheme?.lowercased()), u.host != nil else { return nil }
+        return a
     }
 }
 
