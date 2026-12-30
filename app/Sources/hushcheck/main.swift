@@ -1,4 +1,4 @@
-// 警告音が鳴るはずのことを1つして、終わる。Backstage・Hush の試験が、音のサーバーに届かない箱の中で動かす(じかに動かすと鳴る)
+// 警告音が鳴るはずのことを1つして、終わる。Backstage・Hush の試験が、音のサーバーに届かない箱の中で動かす(箱の印が無ければ、何もせずに終わる)
 #if DEBUG
 import AppKit
 import Backstage
@@ -12,6 +12,8 @@ import Backstage
     // 箱に入っていなければ、何もしない(人の Mac で鳴らさない)
     guard ProcessInfo.processInfo.environment["GARENNE_HUSH_CHECK"] == "boxed" else { return print("箱の外では動かさない") }
     Backstage.enter()
+    // 試しのアプリと同じに、止める部品が無ければここで終わる
+    if CommandLine.arguments.last == "need" { Backstage.needHush(); return print("動き続けた") }
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
     let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: true)
