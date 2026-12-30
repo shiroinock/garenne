@@ -144,6 +144,8 @@ struct Core {
     /// タスクのセッションが作業しているのを、最後に見た時刻(止まったものが、いつから動いていないかを数えるため)
     acted: Mutex<std::collections::HashMap<String, u64>>,
     phone: PhoneDoor,
+    /// 通知の届け先
+    push: Mutex<crate::push::Push>,
     /// ワークフローを進める作業が動いているタスク(1つのタスクで2つ動かさないように)
     flows: Mutex<std::collections::BTreeSet<String>>,
 }
@@ -269,6 +271,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         None => Default::default(),
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
+    let push = Mutex::new(crate::push::Push::load(&data_dir));
     let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
@@ -310,6 +313,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         acted: Default::default(),
         telling: tokio::sync::Mutex::new(()),
         phone,
+        push,
         flows: Default::default(),
     });
     // 立てる途中で止まったタスクは、持ち手に聞いてから片付ける(待たずに頼みを受け始める)
@@ -351,6 +355,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(wake_for_reports(core.clone()));
     tokio::spawn(watch_routines(core.clone()));
     tokio::spawn(run_phone(core.clone()));
+    tokio::spawn(run_push(core.clone()));
     if let Some(every) = usage_poll_interval() {
         tokio::spawn(watch_usage(core.clone(), every));
     }

@@ -330,6 +330,27 @@
       ],
       "type": "object"
     },
+    "PushReq": {
+      "description": "通知の届け先",
+      "properties": {
+        "token": {
+          "default": null,
+          "description": "Apple が端末に渡した番号(16進)。無ければ、もう送らない",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "topic": {
+          "description": "アプリの ID",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic"
+      ],
+      "type": "object"
+    },
     "Refused": {
       "description": "断るときの答え",
       "properties": {
@@ -563,6 +584,9 @@
     "pick": {
       "$ref": "#/$defs/PickReq"
     },
+    "push": {
+      "$ref": "#/$defs/PushReq"
+    },
     "refused": {
       "$ref": "#/$defs/Refused"
     },
@@ -577,6 +601,7 @@
     "board",
     "answer",
     "pick",
+    "push",
     "refused"
   ],
   "title": "garenne のスマホの口",
