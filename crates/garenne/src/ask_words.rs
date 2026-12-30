@@ -140,6 +140,55 @@ fn look(id: &str, r: &StepRun) -> String {
     s
 }
 
+/// 何で落ちたかの短い1つ(分からなければ空)
+pub fn failed_at(f: &Flow) -> String {
+    let Some(r) = f.runs.iter().rev().find(|r| r.step == f.at) else { return String::new() };
+    let check = r.verify.iter().flat_map(|v| &v.checks).find(|c| c.result == Outcome::Failed);
+    let check = check.map(|c| c.plain.as_ref().map_or(&c.did, |p| &p.actual).clone());
+    let review = r.review.as_ref().and_then(|r| r.accepted_important().next().map(|(_, i)| i.summary.clone()));
+    let exit = r.exit.filter(|c| *c != 0).map(|c| {
+        let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
+        let step = steps.iter().find(|s| s.id == f.at).map_or("作業".into(), name);
+        format!("{step}が、終了コード {c} で終わった")
+    });
+    let note = r.note.clone().filter(|n| !n.is_empty());
+    let what = check.or(review).or(note).or(exit).unwrap_or_default();
+    let what = what.lines().next().unwrap_or_default().trim();
+    match what.chars().count() > MAX_WORK {
+        true => format!("{}…", what.chars().take(MAX_WORK).collect::<String>()),
+        false => what.into(),
+    }
+}
+
+/// 同じ仕事で前にも止まっていれば、何回目で、前とどう違うか。止まるたびに、同じことを聞かれているように見えるので
+pub fn again(t: &TaskRec, ask: &str) -> Option<String> {
+    use crate::task::StopEnd;
+    let now = t.stops.iter().find(|s| s.ask == ask)?;
+    let all: Vec<_> = t.stops.iter().take_while(|s| s.ask != ask).filter(|s| s.ticket == now.ticket).collect();
+    let last = all.last()?;
+    let one = |s: &&crate::task::Stop| {
+        let end = match s.end {
+            Some(StopEnd::Fixed) => "直った",
+            Some(StopEnd::Waived) => "そのまま進めた",
+            Some(StopEnd::Quit) => "やめた",
+            None => "まだ直っていなかった",
+        };
+        if s.what.is_empty() {
+            format!("わけの記録が無いもの({end})")
+        } else {
+            format!("「{}」({end})", s.what)
+        }
+    };
+    // 長くならないように、中身を書くのは新しい2つまで
+    let seen: Vec<String> = all.iter().rev().take(2).rev().map(one).collect();
+    let now = match (now.what.is_empty(), now.what == last.what) {
+        (true, _) => "",
+        (_, true) => "今回も、前と同じところです。",
+        _ => "今回は、別のところです。",
+    };
+    Some(format!("この作業で止まったのは{}回目です。前は{}。{now}", all.len() + 1, seen.join("、")))
+}
+
 /// ワークフローが止まったとき(人の許しを待つものは `consent`)の文
 pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> Words {
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();

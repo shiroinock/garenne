@@ -34,11 +34,12 @@ struct AskDraft: Equatable {
     /// ひとことの欄の案内
     static func hint(_ ask: Ask, _ picked: Choice?) -> String {
         if picked?.key == other { return picked?.text ?? "答え" }
-        if ask.from == nil { return "リードへのひとこと(任意)" }
-        return picked == nil ? "選ばずに書くと、文だけで答える" : "ひとこと(任意)"
+        // 本体が聞いたもの(マージの許しなど)は、文だけでは進まない
+        if picked == nil { return ask.from == nil ? "選ばずに書くと、文だけで伝える(許したことにはならない)" : "選ばずに書くと、文だけで答える" }
+        return ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)"
     }
 
-    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする(あるのは、エージェントが聞いたものだけ)
+    /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする
     mutating func write(_ s: String, for ask: Ask) {
         note = s
         if choice == nil, !s.isEmpty, ask.choices.contains(where: { $0.key == Self.other }) { choice = Self.other }

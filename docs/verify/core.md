@@ -66,6 +66,9 @@ git -C "$G/repo" -c user.name=t -c user.email=t@example.com commit -q --allow-em
 printf 'description = "必ず落ちる"\n[[step]]\nid = "bad"\nkind = "script"\nrun = ["false"]\n' > "$G/config/garenne/workflows/bad.toml"
 t=$($GARENNE_BIN task new --cwd "$G/repo" 試しのタスク)
 $GARENNE_BIN task flow start bad --task "$t"; sleep 1
+# 上限まで落ちたものは、はじめは人に出ない。文を書いて上げると出る
+$GARENNE_BIN task word "$t/flow-1" 試しを続けてよいですか? 自動の検査に通りませんでした。
+$GARENNE_BIN task raise "$t/flow-1" 手元では直せない
 $GARENNE_BIN asks
 ```
 

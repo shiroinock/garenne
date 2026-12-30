@@ -55,6 +55,9 @@ pub struct Flow {
     /// 今聞いていることを、リードが人に上げたときの見立て(ほかのことを聞いたら消える)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised: Option<String>,
+    /// 上げたときの commit(直してから上げたものを、直し終えたとみて引っ込めないように)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raised_head: Option<String>,
     /// いちばん新しく聞いた時刻
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_ms: Option<u64>,
@@ -507,6 +510,8 @@ pub enum FlowEvent {
     /// リードだけでは片付かないので、見立てを添えて人に上げた
     Raised {
         note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<String>,
     },
     /// 今の段からやり直す
     Retried,
@@ -552,6 +557,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             cut: 0,
             stalls: 0,
             raised: None,
+            raised_head: None,
             asked_ms: None,
             asked,
             told_to: None,
@@ -572,7 +578,7 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
         }
     };
     let go = |f: &mut Flow, next: Next| {
-        f.raised = None;
+        (f.raised, f.raised_head) = (None, None);
         f.status = match next {
             Next::Step { step } => {
                 f.stalls = 0;
@@ -685,10 +691,10 @@ pub fn apply(flow: &mut Option<Flow>, at_ms: u64, ev: FlowEvent) {
             f.cut = 0;
             go(f, next);
         }
-        FlowEvent::Raised { note } => f.raised = Some(note),
+        FlowEvent::Raised { note, head } => (f.raised, f.raised_head) = (Some(note), head),
         FlowEvent::Asked { reason, limit, head } => {
             interrupt(f);
-            f.raised = None;
+            (f.raised, f.raised_head) = (None, None);
             f.asked += 1;
             f.asked_ms = Some(at_ms);
             f.stalls = if limit { 0 } else { f.stalls + 1 };
@@ -866,6 +872,19 @@ impl Flow {
     /// リードが直してやり直せば済む止まり方か(上限でも、人の許しを待っているのでもない)
     pub fn lead_can_fix(&self) -> bool {
         matches!(self.status, FlowStatus::Asking { limit: false, consent: None, .. })
+    }
+
+    /// 上限まで落ちて(か、戻り先が無くて)止まっているか。人の許しを待つものは違う
+    pub fn at_limit(&self) -> bool {
+        matches!(self.status, FlowStatus::Asking { limit: true, consent: None, .. })
+    }
+
+    /// 上限まで落ちて聞いているなら、聞いた commit
+    pub fn failed_commit(&self) -> Option<&str> {
+        match &self.status {
+            FlowStatus::Asking { limit: true, consent: None, head, .. } => head.as_deref(),
+            _ => None,
+        }
     }
 
     /// 今の commit についてだけ聞いているなら、その commit

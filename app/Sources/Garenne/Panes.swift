@@ -2038,8 +2038,16 @@ extension SelfTest {
             step(1) {
                 report("refused")
                 if NSApp.windows.contains(where: { $0.isVisible && "\(type(of: $0))".contains("SPRounded") }) { log("SELFTEST BAD autofill-window") }
-                model.drafts[a.id]?.note = "直したので、もう一度"
-                step(0.5) { shot("2-refused"); model.answer(a) }
+                // 選ばずに書くと、文だけで伝える。引っ込んで、答えた跡に残る
+                model.drafts[a.id] = AskDraft()
+                step(0.3) { shot("2-hint") }
+                step(0.6) { model.drafts[a.id]?.write("そこは、別のやり方で直して", for: a) }
+                step(1) {
+                    shot("3-words")
+                    if model.drafts[a.id]?.choice != AskDraft.other { log("SELFTEST BAD words") }
+                    model.answer(a)
+                }
+                step(3) { if model.asks.contains(where: { $0.id == a.id }) || model.answered.first?.said == nil { log("SELFTEST BAD words-sent") }; shot("4-sent") }
             }
             step(4) {
                 report("answered")
