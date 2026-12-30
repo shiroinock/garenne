@@ -101,7 +101,7 @@ fn job_dir(root: &Path, job: &str) -> Result<PathBuf> {
 
 /// 止める印を置く(読みかけを見られないように、置き換えで書く)
 fn stop(root: &Path, job: &str, sig: i32) -> Result<()> {
-    if !valid(job) || ![libc::SIGINT, libc::SIGTERM, libc::SIGHUP].contains(&sig) {
+    if !valid(job) || !crate::far::SIGNALS.contains(&sig) {
         bail!("頼みの形が違う");
     }
     let dir = root.join("jobs").join(job);
@@ -308,33 +308,61 @@ fn place(root: &Path, at: &Path, s: &Start) -> Result<()> {
     if git(&repo, &["rev-parse", "--verify", &format!("{}^{{tree}}", s.commit)])?.trim() != s.tree {
         bail!("届いた中身の番号が、頼みと違う");
     }
-    // 途中で止まった git の鍵などが残っていると、直らない。そのときは、作業場所ごと作り直す
-    fill(root, &repo, at, s).or_else(|_| {
-        std::fs::remove_dir_all(at)?;
-        fill(root, &repo, at, s)
+    // 途中で止まった git の鍵や、前に流したものが変えた印などが残っていると、直らない。そのときは、作業場所ごと作り直す
+    fill(&repo, at, s).or_else(|_| {
+        // 書けないフォルダが残っていても、消せるように
+        let _ = Command::new("chmod").args(["-R", "u+rwX"]).arg(at).output();
+        std::fs::remove_dir_all(at).context("前の作業場所を消せない")?;
+        fill(&repo, at, s)
     })
 }
 
-fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
-    if !at.join(".git").exists() {
-        let _one = lock(&root.join("repo.lock"), true)?;
-        let _ = std::fs::remove_dir_all(at);
-        git(repo, &["worktree", "prune"])?;
-        let to = at.to_str().context("置き場の名前が読めない")?;
-        git(repo, &["worktree", "add", "--quiet", "--detach", "--no-checkout", to, &s.commit])?;
+/// 作業場所の中の git。前に流したものが変えた、利用者全体の設定には左右されない
+fn slot_git(at: &Path, args: &[&str]) -> Result<String> {
+    let mut c = crate::worktree::git_command(at, args);
+    c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    crate::far::text(&mut c, args[0])
+}
+
+fn fill(repo: &Path, at: &Path, s: &Start) -> Result<()> {
+    // 作業場所ごとに、別のリポジトリにする(流したものが git の設定を変えても、ほかの場所に及ばないように)。中身は、受け取った
+    // リポジトリのものを読む
+    let (dot, kept) = (at.join(".git"), at.with_extension("config"));
+    if !dot.join("HEAD").exists() || !kept.exists() {
+        if at.exists() {
+            std::fs::remove_dir_all(at)?;
+        }
+        std::fs::create_dir_all(at)?;
+        slot_git(at, &["init", "--quiet", "--template="])?;
+        std::fs::copy(dot.join("config"), &kept)?;
     }
-    git(at, &["reset", "--quiet", "--hard", &s.commit])?;
+    // 流したものが変えたかもしれない設定を、はじめのものに戻す
+    std::fs::copy(&kept, dot.join("config"))?;
+    std::fs::create_dir_all(dot.join("objects/info"))?;
+    let objects = repo.join("objects");
+    let objects = objects.to_str().context("置き場の名前が読めない")?;
+    std::fs::write(dot.join("objects/info/alternates"), format!("{objects}\n"))?;
+    for left in ["hooks", "info"] {
+        if dot.join(left).exists() {
+            std::fs::remove_dir_all(dot.join(left))?;
+        }
+    }
+    // 「変わっていないとみなす」印が残っていると、中身が違っても同じに見える
+    if slot_git(at, &["ls-files", "-v"])?.lines().any(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S')) {
+        bail!("作業場所の index に、印が残っている");
+    }
+    slot_git(at, &["reset", "--quiet", "--hard", &s.commit])?;
     let mut clean = vec!["clean", "-ffdxq"];
     clean.extend(s.keep.iter().flat_map(|k| ["-e", k.as_str()]));
-    git(at, &clean)?;
-    let status = || git(at, &["status", "--porcelain", "--untracked-files=all"]);
+    slot_git(at, &clean)?;
+    let status = || slot_git(at, &["status", "--porcelain", "--untracked-files=all"]);
     let mut left = status()?;
     // 残したものを、送られてきた .gitignore がもう無視していない。残さずに、まっさらにする
     if !left.is_empty() {
-        git(at, &["clean", "-ffdxq"])?;
+        slot_git(at, &["clean", "-ffdxq"])?;
         left = status()?;
     }
-    if git(at, &["rev-parse", "HEAD"])?.trim() != s.commit || !left.is_empty() {
+    if slot_git(at, &["rev-parse", "HEAD"])?.trim() != s.commit || !left.is_empty() {
         bail!("作業場所を、届いた中身と同じにできない: {}", left.lines().next().unwrap_or_default());
     }
     Ok(())

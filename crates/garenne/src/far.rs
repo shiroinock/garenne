@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use base64ct::{Base64, Encoding};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -159,10 +160,17 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot> {
     std::fs::create_dir(&copy)?;
     let done = (|| {
         let mine = copy.join("index");
-        if let Err(e) = std::fs::copy(index.trim_end_matches('\n'), &mine)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(e).context("git の index が読めない");
+        let index = Path::new(index.trim_end_matches('\n'));
+        match std::fs::copy(index, &mine) {
+            // git は、index の時刻より前に変わったファイルを、読み直さずに「変わっていない」とみなす。写しの時刻が新しいと、
+            // `git add` のすぐあとに変えたものを見落とすので、もとの時刻にそろえる
+            Ok(_) => {
+                let at = std::fs::metadata(index)?.modified()?;
+                std::fs::File::options().write(true).open(&mine)?.set_modified(at)?;
+            }
+            // 最初の `git add` の前
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).context("git の index が読めない"),
         }
         let with = |args: &[&str]| -> Result<String> {
             let mut c = git_command(top, args);
@@ -192,7 +200,7 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot> {
     done
 }
 
-fn text(c: &mut Command, what: &str) -> Result<String> {
+pub(crate) fn text(c: &mut Command, what: &str) -> Result<String> {
     let o = c.stdin(Stdio::null()).output().with_context(|| format!("git {what} を動かせない"))?;
     if !o.status.success() {
         bail!("git {what} が失敗した: {}", crate::visible_line(String::from_utf8_lossy(&o.stderr).trim()));
@@ -206,6 +214,11 @@ fn look(top: &Path, tree: &str) -> Result<()> {
     let all = text(&mut git_command(top, &["ls-tree", "-r", "-z", tree]), "ls-tree")?;
     if all.split('\0').any(|l| l.starts_with("160000 ")) {
         bail!("サブモジュールのあるリポジトリは、まだ送れない");
+    }
+    // Git LFS のファイルは、git には目印しか入らず、向こうで中身が抜ける(見つからなければ 1 で終わる)
+    let lfs = ["^version https://git-lfs", "github", "com/spec/v1$"].join("[.]");
+    if git_command(top, &["grep", "-q", "-e", &lfs, tree]).stdin(Stdio::null()).output()?.status.success() {
+        bail!("Git LFS のファイルのあるリポジトリは、まだ送れない");
     }
     let base = git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).map(|t| t.trim().to_string());
     // 最初の commit の前なら、全部を見る
@@ -285,7 +298,7 @@ fn has_secret(b: &[u8]) -> bool {
         || find_all(b, b"-----BEGIN ").any(|i| {
             let line = &b[i + 11..(i + 60).min(b.len())];
             let line = line.split(|c| *c == b'\n').next().unwrap_or_default();
-            find_all(line, b"PRIVATE KEY-----").next().is_some()
+            [&b"PRIVATE KEY-----"[..], b"PRIVATE KEY BLOCK-----"].iter().any(|end| find_all(line, end).next().is_some())
         })
 }
 
@@ -316,6 +329,8 @@ fn call(h: &Host, op: Op, silent: Duration, mut got: impl FnMut(Line) -> bool) -
         .args([h.host.as_str(), WORD])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        // 手元の Ctrl-C で、止める知らせを運ぶ ssh まで落ちないように
+        .process_group(0)
         .spawn()
         .context("ssh を動かせない")?;
     let ask = serde_json::to_string(&Request { v: VERSION, op })? + "\n";
@@ -347,9 +362,9 @@ fn call(h: &Host, op: Op, silent: Duration, mut got: impl FnMut(Line) -> bool) -
 }
 
 /// 答えが1行で済む頼み。つながらなければ無し
-fn ask(h: &Host, op: Op) -> Result<Option<Line>> {
+fn ask(h: &Host, op: Op, silent: Duration) -> Result<Option<Line>> {
     let mut answer = None;
-    call(h, op, SILENT, |l| {
+    call(h, op, silent, |l| {
         if l != Line::Beat {
             answer = Some(l);
         }
@@ -360,7 +375,7 @@ fn ask(h: &Host, op: Op) -> Result<Option<Line>> {
 
 /// 相手が使えるかを確かめる
 pub fn hello(h: &Host) -> Result<()> {
-    match ask(h, Op::Hello)? {
+    match ask(h, Op::Hello, SILENT)? {
         Some(Line::Ok) => Ok(()),
         Some(Line::No { why }) => bail!("向こうが断った: {}", crate::visible_line(&why)),
         _ => bail!("つながらない"),
@@ -379,6 +394,9 @@ fn push(h: &Host, cwd: &Path, commit: &str, job: &str) -> Result<()> {
     c.env("GIT_SSH_COMMAND", ssh).env("GIT_SSH_VARIANT", "ssh").env_remove("GIT_SSH");
     text(&mut c, "push").map(drop)
 }
+
+/// 向こうに伝えるシグナル
+pub(crate) const SIGNALS: [i32; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
 
 /// 手元で受けたシグナル(向こうに伝えるため)
 static CAUGHT: AtomicI32 = AtomicI32::new(0);
@@ -411,7 +429,7 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String]) -> Outcome {
         Err(e) => return Outcome::NotStarted(format!("{e:#}")),
     };
     unsafe {
-        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        for sig in SIGNALS {
             libc::signal(sig, catch as *const () as libc::sighandler_t);
         }
     }
@@ -432,7 +450,7 @@ fn follow(h: &Host, start: Start) -> Outcome {
     let stopper = stop_when_caught(h.clone(), job.clone(), over.clone());
     let end = loop {
         if !began {
-            match ask(h, Op::Start(start.clone())) {
+            match ask(h, Op::Start(start.clone()), silent) {
                 Ok(Some(Line::Ok)) => (began, heard) = (true, Instant::now()),
                 // 断られたなら、流れていない
                 Ok(Some(Line::No { why })) => {
@@ -480,6 +498,11 @@ fn follow(h: &Host, start: Start) -> Outcome {
         // つながらないまま止められたら、長くは待たない(2度押されたら、すぐ)
         let times = TIMES.load(Ordering::SeqCst);
         if times > 1 || (times == 1 && heard.elapsed() > Duration::from_secs(10).min(give_up)) {
+            // 終わる前に、もう1度だけ伝えてみる
+            let stop = Op::Stop { job: job.clone(), sig: CAUGHT.load(Ordering::SeqCst) };
+            if let Ok(Some(Line::Ok)) = ask(h, stop, Duration::from_secs(5)) {
+                break Outcome::Unknown("向こうに止めるよう頼んだ。終わりは見届けていない".into());
+            }
             break Outcome::Unknown("止めたが、つながらないので、向こうで止まったかは分からない".into());
         }
         if heard.elapsed() > give_up {
@@ -501,7 +524,7 @@ fn stop_when_caught(h: Host, job: String, over: Arc<AtomicBool>) -> std::thread:
     std::thread::spawn(move || {
         while !over.load(Ordering::SeqCst) {
             let sig = CAUGHT.load(Ordering::SeqCst);
-            if sig != 0 && matches!(ask(&h, Op::Stop { job: job.clone(), sig }), Ok(Some(Line::Ok))) {
+            if sig != 0 && matches!(ask(&h, Op::Stop { job: job.clone(), sig }, SILENT), Ok(Some(Line::Ok))) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -559,6 +582,7 @@ mod tests {
         for s in [
             format!("x=ops{}{long}", "_"),
             format!("-----BEGIN {} KEY-----\nabc", "OPENSSH PRIVATE"),
+            format!("-----BEGIN {} KEY BLOCK-----\nabc", "PGP PRIVATE"),
             format!("ghp{}{long}", "_"),
         ] {
             assert!(has_secret(s.as_bytes()), "{s}");

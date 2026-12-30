@@ -122,8 +122,18 @@ fn what_is_here_now_runs_there_and_looks_the_same() {
     assert_eq!(text(&o), ("c.txt\n".into(), String::new()));
     // 前に残したものを、いまの .gitignore が無視しなければ、残さない。壊れた作業場所は、作り直す
     f.write("repo/.gitignore", "/junk\n");
-    f.write("home/garenne-far/garenne.git/worktrees/0/index.lock", "");
+    f.write("home/garenne-far/slots/0/.git/index.lock", "");
     assert_eq!(text(&f.run("ls target; cat a.txt")).0, "two\n");
+    // 流したものが、git の設定や印を変えても、書けないフォルダを残しても、次に流すものには及ばない
+    let spoil = "git config core.autocrlf true; git config core.hooksPath .h; git update-index --skip-worktree a.txt; \
+                 echo bad > a.txt; mkdir -p junk/d; touch junk/d/f; chmod 555 junk/d";
+    ok(&f.run(spoil));
+    assert_eq!(text(&f.run("cat a.txt; ls junk; git config core.hooksPath")).0, "two\n");
+    // `git add` のすぐあとに変えたものも、見落とさない
+    f.write("repo/a.txt", "abc\n");
+    git_in(&f.repo(), &["add", "a.txt"]);
+    f.write("repo/a.txt", "xyz\n");
+    assert_eq!(text(&f.run("cat a.txt")).0, "xyz\n");
     // シグナルで落ちたことも、無いコマンドも、手元と同じに見える
     assert_eq!(f.run("kill -TERM $$").status.signal(), Some(libc::SIGTERM));
     let o = f.command(&["run", "--", "/nai/command"]).output().unwrap();
@@ -214,6 +224,10 @@ fn keys_and_huge_files_are_not_sent() {
     );
     refused("サブモジュール");
     std::fs::remove_dir_all(f.repo().join("inner")).unwrap();
+    let lfs = ["version https://git-lfs", "github", "com/spec/v1\n"].join(".");
+    f.write("repo/lfs.bin", &lfs);
+    refused("LFS");
+    std::fs::remove_file(f.repo().join("lfs.bin")).unwrap();
     std::fs::File::create(f.repo().join("big.bin")).unwrap().set_len(51 << 20).unwrap();
     refused("big.bin");
 }
