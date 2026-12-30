@@ -58,14 +58,10 @@ pub fn tidy(slot: &Path, data: &Path, keep: Keep) {
     if !real(slot).zip(root).is_some_and(|(s, r)| s.starts_with(r)) {
         return;
     }
-    // cargo は、試験を流すあいだは鍵を放しているので、これから動かすものを消しうる。次の回にする
-    if building(slot) {
-        return;
-    }
     let from = SystemTime::now();
     let file = data.join("targets.jsonl");
     let back = back(slot, &file);
-    let swept = sweep(slot, from, keep);
+    let swept = sweep(slot, from, keep, &|| building(slot));
     if !swept.any() && back == 0 {
         return;
     }
@@ -89,7 +85,10 @@ fn back(slot: &Path, file: &Path) -> usize {
 }
 
 /// 枠 `slot` の `target` から、`now` に古いとみなすものを消す。組み立てているあいだは、触らない
-pub fn sweep(slot: &Path, now: SystemTime, keep: Keep) -> Swept {
+///
+/// `busy` は、組み立てているか、組み立てたものを動かしているか。鍵を取ってから聞く(取ったあとは、cargo は始められない。先に聞くと、
+/// 聞いてから取るまでに始まった試験が、これから動かすものを消しうる)
+fn sweep(slot: &Path, now: SystemTime, keep: Keep, busy: &dyn Fn() -> bool) -> Swept {
     let target = slot.join("target");
     let mut got = Swept::default();
     // 枠の外を指すリンクや、cargo のものでない同じ名前のフォルダには、触らない
@@ -98,47 +97,29 @@ pub fn sweep(slot: &Path, now: SystemTime, keep: Keep) -> Swept {
     }
     for profile in profiles(&target) {
         let known = ["deps", ".fingerprint"].iter().all(|d| real_dir(&profile.join(d)));
-        if known && let Some(_held) = Held::take(&profile) {
+        if known
+            && let Some(_held) = Held::take(&profile)
+            && !busy()
+        {
             sweep_profile(slot, &profile, now, keep, &mut got);
         }
     }
     got
 }
 
-/// 使っていない枠 `slot`(置き場所は `root`)の `target` を、脇に置く。返したものを消せば、丸ごと消える。中で動いているもの・cargo の
-/// 鍵・作業があるか、git が無視していない(手で直した生成物かもしれない)なら、None
-pub fn empty(root: &Path, slot: &Path) -> anyhow::Result<Option<discard::Gone>> {
-    let busy = |at: &Path| {
-        let inside = |p: &Path| format!("{}/", p.display());
-        let now = crate::trial::commands()?;
-        Ok(now.contains(&inside(slot)) || now.contains(&inside(at)) || building(slot))
-    };
-    let target = slot.join("target");
-    let ignored = || crate::worktree::git(slot, &["check-ignore", "-q", "target"]).is_ok();
-    if !real_dir(&target) || !ignored() {
-        return Ok(None);
-    }
-    // ほかの場所から、ここへ組み立てている cargo も見る
-    let mut held = Vec::new();
-    for p in profiles(&target) {
-        if entries(&p).iter().any(|l| is_lock(l)) {
-            let Some(h) = Held::take(&p) else { return Ok(None) };
-            held.push(h);
-        }
-    }
-    discard::built_aside(root, slot, &target, busy)
-}
-
 /// 枠 `slot` の `target` で、組み立てているか、組み立てたものを動かしているものがあるか(cargo は、試験を流すあいだは鍵を放している)
-pub fn building(slot: &Path) -> bool {
+fn building(slot: &Path) -> bool {
     let target = slot.join("target");
     let here = format!("{}/", target.display());
+    // 別の名前のリンクから動かしていても、実行ファイルの本当の場所で分かる
+    let real = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
     crate::process::seen().iter().any(|p| {
         let tool = p.argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or_default();
         let tool = ["cargo", "rustc", "rustdoc", "nix", "clippy"].iter().any(|t| tool.starts_with(t));
         let inside = p.cwd.as_ref().is_some_and(|d| d.starts_with(slot));
         let to = p.path("CARGO_TARGET_DIR").is_some_and(|d| d.starts_with(&target));
-        to || p.argv.iter().any(|a| a.contains(&here) || (inside && (tool || a.contains("target/"))))
+        let runs = || crate::client::process_exe(p.pid).is_some_and(|e| e.starts_with(&real));
+        to || p.argv.iter().any(|a| a.contains(&here) || (inside && (tool || a.contains("target/")))) || runs()
     })
 }
 
@@ -370,7 +351,7 @@ mod tests {
         }
 
         fn sweep_as(&self, level: crate::disk::Level) -> Swept {
-            sweep(&self.0, SystemTime::now(), level.keep())
+            sweep(&self.0, SystemTime::now(), level.keep(), &|| false)
         }
     }
 
@@ -490,7 +471,7 @@ mod tests {
         assert_eq!(s.sweep().objects, 1);
     }
 
-    /// 線を越えたときは、残す世代が減る。使っていない枠は、丸ごと空にする
+    /// 線を越えたときは、残す世代が減る
     #[test]
     fn a_tight_disk_keeps_less() {
         use crate::disk::Level;
@@ -504,38 +485,49 @@ mod tests {
         assert_eq!(left(&s), 2);
         s.sweep_as(Level::Low);
         assert_eq!(left(&s), 1);
+    }
+
+    /// 動かしているかは、cargo の鍵を取ってから見る。動かしていれば、何も消さない
+    #[test]
+    fn use_is_checked_while_cargo_is_locked_out() {
+        let s = Slot::new("order");
+        for n in 1..=5 {
+            s.unit("a", "lib-a", n, "src/lib.rs", 10 * n);
+        }
+        let asked = std::cell::Cell::new(0);
+        let busy = || {
+            asked.set(asked.get() + 1);
+            let lock = std::fs::File::open(s.at("debug/.cargo-lock")).unwrap();
+            assert!(lock.try_lock().is_err(), "鍵を取る前に見ている");
+            true
+        };
+        assert!(!sweep(&s.0, SystemTime::now(), crate::disk::Level::Low.keep(), &busy).any());
+        assert!(asked.get() > 0 && s.units().len() == 5);
+    }
+
+    /// 枠の外の、別の名前のリンクから動かしている実行ファイルも、動かしているとみなす
+    #[test]
+    fn a_program_started_through_a_link_counts_as_running() {
+        let s = Slot::new("link");
         let slot = std::fs::canonicalize(&s.0).unwrap();
-        let root = slot.parent().unwrap().to_path_buf();
-        let mut c = std::process::Command::new("sleep").arg("60").current_dir(&slot).spawn().unwrap();
-        let git = |args: &[&str]| crate::worktree::git(&slot, args).unwrap();
-        git(&["init", "-q"]);
-        let kept = |why: &str| assert!(empty(&root, &slot).unwrap().is_none() && slot.join("target").exists(), "{why}");
-        c.kill().unwrap();
-        c.wait().unwrap();
-        kept("git が無視していない");
-        std::fs::write(slot.join(".gitignore"), "target\n").unwrap();
-        let mut c = std::process::Command::new("sleep").arg("60").current_dir(&slot).spawn().unwrap();
-        kept("中で動いている");
-        c.kill().unwrap();
-        c.wait().unwrap();
-        let lock = std::fs::File::options().append(true).create(true).open(s.at("debug/.cargo-lock")).unwrap();
-        lock.lock().unwrap();
-        kept("cargo が鍵を掛けている");
-        lock.unlock().unwrap();
-        // 枠の外から、ここへ組み立てている
-        let mut c = std::process::Command::new(std::env::current_exe().unwrap())
+        let exe = slot.join("target/debug/tool");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let link = std::env::temp_dir().join(format!("garenne-link-tool-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&exe, &link).unwrap();
+        assert!(!building(&slot));
+        let mut c = std::process::Command::new(&link)
             .args(["--exact", "claude_tmp::tests::waits_for_the_parent", "--ignored"])
-            .env("CARGO_TARGET_DIR", slot.join("target"))
+            .env_remove("CARGO_TARGET_DIR")
+            .current_dir("/")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        assert!(building(&slot));
-        kept("外から組み立てている");
+        let running = building(&slot);
         drop(c.stdin.take());
         c.wait().unwrap();
-        let gone = empty(&root, &slot).unwrap().unwrap();
-        assert!(!slot.join("target").exists() && slot.join(".gitignore").exists());
-        gone.remove().unwrap();
+        std::fs::remove_file(&link).unwrap();
+        assert!(running, "動かしているのに、気付かない");
     }
 }
