@@ -1686,6 +1686,7 @@ async fn run() -> Result<()> {
     match cli.cmd {
         Cmd::Serve
         | Cmd::Auth { .. }
+        | Cmd::Remind
         | Cmd::Codex { .. }
         | Cmd::PtyServe
         | Cmd::Far { .. }

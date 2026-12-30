@@ -66,7 +66,7 @@ async fn facts(core: &Arc<Core>, me: &str, role: Option<Role>, desk: Option<Stri
     });
     out.extend(asked.await?.iter().map(|(id, q)| format!("人の答えを待っている質問:{id} {}", title(q))));
     if role == Some(Role::Lead) {
-        for p in tasks.iter().flat_map(|t| &t.prs).filter(|p| matches!(p.state, PrState::Open | PrState::Planned)) {
+        for p in tasks.iter().flat_map(|t| &t.prs).filter(|p| matches!(p.state, PrState::Open | PrState::NotCreated)) {
             out.push(match &p.url {
                 Some(u) => format!("開いている PR:{} {u} {}", p.n, title(&p.title)),
                 None => format!("出す予定の PR:{} {}", p.n, title(&p.title)),
