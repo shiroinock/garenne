@@ -698,6 +698,10 @@ async fn handle_op(
             let res = remind::remind(&core, source, req.from).await;
             return send(&mut wr, &res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await;
         }
+        Op::AskRules => {
+            let res = permits::ask_rules(&core, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return send(&mut wr, &res).await;
+        }
         Op::Routine { act } => {
             let res = routine_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
