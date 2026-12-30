@@ -1,0 +1,483 @@
+//! フォルダを消す、ただ1つの部品。
+//!
+//! 本体のほかのところは、フォルダを直接には消さない。ここの関数が、消してよいかをその場で確かめ、すぐに消す(確かめた結果を持ち回ると、
+//! 消すころには古くなるので)。消してよいものは、次の種類だけ:
+//!
+//! - [`Made`]:自分が作ったフォルダ。作ったときに受け取り、手を放すと消える
+//! - [`built`]:作り直せるもの。中に git の作業も、git で管理しているファイルも無い
+//! - [`work`]:作業の入りうるもの。ほかに無い git の変更が無い
+//!
+//! どれも、リンクをたどらず、自分の持ち物だけを消す。見分けられないものは残す。
+
+use anyhow::{Context, Result, bail, ensure};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// git に聞いて待つ上限
+const GIT: Duration = Duration::from_secs(20);
+/// 消す前に、脇に置いたもの(動いていれば戻す)
+pub(crate) const HELD: &str = ".held-";
+/// 脇に置いたものの、元の場所を指すリンクの名前の終わり
+pub(crate) const FROM: &str = ".from";
+/// 消すと決めたもの
+pub(crate) const GONE: &str = ".gone-";
+/// git に聞くときに付けるもの:リポジトリの設定に書いてあるコマンドを動かさず、中のファイルも書き換えない
+const SAFE: [&str; 5] = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
+/// 自分が作ったフォルダ。手を放すと、中身ごと消える(見られるように残すなら [`Made::keep`])
+#[derive(Debug)]
+pub struct Made(Option<PathBuf>);
+
+impl Made {
+    /// `parent` の下に、`name` で始まる名前の、本人だけが読める新しいフォルダを作る(もうあるものは、使わない)
+    pub fn new(parent: &Path, name: &str) -> Result<Made> {
+        let at = parent.join(format!("{name}-{}", crate::session::random_base36(8)?));
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&at);
+        made.with_context(|| format!("フォルダを作れない: {}", at.display()))?;
+        Ok(Made(Some(at)))
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or(Path::new("/nonexistent"))
+    }
+
+    /// 消さずに残す
+    pub fn keep(mut self) -> PathBuf {
+        self.0.take().unwrap_or_default()
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take()
+            && let Err(e) = remove(&p)
+        {
+            eprintln!("garenne: {e:#}");
+        }
+    }
+}
+
+/// `root` の下の `top` にある、組み立てたもの `p` を消す。使っている(`busy`)か、組み立てたものと言い切れなければ、消さずに false
+///
+/// `busy` には、いまの場所を渡す(消す直前には、脇に置いた場所になる)
+pub fn built(root: &Path, top: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
+    inside(root, top)?;
+    inside(top, p)?;
+    if !rebuildable(p) || busy(p)? || !only_built(p)? {
+        return Ok(false);
+    }
+    take(root, p, busy)
+}
+
+/// `root` のすぐ下の `p` を、丸ごと消す。使っていれば(`busy`)、消さずに false。ほかに無い git の変更があるか、見分けられなければ、
+/// わけを Err で返す
+pub fn work(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
+    inside(root, p)?;
+    ensure!(p.parent() == Some(root), "{} のすぐ下でない: {}", root.display(), p.display());
+    if busy(p)? {
+        return Ok(false);
+    }
+    // 上のリポジトリの作業の一部なら、中だけを見ても分からない
+    let ours = known_above(p, &["ls-files", "--cached", "--others", "--exclude-standard"])?;
+    ensure!(!ours, "上の git のリポジトリの作業が入っている: {}", p.display());
+    saved(p)?;
+    take(root, p, busy)
+}
+
+/// `p` が、`root` の中(そのものは含まない)にあり、途中にリンクが無い
+fn inside(root: &Path, p: &Path) -> Result<()> {
+    let rest = p.strip_prefix(root).ok().filter(|r| r.components().next().is_some());
+    let rest = rest.with_context(|| format!("{} の中でない: {}", root.display(), p.display()))?;
+    let mut at = root.to_path_buf();
+    for c in rest.components() {
+        ensure!(matches!(c, std::path::Component::Normal(_)), "場所の書き方がおかしい: {}", p.display());
+        at.push(c);
+        ensure!(std::fs::symlink_metadata(&at)?.is_dir(), "フォルダでない: {}", at.display());
+    }
+    Ok(())
+}
+
+/// `p` を消す。使っていれば、消さずに false。
+///
+/// 先に脇へ置いて(あとから使おうとしたものから見えなくして)から、もう一度確かめ、消すと決めたものだけを消す。確かめられないものと、
+/// 戻せないものは、脇に残す
+fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
+    if busy(p)? {
+        return Ok(false);
+    }
+    let mark = crate::session::random_base36(8)?;
+    let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
+    // 確かめているあいだに本体が終わっても、次の回に戻せるように、元の場所を指すリンクを置いておく(ディスクが
+    // 一杯でも作れるように、中身のあるファイルにしない)
+    let from = root.join(format!("{HELD}{mark}{FROM}"));
+    std::os::unix::fs::symlink(p, &from)?;
+    std::fs::rename(p, &held)?;
+    let used = busy(&held);
+    if matches!(used, Ok(false)) && !p.exists() {
+        std::fs::rename(&held, &gone)?;
+        let _ = std::fs::remove_file(&from);
+        remove(&gone)?;
+        return Ok(true);
+    }
+    ensure!(!p.exists(), "片付けているあいだに作り直されたので、前のものを {} に残した", held.display());
+    std::fs::rename(&held, p)?;
+    let _ = std::fs::remove_file(&from);
+    used.map(|_| false)
+}
+
+/// 前に、消している途中で本体が終わったものを片付ける:脇に置いただけのものは元の場所に戻し(ふさがっていれば、触らない)、消すと決めた
+/// ものは消す。`busy` は、いま使っているものか
+pub fn resume(root: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<()> {
+    for from in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
+        let name = from.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let Some(held) = name.strip_suffix(FROM).filter(|n| n.starts_with(HELD)).map(|n| root.join(n)) else {
+            continue;
+        };
+        let Ok(to) = std::fs::read_link(&from) else { continue };
+        if held.exists() && (to.exists() || !to.starts_with(root) || std::fs::rename(&held, &to).is_err()) {
+            eprintln!("garenne: 片付けの途中のものを戻せない: {}(元は {})", held.display(), to.display());
+            continue;
+        }
+        std::fs::remove_file(&from)?;
+    }
+    for p in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
+        let gone = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(GONE));
+        // 1つ消せなくても、残りは片付ける
+        if gone
+            && !busy(&p)?
+            && let Err(e) = remove(&p)
+        {
+            eprintln!("garenne: {e:#}");
+        }
+    }
+    Ok(())
+}
+
+/// 作り直せるもの:cargo の組み立て(cargo が印のファイルを置く)と、元になるファイルの隣にある、swift・zig・npm のもの
+pub fn rebuildable(p: &Path) -> bool {
+    let beside = |f: &str| p.parent().is_some_and(|d| d.join(f).is_file());
+    p.join("CACHEDIR.TAG").is_file()
+        || match p.file_name().and_then(|n| n.to_str()) {
+            Some(".build") => beside("Package.swift"),
+            Some(".zig-cache") => beside("build.zig"),
+            Some("node_modules") => beside("package.json"),
+            _ => false,
+        }
+}
+
+/// `b` の中に、人やエージェントが置いたもの(git のリポジトリや作業場所、git で管理しているファイル)が無いか
+fn only_built(b: &Path) -> Result<bool> {
+    fn has_git(p: &Path) -> Result<bool> {
+        for e in std::fs::read_dir(p)? {
+            let e = e?;
+            let bare = || p.join("HEAD").is_file() && p.join("objects").is_dir();
+            if e.file_name() == ".git" || (e.file_name() == "HEAD" && bare()) {
+                return Ok(true);
+            }
+            if e.file_type()?.is_dir() && has_git(&e.path())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    // swift が取ってきた依存も git の形で入っているが、中を直したものと見分けにくいので、残すほうに倒す
+    if has_git(b)? {
+        return Ok(false);
+    }
+    // 組み立てたものは、ふつう git が無視しているので、管理しているファイルだけを見る
+    Ok(!known_above(b, &["ls-files", "--cached"])?)
+}
+
+/// `p` が、上にあるリポジトリの一部か:リポジトリそのものの中(`.git` か bare)か、`list` で聞いて、`p` の中のファイルが出る。呼ぶ側が
+/// 渡した範囲によらず、いちばん上まで、全部のリポジトリに聞く
+fn known_above(p: &Path, list: &[&str]) -> Result<bool> {
+    let real = std::fs::canonicalize(p)?;
+    let bare = |a: &Path| a.join("HEAD").is_file() && a.join("objects").is_dir();
+    if real.components().any(|c| c.as_os_str() == ".git") || real.ancestors().skip(1).any(bare) {
+        return Ok(true);
+    }
+    for repo in real.ancestors().skip(1).filter(|a| a.join(".git").exists()) {
+        let path = real.strip_prefix(repo)?.to_str().context("名前が UTF-8 でない")?;
+        // 名前の大文字と小文字だけを変えてあっても見つける
+        let path = format!(":(top,literal,icase){path}");
+        if !ask_git(repo, false, &[list, &["--", &path]].concat())?.trim().is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `p` の中に、ほかに無い git の変更が無いことを確かめる。見分けられないものは、あるとみなす
+fn saved(p: &Path) -> Result<()> {
+    let git = p.join(".git");
+    // 外のリポジトリの作業場所か、サブモジュール。中の変更は、外のリポジトリとつながっている
+    ensure!(!git.is_file(), "git の作業場所がある: {}", p.display());
+    if git.is_dir() {
+        pushed(p, false)?;
+    } else if p.join("HEAD").is_file() && p.join("objects").is_dir() {
+        return pushed(p, true);
+    }
+    // 読めないフォルダの中は、分からない
+    for e in std::fs::read_dir(p)? {
+        let e = e?;
+        if e.file_type()?.is_dir() && e.file_name() != ".git" {
+            saved(&e.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// リポジトリ `p` に聞く。中が壊れていると、git は黙って上のフォルダのリポジトリを見に行くので、どれを見るかをいつも指す
+fn ask_git(p: &Path, bare: bool, args: &[&str]) -> Result<String> {
+    let at = if bare { p.to_path_buf() } else { p.join(".git") };
+    let (at, top) = (at.to_str().context("場所が UTF-8 でない")?, p.to_str().context("場所が UTF-8 でない")?);
+    let mut all = SAFE.to_vec();
+    all.extend(["--git-dir", at]);
+    if !bare {
+        all.extend(["--work-tree", top]);
+    }
+    all.extend(args);
+    crate::worktree::git_within(p, &all, Some(GIT))
+}
+
+/// リポジトリ `p` の変更が、全部コミットされ、外の置き場に送ってある
+fn pushed(p: &Path, bare: bool) -> Result<()> {
+    let ask = |args: &[&str]| ask_git(p, bare, args);
+    let none = |args: &[&str], what: &str| -> Result<()> {
+        ensure!(ask(args)?.trim().is_empty(), "{what}: {}", p.display());
+        Ok(())
+    };
+    // 外に作業場所を足してあると、消したときに、そちらが使えなくなる
+    let trees = ask(&["worktree", "list", "--porcelain"])?;
+    let trees = trees.lines().filter(|l| l.starts_with("worktree ")).count();
+    ensure!(trees <= 1, "ほかの作業場所がある: {}", p.display());
+    // 中身を比べるときにコマンドを動かすもの(filter)と、作業フォルダが別の場所のものは、確かめない
+    let set = ask(&["config", "--local", "--includes", "--name-only", "--list"])?;
+    let odd = |k: &str| k.starts_with("filter.") || k == "core.worktree";
+    ensure!(!set.lines().any(odd), "設定のせいで、変更を確かめられない: {}", p.display());
+    // 作業フォルダを外したサブモジュールの、送っていないコミットが残っていることがある
+    let modules = if bare { p.join("modules") } else { p.join(".git/modules") };
+    ensure!(!modules.exists(), "サブモジュールがある: {}", p.display());
+    if !bare {
+        // 「変更を見ない」印の付いたファイルの変更は、status に出ない
+        let quiet = |l: &str| l.starts_with(|c: char| c == 'S' || c.is_ascii_lowercase());
+        ensure!(!ask(&["ls-files", "-v"])?.lines().any(quiet), "変更を見ない印がある: {}", p.display());
+        none(&["status", "--porcelain", "--untracked-files=all"], "コミットしていない変更がある")?;
+        none(&["stash", "list"], "stash がある")?;
+    }
+    none(&["log", "--all", "HEAD", "--not", "--remotes=origin", "-1", "--format=%H"], "送っていないコミットがある")?;
+    let urls = ask(&["remote", "get-url", "--all", "origin"])?;
+    // この Mac の中だけのものは、送ったことにならない(一緒に消えるかもしれない)
+    let outside = |u: &str| u.starts_with("https://") || u.starts_with("ssh://") || u.starts_with("git@");
+    if urls.trim().is_empty() || !urls.lines().all(outside) {
+        bail!("送り先が、この Mac の外でない: {}", p.display());
+    }
+    Ok(())
+}
+
+/// 読むだけにしてあるフォルダ(証拠の写しなど)も消す
+pub(crate) fn remove(p: &Path) -> Result<()> {
+    // リンクの先は、ほかの人のものかもしれない
+    let m = std::fs::symlink_metadata(p).with_context(|| format!("消せない: {}", p.display()))?;
+    ensure!(m.is_dir() && m.uid() == unsafe { libc::getuid() }, "自分のフォルダでない: {}", p.display());
+    fn open(p: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(m) = std::fs::symlink_metadata(p) else { return };
+        if !m.is_dir() {
+            return;
+        }
+        if m.permissions().mode() & 0o700 != 0o700 {
+            let _ = std::fs::set_permissions(p, PermissionsExt::from_mode(0o700));
+        }
+        std::fs::read_dir(p).into_iter().flatten().flatten().for_each(|e| open(&e.path()));
+    }
+    open(p);
+    std::fs::remove_dir_all(p).with_context(|| format!("消せない: {}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("garenne-discard-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::canonicalize(d).unwrap()
+    }
+
+    /// 外に送ってあるものだけを、保存済みとみなす
+    #[test]
+    fn a_repository_counts_as_saved_only_when_everything_is_outside() {
+        let d = PathBuf::from("/tmp").join(format!("gcs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let r = d.join("a/b/repo");
+        std::fs::create_dir_all(&r).unwrap();
+        assert!(saved(&d).is_ok());
+        let git = |args: &[&str]| crate::worktree::git(&r, args).unwrap();
+        let commit = || {
+            git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"])
+        };
+        git(&["init", "-q"]);
+        commit();
+        assert!(saved(&d).is_err(), "送り先が無い");
+        git(&["remote", "add", "origin", "https://example.com/r.git"]);
+        assert!(saved(&d).is_err(), "送っていない");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(saved(&d).is_ok());
+        std::fs::write(r.join("new"), "x").unwrap();
+        assert!(saved(&d).is_err(), "足しただけのファイル");
+        std::fs::remove_file(r.join("new")).unwrap();
+        git(&["tag", "t"]);
+        assert!(saved(&d).is_ok());
+        commit();
+        assert!(saved(&d).is_err(), "あとのコミット");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        // origin でない送り先は、数えない
+        commit();
+        git(&["update-ref", "refs/remotes/here/main", "HEAD"]);
+        assert!(saved(&d).is_err(), "origin に無い");
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(saved(&d).is_ok());
+        git(&["config", "filter.x.clean", "touch /tmp/never"]);
+        assert!(saved(&d).is_err(), "コマンドを動かす設定");
+        git(&["config", "--unset", "filter.x.clean"]);
+        let out = PathBuf::from("/tmp").join(format!("gcw-{}", std::process::id()));
+        git(&["worktree", "add", "-q", "--detach", out.to_str().unwrap()]);
+        assert!(saved(&d).is_err(), "外に作業場所がある");
+        git(&["worktree", "remove", "--force", out.to_str().unwrap()]);
+        assert!(saved(&d).is_ok());
+        git(&["remote", "set-url", "origin", "/tmp/r.git"]);
+        assert!(saved(&d).is_err(), "この Mac の中だけ");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 組み立てたものの形をしていても、人やエージェントが置いたものが入っていれば、消さない
+    #[test]
+    fn built_folders_with_work_inside_are_kept() {
+        let d = PathBuf::from("/tmp").join(format!("gcb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let r = d.join("repo");
+        let put = |p: &str| {
+            std::fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
+            std::fs::write(r.join(p), "x").unwrap();
+        };
+        ["target/CACHEDIR.TAG", "target/debug/a", ".build/tool.ts"].iter().for_each(|p| put(p));
+        // Package.swift が隣に無い .build は、組み立てたものと言い切れない
+        assert!(rebuildable(&r.join("target")) && !rebuildable(&r.join(".build")));
+        let ok = || only_built(&r.join("target")).unwrap();
+        assert!(ok());
+        crate::worktree::git(&r, &["init", "-q"]).unwrap();
+        assert!(ok());
+        crate::worktree::git(&r, &["add", "-f", "target/debug/a"]).unwrap();
+        assert!(!ok(), "git で管理している");
+        crate::worktree::git(&r, &["rm", "-q", "--cached", "target/debug/a"]).unwrap();
+        assert!(ok());
+        put("target/wt/deep/.git");
+        assert!(!ok(), "中に作業場所がある");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 自分が作ったものだけが、手を放すと消える。読むだけにしたものも消し、残すと言ったものは残す
+    #[test]
+    fn what_was_made_here_goes_away_when_let_go() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("made");
+        let (a, b) = (Made::new(&d, "x").unwrap(), Made::new(&d, "x").unwrap());
+        let (at, kept) = (a.path().to_path_buf(), b.keep());
+        assert!(at != kept && std::fs::metadata(&at).unwrap().permissions().mode() & 0o777 == 0o700);
+        std::fs::create_dir(at.join("in")).unwrap();
+        std::fs::write(at.join("in/f"), "x").unwrap();
+        std::fs::set_permissions(at.join("in"), PermissionsExt::from_mode(0o500)).unwrap();
+        drop(a);
+        assert!(!at.exists() && kept.exists());
+        // 作ったあとで、リンクに替えられていれば、先のものも消さない
+        let c = Made::new(&d, "x").unwrap();
+        std::fs::remove_dir(c.path()).unwrap();
+        std::os::unix::fs::symlink(&kept, c.path()).unwrap();
+        drop(c);
+        assert!(kept.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 決めた場所の外・リンクの先・使っているものは、どの関数からも消えない
+    #[test]
+    fn nothing_outside_the_root_is_removed() {
+        let d = dir("out");
+        let root = d.join("root");
+        let put = |p: PathBuf| {
+            std::fs::create_dir_all(p.join("target")).unwrap();
+            std::fs::write(p.join("target/CACHEDIR.TAG"), "x").unwrap();
+        };
+        [root.join("a"), root.join("b/in"), d.join("other"), d.join("rootish")].into_iter().for_each(put);
+        std::os::unix::fs::symlink(d.join("other"), root.join("link")).unwrap();
+        let (free, used) = (|_: &Path| Ok(false), |_: &Path| Ok(true));
+        let up = root.join("a/../../other");
+        for p in [&root, &d, &d.join("other"), &d.join("rootish"), &root.join("link"), &up, &root.join("b/in")] {
+            assert!(work(&root, p, free).is_err(), "{}", p.display());
+        }
+        for top in [&root, &d.join("other"), &root.join("link"), &up] {
+            assert!(built(&root, top, &top.join("target"), free).is_err(), "{}", top.display());
+        }
+        let a = root.join("a");
+        assert!(built(&root, &a, &root.join("b/in/target"), free).is_err());
+        assert!(!built(&root, &a, &a.join("target"), used).unwrap() && !work(&root, &a, used).unwrap());
+        // 確かめられないものも消さない
+        assert!(work(&root, &a, |_: &Path| bail!("分からない")).is_err());
+        assert!(
+            [d.join("other"), d.join("rootish"), a.clone(), root.join("b/in")]
+                .iter()
+                .all(|p| p.join("target").exists())
+        );
+        assert!(built(&root, &a, &a.join("target"), free).unwrap() && a.exists());
+        assert!(work(&root, &a, free).unwrap() && !a.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 渡した範囲の外(上)にあるリポジトリの作業も、消さない
+    #[test]
+    fn work_of_a_repository_above_is_kept() {
+        let d = dir("above");
+        let r = d.join("repo");
+        let git = |args: &[&str]| crate::worktree::git(&r, args).unwrap();
+        for p in ["crates/x/target/CACHEDIR.TAG", "crates/x/target/mine", "src/a.rs", "new/b.rs", "old/c"] {
+            std::fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
+            std::fs::write(r.join(p), "x").unwrap();
+        }
+        std::fs::write(r.join(".gitignore"), "target\nold\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "src", ".gitignore"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]);
+        let free = |_: &Path| Ok(false);
+        assert!(work(&r, &r.join("src"), free).is_err(), "管理している");
+        assert!(work(&r, &r.join("new"), free).is_err(), "足しただけ");
+        let (top, target) = (r.join("crates"), r.join("crates/x/target"));
+        git(&["add", "-f", "crates/x/target/mine"]);
+        assert!(!built(&d, &top, &target, free).unwrap() && target.exists());
+        git(&["rm", "-q", "--cached", "crates/x/target/mine"]);
+        // 作業場所(.git がファイル)でも、同じに聞ける
+        let w = d.join("wt");
+        git(&["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
+        assert!(work(&w, &w.join("src"), free).is_err());
+        assert!(built(&d, &top, &target, free).unwrap() && !target.exists());
+        // リポジトリそのものの中
+        assert!(work(&r.join(".git"), &r.join(".git/objects"), free).is_err());
+        git(&["clone", "-q", "--bare", ".", d.join("x.git").to_str().unwrap()]);
+        assert!(work(&d.join("x.git"), &d.join("x.git/objects"), free).is_err());
+        // 外側のリポジトリだけが管理しているもの
+        let inner = r.join("in");
+        std::fs::create_dir_all(inner.join("old2")).unwrap();
+        std::fs::write(inner.join("old2/c"), "x").unwrap();
+        git(&["add", "in/old2/c"]);
+        crate::worktree::git(&inner, &["init", "-q"]).unwrap();
+        std::fs::write(inner.join(".gitignore"), "old2\n").unwrap();
+        assert!(work(&inner, &inner.join("old2"), free).is_err());
+        // 名前の大文字と小文字だけが、git の記録と違うもの
+        std::fs::rename(r.join("src"), r.join("SRC")).unwrap();
+        assert!(work(&r, &r.join("SRC"), free).is_err());
+        // 無視しているものは、作業でない
+        assert!(work(&r, &r.join("old"), free).unwrap());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}
