@@ -534,10 +534,12 @@ fn nothing_is_told_without_the_setting() {
 fn a_stuck_key_reader_is_called_only_once() {
     // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
     let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
-        // 残すのは、OP_ で始まる変数の名前と、引数の形だけ(値は、どこにも書かない)
+        // 残すのは、OP_ で始まる変数の名前・決まった値と同じか・引数の形だけ(値は、どこにも書かない)
         let op = format!(
-            "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[A-Z_]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
+            "#!/bin/sh\nn=$(env | sed -n 's/^\\(OP_[^=]*\\)=.*/\\1/p' | sort | tr '\\n' ' ')\n\
+             [ \"$OP_BIOMETRIC_UNLOCK_ENABLED\" = false ] && [ \"$5\" = '{}' ] && n=\"ok $n\"\n\
              echo \"$n$# $1 $2 ${{3%%=*}} $4 $6\" >> {}/ops\nexec sleep 60\n",
+            env!("CARGO_BIN_EXE_garenne"),
             dir.display()
         );
         std::fs::write(dir.join("op"), op).unwrap();
@@ -551,7 +553,9 @@ fn a_stuck_key_reader_is_called_only_once() {
             .env("GARENNE_FAKE_IDLE", dir.join("idle"))
             .env("GARENNE_PUSH_WAIT_MS", "8000")
             // 作り物。決めたもののほかは、環境にあっても op に渡らない
-            .envs(["OP_SERVICE_ACCOUNT_TOKEN", "OP_LOAD_DESKTOP_APP_SETTINGS", "OP_ACCOUNT"].map(|k| (k, "x")));
+            .envs(
+                ["OP_SERVICE_ACCOUNT_TOKEN", "OP_LOAD_DESKTOP_APP_SETTINGS", "OP_SESSION_example9"].map(|k| (k, "x")),
+            );
     };
     let (mut l, _t) = launch_with(more);
     let dir = l.core.dir.clone();
@@ -579,7 +583,7 @@ fn a_stuck_key_reader_is_called_only_once() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(
         ops(),
-        "OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 6 run --no-masking --env-file -- push-send\n",
+        "ok OP_BIOMETRIC_UNLOCK_ENABLED OP_SERVICE_ACCOUNT_TOKEN 6 run --no-masking --env-file -- push-send\n",
         "op に渡すものは、push.rs の OP_SETS と OP_KEEPS だけ"
     );
 

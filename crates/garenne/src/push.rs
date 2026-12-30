@@ -298,7 +298,7 @@ impl Settings {
             Ok(a) => a,
             Err(RecvTimeoutError::Timeout) => bail!(Stuck),
             Err(RecvTimeoutError::Disconnected) => bail!(
-                "通知の鍵を取り出せない。op がサインインしているか(サービスアカウントが読めるか)と、push.env.tpl の op:// の場所を見直す"
+                "通知の鍵を取り出せない。op がサービスアカウントで読めるか(人のサインインは使わない)と、push.env.tpl の op:// の場所を見直す"
             ),
         };
         match ready.why {
