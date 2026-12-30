@@ -5,21 +5,24 @@ struct GarenneApp: App {
     @UIApplicationDelegateAdaptor private var bell: Bell
     @State private var mac: Mac
     @State private var round: Round
+    @State private var board: Board
 
     init() {
         let mac = Mac(keep: KeychainKeep())
         _mac = State(initialValue: mac)
         _round = State(initialValue: Round(mac: mac))
+        _board = State(initialValue: Board(mac: mac))
     }
 
     var body: some Scene {
-        WindowGroup { RootView(mac: mac, round: round, bell: bell) }
+        WindowGroup { RootView(mac: mac, round: round, board: board, bell: bell) }
     }
 }
 
 struct RootView: View {
     let mac: Mac
     let round: Round
+    let board: Board
     let bell: Bell
     @Environment(\.scenePhase) private var phase
 
@@ -28,7 +31,7 @@ struct RootView: View {
             if mac.registration == nil {
                 PairView(mac: mac)
             } else {
-                AsksView(mac: mac, round: round)
+                AsksView(mac: mac, round: round, board: board)
             }
         }
         .veiled()
@@ -40,6 +43,7 @@ struct RootView: View {
         }
         .onChange(of: mac.registration) {
             round.reset()
+            board.reset()
             if mac.registration == nil { bell.stop() }
         }
         .onChange(of: mac.state) { round.tidy() }

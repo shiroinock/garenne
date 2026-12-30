@@ -131,7 +131,7 @@ struct RunView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if !ask.source.isEmpty { Text(ask.source).font(.subheadline).foregroundStyle(.secondary) }
                     Text(ask.question).font(.title2.bold()).textSelection(.enabled)
-                    AskText(ask: ask, mac: mac, sideways: $sideways)
+                    AskText(text: ask.background ?? "", images: ask.images, mac: mac, sideways: $sideways)
                     Spacer(minLength: 20)
                     choices(ask)
                 }
