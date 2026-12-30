@@ -16,6 +16,7 @@ fn doctor(l: &Launcher, args: &[&str]) -> String {
         .env("GARENNE_DATA_DIR", dir.join("data"))
         .env("GARENNE_PTY_SOCK", dir.join("pty.sock"))
         .env("GARENNE_WORKTREES", dir.join("wt"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
         .output()
         .unwrap();
     ok(&o)
@@ -151,7 +152,11 @@ fn the_doctor_finds_broken_records_leftover_processes_and_idle_slots() {
     let away = dir.join("away");
     let o = garenne()
         .arg("doctor")
-        .envs([("GARENNE_DATA_DIR", &away), ("GARENNE_WORKTREES", &dir.join("wt"))])
+        .envs([
+            ("GARENNE_DATA_DIR", &away),
+            ("GARENNE_WORKTREES", &dir.join("wt")),
+            ("XDG_CONFIG_HOME", &dir.join("config")),
+        ])
         .output()
         .unwrap();
     let text = ok(&o);
