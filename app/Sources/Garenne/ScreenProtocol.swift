@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 27
+let screenRevision: UInt32 = 29
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -717,6 +717,8 @@ struct RunView: Codable, Equatable, Sendable {
     var note: String?
     /// 出力(`task_file` で開く)
     var output: String?
+    /// だれが(エージェント・モデル・重さ)、どうして選ばれて進めたか。人に見せる文(記録が無ければ無し。版 29 から)
+    var picked: String?
     /// まだ終わっていなければ無し
     var result: RunResult?
     var startedMs: UInt64
@@ -733,6 +735,7 @@ struct RunView: Codable, Equatable, Sendable {
         case name
         case note
         case output
+        case picked
         case result
         case startedMs = "started_ms"
         case ticket
@@ -1173,6 +1176,8 @@ struct SessionView: Codable, Equatable, Sendable {
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
     var pane: Bool?
+    /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
+    var picked: String?
     /// 持ち手のセッションの ID と、持ち手のソケット
     var pty: String
     var ptySock: String
@@ -1208,6 +1213,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case id
         case lastRole = "last_role"
         case pane
+        case picked
         case pty
         case ptySock = "pty_sock"
         case readOnly = "read_only"

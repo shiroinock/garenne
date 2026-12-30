@@ -332,6 +332,7 @@ private struct RunDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let p = run.picked { Text(KanbanText.picked + p).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if let n = run.note { Text(n).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             if !run.checks.isEmpty { Text(KanbanText.checks + run.checks.joined(separator: "、")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             ForEach(Array(run.findings.enumerated()), id: \.offset) { _, f in

@@ -96,6 +96,9 @@ pub struct RunView {
     /// どのチケットのものか(分からなければ無し。版 17 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// だれが(エージェント・モデル・重さ)、どうして選ばれて進めたか。人に見せる文(記録が無ければ無し。版 29 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
@@ -191,6 +194,7 @@ fn run(r: &StepRun, name: &str) -> RunView {
         verified: r.verify.as_ref().map(verified).unwrap_or_default(),
         output: r.output.clone(),
         ticket: None,
+        picked: r.made.as_ref().map(crate::pick::Made::text),
     }
 }
 

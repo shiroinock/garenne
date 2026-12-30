@@ -57,7 +57,7 @@ nix develop -c cargo build --manifest-path "$b/Cargo.toml" --target-dir "$b/targ
 
 ### 仕事の振り分け(プロファイル・枠)
 
-エージェントの選び方を変えたときは、`crates/garenne/profiles/pace.toml` を置き場の `profiles.toml` に写し、次を見る。どれに渡したかと、わけは `garenne task show` に出る。
+エージェントの選び方を変えたときは、`crates/garenne/profiles/pace.toml` を置き場の `profiles.toml` に写し、次を見る。どれに渡したかと、わけは `garenne task show` に出る。枠の数字は記録(`usage.jsonl`)からも読むので、場面ごとに新しい置き場を作る(前の場面の数字が残ると、週の途中で枠が戻されたと見て、替わらない)。
 
 - 枠の差で替わるとき・替わらないとき(差が小さい・数字が古い・週が始まったばかり・95% 以上使った)。
 - レビューの指摘を受けて直し、別の commit になったあとの最後のレビューが、実装と別のほうになる。

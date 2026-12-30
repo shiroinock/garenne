@@ -152,9 +152,9 @@ impl Pace {
         self.week.elapsed - f64::from(self.week.used)
     }
 
-    /// リセットまで、1日あたりに使ってよい割合(%)
+    /// リセットまで、1日あたりに使ってよい割合(%)。1日を切ったら、残りの全部(残っている量を超えないように)
     pub fn per_day(&self) -> f64 {
-        f64::from(100 - self.week.used.min(100)) / (self.rest() / DAY as f64)
+        f64::from(100 - self.week.used.min(100)) / (self.rest() / DAY as f64).max(1.0)
     }
 }
 

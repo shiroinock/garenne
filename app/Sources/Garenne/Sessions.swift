@@ -572,7 +572,7 @@ struct SessionRow: View {
                     .help("済んでいない知らせ")
             }
         }
-        .help("\(name)\n\(session.id)\n\(session.cwd)")
+        .help([name, session.picked, session.id, session.cwd].compactMap { $0 }.joined(separator: "\n"))
     }
 
     private var color: Color {

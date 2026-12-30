@@ -95,6 +95,27 @@ pub struct Step {
     pub tokens: u64,
 }
 
+/// モデルごとの数字。作る段と、見る段(レビュー・動かして確かめる)は分ける
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Model {
+    pub agent: String,
+    /// CLI の既定のものなら無し
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// 見る段か
+    pub checks: bool,
+    /// 段の長さ(人や列を待った長さも入る)
+    pub ran: Span,
+    /// 作る段なら、後ろの段で落ちて直しに戻った回数。見る段なら、答えを使えなかった回数
+    pub redone: usize,
+    /// 採用した重い指摘の数。作る段なら受けた数、見る段なら出した数
+    pub findings: usize,
+    /// 使ったトークンの数(分かった分だけ。作る段では分からない)
+    pub tokens: u64,
+    /// 動いていたあいだに増えた、週の枠の割合(%。目安)
+    pub week: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Numbers {
     /// 合計の長いものから
@@ -110,6 +131,8 @@ pub struct Numbers {
     #[serde(default)]
     pub guess_missed: usize,
     pub steps: Vec<Step>,
+    #[serde(default)]
+    pub models: Vec<Model>,
     #[serde(default)]
     pub verify: Verify,
     /// チケットを書いてから、はじめて渡すまで
@@ -320,6 +343,7 @@ impl Records {
         let mut n = Numbers { commands: self.commands(&within), steps: self.steps(&within), ..Default::default() };
         (n.short_waited, n.long_waited) = self.heavy_waits(&within);
         self.guesses(&within, &mut n);
+        n.models = self.models(&within);
         n.verify = self.verify(&within);
         self.tickets(&within, &mut n);
         self.questions(&within, &mut n);
@@ -434,6 +458,66 @@ impl Records {
             all.into_iter().map(|(name, (ran, s))| Step { name, ran: Span::of(ran), ..s }).collect();
         out.sort_by_key(|s| std::cmp::Reverse(s.ran.total_ms));
         out
+    }
+
+    /// だれが進めたかの分かる段だけを数える
+    fn models(&self, within: &impl Fn(u64) -> bool) -> Vec<Model> {
+        type Key = (&'static str, Option<String>, bool);
+        let mut all: BTreeMap<Key, (Vec<u64>, Model)> = BTreeMap::new();
+        for (_, task) in &self.tasks {
+            let mut flow: Option<Flow> = None;
+            let mut flows = Vec::new();
+            for (at_ms, ev) in flow_events(task) {
+                if matches!(ev, FlowEvent::Started { .. }) {
+                    flows.extend(flow.take());
+                }
+                crate::flow::apply(&mut flow, at_ms, ev);
+            }
+            for f in flows.into_iter().chain(flow) {
+                // いま見られている変更を作ったもの
+                let mut maker: Option<Key> = None;
+                for r in f.runs {
+                    let Some(m) = &r.made else { continue };
+                    let checks = m.session.is_none();
+                    let key: Key = (m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), checks);
+                    let before = if checks { maker.clone() } else { maker.replace(key.clone()) };
+                    let Some(ended) = r.ended_ms.filter(|e| within(*e)) else { continue };
+                    if let Some(k) = before.clone().filter(|_| !checks) {
+                        all.entry(k).or_default().1.redone += 1;
+                    }
+                    let heavy = r.review.as_ref().map_or(0, |v| {
+                        let taken = |n: u32| v.judgements.iter().any(|j| j.finding == n && j.accept);
+                        v.numbered()
+                            .filter(|(n, f)| f.severity == crate::review::Severity::Important && taken(*n))
+                            .count()
+                    });
+                    if let Some(k) = before.filter(|_| checks && heavy > 0) {
+                        all.entry(k).or_default().1.findings += heavy;
+                    }
+                    let (ran, n) = all.entry(key).or_default();
+                    n.findings += heavy;
+                    match r.result {
+                        Some(RunResult::Skipped | RunResult::Interrupted) => continue,
+                        Some(RunResult::Void) => n.redone += checks as usize,
+                        _ => {}
+                    }
+                    ran.push(ended.saturating_sub(r.started_ms));
+                    let used = r.review.and_then(|r| r.usage).or(r.verify.and_then(|v| v.usage));
+                    n.tokens += used.map_or(0, |u| u.total);
+                    let spent = crate::usage::spent(&self.usage, |at| (r.started_ms..=ended).contains(&at));
+                    let week = spent.iter().find(|u| u.agent == m.agent.name() && u.name == "週");
+                    n.week += week.map_or(0, |u| u.spent);
+                }
+            }
+        }
+        let of = |((agent, model, checks), (ran, n)): (Key, (Vec<u64>, Model))| Model {
+            agent: agent.into(),
+            model,
+            checks,
+            ran: Span::of(ran),
+            ..n
+        };
+        all.into_iter().map(of).collect()
     }
 
     fn verify(&self, within: &impl Fn(u64) -> bool) -> Verify {
@@ -781,13 +865,14 @@ pub struct Report {
 }
 
 /// 数字に入っていないもの
-const NOTES: [&str; 8] = [
+const NOTES: [&str; 9] = [
     "列を使えずに並ばずに流したものは、記録が無いので入っていない",
     "本体がいないあいだに終わったものは、待った長さだけ入り、流した長さと終わり方は入っていない",
     "終わり方が残るのは macOS だけで、本体が流した段のものは、段の数字に入る",
     "枠を使った割合は、本体が動いて聞けたあいだの分。聞けないうちに 0% に戻ったなら、戻る前の分は入っていない",
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
     "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
+    "モデルごとの週の枠は目安。動いていたあいだに枠が増えた割合で、同じときに動いたほかの仕事の分も混ざる。だれが進めたかの記録が無い段は入っていない",
     "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
@@ -876,6 +961,32 @@ pub fn print(r: &Report) {
             old.waived,
             s.tokens,
             old.tokens
+        );
+    }
+    println!("\nモデルごと(だれ\t回数\t真ん中\t直しに戻った・使えなかった\t採用した重い指摘\tトークン\t週の枠の目安)");
+    let same = |a: &Model, b: &Model| (&a.agent, &a.model, a.checks) == (&b.agent, &b.model, b.checks);
+    let gone = b.models.iter().filter(|o| !n.models.iter().any(|m| same(m, o)));
+    let gone =
+        gone.map(|o| Model { agent: o.agent.clone(), model: o.model.clone(), checks: o.checks, ..Default::default() });
+    for m in n.models.iter().cloned().chain(gone) {
+        let old = b.models.iter().find(|o| same(o, &m)).cloned().unwrap_or_default();
+        println!(
+            "  {} {}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}({})\t{}%({}%)",
+            m.agent,
+            crate::visible_line(m.model.as_deref().unwrap_or("既定のモデル")),
+            if m.checks { "見る" } else { "作る" },
+            m.ran.count,
+            old.ran.count,
+            len(&m.ran),
+            len(&old.ran),
+            m.redone,
+            old.redone,
+            m.findings,
+            old.findings,
+            m.tokens,
+            old.tokens,
+            m.week,
+            old.week
         );
     }
     let (v, old) = (&n.verify, &b.verify);
@@ -1193,6 +1304,54 @@ mod tests {
         let n = Records { tasks: vec![("t-a".into(), events)], ..records() }.period(T, T + 100).numbers.verify;
         assert_eq!((n.void.count, n.void.total_ms, n.passed.count, n.runs), (1, 40, 0, 1));
         assert_eq!((n.spent.thinking_ms, n.spent.tools["swift build"]), (10, 20));
+    }
+
+    #[test]
+    fn models_are_compared_by_what_they_made_and_checked() {
+        let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
+        let run = |at: u64, n: u32| flow(at, json!({ "k": "run", "n": n, "head": "h" }));
+        let made = |at: u64, n: u32, session: Option<&str>, agent: &str, model: &str| {
+            let pick = json!({ "model": model, "why": { "by": "first", "profile": "p" } });
+            flow(at, json!({ "k": "made", "n": n, "made": { "session": session, "agent": agent, "pick": pick } }))
+        };
+        let to = |at: u64, n: u32, step: &str| {
+            flow(at, json!({ "k": "ended", "n": n, "result": "passed", "next": { "to": "step", "step": step } }))
+        };
+        let finding = |s: &str| json!({ "severity": s, "file": "a", "line": 1, "summary": "s", "scenario": "c" });
+        let review = json!({ "agent": "codex", "tier": "heavy", "findings": [finding("important"), finding("important"), finding("nit")],
+            "usage": { "total": 50 } });
+        let judged = json!([{ "finding": 1, "accept": true }, { "finding": 2, "accept": false }]);
+        let events = vec![
+            flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" })),
+            run(T, 1),
+            made(T + 9, 1, Some("claude-a"), "claude", "m"),
+            to(T + 10, 1, "eye"),
+            run(T + 10, 2),
+            made(T + 10, 2, None, "codex", "x"),
+            flow(T + 30, json!({ "k": "reviewed", "n": 2, "review": review })),
+            flow(
+                T + 31,
+                json!({ "k": "judged", "n": 2, "judgements": judged, "next": { "to": "step", "step": "impl" } }),
+            ),
+            run(T + 31, 3),
+            made(T + 40, 3, Some("codex-b"), "codex", "x"),
+            to(T + 41, 3, "eye"),
+        ];
+        let week = |at_ms: u64, used: u32| {
+            let windows = vec![crate::usage::UsageWindow { name: "週".into(), used, resets_ms: Some(T + 9 * DAY) }];
+            crate::usage::Line { at_ms, agent: crate::session::Agent::Codex, windows, why: None }
+        };
+        let usage = vec![week(T, 10), week(T + 20, 12), week(T + 50, 20)];
+        let n = Records { tasks: vec![("t-a".into(), events)], usage, ..records() }.period(T, T + 100).numbers;
+        let got = |agent: &str, checks: bool| {
+            let m = n.models.iter().find(|m| m.agent == agent && m.checks == checks).unwrap();
+            (m.ran.total_ms, m.redone, m.findings, m.tokens, m.week)
+        };
+        assert_eq!(n.models.len(), 3);
+        // 指摘を受けて直しに戻ったのは、はじめに作ったほう
+        assert_eq!(got("claude", false), (10, 1, 1, 0, 0));
+        assert_eq!(got("codex", true), (20, 0, 1, 50, 2));
+        assert_eq!(got("codex", false), (10, 0, 0, 0, 0));
     }
 
     #[test]
