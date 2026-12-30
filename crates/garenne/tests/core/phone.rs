@@ -128,6 +128,7 @@ pub fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Comman
         .env("GARENNE_PHONE_PORT", "0")
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
     more(&l.core.dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &l.core.dir);
@@ -571,7 +572,10 @@ fn a_stuck_key_reader_is_called_only_once() {
     l.crash();
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
     cmd.env("GARENNE_FAKE_TAILSCALED", dir.join("tailscaled.sock")).env("GARENNE_PHONE_PORT", "0");
-    cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_ROOM_POLL_MS", "0");
+    cmd.env("GARENNE_USAGE_POLL_MS", "0")
+        .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_ROOM_POLL_MS", "0");
     more(&dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &dir);
     wait_sock(&l.core.sock());

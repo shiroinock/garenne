@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 26
+let screenRevision: UInt32 = 27
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -1420,6 +1420,8 @@ struct TicketView: Codable, Equatable, Sendable {
     var repo: String
     /// 書いたときに添えた、着手してよいという人の言葉(版 19 から)
     var said: String?
+    /// 短い名前(まだ付いていなければ無し。版 26 から)
+    var short: String?
     /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     var sole: Bool?
@@ -1444,6 +1446,7 @@ struct TicketView: Codable, Equatable, Sendable {
         case prs
         case repo
         case said
+        case short
         case sole
         case state
         case steps

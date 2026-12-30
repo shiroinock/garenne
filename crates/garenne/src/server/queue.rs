@@ -172,9 +172,10 @@ pub(super) async fn monitor(core: &Arc<Core>) -> Result<crate::monitor::Monitor>
     let from = crate::store::now_ms().saturating_sub(crate::monitor::SPAN_MS);
     let done = with_queue(core, move |q| q.done_since(from)).await?;
     let queue = queue_view(core).await?;
+    let names = with_tickets(core, |ts| Ok(ts.task_names())).await?;
     let now = crate::store::now_ms();
     let c = core.clone();
-    let made = move || crate::monitor::make(&crate::load::read(&c.data_dir, from, now), &done, &queue, now);
+    let made = move || crate::monitor::make(&crate::load::read(&c.data_dir, from, now), &done, &queue, &names, now);
     Ok(tokio::task::spawn_blocking(made).await?)
 }
 
@@ -187,8 +188,10 @@ pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
     let by: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.by.clone()).collect();
+    let names = with_tickets(core, |ts| Ok(ts.task_names())).await?;
     let titles = with_tasks(core, move |t| {
-        Ok(tasks.iter().map(|id| Some(t.get(id.as_deref()?)?.title.clone())).collect::<Vec<_>>())
+        let name = |r: &crate::task::TaskRec| names.get(&r.id).unwrap_or(&r.title).clone();
+        Ok(tasks.iter().map(|id| t.get(id.as_deref()?).map(name)).collect::<Vec<_>>())
     })
     .await?;
     let roles =

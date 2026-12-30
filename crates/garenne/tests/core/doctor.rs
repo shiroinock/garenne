@@ -44,6 +44,7 @@ fn elsewhere(dir: &Path, task: &str) -> Kill {
         .env("GARENNE_TASK_ID", task)
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
+        .env("GARENNE_NAMES_POLL_MS", "0")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
