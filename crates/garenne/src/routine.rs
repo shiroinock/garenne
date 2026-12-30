@@ -25,7 +25,7 @@ pub struct Config {
     /// どうなっていてほしいか(チケットの説明になる)
     pub goal: String,
     /// いつ(rrule のうち、毎日と曜日だけ)
-    #[schemars(with = "String")]
+    #[schemars(with = "String", extend("x-words" = WORDS))]
     pub when: When,
     /// 手元のリポジトリの場所(絶対パスか `~/`)
     pub repo: String,
@@ -63,8 +63,6 @@ impl Config {
 /// 時刻はこの Mac の時刻
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
-// 書き方を足したら、ここにも足す(前の版が読めるかを比べる)
-#[schemars(extend("x-words" = ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY", "BYHOUR", "BYMINUTE"]))]
 pub struct When {
     /// 日曜から
     days: [bool; 7],
@@ -72,6 +70,9 @@ pub struct When {
     hours: Vec<u8>,
     minute: u8,
 }
+
+/// 使える書き方。足したら、ここにも足す(前の版が読めるかを、[`crate::records`] が比べる)
+const WORDS: [&str; 5] = ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY", "BYHOUR", "BYMINUTE"];
 
 const DAYS: [(&str, &str); 7] =
     [("SU", "日"), ("MO", "月"), ("TU", "火"), ("WE", "水"), ("TH", "木"), ("FR", "金"), ("SA", "土")];

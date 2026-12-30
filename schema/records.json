@@ -5,7 +5,11 @@
     {
       "grave": [
         "created",
-        "pr_planned"
+        "pr_planned",
+        "answered",
+        "held",
+        "flow",
+        "left_found"
       ],
       "label": "タスク",
       "line": 1,
@@ -2790,7 +2794,7 @@
       "label": "ワークフローの段",
       "line": 0,
       "name": "events.jsonl の def",
-      "on_unknown": "skip",
+      "on_unknown": "halt",
       "reads": {
         "$defs": {
           "Builtin": {
@@ -4584,7 +4588,10 @@
       "rewritten": false
     },
     {
-      "grave": [],
+      "grave": [
+        "started",
+        "left"
+      ],
       "label": "重い処理の列",
       "line": 1,
       "name": "queue.jsonl",
@@ -5313,7 +5320,14 @@
                 "type": "string"
               },
               "when": {
-                "type": "string"
+                "type": "string",
+                "x-words": [
+                  "FREQ=DAILY",
+                  "FREQ=WEEKLY",
+                  "BYDAY",
+                  "BYHOUR",
+                  "BYMINUTE"
+                ]
               }
             },
             "required": [

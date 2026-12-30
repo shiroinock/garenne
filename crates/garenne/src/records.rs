@@ -22,6 +22,8 @@ pub enum OnUnknown {
     Reset,
     /// 分からないものとして、慎重な側にする
     Careful,
+    /// 進めていたものを止めて、人に聞く(新しい版に戻っても、答えるまで止まったまま)
+    Halt,
 }
 
 /// 1つの記録
@@ -101,7 +103,7 @@ pub fn shapes() -> Shapes {
     let [pr_told, reverts_told] = crate::server::told_shapes();
     let mut records = vec![
         one("events.jsonl", "タスク", Skip, crate::task::shape()),
-        one("events.jsonl の def", "ワークフローの段", Skip, crate::workflow::shape()),
+        one("events.jsonl の def", "ワークフローの段", Halt, crate::workflow::shape()),
         one("decisions.jsonl", "決めたこと", Skip, crate::task::decision_shape()),
         one("tickets.jsonl", "チケット", Skip, crate::ticket::shape()),
         one("questions.jsonl", "質問", Skip, crate::question::shape()),
@@ -121,10 +123,14 @@ pub fn shapes() -> Shapes {
     ];
     for r in &mut records {
         r.rewritten = r.name.ends_with(".json");
-        if r.label == "タスク" {
-            // 立てた行が読めなければ、タスクごと見えない。予定の PR は、いちばん大きい番号の次を取る
-            r.grave = ["created", "pr_planned"].map(String::from).into();
-        }
+        // 立てた行(読めなければ、タスクごと見えない)と、読めた行を数えて次の番号を決めるもの
+        let grave: &[&str] = match r.name.as_str() {
+            // PR の番号(`answered` の中にも入る)・残した仕事の番号・ワークフローの回と質問の番号
+            "events.jsonl" => &["created", "pr_planned", "answered", "held", "flow", "left_found"],
+            "queue.jsonl" => &["started", "left"],
+            _ => &[],
+        };
+        r.grave = grave.iter().map(|s| s.to_string()).collect();
     }
     Shapes { core: crate::proto::VERSION, holder: garenne_pty::proto::VERSION, records }
 }
@@ -221,6 +227,7 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
                 OnUnknown::Careful => {
                     (Verdict::Hides, "あれば、決めてあったことが分からないとみなし、聞くことが増える")
                 }
+                OnUnknown::Halt => (Verdict::Loses, "使っていれば、そこで止まって、人の答えを待つ"),
                 OnUnknown::Reset => (Verdict::Loses, "あれば、覚えていたことを全部捨てる(やり直しになる)"),
             };
             add(v, format!("{}:前の版が読めない行がある({})。{what}", n.label, d.unread.join("、")));
@@ -498,6 +505,8 @@ pub(crate) fn without_record_only(mut schema: Value) -> Value {
                     req.retain(|r| !gone.iter().any(|g| r == g));
                 }
             }
+            // 前の版と比べるためだけの印
+            m.retain(|k, _| !k.starts_with("x-"));
             m.values_mut().for_each(drop_marked);
         } else if let Value::Array(a) = v {
             a.iter_mut().for_each(drop_marked);
@@ -781,13 +790,21 @@ mod tests {
         let without = |t: &'static str| {
             move |r: &mut Shape| r.reads["oneOf"].as_array_mut().unwrap().retain(|k| k["properties"]["t"]["const"] != t)
         };
-        assert_eq!(old("events.jsonl", &without("pr_planned")).verdict, Verdict::Loses);
+        for t in ["pr_planned", "answered", "held", "flow"] {
+            assert_eq!(old("events.jsonl", &without(t)).verdict, Verdict::Loses, "{t}");
+        }
+        assert_eq!(old("queue.jsonl", &without("started")).verdict, Verdict::Loses);
         assert_eq!(old("events.jsonl", &without("closed")).verdict, Verdict::Hides);
         // 丸ごと書き直すものは、知らない欄を消す
         let a = old("push.json", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove("open")));
         assert_eq!(a.verdict, Verdict::Loses, "{a:?}");
         // 文字の中の言葉
         let a = old("queue.jsonl", &|r| drop(r.reads["$defs"]["Need"]["x-words"].as_array_mut().unwrap().pop()));
+        assert_ne!(a.verdict, Verdict::Clean, "{a:?}");
+        let a = old("routines.jsonl", &|r| {
+            let when = &mut r.reads["$defs"]["RoutineConfig"]["properties"]["when"];
+            when["x-words"].as_array_mut().unwrap().pop();
+        });
         assert_eq!(a.verdict, Verdict::Hides, "{a:?}");
     }
 
