@@ -133,7 +133,9 @@ impl Viewers {
         let fresh = || self.changes.iter().filter(|c| c.seq > seen);
         // 同じ位置で何度も替わっていても、1つずつ知らせる(つないで持ち主になったことを飛ばすと、そのあとほかの画面に
         // 替わったのか、つなぐ前の頃の知らせなのかを、画面の側で見分けられない)
-        (fresh().find(|c| c.at <= off).copied(), fresh().find(|c| c.at > off).map(|c| c.at))
+        // 1つずつ知らせるあいだは、出力を送らせない(もう替わった大きさのまま、いまの出力を送らないように)
+        let now = fresh().find(|c| c.at <= off).copied();
+        (now, fresh().find(|c| now.is_none_or(|n| c.seq > n.seq)).map(|c| c.at))
     }
 
     /// その変更で、その画面が持ち主になっているか

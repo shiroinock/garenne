@@ -354,6 +354,7 @@ fn a_terminal_steps_aside_and_comes_back() {
         got.push_str(if kind == proto::OUT_DATA { std::str::from_utf8(&b).unwrap() } else { "" });
     }
     // 端末が自分で返す応答では戻らず、キーを打つと戻る。そのキーは、中に届かない
+    std::thread::sleep(Duration::from_millis(600));
     keys.write_all(b"\x1b[1;1R").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     keys.write_all(b"\r").unwrap();
@@ -367,6 +368,7 @@ fn a_terminal_steps_aside_and_comes_back() {
     // 断りのあいだに貼り付けた長いものは、続きも届かない。分かれて届いた応答では戻らない
     phone.get_mut().write_all(&proto::encode_frame(proto::FRAME_OWN, b"")).unwrap();
     shown("ほかの画面(40×20)で使っている");
+    std::thread::sleep(Duration::from_millis(600));
     keys.write_all(b"\x1b[?0u\x1b[1;").unwrap();
     std::thread::sleep(Duration::from_millis(300));
     keys.write_all(b"1R").unwrap();

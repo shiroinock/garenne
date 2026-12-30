@@ -254,6 +254,9 @@ async fn discard(typed: &mut tokio::sync::mpsc::Receiver<Vec<u8>>) -> std::conve
 /// 流し直しが途切れてから、これだけ待っても持ち主になった知らせが来なければ、もう来ない
 const SETTLE: Duration = Duration::from_secs(3);
 
+/// 断りを出してから、前から届きかけていた入力が出そろうまで
+const IN_FLIGHT: Duration = Duration::from_millis(500);
+
 /// 端末を、立てたばかりの様子に戻す
 const RESET: &[u8] = b"\x1bc";
 
@@ -304,26 +307,48 @@ async fn carry(
     };
     // ほかの画面が大きさを決めているか
     let away = std::cell::Cell::new(false);
+    let since = std::cell::Cell::new(tokio::time::Instant::now());
     // つなぐと持ち主になるが、その知らせの前に、流し直す出力の頃の(ほかの画面のものだった)大きさの知らせが届く。それは、いま
     // ほかの画面が使っているのではない
     let (owned, last) = (std::cell::Cell::new(false), std::cell::Cell::new(None));
     let step_aside = async |(c, r): (u16, u16)| {
+        since.set(tokio::time::Instant::now());
         away.set(true);
         show(&[RESET, elsewhere(c, r).as_bytes()].concat()).await
     };
 
+    // 断りを出しているあいだに届いた入力。人が打ったものなら、戻る合図にする(端末が自分で返す応答では戻らない)
+    let half = std::cell::RefCell::new(Vec::new());
+    let back = |b: Vec<u8>| {
+        // 替わる前から届きかけていたもの(貼り付けの続き、マウスの動き、応答の後半)は、断りを見て打ったものではない
+        if since.get().elapsed() < IN_FLIGHT {
+            return false;
+        }
+        let mut half = half.borrow_mut();
+        half.extend(b);
+        let n = replies(&half);
+        n.map(|n| half.drain(..n)).is_none()
+    };
     let input = async {
-        // 分かれて届いた応答の、前半
-        let mut half = Vec::new();
         while let Some(b) = typed.recv().await {
+            // 見えていないところに打たせない
             if away.get() {
-                // 見えていないところに打たせない。打ったこと自体は、戻る合図にする(端末が自分で返す応答では戻らない)
-                half.extend(b);
-                match replies(&half) {
-                    Some(n) => drop(half.drain(..n)),
-                    None => return End::Back,
+                if back(b) {
+                    return End::Back;
                 }
-            } else if write(proto::FRAME_INPUT, b).await.is_err() {
+                continue;
+            }
+            let send = write(proto::FRAME_INPUT, b);
+            tokio::pin!(send);
+            // 中のプログラムが読まずに詰まっていても、断りからは戻れるように、入力を見続ける
+            let sent = loop {
+                tokio::select! {
+                    r = &mut send => break r,
+                    Some(b) = typed.recv(), if away.get() => if back(b) { return End::Back },
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+            };
+            if sent.is_err() {
                 break;
             }
         }
