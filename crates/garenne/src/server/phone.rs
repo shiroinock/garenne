@@ -496,7 +496,17 @@ async fn route(
             }
             Err(why) => refuse(StatusCode::BAD_REQUEST, why),
         },
-        (true, "/api/state") => state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
+        (true, "/api/state") => {
+            let r = state(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e));
+            // いまの一覧をもう持っているなら、開いて通知を片付けたあと。頼まれただけでは、届いたか分からない
+            if r.status() == StatusCode::NO_CONTENT {
+                let id = device.id.clone();
+                if let Err(e) = with_push(core, move |p| p.opened(&id)).await {
+                    eprintln!("garenne: {e:#}");
+                }
+            }
+            r
+        }
         (true, "/api/board") => board_for_phone(core, req.uri().query()).await.unwrap_or_else(|e| failed(&e)),
         (false, "/api/pick") => pick_from_phone(core, device, &token, node, busy, req).await,
         (true, p) if p.starts_with("/api/image/") => image(core, p["/api/image/".len()..].to_string()).await,
@@ -781,7 +791,7 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
             let got = match given {
                 Ok(true) => sender.answer(),
                 Ok(false) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     continue;
                 }
                 Err(e) => Err(e),
@@ -791,14 +801,14 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
                     eprintln!("garenne: iPhone の通知の届け先を捨てた: {}", a.why.unwrap_or_default());
                     push().gone(&id, &to)?;
                 }
-                Ok(crate::push::Answer { why: None, .. }) => {}
+                Ok(crate::push::Answer { why: None, .. }) => push().done(&id, note)?,
                 Ok(a) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     trouble = a.why;
                 }
                 // 子が答えないなら、ほかの端末にも送れない
                 Err(e) => {
-                    push().undo(&id, old);
+                    push().undo(&id, old, note);
                     return Err(e);
                 }
             }
