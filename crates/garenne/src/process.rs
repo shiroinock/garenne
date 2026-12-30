@@ -319,12 +319,14 @@ pub(crate) struct Family {
     /// 終わるよう頼んだ(SIGTERM を送った)もの
     asked: std::collections::HashSet<(u32, u64)>,
     mark: Option<String>,
+    /// `whole` の頭の親(頭が終わったあとも、同じ親の隣のものを見分けるため)
+    beside: Option<u32>,
 }
 
 impl Family {
     /// `root` は、頭の PID と、立てたときに見た立った時刻(あとから引き直すと、番号を使い回した別のものを頭とみなす)
     pub fn new(root: Option<(u32, u64)>, mark: Option<&str>) -> Family {
-        Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
+        Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into), beside: None }
     }
 
     /// 人が止めるコマンド `root` と、一緒に止めるもの。子孫と、コマンドがグループの頭なら、同じグループで親と離れて残ったもの。
@@ -338,7 +340,13 @@ impl Family {
     /// 同じく、いまの分を覚え直す
     pub fn look_whole(&mut self, root: u32) {
         let all = running();
-        let left = |p: &&Running| p.parent == 1 && p.pid != root && group_of(p.pid) == Some(root);
+        // 離れたものの親は、1 か、Linux では `systemd --user` など。`root` と同じ親のもの(パイプの隣)と、グループの中に親がいるものは違う
+        self.beside = self.beside.or_else(|| Some(all.iter().find(|p| p.pid == root)?.parent));
+        let beside = self.beside;
+        // 親が分からなければ、1 のものだけにする(隣のものを巻き込まないように)
+        let alone =
+            |parent: u32| parent == 1 || (beside.is_some_and(|b| b != parent) && group_of(parent) != Some(root));
+        let left = |p: &&Running| p.pid != root && group_of(p.pid) == Some(root) && alone(p.parent);
         self.seen.extend(all.iter().filter(left).map(|p| (p.pid, p.start)));
         self.add(&all);
     }
