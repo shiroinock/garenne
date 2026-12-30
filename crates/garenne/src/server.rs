@@ -24,6 +24,7 @@ mod gate_steps;
 mod load;
 mod merge_steps;
 mod naming;
+mod operate;
 mod page;
 mod phone;
 mod pty;
@@ -276,7 +277,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     };
     let subagents = crate::subagents::Subagents::load(&data_dir)?;
     let push = Mutex::new(crate::push::Push::load(&data_dir));
-    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?);
+    let phone = PhoneDoor::new(crate::phone::Phone::load(&data_dir)?, crate::operate::Stages::load(&data_dir)?);
     let heavy_queue = crate::queue::Queue::load(&data_dir)?;
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
@@ -439,6 +440,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
             },
             _ = term.recv() => {
                 core.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+                // スマホからの操作は、終わったことを書いてから終わる
+                core.phone.cut_all("本体を入れ替えた");
                 let busy = core.busy.clone();
                 tokio::spawn(async move {
                     for _ in 0..300 {

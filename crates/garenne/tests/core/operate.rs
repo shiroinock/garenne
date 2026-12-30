@@ -1,0 +1,279 @@
+//! スマホからの操作の守り:人が Mac で許した端末だけが、つなぐたびに端末の鍵で確かめてから始められ、いつでもその場で切れる
+
+use crate::harness::*;
+use crate::phone::{Site, code, done, http, launch, launch_with, on};
+use base64ct::{Base64, Encoding};
+use p256::ecdsa::signature::Signer;
+use p256::ecdsa::{Signature, SigningKey};
+use serde_json::{Value, json};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+use tokio_tungstenite::tungstenite::{Error, Message, WebSocket, client::IntoClientRequest, handshake::HandshakeError};
+
+struct Iphone {
+    key: SigningKey,
+    token: String,
+    id: String,
+}
+
+fn public(k: &SigningKey) -> String {
+    Base64::encode_string(k.verifying_key().to_encoded_point(false).as_bytes())
+}
+
+fn pair(site: &Site, s: &mut Screen) -> Iphone {
+    let key = SigningKey::from_slice(&[7; 32]).unwrap();
+    let r = site.post("/api/pair", "", json!({"code": code(s), "key": public(&key)}));
+    assert_eq!(r.status, 200, "{}", r.head);
+    let of = |k: &str| r.json()[k].as_str().unwrap().to_string();
+    Iphone { key, token: of("token"), id: of("id") }
+}
+
+fn stage(s: &mut Screen, p: &Iphone, operate: bool) -> Value {
+    s.ask(json!({"op": "phone_stage", "device": p.id, "operate": operate}))
+}
+
+/// つなぐ。切り替えを断られたら、その番号
+fn dial(site: &Site, token: &str, more: &[(&'static str, &str)]) -> Result<WebSocket<TcpStream>, u16> {
+    let stream = TcpStream::connect(&site.at).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let mut req = format!("ws://{}/api/operate", site.at).into_client_request().unwrap();
+    req.headers_mut().insert("x-garenne", "1".parse().unwrap());
+    req.headers_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    more.iter().for_each(|(k, v)| drop(req.headers_mut().insert(*k, v.parse().unwrap())));
+    match tokio_tungstenite::tungstenite::client(req, stream) {
+        Ok((ws, _)) => Ok(ws),
+        Err(HandshakeError::Failure(Error::Http(r))) => Err(r.status().as_u16()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// 次に届いた1通。切れたなら、わけ
+fn next(ws: &mut WebSocket<TcpStream>) -> Result<Value, String> {
+    loop {
+        match ws.read() {
+            Ok(Message::Text(t)) => return Ok(serde_json::from_str(&t).unwrap()),
+            Ok(Message::Close(f)) => return Err(f.map(|f| f.reason.to_string()).unwrap_or_default()),
+            Ok(_) => {}
+            Err(e) => return Err(format!("切れた: {e}")),
+        }
+    }
+}
+
+fn nonce(ws: &mut WebSocket<TcpStream>) -> String {
+    let m = next(ws).unwrap();
+    assert_eq!(m["t"], "prove", "{m}");
+    m["nonce"].as_str().unwrap().to_string()
+}
+
+fn sign(p: &Iphone, site: &Site, nonce: &str) -> String {
+    let said = format!("garenne-operate-v1\n{}\n{}\n{nonce}", site.at, p.id);
+    let s: Signature = p.key.sign(said.as_bytes());
+    Base64::encode_string(&s.to_bytes())
+}
+
+fn prove(ws: &mut WebSocket<TcpStream>, signature: &str) -> Result<Value, String> {
+    ws.send(Message::text(json!({"t": "proof", "signature": signature}).to_string())).unwrap();
+    next(ws)
+}
+
+fn begin(p: &Iphone, site: &Site) -> WebSocket<TcpStream> {
+    let mut ws = dial(site, &p.token, &[]).unwrap();
+    let n = nonce(&mut ws);
+    assert_eq!(prove(&mut ws, &sign(p, site, &n)).unwrap()["t"], "ready");
+    ws
+}
+
+/// 記録の行(時刻を除く)。`n` 行になるまで待つ
+fn record(l: &Launcher, n: usize) -> Vec<Value> {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = std::fs::read_to_string(l.core.data().join("operate.jsonl")).unwrap_or_default();
+        let all: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        if all.len() >= n {
+            return all;
+        }
+        assert!(Instant::now() < end, "{all:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn only_an_allowed_device_begins_and_it_ends_at_once_when_lowered() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    let seen = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0].clone();
+    assert_eq!((&seen["operate"], &seen["can_operate"]), (&json!(false), &json!(true)));
+
+    // 人が許すまでは、登録した端末でも断る。登録を外さないよう、401 にはしない
+    assert_eq!(dial(&site, &p.token, &[]).unwrap_err(), 403);
+    let r = done(stage(&mut s, &p, true));
+    assert_eq!(r["phone"]["devices"][0]["operate"], true);
+    // トークンの無いもの・ほかのサイトのページからのもの・ふつうの頼みは、鍵の確かめにも進めない
+    assert_eq!(dial(&site, "x", &[]).unwrap_err(), 401);
+    assert_eq!(dial(&site, &p.token, &[("origin", "http://evil.example")]).unwrap_err(), 403);
+    assert_eq!(site.get("/api/operate", &p.token).status, 400);
+    assert_eq!(site.post("/api/operate", &p.token, json!({})).status, 404);
+
+    // 下げると、その場で切れ、次は始められない
+    let mut ws = begin(&p, &site);
+    done(stage(&mut s, &p, false));
+    let asked = Instant::now();
+    assert_eq!(next(&mut ws).unwrap_err(), "取り消された");
+    assert!(asked.elapsed() < Duration::from_secs(3));
+    assert_eq!(dial(&site, &p.token, &[]).unwrap_err(), 403);
+    // ほかの頼みは、これまでどおり
+    assert_eq!(site.get("/api/state", &p.token).status, 200);
+
+    // 登録を取り消しても、口を切っても、その場で切れる
+    done(stage(&mut s, &p, true));
+    let mut ws = begin(&p, &site);
+    done(s.ask(json!({"op": "phone_switch", "on": false})));
+    assert!(next(&mut ws).is_err());
+    let site = on(&mut s);
+    let mut ws = begin(&p, &site);
+    done(s.ask(json!({"op": "phone_remove", "device": p.id})));
+    assert_eq!(next(&mut ws).unwrap_err(), "取り消された");
+    assert_eq!(dial(&site, &p.token, &[]).unwrap_err(), 401);
+    assert_eq!(stage(&mut s, &p, true)["ok"], false);
+
+    let all = record(&l, 10);
+    let kinds: Vec<_> = all.iter().map(|e| e["t"].as_str().unwrap()).collect();
+    assert_eq!(kinds.iter().filter(|k| **k == "began").count(), 3, "{kinds:?}");
+    assert_eq!(kinds.iter().filter(|k| **k == "ended").count(), 3, "{kinds:?}");
+    assert!(all.iter().all(|e| e["device"] == p.id.as_str()));
+    // トークンと乱数と署名は、記録に残さない
+    let log = std::fs::read_to_string(l.core.dir.join("log")).unwrap();
+    assert!(!log.contains(&p.token) && !log.contains("signature"), "{log}");
+}
+
+#[test]
+fn a_signature_works_once_on_its_own_connection() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+
+    // 開いている別のつなぎの乱数への署名は、使えない
+    let (mut a, mut b) = (dial(&site, &p.token, &[]).unwrap(), dial(&site, &p.token, &[]).unwrap());
+    let (na, nb) = (nonce(&mut a), nonce(&mut b));
+    assert_ne!(na, nb);
+    let sa = sign(&p, &site, &na);
+    assert_eq!(prove(&mut b, &sa).unwrap_err(), "署名が合わない");
+    assert_eq!(prove(&mut a, &sa).unwrap()["t"], "ready");
+    // 通った署名を、もう一度使えない。間違えたら、同じつなぎではやり直せない
+    let mut c = dial(&site, &p.token, &[]).unwrap();
+    let nc = nonce(&mut c);
+    assert_eq!(prove(&mut c, &sa).unwrap_err(), "署名が合わない");
+    assert!(
+        c.send(Message::text(json!({"t": "proof", "signature": sign(&p, &site, &nc)}).to_string())).is_err()
+            || next(&mut c).is_err()
+    );
+    // 別の鍵では通らない。確かめの前に、ほかのことを頼めない
+    let thief = Iphone { key: SigningKey::from_slice(&[8; 32]).unwrap(), token: p.token.clone(), id: p.id.clone() };
+    let mut d = dial(&site, &p.token, &[]).unwrap();
+    let nd = nonce(&mut d);
+    assert_eq!(prove(&mut d, &sign(&thief, &site, &nd)).unwrap_err(), "署名が合わない");
+    let mut e = dial(&site, &p.token, &[]).unwrap();
+    nonce(&mut e);
+    e.send(Message::text(r#"{"t":"input","data":"ls"}"#)).unwrap();
+    assert_eq!(next(&mut e).unwrap_err(), "確かめの形が違う");
+    // 確かめを通っても、いまは何も操作できない
+    a.send(Message::text(r#"{"t":"input","data":"ls"}"#)).unwrap();
+    assert_eq!(next(&mut a).unwrap_err(), "この版では、まだ何も操作できない");
+}
+
+#[test]
+fn a_challenge_and_an_untouched_session_run_out() {
+    let (l, _t) = launch_with(|_, cmd| {
+        cmd.env("GARENNE_OPERATE_PROVE_MS", "600").env("GARENNE_OPERATE_IDLE_MS", "700");
+    });
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    // 何も返さなければ切れ、切れたあとの正しい署名も効かない
+    let mut ws = dial(&site, &p.token, &[]).unwrap();
+    let n = nonce(&mut ws);
+    assert_eq!(next(&mut ws).unwrap_err(), "確かめの期限が切れた");
+    let _ = ws.send(Message::text(json!({"t": "proof", "signature": sign(&p, &site, &n)}).to_string()));
+    assert!(next(&mut ws).is_err());
+    // 触らなければ終わる。つながっているかを見るだけのもの(ping)では延びない
+    let mut ws = begin(&p, &site);
+    let from = Instant::now();
+    ws.get_ref().set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let why = loop {
+        let _ = ws.send(Message::Ping(Vec::new().into()));
+        match ws.read() {
+            Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
+            Ok(_) => {}
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("{e}"),
+        }
+        assert!(from.elapsed() < Duration::from_secs(10), "延びてしまう");
+    };
+    assert_eq!(why, "触らないまま時間がたった");
+    assert!(record(&l, 4).iter().any(|e| e["t"] == "refused"));
+}
+
+#[test]
+fn a_key_is_taken_only_when_pairing() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    // 形の違う鍵は断る(番号は使われない)
+    let c = code(&mut s);
+    assert_eq!(site.post("/api/pair", "", json!({"code": c, "key": "x"})).status, 400);
+    // 鍵の無い登録は、これまでどおりできるが、操作は許せない
+    let r = site.post("/api/pair", "", json!({"code": c}));
+    assert_eq!(r.status, 200, "{}", r.head);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    let no = s.ask(json!({"op": "phone_stage", "device": id, "operate": true}));
+    assert_eq!(no["ok"], false);
+    assert!(no["error"].as_str().unwrap().contains("鍵を受け取っていない"), "{no}");
+    // 同じ番号でも、登録したトークンでも、あとから鍵は足せない
+    let key = public(&SigningKey::from_slice(&[7; 32]).unwrap());
+    let token = r.json()["token"].as_str().unwrap().to_string();
+    assert_eq!(site.post("/api/pair", &token, json!({"code": c, "key": key})).status, 403);
+    let seen = done(s.ask(json!({"op": "phone"})))["phone"]["devices"].clone();
+    assert_eq!((seen.as_array().unwrap().len(), &seen[0]["can_operate"]), (1, &json!(false)));
+    // 許す・下げるは、スマホの口に無い
+    let head = [("x-garenne", "1"), ("authorization", &format!("Bearer {token}"))];
+    let body = json!({"device": id, "operate": true}).to_string();
+    for path in ["/api/stage", "/api/phone_stage", "/api/operate"] {
+        assert_eq!(http(&site.at, "POST", path, &head, &body).status, 404);
+    }
+}
+
+/// 本体を入れ替えると操作は終わり、終わったことが残る。始めたことを書けないなら、始めない
+#[test]
+fn a_session_is_on_the_record_from_start_to_end() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    let file = l.core.data().join("operate.jsonl");
+    let mode = |m| std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(m)).unwrap();
+    mode(0o400);
+    let mut ws = dial(&site, &p.token, &[]).unwrap();
+    let n = nonce(&mut ws);
+    assert_eq!(prove(&mut ws, &sign(&p, &site, &n)).unwrap_err(), "本体の中で失敗した");
+    // 書けなくても、下げるのは効く。書けるようになったら、残る
+    assert_eq!(stage(&mut s, &p, false)["ok"], false);
+    assert_eq!(dial(&site, &p.token, &[]).unwrap_err(), 403);
+    mode(0o600);
+    done(stage(&mut s, &p, true));
+    let kinds = |l: &Launcher| record(l, 0).iter().map(|e| e["t"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(kinds(&l), ["raised", "lowered", "raised"]);
+
+    let mut ws = begin(&p, &site);
+    let pid = l.core.child.id().to_string();
+    assert!(std::process::Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    assert_eq!(next(&mut ws).unwrap_err(), "本体を入れ替えた");
+    let all = record(&l, 5);
+    assert_eq!((&all[3]["t"], &all[4]["t"]), (&json!("began"), &json!("ended")));
+    assert_eq!(all[4]["why"], "本体を入れ替えた");
+}
