@@ -44,7 +44,10 @@ final class PhoneState: ObservableObject {
     func pair() { act(.phonePair) }
     func remove(_ d: PhoneDevice) { act(.phoneRemove(ScreenRequestPhoneRemove(device: d.id))) }
     /// 操作も許すか、答えるだけに戻す(戻すと、操作しているつなぎは、その場で切れる)
-    func allow(_ id: String, _ operate: Bool) { act(.phoneStage(ScreenRequestPhoneStage(device: id, operate: operate))) }
+    /// `failed` には、だめだったわけを渡す
+    func allow(_ id: String, _ operate: Bool, failed: @escaping (String) -> Void = { _ in }) {
+        act(.phoneStage(ScreenRequestPhoneStage(device: id, operate: operate)), failed: failed)
+    }
     /// 番号をしまう(もう使えないようにする)
     func hidePairing() {
         guard pairing != nil else { return }
@@ -52,12 +55,13 @@ final class PhoneState: ObservableObject {
         Task { if let e = await send(.phoneUnpair) { error = e } }
     }
 
-    private func act(_ op: ScreenRequestOp) {
+    private func act(_ op: ScreenRequestOp, failed: @escaping (String) -> Void = { _ in }) {
         guard !busy else { return }
         busy = true
         Task {
             error = await send(op)
             busy = false
+            if let error { failed(error) }
         }
     }
 
@@ -163,15 +167,20 @@ struct PhoneWindow: View {
 struct OperatingBadge: View {
     @ObservedObject var model: SessionsModel
     @State private var open = false
+    /// ツールバーで、この印のために空けておく幅
+    static let width: CGFloat = 260
 
     var body: some View {
         if !model.operating.isEmpty {
             Button { open.toggle() } label: {
                 Label(PhoneText.now(model.operating), systemImage: "iphone.radiowaves.left.and.right")
                     .labelStyle(.titleAndIcon).foregroundStyle(.red)
+                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: Self.width - 30)
             }
             .help("スマホから操作しているもの")
             .popover(isPresented: $open, arrowEdge: .bottom) { OperatingList(model: model) }
+            // 終わったら閉じておく(次に操作が始まったとき、押していないのに一覧が開かないように)
+            .onDisappear { open = false }
         }
     }
 }
@@ -187,7 +196,8 @@ struct OperatingList: View {
                     Text(o.name).font(.headline)
                     Text(o.who.map(PhoneText.terminal) ?? PhoneText.nothing).fixedSize(horizontal: false, vertical: true)
                     Text("\(Date(timeIntervalSince1970: Double(o.sinceMs) / 1000).formatted(date: .omitted, time: .shortened)) から").foregroundStyle(.secondary)
-                    Button(PhoneText.cut, role: .destructive) { state.allow(o.device, false) }.disabled(state.busy)
+                    // 切れるとこの一覧ごと消えるので、だめだったわけ(記録に書けず、立て直すと元に戻る、など)は、窓に残す
+                    Button(PhoneText.cut, role: .destructive) { state.allow(o.device, false) { model.error = $0 } }.disabled(state.busy)
                 }
             }
             if let e = state.error { Text(e).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
@@ -269,6 +279,8 @@ extension SelfTest {
         await rest(1)
         let main = NSApp.windows.first(where: AppDelegate.isMain)
         shoot(main, "\(shots)/3-toolbar.png")
+        // 撮る前に本体から様子が届くと、作ったものが消える
+        if model.operating.isEmpty { log("SELFTEST BAD overwritten") }
         func draw(_ v: some View, _ name: String) async {
             // 出さない窓に載せて描く(吹き出しと札は、出すと人の画面に重なるので)
             let list = NSHostingView(rootView: v)

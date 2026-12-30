@@ -219,6 +219,8 @@ final class SessionsModel: ObservableObject {
             // 答えようが無いので、聞いていることも出さない(書きかけは、つながり直すまで残す)
             asks = []
             queue = nil
+            // 操作のつなぎは本体の中にあるので、本体が居なければ終わっている
+            operating = []
             DeskWatch.shared.unlink()
             if fallback == nil {
                 let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in

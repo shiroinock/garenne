@@ -139,6 +139,8 @@ struct MainView: View {
         let width = side.windowWidth
         let task = model.task(of: ws.focusedPane?.content)
         let inToolbar = width >= Self.wide
+        // 操作中の印が隠れると、操作されていることも、切るボタンも見えなくなる。出ているあいだは、その分を先に取る
+        let middle = width - Self.others - (model.operating.isEmpty ? 0 : OperatingBadge.width)
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
         VStack(spacing: 0) {
             PanesWithSidebar(model: model, bottom: !bar) {
@@ -196,10 +198,10 @@ struct MainView: View {
             .toolbar {
                 ToolbarItem(placement: .navigation) { WorkspaceMenu() }
                 // ターミナルの行を減らさないように、ツールバーの空いているところに置く
-                if let task, inToolbar {
+                if let task, inToolbar, middle >= Self.wide - Self.others {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            .frame(width: width - Self.others)
+                            .frame(width: middle)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
