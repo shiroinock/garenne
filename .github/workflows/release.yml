@@ -1,0 +1,153 @@
+name: Release
+
+# Builds a release candidate and leaves it as a draft release. A person publishes it.
+#
+# Started only by a tag candidate-<commit>, for a commit that is already on main. So the code and this file, as run,
+# are always what main has.
+#
+# Not too often: a candidate within 3 hours of the last one that was built, or a fifth one within 24 hours, ends here
+# without building. candidate-<commit>-urgent skips the 3 hours, not the 4 a day.
+#
+# The job that runs our code can only read. The one that can write releases and sign the attestation never checks out
+# the repository or runs anything from the files it is handed.
+on:
+  push:
+    tags: ["candidate-*"]
+
+# One at a time. A later one waits, and then ends at the check below.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+# Nothing from a cache goes into a release: every part is built here.
+cache-mode: read
+
+jobs:
+  check:
+    if: ${{ github.repository == 'shiroinock/garenne' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - name: The commit is on main, and it is not too soon
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          stop() { echo "Not building: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          case "$TAG" in
+            "candidate-$GITHUB_SHA") urgent= ;;
+            "candidate-$GITHUB_SHA-urgent") urgent=1 ;;
+            *) stop "the tag does not name its own commit" ;;
+          esac
+          status="$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)"
+          case "$status" in identical | behind) ;; *) stop "the commit is not on main ($status)" ;; esac
+          # Runs that did build something, newest first. Those that ended at this check do not count.
+          since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)"
+          built=()
+          while IFS=$'\t' read -r id at; do
+            [ "$id" != "$GITHUB_RUN_ID" ] || continue
+            ran="$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?filter=all" \
+              --jq '[.jobs[] | select(.name == "build" and .conclusion != "skipped")] | length')"
+            [ "$ran" = 0 ] || built+=("$at")
+          done < <(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?per_page=100&created=>=$since" \
+            --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | [.id, .created_at] | @tsv')
+          [ "${#built[@]}" -lt 4 ] || stop "4 candidates were built in the last 24 hours"
+          if [ "${#built[@]}" -gt 0 ] && [ -z "$urgent" ]; then
+            [ $(($(date +%s) - $(date -d "${built[0]}" +%s))) -ge $((3 * 3600)) ] || stop "the last one started at ${built[0]}, less than 3 hours ago"
+          fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: ${{ needs.check.outputs.go == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    outputs:
+      file: ${{ steps.build.outputs.file }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      build: ${{ steps.build.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The commit is on main
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: GhosttyKit
+        run: scripts/ghosttykit.sh
+
+      - name: Build
+        id: build
+        run: |
+          scripts/release.sh build "$RUNNER_TEMP/release"
+          jq -r '"file=\(.file)", "sha256=\(.sha256)", "build=\(.build)"' "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+          retention-days: 1
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      FILE: ${{ needs.build.outputs.file }}
+      SHA256: ${{ needs.build.outputs.sha256 }}
+      BUILD: ${{ needs.build.outputs.build }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      # The names come from the other job, so they are checked before use.
+      - name: The file is the one that was built
+        run: |
+          [[ "$BUILD" =~ ^[0-9]{8}\.[0-9]{1,6}$ ]]
+          [ "$FILE" = "garenne-$BUILD-${GITHUB_SHA:0:8}-arm64.tar.gz" ]
+          [ "$(find release -mindepth 1 | sort | tr '\n' ' ')" = "release/$FILE release/release.json " ]
+          echo "$SHA256  release/$FILE" | sha256sum --check --strict
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/${{ needs.build.outputs.file }}
+
+      # Drafts only: a published release is never touched.
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft and (.tag_name | startswith("build-"))) | .id' |
+            while read -r id; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
+          gh release create "build-$BUILD" --draft --target "$GITHUB_SHA" --title "$BUILD (${GITHUB_SHA:0:7})" \
+            --notes "Commit $GITHUB_SHA" "release/$FILE" release/release.json
