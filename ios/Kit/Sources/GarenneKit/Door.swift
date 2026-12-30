@@ -56,15 +56,29 @@ struct Door: Sendable {
 
     /// 一覧。前に受け取った印から変わっていなければ nil
     func state(token: String, since: String?) async throws(Trouble) -> StateReply? {
-        // 印は本体の作った16進。それ以外なら付けない
-        let q = since.flatMap { $0.utf8.allSatisfy { $0.isHexDigit } ? "?since=\($0)" : nil } ?? ""
-        let (status, data) = try await send("/api/state" + q, token: token, body: Never?.none)
+        let (status, data) = try await send("/api/state" + Self.since(since), token: token, body: Never?.none)
         return status == 204 ? nil : try decode(StateReply.self, data)
     }
 
     /// 質問に答える
     func answer(_ a: AnswerReq, token: String) async throws(Trouble) {
         _ = try await send("/api/answer", token: token, body: a)
+    }
+
+    /// 看板。前に受け取った印から変わっていなければ nil
+    func board(token: String, since: String?) async throws(Trouble) -> BoardReply? {
+        let (status, data) = try await send("/api/board" + Self.since(since), token: token, body: Never?.none)
+        return status == 204 ? nil : try decode(BoardReply.self, data)
+    }
+
+    /// 候補を、着手してよいにする
+    func pick(_ ticket: String, token: String) async throws(Trouble) {
+        _ = try await send("/api/pick", token: token, body: PickReq(ticket: ticket))
+    }
+
+    // 印は本体の作った16進。それ以外なら付けない
+    private static func since(_ s: String?) -> String {
+        s.flatMap { $0.utf8.allSatisfy { $0.isHexDigit } ? "?since=\($0)" : nil } ?? ""
     }
 
     /// 通知の届け先を渡す

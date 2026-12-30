@@ -4,9 +4,11 @@ import SwiftUI
 struct AsksView: View {
     let mac: Mac
     let round: Round
+    let board: Board
     /// 開いている画面。`navigationDestination(isPresented:)` だと、質問の画面を作り直し続けて CPU を使い切る
     @State private var path: [Page] = []
     @State private var parting = false
+    @Environment(\.scenePhase) private var phase
     @State private var failed: String?
 
     var body: some View {
@@ -21,7 +23,13 @@ struct AsksView: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { Foot(mac: mac, round: round) }
-                .navigationDestination(for: Page.self) { _ in RunView(mac: mac, round: round) }
+                .navigationDestination(for: Page.self) { page in
+                    switch page {
+                    case .run: RunView(mac: mac, round: round)
+                    case .candidates: CandidatesView(board: board)
+                    case .candidate(let id): CandidateView(id: id, board: board, mac: mac)
+                    }
+                }
                 // 取り消すと、答えた質問に戻る
                 .onChange(of: round.current?.id) { if round.current != nil, path.isEmpty { path = [.run] } }
                 .onChange(of: path) { if path.isEmpty { round.leave() } }
@@ -49,6 +57,11 @@ struct AsksView: View {
                 }
                 #endif
         }
+        // 候補を見ているあいだだけ、看板を読む。中の画面に付けると、次の画面に隠れたときに止まるので、外に付ける
+        .task(id: Reading(on: phase == .active && path.contains(.candidates), registration: mac.registration)) {
+            guard phase == .active, path.contains(.candidates) else { return }
+            await board.watch()
+        }
         .confirmationDialog("この iPhone の登録を外す?", isPresented: $parting, titleVisibility: .visible) {
             Button("登録を外す", role: .destructive) {
                 do { try mac.part() } catch { failed = error.localizedDescription }
@@ -62,7 +75,12 @@ struct AsksView: View {
         }
     }
 
-    private enum Page { case run }
+    enum Page: Hashable { case run, candidates, candidate(String) }
+
+    private struct Reading: Equatable {
+        let on: Bool
+        let registration: Registration?
+    }
 
     @ViewBuilder private var content: some View {
         if mac.state != nil {
@@ -84,9 +102,16 @@ struct AsksView: View {
                 if !round.postponed.isEmpty {
                     Section("あとで") { ForEach(round.postponed, id: \.id, content: row) }
                 }
+                if let n = mac.state?.candidates, n > 0 {
+                    Section {
+                        NavigationLink(value: Page.candidates) { LabeledContent("候補のチケット", value: "\(n)件") }
+                    } footer: {
+                        Text("着手してよいものを選べる。")
+                    }
+                }
             }
             .overlay {
-                if round.todo.isEmpty, round.postponed.isEmpty {
+                if round.todo.isEmpty, round.postponed.isEmpty, mac.state?.candidates ?? 0 == 0 {
                     ContentUnavailableView("答えを待っているものは無い", systemImage: "checkmark.circle")
                 }
             }
