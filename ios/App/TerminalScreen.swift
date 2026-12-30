@@ -14,6 +14,8 @@ struct TerminalScreen: UIViewRepresentable {
 
     func makeUIView(context: Context) -> Stage {
         let s = Stage(remote: remote)
+        // 絵文字などを、Mac の側と同じく、まとめて1つの幅で数える
+        s.terminal.feed(text: "\u{1b}[?2027h")
         s.terminal.terminalDelegate = context.coordinator
         remote.output = { [weak s] d in s?.terminal.feed(byteArray: ArraySlice(d)) }
         return s

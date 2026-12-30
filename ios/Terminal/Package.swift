@@ -11,13 +11,15 @@ let package = Package(
             name: "SwiftTerm",
             path: ".",
             exclude: [
+                "Tests",
                 "SwiftTerm/LICENSE",
                 "SwiftTerm/Sources/SwiftTerm/Documentation.docc",
                 "SwiftTerm/Sources/SwiftTerm/Mac/README.md",
                 "SwiftTerm/Sources/SwiftTerm/Apple/Metal/Shaders.metal",
             ],
             sources: ["SwiftTerm/Sources/SwiftTerm", "Generated"]
-        )
+        ),
+        .testTarget(name: "TerminalTests", dependencies: ["SwiftTerm"], path: "Tests"),
     ],
     swiftLanguageModes: [.v6]
 )
