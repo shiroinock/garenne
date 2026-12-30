@@ -286,8 +286,9 @@ fn tell(ws: &mut WebSocket<TcpStream>, m: Value) {
 
 /// ターミナルの出力に `want` が出るまで読む
 fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) -> String {
-    let mut all = Vec::new();
+    let (mut all, end) = (Vec::new(), Instant::now() + Duration::from_secs(30));
     while !String::from_utf8_lossy(&all).contains(want) {
+        assert!(Instant::now() < end, "{want} が出ない: {:?}", String::from_utf8_lossy(&all));
         match ws.read().unwrap() {
             Message::Binary(b) => all.extend_from_slice(&b),
             m => assert!(!m.is_close(), "{m:?}"),
@@ -398,17 +399,30 @@ fn a_terminal_is_seen_and_typed_into() {
     for _ in 0..150 {
         ws.send(Message::binary(vec![b'x'; 16 << 10])).unwrap();
     }
-    let from = Instant::now();
-    ws.send(Message::binary("取り消す前".as_bytes().to_vec())).unwrap();
-    tell(&mut ws, json!({"t": "close"}));
+    // 一度溢れたら、空いても、続きだけを渡さない(真ん中の抜けた文を送らないように)
     answer(&mut ws, "refused");
+    signal("-CONT");
+    std::thread::sleep(Duration::from_secs(1));
+    ws.send(Message::binary("続きだけ".as_bytes().to_vec())).unwrap();
+    loop {
+        if answer(&mut ws, "refused")["error"].as_str().unwrap().contains("開き直す") {
+            break;
+        }
+    }
+    signal("-STOP");
+    let from = Instant::now();
+    tell(&mut ws, json!({"t": "close"}));
     answer(&mut ws, "closed");
     assert!(from.elapsed() < Duration::from_secs(5));
     signal("-CONT");
-    // セッションが終わったら、そう知らせる
-    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    // 開き直すと、また打てる(溢れたターミナルは行が埋まっていて、打っても出ないので、別のセッションで見る)
+    let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    tell(&mut ws, json!({"t": "open", "session": other, "cols": 40, "rows": 20}));
     answer(&mut ws, "opened");
-    ok(&l.cli(&["stop", &desk]));
+    ws.send(Message::binary("開き直した".as_bytes().to_vec())).unwrap();
+    until_shown(&mut ws, "開き直した");
+    // セッションが終わったら、そう知らせる
+    ok(&l.cli(&["stop", &other]));
     answer(&mut ws, "closed");
     done(stage(&mut s, &p, false));
     assert_eq!(next(&mut ws).unwrap_err(), "取り消された");
@@ -417,7 +431,7 @@ fn a_terminal_is_seen_and_typed_into() {
     // どれを開いたかは残り、打ったものと画面の中身は、どこにも残らない
     let all = record(&l, 8);
     let opened: Vec<_> = all.iter().filter(|e| e["t"] == "opened").map(|e| e["session"].as_str().unwrap()).collect();
-    assert_eq!(opened, [desk.as_str(); 4]);
+    assert_eq!(opened, [&desk, &desk, &desk, &other]);
     let log = std::fs::read_to_string(l.core.dir.join("log")).unwrap();
     assert!(!log.contains("ひみつの文") && !format!("{all:?}").contains("ひみつの文"));
 }

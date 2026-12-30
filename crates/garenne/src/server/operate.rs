@@ -141,6 +141,8 @@ struct Session {
     shown: u64,
     /// 触らないと終わる時刻
     until: Mutex<Until>,
+    /// 取り消された(閉じかけのターミナルに伝える。あとから見ても分かるように、値で持つ)
+    over: tokio::sync::watch::Sender<bool>,
     /// 端末へ送っている途中か
     sending: std::sync::atomic::AtomicBool,
 }
@@ -154,7 +156,14 @@ impl Session {
         core.touch();
         let until = Mutex::new(Until::after(idle()));
         Ok(Session {
-            core, device, why: "口が切れた", busy: Some(busy), shown, until, sending: Default::default()
+            core,
+            device,
+            why: "口が切れた",
+            busy: Some(busy),
+            shown,
+            until,
+            over: Default::default(),
+            sending: Default::default(),
         })
     }
 
@@ -253,7 +262,10 @@ pub(super) async fn run(core: Arc<Core>, s: Start) {
     };
     let why = tokio::select! {
         biased;
-        why = cut_off(&mut cut, &s.device.id) => why,
+        why = cut_off(&mut cut, &s.device.id) => {
+            session.over.send_replace(true);
+            why
+        }
         () = session.expired() => LATE,
         why = serve(&mut ws, &session) => why,
     };
@@ -330,6 +342,8 @@ const MAX_TYPED: usize = 1 << 20;
 /// ものに戻る)
 struct Terminal {
     to: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    /// 溢れて、打ったものを捨てた。続きだけが届いて、真ん中の抜けた文にならないように、開き直すまで受け取らない
+    full: bool,
     /// まだ持ち手に渡していないバイト数
     typed: Arc<std::sync::atomic::AtomicUsize>,
     from: tokio::sync::mpsc::Receiver<(u8, Vec<u8>)>,
@@ -392,33 +406,43 @@ impl Terminal {
                 left.fetch_sub(b.len(), SeqCst);
             }
         });
-        Ok((Terminal { to: Some(to), typed, from, reader, writer: Some(writer) }, res.size.unwrap_or(size)))
+        Ok((
+            Terminal { to: Some(to), full: false, typed, from, reader, writer: Some(writer) },
+            res.size.unwrap_or(size),
+        ))
     }
 
-    /// 持ち手へ送る(もう切れていれば、読むほうで分かる)。溜まりすぎていれば、送らずに false
-    fn send(&self, kind: u8, body: &[u8]) -> bool {
+    /// 持ち手へ送る(もう切れていれば、読むほうで分かる)
+    fn send(&self, kind: u8, body: &[u8]) {
         let frame = garenne_pty::proto::encode_frame(kind, body);
-        let n = frame.len();
-        if self.typed.fetch_add(n, std::sync::atomic::Ordering::SeqCst) + n > MAX_TYPED {
-            self.typed.fetch_sub(n, std::sync::atomic::Ordering::SeqCst);
-            return false;
-        }
+        self.typed.fetch_add(frame.len(), std::sync::atomic::Ordering::SeqCst);
         if let Some(to) = &self.to {
             let _ = to.send(frame);
         }
-        true
+    }
+
+    /// 打ったものを送る。溜まりすぎていれば、送らずに false
+    fn typed(&mut self, body: &[u8]) -> bool {
+        self.full |= self.typed.load(std::sync::atomic::Ordering::SeqCst) + body.len() > MAX_TYPED;
+        if !self.full {
+            self.send(garenne_pty::proto::FRAME_INPUT, body);
+        }
+        !self.full
     }
 
     /// 人が閉じた:打ってあったものを、渡し終えてから離れる(詰まっていれば、少しであきらめる。取り消されたら、すぐ捨てる)
     fn finish(mut self, session: &Session) {
         self.to = None;
         let (writer, id) = (self.writer.take(), session.device.id.clone());
-        let mut cut = session.core.phone.cut.subscribe();
+        // 取り消しの知らせは、いま待ち始めたあとのものしか届かない。その前のものは、`over` で分かる
+        let (mut cut, mut over) = (session.core.phone.cut.subscribe(), session.over.subscribe());
         tokio::spawn(async move {
             let Some(mut w) = writer else { return };
             tokio::select! {
                 biased;
                 _ = cut_off(&mut cut, &id) => {}
+                // つなぎがふつうに終わって、伝える相手がいなくなっただけなら、待ち続ける
+                Ok(_) = over.wait_for(|o| *o) => {}
                 _ = tokio::time::sleep(Duration::from_secs(5)) => {}
                 _ = &mut w => {}
             }
@@ -464,7 +488,7 @@ enum Got {
 
 /// 確かめを通ったつなぎ。終わったわけを返す(触らないことと、切ることは、呼び手が見る)
 async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
-    use garenne_pty::proto::{FRAME_INPUT, FRAME_OWN, FRAME_RESIZE, OUT_DATA, OUT_EXIT, OUT_SIZE, resize_payload};
+    use garenne_pty::proto::{FRAME_OWN, FRAME_RESIZE, OUT_DATA, OUT_EXIT, OUT_SIZE, resize_payload};
     const GONE: &str = "端末が切った";
     let core = &session.core;
     if let Err(why) = send(ws, &OperateOut::Ready).await {
@@ -504,12 +528,13 @@ async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
                         term.take().into_iter().for_each(|t| t.finish(session));
                         return GONE;
                     }
-                    Some(Ok(Message::Binary(b))) => match &term {
-                        Some(t) if !t.send(FRAME_INPUT, &b) => Err(OperateOut::Refused {
-                            error: "中のプログラムが読まないので、打ったものを渡せない".into(),
-                        }),
-                        _ => continue,
-                    },
+                    Some(Ok(Message::Binary(b))) => {
+                        if term.as_mut().is_none_or(|t| t.typed(&b)) {
+                            continue;
+                        }
+                        let error = "中のプログラムが読まないので、ここから先は渡していない。開き直すと、また打てる";
+                        Err(OperateOut::Refused { error: error.into() })
+                    }
                     Some(Ok(Message::Text(text))) => Ok(serde_json::from_str(&text)),
                 };
                 match ask {
