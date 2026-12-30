@@ -279,7 +279,7 @@ def spawn_watch():
 def queued(what, argv):
     """garenne の「重い」の列の中で、自分を流し直す"""
     # 置き場の本体の列に並んでも、この Mac のほかの重いものを待たない。元の本体の場所は、ここからは分からない
-    if "/gv." in os.environ.get("GARENNE_CORE_SOCK", ""):
+    if os.environ.get("GARENNE_TRIALS"):
         die("置き場の env.sh を読む前のシェルから流す(env.sh は、流す台本の中で読む)")
     said = (os.environ.get("GARENNE_IOS_SIM_SAID") or "").strip()
     # 印としての値(1 や true)でなく、人の言葉を入れてもらう。「いいよ」「OK」のように短くてよい
