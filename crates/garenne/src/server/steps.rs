@@ -677,16 +677,25 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         let _ = std::fs::remove_dir_all(&tmp);
         (answer, kept.flatten(), used, crate::spent::read(&out, ended))
     };
+    let before = s.shared().await;
     let (ended, (answer, kept, usage, spent)) = s.command(n, &head, run, read).await?;
+    let changed = s.shared_changed(before).await;
     if let Some(spent) = spent {
         // 書けなくても、確かめた結果は使う
         if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {
             eprintln!("garenne: タスク {} の段が使った時間を書けない: {e:#}", s.t.id);
         }
     }
-    let why = match ended {
-        Ok(Ended::Cancelled) => return Ok(true),
-        e => bad_end(agent.name(), e),
+    // やめたときも、どう終わったときも、変わっていれば伝える
+    if let Some(what) = &changed {
+        s.tell_changed(what).await;
+    }
+    let why = match (ended, changed) {
+        (Ok(Ended::Cancelled), _) => return Ok(true),
+        (_, Some(what)) => {
+            Some(format!("流しているあいだに、worktree で共用しているものが変わった:{}。窓口に伝えた", what.join("・")))
+        }
+        (e, None) => bad_end(agent.name(), e),
     };
     let answer = match (why, answer) {
         (Some(why), _) => return s.unverified(n, why, kept, None).await,
@@ -750,6 +759,36 @@ fn verified_text(v: &crate::flow::Verified, problems: &[String]) -> String {
 }
 
 impl StepCtx<'_> {
+    /// worktree で共用しているものの、いまの様子(分からなければ、比べない)
+    async fn shared(&self) -> Option<crate::shared::Shared> {
+        let (d, base) = (self.dir(), self.t.base.clone());
+        let got = tokio::task::spawn_blocking(move || crate::shared::Shared::look(&d, &base)).await;
+        got.map_err(anyhow::Error::from)
+            .flatten()
+            .inspect_err(|e| eprintln!("garenne: タスク {} の、共用の設定を見られない: {e:#}", self.t.id))
+            .ok()
+    }
+
+    /// `before` から変わったもの(変わっていなければ None)
+    async fn shared_changed(&self, before: Option<crate::shared::Shared>) -> Option<Vec<String>> {
+        let before = before?;
+        let Some(now) = self.shared().await else {
+            return Some(vec!["共用の設定が読めなくなった".into()]);
+        };
+        let d = self.dir();
+        let changed = tokio::task::spawn_blocking(move || before.changed(&d, &now)).await.ok()?;
+        (!changed.is_empty()).then_some(changed)
+    }
+
+    async fn tell_changed(&self, what: &[String]) {
+        let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
+        let Ok(desk) = holder_of(self.core, crate::session::Role::Desk).await else { return };
+        let sent = core_notify_as(self.core, crate::TASK_SENDER, desk, crate::proto::Kind::Report, body, None).await;
+        if let Err(e) = sent {
+            eprintln!("garenne: 共用の設定が変わったことを、窓口に伝えられない: {e:#}");
+        }
+    }
+
     /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の
     /// 全部。タスクの題と説明は、チケットの写しでなければ(始めたときに担当が無かったなら、写しでも)足す
     async fn purpose(&self) -> Result<crate::review::Purpose> {
