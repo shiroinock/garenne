@@ -35,10 +35,14 @@ pub(super) async fn paces(
         if usage_poll_interval().is_none() {
             return (Vec::new(), Vec::new());
         }
-        let lines = crate::usage::lines(&c.data_dir).unwrap_or_else(|e| {
-            eprintln!("garenne: 振り分けのための、使用量の記録を読めない: {e:#}");
-            Vec::new()
-        });
+        // 記録が読めなければ、枠が途中で戻されたかが分からないので、どれも当てにしない
+        let lines = match crate::usage::lines(&c.data_dir) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("garenne: 振り分けのための、使用量の記録を読めない: {e:#}");
+                return (Vec::new(), Vec::new());
+            }
+        };
         (c.usage.lock().unwrap_or_else(|e| e.into_inner()).all(), lines)
     });
     let (usage, lines) = got.await.unwrap_or_default();

@@ -533,7 +533,7 @@ fn prepare_review(
         Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
         None => {
             let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
-            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made), paces)
+            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), paces)
         }
     };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;

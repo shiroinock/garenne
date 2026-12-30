@@ -11,10 +11,18 @@ use serde::{Deserialize, Serialize};
 /// 先頭から替える、遅れの差(ポイント)。これより小さい差では替えない
 pub const MARGIN: f64 = 10.0;
 
+/// 使った割合(%)がこれ以上のエージェントには替えない(遅れの差があっても、もうほとんど残っていない)
+pub const FULL: u32 = 95;
+
 /// 選んだときの、1つのエージェントの週の枠
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     pub agent: Agent,
+    /// 使った割合と、期間の過ぎた割合(%)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed: Option<u32>,
     /// 遅れ(過ぎた割合 − 使った割合。ポイント。使いすぎなら負)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind: Option<i32>,
@@ -48,24 +56,32 @@ pub fn choose(all: &[Assignment], pace: impl Fn(Agent) -> Result<Pace, String>) 
     if each.len() < 2 {
         return Choice { to: first, moved: false, rooms: Vec::new() };
     }
+    let pace =
+        |a| pace(a).and_then(|p| if p.early() { Err("期間が始まったばかりのため".into()) } else { Ok(p) });
     let seen: Vec<_> = each.into_iter().map(|a| (a, pace(a.agent))).collect();
     let rooms = seen
         .iter()
         .map(|(a, p)| match p {
             Ok(p) => Room {
                 agent: a.agent,
+                used: Some(p.week.used),
+                elapsed: Some(p.week.elapsed.round() as u32),
                 behind: Some(p.behind().round() as i32),
                 per_day: Some(p.per_day().round() as u32),
                 why: None,
             },
-            Err(why) => Room { agent: a.agent, behind: None, per_day: None, why: Some(why.clone()) },
+            Err(why) => {
+                Room { agent: a.agent, used: None, elapsed: None, behind: None, per_day: None, why: Some(why.clone()) }
+            }
         })
         .collect();
-    let behind: Option<Vec<_>> = seen.iter().map(|(a, p)| Some((*a, p.as_ref().ok()?.behind()))).collect();
+    let behind: Option<Vec<_>> =
+        seen.iter().map(|(a, p)| p.as_ref().ok().map(|p| (*a, p.behind(), p.week.used))).collect();
     let mut to = first;
     if let Some(behind) = behind {
         // いちばん余っているもの。同じなら前のほう
-        let most = behind.iter().copied().reduce(|x, y| if y.1 > x.1 { y } else { x });
+        let open = behind.iter().copied().filter(|x| x.2 < FULL);
+        let most = open.reduce(|x, y| if y.1 > x.1 { y } else { x });
         if let Some(most) = most.filter(|m| m.1 - behind[0].1 >= MARGIN) {
             to = most.0;
         }
@@ -73,12 +89,11 @@ pub fn choose(all: &[Assignment], pace: impl Fn(Agent) -> Result<Pace, String>) 
     Choice { to, moved: to.agent != first.agent, rooms }
 }
 
-/// 見た枠を、人に見せる文(例:claude は 12 ポイント遅れ・1日 9%)
+/// 見た枠を、人に見せる文(例:claude は 週の 50% が過ぎて 38% を使った・残りは1日 18%)
 pub fn text(rooms: &[Room]) -> String {
     let one = |r: &Room| {
-        let of = match (r.behind, r.per_day) {
-            (Some(b), Some(d)) if b < 0 => format!("{} ポイント使いすぎ・残りは1日 {d}%", -b),
-            (Some(b), Some(d)) => format!("{b} ポイント遅れ・残りは1日 {d}%"),
+        let of = match (r.used, r.elapsed, r.per_day) {
+            (Some(u), Some(e), Some(d)) => format!("週の {e}% が過ぎて {u}% を使った・残りは1日 {d}%"),
             _ => r.why.clone().unwrap_or_else(|| "分からない".into()),
         };
         format!("{} は {of}", r.agent.name())
@@ -120,6 +135,22 @@ mod tests {
     }
 
     #[test]
+    fn it_does_not_move_to_a_full_one_or_when_a_week_has_just_begun() {
+        // 遅れの差は 10 を越えるが、替える先がほとんど残っていない
+        let at = |elapsed: f64, used| {
+            let start_ms = 1_798_000_000_000;
+            let now_ms = start_ms + (WEEK as f64 * elapsed / 100.0) as u64;
+            let week = Week { used, at_ms: now_ms, start_ms, resets_ms: start_ms + WEEK, elapsed };
+            Ok(Pace { week, now_ms, day_ago: None })
+        };
+        assert_eq!(pick(at(15.0, 90), at(50.0, 100)), ("c1".into(), false));
+        assert_eq!(pick(at(15.0, 90), at(50.0, 60)), ("x".into(), true));
+        // どちらかの週が始まったばかり
+        assert_eq!(pick(at(3.0, 6), at(80.0, 60)), ("c1".into(), false));
+        assert_eq!(pick(at(80.0, 95), at(3.0, 0)), ("c1".into(), false));
+    }
+
+    #[test]
     fn numbers_that_cannot_be_trusted_keep_the_first() {
         assert_eq!(pick(half(90), Err("古い".into())), ("c1".into(), false));
         assert_eq!(pick(Err("古い".into()), half(0)), ("c1".into(), false));
@@ -130,8 +161,14 @@ mod tests {
         let all = [a(Agent::Claude, "c"), a(Agent::Codex, "x")];
         let c = choose(&all, |g| if g == Agent::Claude { half(80) } else { Err("古い".into()) });
         let days = (WEEK / 2) as f64 / DAY as f64;
-        let seen =
-            Room { agent: Agent::Claude, behind: Some(-30), per_day: Some((20.0 / days).round() as u32), why: None };
+        let seen = Room {
+            agent: Agent::Claude,
+            used: Some(80),
+            elapsed: Some(50),
+            behind: Some(-30),
+            per_day: Some((20.0 / days).round() as u32),
+            why: None,
+        };
         assert_eq!(c.rooms[0], seen);
         assert_eq!(c.rooms[1].why.as_deref(), Some("古い"));
         // 比べる相手がいなければ、見ない
