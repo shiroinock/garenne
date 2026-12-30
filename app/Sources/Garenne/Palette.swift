@@ -124,6 +124,8 @@ struct PaletteOverlay: View {
     private struct Section: Identifiable {
         let title: String
         let commands: [AppCommand]
+        /// いろいろな分け方のものが並ぶので、行に分け方の名前を添える
+        var mixed = false
         var id: String { title }
     }
 
@@ -135,11 +137,11 @@ struct PaletteOverlay: View {
             let q = PaletteSearch.fold(state.query).trimmingCharacters(in: .whitespaces)
             let top = hits.filter { PaletteSearch.fold($0.title).hasPrefix(q) }
             let rest = hits.filter { c in !top.contains { $0.id == c.id } }
-            return top.isEmpty && rest.isEmpty ? [] : [Section(title: "", commands: top + rest)]
+            return top.isEmpty && rest.isEmpty ? [] : [Section(title: "", commands: top + rest, mixed: true)]
         }
         let recent = state.recent.compactMap { id in all.first { $0.id == id } }.prefix(PaletteState.recentCount)
         let used = Set(recent.map(\.id))
-        return [Section(title: "最近使ったもの", commands: Array(recent))].filter { !$0.commands.isEmpty }
+        return [Section(title: "最近使ったもの", commands: Array(recent), mixed: true)].filter { !$0.commands.isEmpty }
             + AppCommand.Group.allCases.map { g in Section(title: g.rawValue, commands: all.filter { $0.group == g && !used.contains($0.id) }) }
             .filter { !$0.commands.isEmpty }
     }
@@ -159,7 +161,7 @@ struct PaletteOverlay: View {
                             Text(s.title).font(.caption.bold()).foregroundStyle(.secondary)
                                 .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
                         }
-                        ForEach(s.commands) { row($0, pointer) }
+                        ForEach(s.commands) { row($0, pointer, group: s.mixed ? $0.group.rawValue : nil) }
                     }
                 }
                 .padding(8)
@@ -167,13 +169,15 @@ struct PaletteOverlay: View {
         }
     }
 
-    @ViewBuilder private func row(_ c: AppCommand, _ pointer: PickerPointer) -> some View {
+    @ViewBuilder private func row(_ c: AppCommand, _ pointer: PickerPointer, group: String?) -> some View {
         let ready = c.isReady()
         let line = HStack(spacing: 8) {
             Image(systemName: "checkmark").opacity(c.isOn?() ?? false ? 1 : 0).frame(width: 16)
                 .accessibilityHidden(!(c.isOn?() ?? false))
             Text(c.title).lineLimit(1)
             if let d = c.detail() { Text(d).foregroundStyle(.secondary).lineLimit(1) }
+            // 何に対する操作か
+            if let group { Text(group).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize() }
             Spacer()
             if let k = c.key { Text(k.label).foregroundStyle(.secondary) }
         }
