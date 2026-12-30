@@ -599,10 +599,13 @@ async fn change(
     }
 }
 
-/// セッション `id` が、まだ最初の頼みを受け取っていないなら、その段
-async fn stage_of(core: &Arc<Core>, id: Option<&str>) -> Option<crate::session::Stage> {
+/// セッション `id` が動いていて、まだ最初の頼みを受け取っていないなら、その段
+pub(super) async fn stage_of(core: &Arc<Core>, id: Option<&str>) -> Option<crate::session::Stage> {
     let id = id?.to_string();
-    with_sessions(core, move |s, _| Ok(s.get(&id).and_then(|r| r.stage))).await.ok().flatten()
+    let rec = with_sessions(core, move |s, _| Ok(s.get(&id).cloned())).await.ok()??;
+    let stage = rec.stage?;
+    // 始まる前に終わったものは、待っても始まらない
+    agent_running(core, &rec).await.unwrap_or(true).then_some(stage)
 }
 
 /// リード `lead` が最初の頼みを受け取ったことを、チケットを渡したセッションに、チケットごとに1回だけ知らせる(人が画面や外の

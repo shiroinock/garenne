@@ -220,4 +220,15 @@ fn a_notice_to_a_session_that_has_not_begun_says_so() {
     ok(&l.cli_as(Some(&id), &["turn", "begun"]));
     let said = send();
     assert!(!said.contains("まだ始まっていない"), "{said}");
+    // 始まる前に終わったものは、待っても始まらないので、そうは言わない
+    let dead = ok(&l.cli(&["start", "claude", "--role", "implement", "exit-soon"])).trim().to_string();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while session(&l, &dead)["state"] == "running" {
+        assert!(Instant::now() < deadline, "終わらない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(session(&l, &dead)["stage"], "spawned");
+    let o = l.cli_as(Some("lead"), &["notify", "--to", &dead, "x"]);
+    ok(&o);
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("まだ始まっていない"), "{o:?}");
 }

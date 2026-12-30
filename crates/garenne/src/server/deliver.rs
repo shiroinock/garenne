@@ -125,7 +125,7 @@ pub(super) async fn notify_from(
     ticket: Option<String>,
 ) -> Result<Response> {
     let (about, ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
-    let c = core.clone();
+    let (c, dest) = (core.clone(), to.clone());
     let req = Request {
         v,
         from,
@@ -135,7 +135,8 @@ pub(super) async fn notify_from(
         op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about, once: None },
     };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
-    Ok(Response { ticket, hint, ..res })
+    let stage = super::tickets::stage_of(core, Some(&dest)).await;
+    Ok(Response { ticket, hint, stage, ..res })
 }
 
 /// タスクのリードが、今もリードの役で動いていれば、その ID
@@ -196,7 +197,6 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
-    let to = if let Op::Notify { to, .. } = &req.op { Some(to.clone()) } else { None };
     let mut summary = None;
     // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
     let mut conversation: Option<(String, String)> = None;
@@ -339,9 +339,5 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
         }
     }
-    let stage = to.and_then(|to| {
-        let sessions = core.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        sessions.get(&to).filter(|r| !r.stopped)?.stage
-    });
-    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, stage, ..Default::default() })
+    Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, ..Default::default() })
 }

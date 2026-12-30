@@ -1668,7 +1668,8 @@ async fn run() -> Result<()> {
                 matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
             if begun && client::caller_session().is_some() {
                 let begun = client::request(&sock, Op::Begun);
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), begun).await;
+                // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;
             }
             // 窓口なら、人の送信に、本体が作った要約(送り手・種類・件数。本文は入れない)を添える。窓口かと、前に
             // 添えたあと新しく届いたかは、本体が決める。聞けなければ添えない(hook の失敗で Codex を止めないように)
