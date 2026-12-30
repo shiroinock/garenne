@@ -32,6 +32,7 @@ build() {
   (cd "$root/app" && swift build -c release)
   bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
   "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" --links --ghostty "$share"
+  for f in LICENSE THIRD-PARTY-NOTICES.txt; do [ -s "$work/core/share/garenne/$f" ] || die "ライセンスが入っていない: $f"; done
   inspect "$work"
   name="garenne-$id-${commit:0:8}-arm64.tar.gz"
   # 人の名前と、拡張属性を入れない

@@ -109,6 +109,21 @@ jobs:
           [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
 
+      # What changed is counted from here. Found out before the long build, not after it.
+      - name: The last published release is older than this commit
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | select(.tag_name | test("^build-[0-9]+[.][0-9]+$")) | .tag_name' \
+            | sort -t- -k2,2 -V | tail -n 1)"
+          [ -n "$tag" ] || exit 0
+          commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
       - name: Metal toolchain
@@ -119,14 +134,19 @@ jobs:
 
       - name: Build
         id: build
+        env:
+          SINCE: ${{ steps.last.outputs.commit }}
         run: |
           scripts/release.sh build "$RUNNER_TEMP/release"
+          scripts/release-notes.sh "$SINCE" "$GITHUB_SHA" "$(jq -r .file "$RUNNER_TEMP/release/release.json")" > "$RUNNER_TEMP/release/notes.md"
           jq -r '"file=\(.file)", "sha256=\(.sha256)", "build=\(.build)"' "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
-          path: ${{ runner.temp }}/release/*.tar.gz
+          path: |
+            ${{ runner.temp }}/release/*.tar.gz
+            ${{ runner.temp }}/release/notes.md
           retention-days: 1
           if-no-files-found: error
 
@@ -156,7 +176,8 @@ jobs:
         run: |
           [[ "$BUILD" =~ ^[0-9]{8}\.[0-9]{1,6}$ ]]
           [ "$FILE" = "garenne-$BUILD-${GITHUB_SHA:0:8}-arm64.tar.gz" ]
-          [ "$(find release -mindepth 1 | sort | tr '\n' ' ')" = "release/$FILE " ]
+          [ "$(find release -mindepth 1 | sort | tr '\n' ' ')" = "release/$FILE release/notes.md " ]
+          [ "$(stat -c %s release/notes.md)" -le 100000 ]
           echo "$SHA256  release/$FILE" | sha256sum --check --strict
           jq -n --arg commit "$GITHUB_SHA" --arg build "$BUILD" --arg file "$FILE" --arg sha256 "$SHA256" \
             --argjson size "$(stat -c %s "release/$FILE")" \
@@ -181,8 +202,16 @@ jobs:
           [ "$newest" = "$BUILD" ] || { echo "there is a newer one already: build-$newest"; exit 1; }
           old="$(awk -F'\t' '$3 == "true" { print $2 }' <<< "$all")"
           gh release create "build-$BUILD" --draft --target "$GITHUB_SHA" --title "$BUILD (${GITHUB_SHA:0:7})" \
-            --notes "Commit $GITHUB_SHA" "release/$FILE" release/release.json
+            --notes-file release/notes.md "release/$FILE" release/release.json
           # The older drafts go only after the new one is there. One may have been published in the meantime.
           for id in $old; do
             [ "$(gh api "repos/$GH_REPO/releases/$id" --jq .draft)" != true ] || gh api -X DELETE "repos/$GH_REPO/releases/$id"
           done
+
+      # A draft can be seen only by those who can write here. This says, to anyone who can read, that it is ready.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ready-${{ needs.build.outputs.build }}
+          path: release/release.json
+          retention-days: 30
+          if-no-files-found: error

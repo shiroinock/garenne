@@ -263,7 +263,7 @@ enum Launch {
     /// 見つからないときの案内(.app はリポジトリの result を見ないので、包み直すよう案内する)
     static func notFound(_ name: String, envKey: String) -> String {
         if Bundle.main.bundleURL.pathExtension == "app" {
-            return "\(name) が見つからない。リポジトリで scripts/app.sh を流して包み直すか、\(envKey)=<\(name) の場所> を付けて起動する"
+            return "\(name) が見つからない。リリースから取ったものなら、一緒に入っていた core フォルダの隣に置く。リポジトリなら scripts/app.sh を流して包み直す。または、\(envKey)=<\(name) の場所> を付けて起動する"
         }
         return "\(name) が見つからない。リポジトリで nix build .#garenne を流すか、\(envKey)=<\(name) の場所> を付けて起動する"
     }
@@ -284,8 +284,8 @@ enum Launch {
             .map(shellQuote).joined(separator: " ")
     }
 
-    /// 包んだ画面(.app)が、包んだときの garenne(Info.plist に書いたもの)を使っていれば、それを今のもの(本体を
-    /// 立てるときに使う)にする。使っている garenne が Info.plist のものと違う(`GARENNE_BIN` や PATH で別のものを
+    /// 包んだ画面(.app)が、組になっている garenne(`packagedPath`)を使っていれば、それを今のもの(本体を
+    /// 立てるときに使う)にする。使っている garenne がそれと違う(`GARENNE_BIN` や PATH で別のものを
     /// 指した)ときと、リポジトリから立てた開発版の画面は、今のものを差し替えない(このときは何も呼ばない)
     /// 決めたあとで、前の版の garenne で動いている本体があれば、裏で止めて今の garenne で立て直す(画面を更新したあとに、
     /// 前の版の本体が動き続けないように。セッションは持ち手の中で動き続け、画面はつなぎ直す)
@@ -297,7 +297,7 @@ enum Launch {
 
     private static func packaged(_ garenne: String) -> Bool {
         Bundle.main.bundleURL.pathExtension == "app"
-            && Bundle.main.object(forInfoDictionaryKey: "GarenneGARENNE_BIN") as? String == garenne
+            && packagedPath("garenne", envKey: "GARENNE_BIN") == garenne
     }
 
     private static func setup(_ garenne: String) -> String? {
@@ -585,7 +585,27 @@ enum Launch {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// プログラムの場所:`envKey` の環境変数、無ければ `.app` に包んだときに Info.plist に書いた場所(そこに無ければ
+    /// この画面と組になっている `name` の場所。`.app` に包んだときに Info.plist に書いたもの。書いていなければ(GitHub の
+    /// リリース)、同じフォルダに並べて配られた `core` のもの(版が、この画面と同じときだけ)
+    private static func packagedPath(_ name: String, envKey: String) -> String? {
+        if let written = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String {
+            return written.hasPrefix("/") && isProgram(written) ? written : nil
+        }
+        return beside(Bundle.main.bundleURL, version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, name)
+    }
+
+    /// `app` と同じフォルダの `core` にある `name`(その版が `version` のときだけ)
+    static func beside(_ app: URL, version: String?, _ name: String) -> String? {
+        let app = app.standardizedFileURL
+        let core = app.deletingLastPathComponent().appendingPathComponent("core")
+        guard app.pathExtension == "app", let version,
+              let build = try? String(contentsOf: core.appendingPathComponent("share/garenne/build"), encoding: .utf8),
+              build.trimmingCharacters(in: .whitespacesAndNewlines) == version else { return nil }
+        let path = core.appendingPathComponent("bin/\(name)").path
+        return isProgram(path) ? path : nil
+    }
+
+    /// プログラムの場所:`envKey` の環境変数、無ければ画面と組になっているもの(`packagedPath`。そこに無ければ
     /// 次へ)、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
     static func binary(_ name: String, envKey: String) -> String? {
         let env = ProcessInfo.processInfo.environment
@@ -599,10 +619,7 @@ enum Launch {
         }
         // 包んだときの場所は Info.plist から読む(環境変数にすると、ペインのシェルや、その中で立てた開発版の画面にも
         // 受け継がれるので)
-        if let packaged = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String,
-           packaged.hasPrefix("/"), isProgram(packaged) {
-            return packaged
-        }
+        if let packaged = packagedPath(name, envKey: envKey) { return packaged }
         // PATH の空の項目は作業フォルダのこと(シェルと同じ)。ペインの中から立てたときは、ラッパーの置き場
         // (GARENNE_WRAP_DIR の1つ上、wrap/bin と wrap/cli/…)の下を飛ばす(そこの garenne は、ペインを開いた画面のもの。
         // 開発版の画面が、それを拾わないように)。シンボリックリンクをたどってから比べる
