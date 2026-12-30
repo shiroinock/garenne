@@ -177,7 +177,14 @@ enum PaletteTest {
         }
         // 看板を開いて書き足す欄を出す。すぐに題を打てる(ペインからでも、看板の上からでも)
         let draft = BoardState.shared.draft
-        for name in ["pane", "kanban"] {
+        for name in ["pane", "kanban", "detail"] {
+            if name == "detail" {
+                // 詳細を見ていても、列に戻って欄が出る
+                let item = KanbanItem.all(BoardState.shared.board, SessionsModel.shared).first?.id
+                KanbanState.shared.open(item)
+                await wait(1200)
+                check("detail-open", item != nil && KanbanState.shared.item == item)
+            }
             await open()
             await type("add todo")
             key("\r", 36)
@@ -193,6 +200,19 @@ enum PaletteTest {
             await wait(700)
         }
         KanbanState.shared.close()
+        await wait(500)
+        // 10 個目からのワークスペースも、名前で探せる
+        let spaces = ws.spaces.count
+        while ws.spaces.count < 10 { ws.newSpace() }
+        ws.rename(ws.spaces[9].id, "とおばんめ")
+        ws.switchTo(index: 0)
+        await wait(3000)
+        await open()
+        await type("とおばんめ")
+        key("\r", 36)
+        await wait(1000)
+        check("tenth", ws.current == ws.spaces[9].id)
+        while ws.spaces.count > spaces, let last = ws.spaces.last { ws.closeSpace(last.id) }
         await wait(500)
         SelfTest.log("SELFTEST done")
     }
@@ -317,6 +337,13 @@ enum PaletteTest {
             check("shell-agent-kept", ws.detached.count == had + 1 && ws.detachedShell(of: s) != nil && runs(s.id) && listed(s.id))
             // エージェントがいるものは、ターミナルのビューには出ない
             check("shell-agent-not-idle", !SwitchTree.terminals(m.sessions, detached: ws.detached, infos: [:], query: "").contains { $0.id == "#detached-\(ws.detachedShell(of: s) ?? "-")" })
+            // デタッチしたものを右クリックから止めるときも、エージェントの名前を見せて聞く
+            if let key = ws.detachedShell(of: s) { StopAsk.shared.detached(key) }
+            await wait(1000)
+            check("detached-asks", window()?.attachedSheet != nil && StopAsk.shared.lines == [m.fullName(of: s.id)])
+            check("detached-cancel", press("やめる"))
+            await wait(800)
+            check("detached-kept", runs(s.id))
             // 止めて閉じるときは、エージェントの名前を見せて聞く
             m.show(s)
             await wait(2000)
@@ -376,6 +403,22 @@ enum PaletteTest {
         check("press", press("止めて閉じる"))
         await wait(800)
         check("stop-ran", ws.panes.count == had - 1 && ws.detached.count == 1)
+        // シェルが、ほかのものに置き換わっていても聞く
+        ws.split(.horizontal)
+        await wait(3000)
+        if let p = ws.focusedPane, let surface = (TerminalStore.shared.view(for: p) as? TerminalNSView)?.surface {
+            "exec sleep 602\n".withCString { ghostty_surface_text(surface, $0, UInt(strlen($0))) }
+        }
+        await wait(1000)
+        StopAsk.shared.pane()
+        await wait(1000)
+        check("exec-asks", window()?.attachedSheet != nil && StopAsk.shared.lines.first?.contains("sleep 602") == true)
+        check("press", press("止めて閉じる"))
+        await wait(800)
+        // 引数に渡されたトークンなどは、一覧に出さない
+        check("args", IdleTerminal.shown("/usr/bin/curl", ["-H", "Authorization: Bearer x"]) == "curl …"
+            && IdleTerminal.shown("npm", ["run", "dev"]) == "npm run dev"
+            && IdleTerminal.shown("gh", ["login", "ghp_0123456789012345678901234567890123456"]) == "gh login …")
         // ワークスペースを閉じても止まらず、いくつ残るかを出す
         ws.newSpace()
         await wait(3000)

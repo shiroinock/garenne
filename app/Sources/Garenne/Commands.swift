@@ -153,8 +153,14 @@ enum Commands {
                    words: "なかのものをとめてわーくすぺーすをとじる stop kill terminate workspace", isReady: { Workspace.shared.spaces.count > 1 }) { _ in
             SwitcherState.command { StopAsk.shared.askSpace() }
         },
-    ] + (1...9).map { n in
-        AppCommand(id: "workspace-\(n)", title: "ワークスペース \(n)", about: "\(n) 番目のワークスペースに移る", group: .workspace, place: .workspaces, key: CommandKey(Character("\(n)")),
+    ] + (1...9).map(workspace)
+
+    /// いま使えるもの全部。`all` に、10 個目からのワークスペースを足す(キーが無いので、メニューには置かない)
+    static var now: [AppCommand] { all + Workspace.shared.spaces.indices.dropFirst(9).map { workspace($0 + 1) } }
+
+    private static func workspace(_ n: Int) -> AppCommand {
+        AppCommand(id: "workspace-\(n)", title: "ワークスペース \(n)", about: "\(n) 番目のワークスペースに移る", group: .workspace,
+                   place: n <= 9 ? .workspaces : nil, key: n <= 9 ? CommandKey(Character("\(n)")) : nil,
                    words: "わーくすぺーす go to workspace",
                    detail: {
                        let all = Workspace.shared.spaces

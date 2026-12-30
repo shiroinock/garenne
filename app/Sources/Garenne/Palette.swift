@@ -129,7 +129,7 @@ struct PaletteOverlay: View {
 
     /// 開いたときは、最近使ったものが上。絞り込んだら、題の頭に当たるものを上にして、分けずに並べる
     private var sections: [Section] {
-        let all = Commands.all.filter { $0.id != "palette" && !$0.isMissing() }
+        let all = Commands.now.filter { $0.id != "palette" && !$0.isMissing() }
         if !state.query.allSatisfy(\.isWhitespace) {
             let hits = all.filter { PaletteSearch.hits([$0.title, $0.words, $0.detail() ?? "", $0.group.rawValue].joined(separator: " "), state.query) }
             let q = PaletteSearch.fold(state.query).trimmingCharacters(in: .whitespaces)
@@ -151,7 +151,7 @@ struct PaletteOverlay: View {
                           ids: sections.flatMap(\.commands).filter { $0.isReady() }.map(\.id),
                           isEmpty: sections.isEmpty, placeholder: "操作を探す(名前・読み・英語)",
                           hint: "↑↓ で選ぶ · ⏎ で使う · esc で閉じる",
-                          onSubmit: { id in Commands.all.first { $0.id == id }.map { state.run($0, openWindow) } },
+                          onSubmit: { id in Commands.now.first { $0.id == id }.map { state.run($0, openWindow) } },
                           onCancel: { state.close() }, header: { EmptyView() }, footer: { EmptyView() }) { pointer in
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(sections) { s in

@@ -241,9 +241,14 @@ final class KanbanState: ObservableObject {
 
     /// 看板を開いて、TODO を書き足す欄を出す。看板が載るのと同時に出すと、載った看板が、欄からキーを取ってしまう
     func openWriting() {
-        if isOpen { return writing = true }
-        writes = true
-        open()
+        guard isOpen else {
+            writes = true
+            return open()
+        }
+        // 欄は列の上のボタンから出るので、詳細を見ていれば、先に列へ戻す
+        guard item != nil else { return writing = true }
+        escape()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen, item == nil { writing = true } }
     }
 
     /// 看板が載って、キーを受けた

@@ -496,12 +496,12 @@ struct SessionMenu: View {
         }
         // シェルのペインのエージェントは、本体からは止めない(出ているペインを、シェルごと止めて閉じる)
         if s.isPane, let pane = Workspace.shared.pane(ofShell: s.pty) {
-            Button("シェルごと止めて閉じる") { Workspace.shared.close(pane: pane) }
+            Button("シェルごと止めて閉じる") { StopAsk.shared.pane(pane) }
         }
         if !s.isPane { Button("止める") { model.stop(s.id) } }
         // デタッチしたものは、止めるペインが無いので、ここからシェルごと止める
         if let key = Workspace.shared.detachedShell(of: s) {
-            Button("シェルごと止める") { Workspace.shared.stopDetached(key) }
+            Button("シェルごと止める") { StopAsk.shared.detached(key) }
         }
         // シェルのペインのエージェントは、終わりを本体に知らせられなかったとき止まった印が付かないので、
         // 持ち手で動いていなければ外せるようにする
@@ -542,14 +542,29 @@ final class StopAsk: ObservableObject {
     }
     /// 見せたペインと、ワークスペースごとなら、その ID
     private var panes: [UUID] = [], space: UUID?
+    /// 見せた、デタッチしたシェル
+    private var shell: String?
+    /// 止めるボタン
+    var button: String { shell == nil ? "止めて閉じる" : "止める" }
 
     /// 手前のペイン(⌘⇧W)。シェルが待っているだけと分かったときと、止めるものが無いときは、聞かずに閉じる
-    func pane() {
+    func pane() { if let p = Workspace.shared.focusedPane { pane(p.id) } }
+
+    /// 切り替えの画面の右クリックから、デタッチしたシェル
+    func detached(_ key: String) {
+        look([Pane(content: .shell(key))]) { [self] lines, idle in
+            if idle { return Workspace.shared.stopDetached(key) }
+            (title, self.lines, quick, panes, space, shell) = ("シェルごと止める", lines, true, [], nil, key)
+            isOpen = true
+        }
+    }
+
+    func pane(_ id: UUID) {
         let ws = Workspace.shared
-        guard let p = ws.focusedPane else { return }
+        guard let p = ws.spaces.flatMap(\.root.panes).first(where: { $0.id == id }) else { return }
         look([p]) { [self] lines, idle in
             if lines.isEmpty || idle { return ws.stopPane(p.id) }
-            (title, self.lines, quick, panes, space) = ("中のものを止めて、ペインを閉じる", lines, true, [p.id], nil)
+            (title, self.lines, quick, panes, space, shell) = ("中のものを止めて、ペインを閉じる", lines, true, [p.id], nil, nil)
             isOpen = true
         }
     }
@@ -560,13 +575,14 @@ final class StopAsk: ObservableObject {
         guard Workspace.shared.spaces.count > 1 else { return }
         look(s.root.panes) { [self] lines, _ in
             (title, self.lines, quick) = ("「\(s.name)」の中のものを止めて閉じる", lines, false)
-            (panes, space) = (s.root.panes.map(\.id), s.id)
+            (panes, space, shell) = (s.root.panes.map(\.id), s.id, nil)
             isOpen = true
         }
     }
 
     func run() {
         let ws = Workspace.shared
+        if let shell { return ws.stopDetached(shell) }
         guard let space else { return panes.forEach(ws.stopPane) }
         guard let s = ws.spaces.first(where: { $0.id == space }) else { return }
         // 見せたあとにペインが変わっていたら、止めずに、見せ直す
@@ -650,7 +666,7 @@ struct WorkspaceAlerts: View {
             Button("やめる", role: .cancel) {}
         }
         .alert(stop.title, isPresented: $stop.isOpen) {
-            Button("止めて閉じる", role: .destructive) { stop.run() }.keyboardShortcut(stop.quick ? .defaultAction : nil)
+            Button(stop.button, role: .destructive) { stop.run() }.keyboardShortcut(stop.quick ? .defaultAction : nil)
             Button("やめる", role: .cancel) {}
         } message: {
             Text(stop.message)

@@ -34,7 +34,8 @@ struct IdleTerminal {
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return }
         let front = Int32(bitPattern: info.e_tpgid)
-        let waiting = front > 0 && front == Int32(bitPattern: info.pbi_pgid)
+        // シェルが `exec vi` のように置き換わると、番号も手前のグループも変わらないので、動いているものの名前も見る
+        let waiting = front > 0 && front == Int32(bitPattern: info.pbi_pgid) && Self.isShell(pid)
         if front > 0, !waiting { running = Self.command(of: front) }
         // 子がいれば(& で裏に回したもの・止めてあるもの)、使っているとみなす
         var children = [pid_t](repeating: 0, count: 16)
@@ -48,7 +49,22 @@ struct IdleTerminal {
         }
     }
 
-    /// プロセスの引数を並べた1行(プログラムは名前だけ)
+    /// 動いているものが、シェルか。知らないものはシェルとみなさない(使っているとみなして、止める前に聞く)
+    private static func isShell(_ pid: Int32) -> Bool {
+        var path = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+        let shells = ["zsh", "bash", "sh", "dash", "fish", "ksh", "tcsh", "csh", "nu", "elvish", "xonsh", "pwsh"]
+        return shells.contains((String(cString: path) as NSString).lastPathComponent)
+    }
+
+    /// 見せてよい形の引数だけを、2つまで並べる(`npm run dev` など)。トークンやヘッダーを渡されていることがあるので、オプションや
+    /// 長いものが来たら、そこから先は「…」にする
+    static func shown(_ program: String, _ args: [String]) -> String {
+        let plain = args.prefix(2).prefix { $0.count <= 16 && $0.wholeMatch(of: #/[A-Za-z0-9._/][A-Za-z0-9._/-]*/#) != nil }
+        return ([(program as NSString).lastPathComponent] + plain + (plain.count < args.count ? ["…"] : [])).joined(separator: " ")
+    }
+
+    /// 動いているものの1行(プログラムは名前だけ)
     private static func command(of pid: Int32) -> String? {
         var mib = [CTL_KERN, KERN_PROCARGS2, pid]
         var size = 0
@@ -65,7 +81,6 @@ struct IdleTerminal {
             rest = rest.dropFirst(a.count + 1)
         }
         guard let program = args.first else { return nil }
-        let line = ([(program as NSString).lastPathComponent] + args.dropFirst()).joined(separator: " ")
-        return String(line.map { $0.isNewline ? " " : $0 }.prefix(200))
+        return String(shown(program, Array(args.dropFirst())).map { $0.isNewline ? " " : $0 }.prefix(80))
     }
 }
