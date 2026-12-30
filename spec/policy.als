@@ -108,6 +108,7 @@ fun winner[f: File, rs: set Rule]: set Rule {
 -- 項目ごとの効き方:
 --   test           項目を書いた規則のうち、勝つものの値
 --   review・checks・context 当たる規則のものを全部合わせる
+--   ci             GitHub で見る検査の名前。checks と同じく全部合わせる(ここでは、checks と一緒に Check で表す)
 --   verify         当たる規則の手順を全部合わせる。"none" は何も足さないだけで、ほかの規則の手順を消さない
 --   approval       外せない規則が当たれば人の承認。そのほかは、項目を書いた規則のうち勝つものの値
 --   models.review  default と allow を組のまま、項目を書いた規則のうち勝つものから取る
