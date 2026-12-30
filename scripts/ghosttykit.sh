@@ -28,7 +28,7 @@ src="$cache/src"
 dest="$root/app/Frameworks/GhosttyKit.xcframework"
 share="$(xdg "${XDG_DATA_HOME:-}" "$HOME/.local/share")/garenne/ghostty/$GHOSTTY_TAG/share"
 
-# 取ってくるだけのものを、通信の失敗に備えて、少し待って3回までやり直す
+# 取ってくるだけのものを、通信の失敗に備えて、少し待って3回までやり直す(中身が違うときも落ちるので、結果は変わらない)
 fetch() {
   local wait
   for wait in 10 30 60; do
@@ -126,23 +126,27 @@ case "$have_zig" in
     ;;
 esac
 
+# 外のソースは、Ghostty が Nix のために用意している一覧から先に取って置く(flake.nix の ghostty-deps)。取ったものが、一覧と
+# build.zig.zon に書いてあるハッシュのどちらかと合わなければ、ここで落ちる。zig に取らせると、置いてあるサイトの不調で止まる
+deps="$(fetch nix build "$root#ghostty-deps" --no-link --print-out-paths)"
+mkdir -p "$src/zig-pkg"
+# 前に取ったものが残っていても、確かめたもので上書きする
+cp -Rf "$deps/." "$src/zig-pkg/"
+chmod -R u+w "$src/zig-pkg"
+
 # 手元の CPU 向けだけをビルドする(試作なので universal にしない)。翻訳は使わない
 (
   cd "$src"
   # zig はこのリポジトリの flake.lock の nixpkgs から取る(手元のレジストリで版が変わらないように)
-  ghostty() {
-    nix shell --inputs-from "$root" nixpkgs#zig -c zig build \
-      -Dapp-runtime=none \
-      -Demit-xcframework=true \
-      -Dxcframework-target=native \
-      -Demit-macos-app=false \
-      -Doptimize=ReleaseFast \
-      -Di18n=false \
-      "$@"
-  }
-  # この指定に要る部品は、段の一覧を出すところまでで取られる。通信の失敗はここだけでやり直し、組み立ての失敗はやり直さない
-  fetch ghostty --list-steps > /dev/null
-  ghostty
+  # zig は、置いてあるものの中身を確かめ直さないので、足りないものを自分で取りに行かせず、落とす
+  nix shell --inputs-from "$root" nixpkgs#zig -c env http_proxy=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 \
+    zig build \
+    -Dapp-runtime=none \
+    -Demit-xcframework=true \
+    -Dxcframework-target=native \
+    -Demit-macos-app=false \
+    -Doptimize=ReleaseFast \
+    -Di18n=false
 )
 
 rm -rf "$dest"

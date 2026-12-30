@@ -96,6 +96,10 @@
               }
             '';
 
+        # GhosttyKit(scripts/ghosttykit.sh)の組み立てに要る、外のソース。zig に取らせると、置いてあるサイトの不調で止まるので、
+        # Ghostty が Nix のために用意している一覧(中身のハッシュ付き)から取る
+        ghostty-deps = pkgs.callPackage "${ghostty}/build.zig.zon.nix" { };
+
         # 本体は、セッションを立てるのに持ち手と Claude Code の mod を使うので、どちらも同梱する
         garenne-unversioned = (rust pkgs).craneLib.buildPackage (
           (rust pkgs).common
