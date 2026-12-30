@@ -31,7 +31,6 @@ jobs:
       actions: read
     outputs:
       go: ${{ steps.check.outputs.go }}
-      attempt: ${{ steps.check.outputs.attempt }}
     steps:
       - name: The commit is on main, and it is not too soon
         id: check
@@ -41,6 +40,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           stop() { echo "Not building: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo "A run is not built twice. To build again, delete the tag and push it again." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
           case "$TAG" in
             "candidate-$GITHUB_SHA") urgent= ;;
             "candidate-$GITHUB_SHA-urgent") urgent=1 ;;
@@ -74,12 +77,12 @@ jobs:
             last="$(printf '%s\n' "${starts[@]}" | sort -n | tail -n 1)"
             [ $((now - last)) -ge $((3 * 3600)) ] || stop "the last one started at $(date -u -d "@$last" +%H:%M) UTC, less than 3 hours ago"
           fi
-          { echo "go=true"; echo "attempt=$GITHUB_RUN_ATTEMPT"; } >> "$GITHUB_OUTPUT"
+          echo "go=true" >> "$GITHUB_OUTPUT"
 
   build:
     needs: check
-    # Only right after the check. When this job alone is run again, the check did not run with it.
-    if: ${{ needs.check.outputs.go == 'true' && needs.check.outputs.attempt == github.run_attempt }}
+    # Never when run again: the limits count runs, not the attempts of one.
+    if: ${{ needs.check.outputs.go == 'true' && github.run_attempt == 1 }}
     # One at a time. An urgent one waits for the one being built. If another urgent one comes, it takes the place of the
     # one waiting: both are on main, so the later one has what the earlier one has.
     concurrency:
