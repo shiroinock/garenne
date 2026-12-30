@@ -529,7 +529,7 @@ fn a_stuck_key_reader_is_called_only_once() {
     // 混んだ Mac では、振りの op が立って跡を書くまでに何秒もかかるので、返らないとみなすまでを長めに取る
     let more = |dir: &std::path::Path, cmd: &mut std::process::Command| {
         let op = format!(
-            "#!/bin/sh\necho \"$OP_LOAD_DESKTOP_APP_SETTINGS $OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n",
+            "#!/bin/sh\necho \"$OP_BIOMETRIC_UNLOCK_ENABLED\" >> {}/ops\nexec sleep 60\n",
             dir.display()
         );
         std::fs::write(dir.join("op"), op).unwrap();
@@ -567,7 +567,7 @@ fn a_stuck_key_reader_is_called_only_once() {
     wait("窓口に知らせない", &|| inbox().contains("通知を止めた"));
     wait("知らせ終えたと書かない", &|| std::fs::read_to_string(&marker).is_ok_and(|t| t == "told\n"));
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(ops(), "false false\n");
+    assert_eq!(ops(), "false\n");
 
     // 立て直しても、呼ばない
     l.crash();

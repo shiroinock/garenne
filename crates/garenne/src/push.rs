@@ -266,10 +266,9 @@ impl Settings {
         // 伏せ字にする働きは、出力を溜めることがあるので切る(子は、答えのほかに何も書かない)
         c.args(["run", "--no-masking"]).arg(format!("--env-file={}", self.env.display())).arg("--");
         c.arg(std::env::current_exe()?).arg("push-send");
-        // op は、サービスアカウントで動くときも、立つたびに 1Password のアプリの置き場を見に行く。すると macOS が「ほかの
-        // アプリのデータ」を使ってよいかの窓を人の画面に出し、答えるまで op が止まる。2つ目は公式の文書に無い指定で、これで
-        // 見に行かなくなる(https://www.1password.community/developers-76/op-cli-triggers-macos-access-data-from-other-apps-prompt-on-every-run-in-daemon-contexts-root-cause-unconditional-policies-json-probe-even-with-a-service-account-token-25335)
-        c.env("OP_BIOMETRIC_UNLOCK_ENABLED", "false").env("OP_LOAD_DESKTOP_APP_SETTINGS", "false");
+        // 1Password のアプリとの連携は使わない(サービスアカウントで読む)。付けるのは、公式の説明書に載っている指定だけ
+        // (https://www.1password.dev/cli/environment-variables/)。それでも macOS の許可の窓が出て、op が止まることはある(`Stuck`)
+        c.env("OP_BIOMETRIC_UNLOCK_ENABLED", "false");
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut c, 0);
         let mut child = c.spawn().with_context(|| format!("{} を立てられない", self.op.display()))?;
