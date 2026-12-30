@@ -169,7 +169,8 @@ fn config(words: &[String], raw: &[OsString]) -> Option<Write> {
     };
     // 節ごと消すとき(`branch.x`)。名前を替えるほうは、ほかの節(`remote.x`)にも替えられるので、通さない
     let gone = words.iter().any(|w| w == "--remove-section" || w == "remove-section");
-    let ours = gone && key.starts_with("branch.") || harmless(key);
+    let renamed = words.iter().any(|w| w.starts_with("--ren") || w == "rename-section");
+    let ours = gone && key.starts_with("branch.") || !renamed && harmless(key);
     let same = match plain.as_slice() {
         ["set", k, v] | [k, v] if bare && !CONFIG_WRITE_WORDS.contains(k) => Some((k.to_string(), v.to_string())),
         _ => None,
@@ -189,7 +190,13 @@ fn shared(common: &Path, root: &Path) -> bool {
         let at = d.path().join(at.trim_end());
         let Some(slot) = at.parent().map(real) else { return false };
         let Ok(rest) = slot.strip_prefix(&root) else { return false };
-        rest.components().count() == 2 && rest.file_name().is_some_and(|n| n.to_string_lossy().starts_with("slot-"))
+        if rest.components().count() != 2 || !rest.file_name().is_some_and(|n| n.to_string_lossy().starts_with("slot-"))
+        {
+            return false;
+        }
+        // 枠のほうも、ここを指しているか(丸ごと写したリポジトリにも、`worktrees/` は付いてくる)
+        let back = std::fs::read_to_string(slot.join(".git")).unwrap_or_default();
+        back.trim_end().strip_prefix("gitdir: ").is_some_and(|b| real(&slot.join(b)) == real(&d.path()))
     })
 }
 
@@ -334,6 +341,7 @@ mod tests {
             ("config -zf /r/.git/config user.name t", "config user.name"),
             ("config branch.autoSetupMerge false", "config branch.autoSetupMerge"),
             ("config --rename-section branch.a remote.b", "config branch.a"),
+            ("config --rename-section branch.v1.0 remote.b", "config branch.v1.0"),
             ("config -e", "config"),
             ("config edit", "config"),
         ] {
@@ -385,8 +393,14 @@ mod tests {
             shared(&d.join("r/.git"), &root)
         };
         let at = |p: &str| root.join(p).display().to_string();
+        let slot = root.join("proj/slot-1/.git");
+        std::fs::write(&slot, format!("gitdir: {}\n", d.join("r/.git/worktrees/one").display())).unwrap();
         assert!(has(&at("proj/slot-1/.git")));
         assert!(has("../../../../wt/proj/slot-1/.git"), "相対で書いてあっても");
+        std::fs::write(&slot, format!("gitdir: {}\n", d.join("other/.git/worktrees/one").display())).unwrap();
+        assert!(!has(&at("proj/slot-1/.git")), "枠は、ほかのリポジトリのもの(これは写し)");
+        std::fs::write(&slot, "gitdir: ../../../r/.git/worktrees/one\n").unwrap();
+        assert!(has(&at("proj/slot-1/.git")), "枠のほうが相対でも");
         assert!(!has(&at("proj/slot-1/tmp/toy-wt/.git")), "枠の中の、試しのもの");
         assert!(!has("/elsewhere/proj/slot-1/.git"));
         assert!(!shared(&d.join("none/.git"), &root));
