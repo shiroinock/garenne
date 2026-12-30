@@ -1273,10 +1273,11 @@ branch=$(cat branch)
 state=$(cat state)
 case "$1 $2" in
 'api user') cat owner;;
-'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
-'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
+'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":$([ -e draft ] && echo true || echo false)}]" || echo '[]';;
+'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
+'pr ready') case "$*" in *--undo*) touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"CLEAN\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
@@ -1393,6 +1394,54 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     done(&f["status"]["run"].to_string());
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed");
+}
+
+/// PR を下書きで出し、その CI が通ってから先へ進み、下書きを外して関門を待つ。直しに戻ったら、下書きに戻してから出し直す
+#[test]
+fn a_draft_is_lifted_only_after_its_ci() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let draft = || dir.join("draft").exists();
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let done = |f: &serde_json::Value| {
+        ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    };
+    let implement = || wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let waiting = |step: &str| {
+        wait_flow(&l, &id, |f| {
+            f["at"] == step
+                && f["runs"].as_array().and_then(|r| r.last()?["waits"].as_array()?.last().cloned()).is_some()
+        })
+    };
+    done(&implement());
+    waiting("draft-ci");
+    assert!(draft() && std::fs::read_to_string(dir.join("made")).unwrap().contains("--draft"));
+    // 下書きの CI が通ったら、下書きを外す
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    wait_flow(&l, &id, |f| f["at"] == "gate");
+    assert!(!draft() && dir.join("readied").exists());
+    // 関門で落ちて直したら、下書きに戻して出し直す
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = implement();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    commit(&slot, "b.txt");
+    done(&f);
+    waiting("draft-ci");
+    assert!(draft());
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert!(!draft());
 }
 
 /// 方針が GitHub で見るとした検査は、手元で流さず、関門が、今の head で本当に通ったのを見るまで通さない

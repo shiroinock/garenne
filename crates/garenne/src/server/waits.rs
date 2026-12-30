@@ -84,7 +84,9 @@ impl End {
     /// まだ終わっていなければ無し
     fn of(seen: &crate::github::Seen) -> Option<End> {
         // 必須の検査がまだ付いていないうちは、終わったとみなさない
-        let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
+        // 下書きのうちに通っても、全部の検査はまだ流れていない
+        let sure = !seen.draft
+            && (seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE"));
         match crate::gate::ci_passed(seen) {
             // マージできるかを調べている途中なら、決まってから知らせる
             Some(true) if seen.merge_state == "UNKNOWN" => None,
@@ -464,16 +466,17 @@ fn flow_wait(t: &TaskRec) -> Option<On> {
 /// 開いている PR の様子を聞く。聞いてから `keep` までのものは聞き直さず、聞けなかったものは、前の様子のままにする
 async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut Ends) -> Result<()> {
     let lock = || prs.lock().unwrap_or_else(|e| e.into_inner());
-    // タスク・worktree・予定の番号・URL
-    let mut open: Vec<(String, PathBuf, u32, String)> = Vec::new();
+    // タスク・worktree・予定の番号・URL・ワークフローが下書きで進めているか
+    let mut open: Vec<(String, PathBuf, u32, String, bool)> = Vec::new();
     for t in open_tasks(core).await? {
+        let drafting = t.flow.as_ref().is_some_and(crate::flow::Flow::drafting);
         for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
-            open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u)));
+            open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u, drafting)));
         }
     }
-    lock().retain(|u, _| open.iter().any(|(.., url)| url == u));
-    ends.retain(|u, _| open.iter().any(|(.., url)| url == u));
-    for (task, dir, n, url) in open {
+    lock().retain(|u, _| open.iter().any(|(.., url, _)| url == u));
+    ends.retain(|u, _| open.iter().any(|(.., url, _)| url == u));
+    for (task, dir, n, url, drafting) in open {
         if lock().get(&url).is_some_and(|(at, ..)| at.elapsed() < keep) {
             continue;
         }
@@ -487,6 +490,8 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(false), _) => Pr::Stuck,
             (_, "DIRTY" | "BEHIND") => Pr::Behind,
             _ if seen.mergeable == "CONFLICTING" => Pr::Behind,
+            // ワークフローが、下書きのまま進めている
+            _ if seen.draft && drafting => Pr::Ci,
             _ if seen.draft => Pr::Stuck,
             (None, _) => Pr::Ci,
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
