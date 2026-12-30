@@ -462,6 +462,7 @@ mod tests {
             test: None,
             review: vec![],
             checks: list(checks),
+            ci: vec![],
             verify: steps.map_or(VerifyEffect::Unset, |s| VerifyEffect::Steps { steps: list(s) }),
             context: vec![],
             approval: None,
