@@ -54,7 +54,7 @@ enum DragTest {
         Backstage.holdDrags()
         Backstage.onDrag = took
         caught = nil
-        guard Backstage.dragsHeld else { return SelfTest.log("SELFTEST BAD pull 引く動きをふさげていないので、引かない") }
+        guard Backstage.dragsHeld, proven else { return SelfTest.log("SELFTEST BAD pull 引く動きをふさげていないので、引かない") }
         let at = NSPoint(x: from.x, y: w.frame.height - from.y), place = w.convertPoint(toScreen: at)
         let hit = w.contentView?.superview?.hitTest(at)
         SelfTest.log("SELFTEST pull 押す所=\(place) 画面の中=\(NSScreen.screens.contains { $0.frame.contains(place) }) 画面=\(w.screen?.frame.debugDescription ?? "無し") 窓=\(w.frame) 当たる=\(hit.map { "\(type(of: $0))" } ?? "無し") 押しているボタン=\(NSEvent.pressedMouseButtons)")
@@ -97,6 +97,9 @@ enum DragTest {
         return (true, false)
     }
 
+    /// `holds` で、止まるのを見たか。見るまでは、引く試しをしない
+    private static var proven = false
+
     /// 入り口を通らずに、奥の道(窓を出すところ)から始めても、出る前に止まるか
     static func holds(_ w: NSWindow) -> Bool {
         // ふさぐ前に通すと、本物が始まる
@@ -106,7 +109,8 @@ enum DragTest {
         Backstage.probing { w.drag(NSImage(size: NSSize(width: 8, height: 8)), at: .zero, offset: .zero, event: e, pasteboard: .withUniqueName(), source: w, slideBack: false) }
         defer { Backstage.forgetEscaped() }
         SelfTest.log("SELFTEST held 止めた所=\(Backstage.escaped)")
-        return !Backstage.escaped.isEmpty
+        proven = !Backstage.escaped.isEmpty
+        return proven
     }
 
     private static func took(_ items: [NSDraggingItem], _ source: any NSDraggingSource) -> NSDraggingSession {

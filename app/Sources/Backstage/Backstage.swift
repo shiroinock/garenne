@@ -102,11 +102,16 @@ public enum Backstage {
                 bolt(c, name)
             }
         }
-        deep = !names.isEmpty
+        // 公開の入り口が通る2つ(引き始めと、わざと通す dragImage)が、どちらもふさがっていること
+        let through = ["beginDraggingSessionWithItems:fromWindow:", "dragImage:fromWindow:"].allSatisfy { p in names.contains { $0.hasPrefix(p) } }
+        // 通り道は macOS の版で変わる。まだ見ていない版では、人の画面の無い GitHub の Mac で通るまで、引かない
+        deep = through && (seen.contains(ProcessInfo.processInfo.operatingSystemVersion.majorVersion) || env["GITHUB_ACTIONS"] == "true")
         FileHandle.standardError.write(Data("BACKSTAGE 引く動きをふさいだ \(bolts.map { "\($0.cls) \(NSStringFromSelector($0.name))" })\n".utf8))
     }
 
     private static var deep = false
+    /// 引く動きをふさげると確かめた macOS(GitHub の Mac で kanban が通ったら足す)
+    private static let seen = [26, 27]
     private static func bolt(_ c: AnyClass, _ name: String) {
         let s = Selector((name))
         if let m = class_getMethodImplementation(c, s) { bolts.append((c, s, m)) }
