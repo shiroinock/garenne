@@ -28,6 +28,14 @@ let
     # cargo は、コードのファイルが無いと Cargo.toml を読まない
     for c in crates/*; do mkdir "$c/src" && touch "$c/src/lib.rs"; done
   '';
+  # 標準ライブラリのソースを、cargo で読めるように置く
+  std = ''
+    std=${pkgs.rustPlatform.rustLibSrc}
+    cp -r "$std" "$TMPDIR/std"
+    chmod -R u+w "$TMPDIR/std"
+    mkdir "$TMPDIR/std-cargo"
+    printf '[source.crates-io]\nreplace-with = "vendor"\n[source.vendor]\ndirectory = "%s/vendor"\n' "$std" > "$TMPDIR/std-cargo/config.toml"
+  '';
 in
 rec {
   list =
@@ -46,12 +54,7 @@ rec {
         ${setup}
         cargo-about generate --workspace --frozen --fail --format json -c ${./rust.toml} -o "$TMPDIR/rust.json"
 
-        # 標準ライブラリ
-        std=${pkgs.rustPlatform.rustLibSrc}
-        cp -r "$std" "$TMPDIR/std"
-        chmod -R u+w "$TMPDIR/std"
-        mkdir "$TMPDIR/std-cargo"
-        printf '[source.crates-io]\nreplace-with = "vendor"\n[source.vendor]\ndirectory = "%s/vendor"\n' "$std" > "$TMPDIR/std-cargo/config.toml"
+        ${std}
         # sysroot など、license の欄を持たない部品があるので、--fail は付けない(Rust のプロジェクトのもので、下に文を添える)
         CARGO_HOME="$TMPDIR/std-cargo" RUSTC_BOOTSTRAP=1 cargo-about generate --offline --features backtrace,panic-unwind \
           --format json -m "$TMPDIR/std/sysroot/Cargo.toml" -c ${./rust-std.toml} -o "$TMPDIR/std.json"
@@ -75,31 +78,29 @@ rec {
         } > "$out"
       '';
 
-  # 一覧に、配るバイナリに入る Rust の部品が全部あるか。cargo-about とは別に、cargo tree で数えて突き合わせる
+  # 一覧に、配るものに入る部品が全部あり、どれにも文があるか。わざと1つ抜いて落ちるかも、組み立てのたびに見る
   check =
     pkgs.runCommand "third-party-licenses"
       {
         nativeBuildInputs = [
           pkgs.cargo
           pkgs.rustc
+          pkgs.python3
         ];
       }
       ''
         ${setup}
+        # cargo-about とは別に、cargo tree で数える。1行は「名前 v版」で、garenne 自身のものは後ろに場所が付く
         for target in aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
           cargo tree --frozen --workspace -e normal --target "$target" --prefix none --format '{p}'
         done > "$TMPDIR/tree"
-        # 1行は「名前 v版」。garenne 自身のもの(後ろに場所が付く)と、「(proc-macro)」「(*)」の印を除く
-        awk 'NF && $3 !~ /^\(\// { sub(/^v/, "", $2); print $1, $2 }' "$TMPDIR/tree" | sort -u > "$TMPDIR/want"
-        sed -n '/^######## 1\./,/^######## 2\./s/^  \([^ ]* [0-9][^ ]*\).*$/\1/p' ${list} | sort -u > "$TMPDIR/have"
-        [ -s "$TMPDIR/want" ] || { echo "部品を数えられなかった" >&2; exit 1; }
-        missing="$(comm -23 "$TMPDIR/want" "$TMPDIR/have")"
-        [ -z "$missing" ] || { echo "一覧に無い部品:" $missing >&2; exit 1; }
-        grep -qF 'Ghostty のコミット:${ghosttyRev}' ${list} || {
-          echo "licenses/ghostty.txt が、いまの Ghostty(${ghosttyRev})のものでない。作り直す(licenses/ghostty.nix)" >&2
-          exit 1
-        }
-        echo "配るバイナリに入る部品 $(wc -l < "$TMPDIR/want") 個が、全部、一覧にある"
+        awk 'NF && $3 !~ /^\(\// { sub(/^v/, "", $2); print $1, $2 }' "$TMPDIR/tree" | sort -u > "$TMPDIR/rust"
+        # 標準ライブラリは、中の部品(core・std など。場所が付く)も数える
+        ${std}
+        (cd "$TMPDIR/std/sysroot" && CARGO_HOME="$TMPDIR/std-cargo" RUSTC_BOOTSTRAP=1 cargo tree --offline --features backtrace,panic-unwind \
+          -e normal --target aarch64-apple-darwin --prefix none --format '{p}') \
+          | awk 'NF { sub(/^v/, "", $2); print $1, $2 }' | sort -u > "$TMPDIR/std-parts"
+        python3 ${./check.py} ${list} "$TMPDIR/rust" "$TMPDIR/std-parts" ${./ghostty.nix} ${ghosttyRev}
         touch "$out"
       '';
 }

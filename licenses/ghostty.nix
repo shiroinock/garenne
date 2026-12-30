@@ -20,6 +20,8 @@ let
   themes = raw "mbadolato/iTerm2-Color-Schemes/release-20261019-151001-86a776d/LICENSE" "sha256-I3MWhhS1J0lN/5nrOTAkYIIW23n2h9WLrUIPbB4K0ZI=";
   chromium = raw "chromium/chromium/140.0.7339.0/LICENSE" "sha256-NozKEQa+mdOezTKjjYMFWF2AKkde/7ZjgLkf/JvPcJs=";
   simdutf = raw "simdutf/simdutf/v9.0.0/LICENSE-MIT" "sha256-/I28BOA61O/AimR//n+ZW4EalbwEwOhaVtUnfGWT+l8=";
+  # ImGui のソースには、著作権者と「MIT」としか書いていない。本文は、作者のリポジトリのもの
+  proggy = raw "bluescan/proggyfonts/139ec08a38096161291792313ef5803fc4f0e37b/LICENSE" "sha256-/mHQad8wPGl+BCAPX4IywssJ3TVy9DV7MjRp99WS0UI=";
   uucode = "jacobsandlund/uucode/ea62149739404a73c202b48a33bf6dd2af4bd9b0/licenses";
   hoehrmann = raw "${uucode}/LICENSE_Bjoern_Hoehrmann" "sha256-3iGc7OkyqtWoF792M5PY0UnTeKFdKtUyDjMx6sB2Jt0=";
   unicode = raw "${uucode}/LICENSE_unicode" "sha256-HtpaOwJocMc3si6LzUlUM4YSx5DbaIJC4AP0Gk+pUXU=";
@@ -49,7 +51,9 @@ pkgs.runCommand "ghostty-licenses.txt" { allowedReferences = [ ]; } ''
   cut_text "$sentry/vendor/jsmn.h" 'MIT License' ' SOFTWARE\.$' "$t/jsmn"
   cut_text "$sentry/vendor/stb_sprintf.h" 'ALTERNATIVE A - MIT' '^SOFTWARE\.' "$t/stb_sprintf"
   imgui="$d/N-V-__8AAEbOfQBnvcFcCX2W5z7tDaN8vaNZGamEQtNOe0UI"
-  cut_text "$imgui/imgui_draw.cpp" 'Copyright (c) 2004, 2005 Tristan Grimmer' 'Download and more' "$t/proggy"
+  # 著作権者が変わっていないか(変わっていれば、proggy の版を見直す)
+  grep -qF 'Copyright (c) 2004, 2005 Tristan Grimmer' "$imgui/imgui_draw.cpp"
+  grep -qF 'Copyright (c) 2004, 2005 Tristan Grimmer' ${proggy}
   cut_text "$g/src/shell-integration/zsh/ghostty-integration" 'Based on' 'along with this program' "$t/kitty"
   freetype="$d/N-V-__8AAKLKpwC4H27Ps_0iL3bPkQb-z6ZVSrB-x_3EEkub"
   gettext="$d/N-V-__8AADcZkgn4cMhTUpIz6mShCKyqqB-NBtf_S2bHaTC-"
@@ -89,7 +93,7 @@ pkgs.runCommand "ghostty-licenses.txt" { allowedReferences = [ ]; } ''
     part "stb_sprintf(sentry-native の中)" "アプリ・MIT(パブリックドメインも選べる)・https://github.com/nothings/stb" "$t/stb_sprintf"
     part Breakpad "アプリ・BSD-3-Clause ほか・https://chromium.googlesource.com/breakpad/breakpad" "$d/N-V-__8AALw2uwF_03u4JRkZwRLc3Y9hakkYV7NKRR9-RIZJ/LICENSE"
     part "Dear ImGui と Dear Bindings" "アプリ・MIT・https://github.com/ocornut/imgui https://github.com/dearimgui/dear_bindings" "$imgui/LICENSE.txt"
-    part "ProggyClean(Dear ImGui の中のフォント)" "アプリ・MIT" "$t/proggy"
+    part "ProggyClean(Dear ImGui の中のフォント)" "アプリ・MIT・https://github.com/bluescan/proggyfonts" ${proggy}
     part "stb_image・stb_image_resize" "アプリ・MIT(パブリックドメインも選べる)・https://github.com/nothings/stb" "$t/stb"
     part "GNU libintl(gettext 0.24)" "アプリ・LGPL-2.1-or-later・ソース:https://deps.files.ghostty.org/gettext-0.24.tar.gz" "$gettext/gettext-runtime/intl/COPYING.LIB"
     part "LLVM の libc++" "アプリ(ヘッダーから入る分)・Apache-2.0 WITH LLVM-exception・https://libcxx.llvm.org" ${pkgs.zig_0_17}/lib/zig/libcxx/LICENSE.TXT
