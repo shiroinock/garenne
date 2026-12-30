@@ -140,6 +140,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         aspects: m.aspects.into_iter().map(|(a, _)| a).collect(),
         findings,
         judgements: Vec::new(),
+        ask_human: report.ask_human.clone(),
         usage: review::usage(who.agent, &out, &log),
     })
 }
