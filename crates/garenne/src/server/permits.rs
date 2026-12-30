@@ -73,9 +73,12 @@ pub(super) async fn ask_rules(core: &Arc<Core>, from: Option<String>) -> Result<
     let id = me.clone();
     let role = with_sessions(core, move |s, _| Ok(s.get(&id).and_then(|r| r.role))).await?;
     let permits = match role {
-        Some(crate::session::Role::Desk) => {
-            waiting(core).await?.into_iter().filter(|(q, _)| q.by == me).map(|(_, f)| f.whole()).collect()
-        }
+        Some(crate::session::Role::Desk) => waiting(core)
+            .await?
+            .into_iter()
+            .filter(|(q, f)| q.by == me && !expired(f))
+            .map(|(_, f)| f.whole())
+            .collect(),
         _ => Vec::new(),
     };
     Ok(Response { ok: true, role, permits, ..Default::default() })

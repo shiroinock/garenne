@@ -75,7 +75,7 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     let nowhere = l.core.dir.join("none.sock");
     let o = stop(&l, Some(&desk), &said(bare, false), &[("GARENNE_CORE_SOCK", nowhere.to_str().unwrap())]);
     assert_eq!(o.stdout, b"");
-    let want = ["stopped", "let_go", "fixed", "fine", "stopped", "stopped", "plain", "unseen", "unseen"];
+    let want = ["stopped", "let_go", "fixed", "fine", "stopped", "stopped", "plain", "unseen", "no_core"];
     assert_eq!(kept(&l), want);
     let stats = ok(&l.cli(&["stats"]));
     assert!(stats.contains("止めた 3(0)"), "{stats}");

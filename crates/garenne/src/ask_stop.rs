@@ -31,10 +31,10 @@ pub fn judge(text: &str, permits: &[String]) -> Found {
     let mut formed = 0;
     for p in permits {
         let p = lines(p);
-        if let Some(i) = rest.find(&p) {
+        if rest.contains(&p) {
             formed += 1;
-            // 前後の行がつながらないように
-            rest.replace_range(i..i + p.len(), "\n");
+            // 例としてもう1度載せていても、残さないように全部除く。改行を残すのは、前後の行がつながらないように
+            rest = rest.replace(&p, "\n");
         }
     }
     Found { formed, loose: asks(&unquoted(&own_words(&rest))) }
@@ -140,8 +140,10 @@ pub enum Did {
     Fixed,
     /// 書き直しても通していないが、通した
     LetGo,
-    /// 本体に聞けない・入力が読めないので、見ずに通した
+    /// 入力が読めないので、見ずに通した
     Unseen,
+    /// 本体に聞けないので、見ずに通した。役も分からないので、窓口でないものも入る
+    NoCore,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -181,7 +183,7 @@ struct Input {
     stop_hook_active: bool,
 }
 
-/// Stop の hook。返すのは、標準出力に書く JSON(止めないなら無し)。窓口でなければ、何もせず、何も残さない
+/// Stop の hook。返すのは、標準出力に書く JSON(止めないなら無し)。窓口でないと分かれば、何もせず、何も残さない
 pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) -> Option<String> {
     let keep = |did, f: Option<Found>| {
         let (formed, loose) = f.map_or((0, 0), |f| (f.formed, f.loose));
@@ -191,7 +193,7 @@ pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) 
     };
     let ask = crate::client::request_as(sock, Some(session.into()), Op::AskRules);
     let Ok(Ok((res, _))) = tokio::time::timeout(WAIT, ask).await else {
-        keep(Did::Unseen, None);
+        keep(Did::NoCore, None);
         return None;
     };
     if res.role != Some(crate::session::Role::Desk) {
@@ -236,6 +238,7 @@ mod tests {
             ("聞いていないが、開いた質問はある", &[A], "終わりました。".into(), 0, 0),
             ("全文が入っている", &[A], format!("お願いがあります。\n\n{A}\n\n急ぎません。"), 1, 0),
             ("行の終わりの空白と改行の違い", &[A], A.replace('\n', "  \r\n"), 1, 0),
+            ("例としてコードに載せたうえで、全文も貼る", &[A], format!("```\n{A}\n```\n\n{A}"), 1, 0),
             ("問いの1行だけ", &[A], format!("前の件です。{short}"), 0, 1),
             ("項目が1つ抜けている", &[A], less, 0, 1),
             ("質問が開いていない(もう答えた)", &[], A.into(), 0, 1),

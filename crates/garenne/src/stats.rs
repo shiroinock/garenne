@@ -1079,13 +1079,14 @@ pub fn print(r: &Report) {
     let did = |n: &Numbers, k: &[&str]| k.iter().filter_map(|k| n.ask_stops.get(*k)).sum::<usize>();
     let both = |k: &[&str]| format!("{}({})", did(n, k), did(b, k));
     println!(
-        "  窓口の返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t見られずに通した {}",
+        "  窓口の返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t読めずに通した {}\t本体に聞けずに通した(窓口でないものも入る) {}",
         both(&["plain", "fine", "stopped", "fixed", "let_go"]),
         both(&["fine"]),
         both(&["stopped"]),
         both(&["fixed"]),
         both(&["let_go"]),
-        both(&["unseen"])
+        both(&["unseen"]),
+        both(&["no_core"])
     );
     let (w, old) = (&n.waits, &b.waits);
     // 測っていない期間を、待ちが無かったように見せない
