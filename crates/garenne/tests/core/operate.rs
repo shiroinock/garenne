@@ -365,6 +365,18 @@ fn a_terminal_is_seen_and_typed_into() {
     assert_eq!((&m["cols"], &m["rows"], &m["mine"]), (&json!(40), &json!(20), &json!(true)));
     drop(mac);
 
+    // 別のものを開けなければ、いまのものを開いたままにする
+    tell(&mut ws, json!({"t": "open", "session": "claude-none", "cols": 40, "rows": 20}));
+    answer(&mut ws, "refused");
+    ws.send(Message::binary("まだ打てる".as_bytes().to_vec())).unwrap();
+    until_shown(&mut ws, "まだ打てる");
+    // 1通の上限いっぱいの貼り付けを続けても、つなぎは切れない(持ち手が受け取るまで待たせる)
+    for _ in 0..40 {
+        ws.send(Message::binary(vec![b'x'; 16 << 10])).unwrap();
+    }
+    tell(&mut ws, json!({"t": "list"}));
+    answer(&mut ws, "sessions");
+
     // 閉じても、中のものは動き続け、つなぎも続く
     tell(&mut ws, json!({"t": "close"}));
     answer(&mut ws, "closed");
@@ -421,4 +433,80 @@ fn only_touching_keeps_it_open() {
         assert!(from.elapsed() < Duration::from_secs(15), "延びてしまう");
     };
     assert_eq!(why, "触らないまま時間がたった");
+}
+
+/// 圏外になったスマホは、15 分を待たずに離す(大きさを Mac に返し、操作中とも出し続けない)
+#[test]
+fn a_silent_phone_is_let_go() {
+    let (l, _t) = launch_with(|_, cmd| {
+        cmd.env("GARENNE_OPERATE_LOST_MS", "900");
+    });
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    // 返事(pong)をしているあいだは続く
+    let mut ws = begin(&p, &site);
+    ws.get_ref().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(3) {
+        match ws.read() {
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            m => assert!(!m.unwrap().is_close()),
+        }
+    }
+    // 読むのをやめると、離される
+    let all = record(&l, 3);
+    assert_eq!((all.len(), &all[2]["why"]), (3, &json!("端末が切った")));
+}
+
+/// シェルのペインのエージェントが終わったら、残ったシェルには打たせない
+#[test]
+fn the_shell_left_by_an_agent_is_not_reached() {
+    use garenne_pty::proto as pty;
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    // 持ち手は、はじめのセッションを立てたときに立つ
+    ok(&l.cli(&["start", "claude", "--role", "none"]));
+    // 届いた行を書き留めるシェルと、その中のエージェントのラッパーの振り
+    let (sock, got) = (l.core.dir.join("pty.sock"), l.core.dir.join("typed"));
+    let script = format!("while read -r x; do echo \"$x\" >> '{}'; done", got.display());
+    let cmd = vec!["sh".into(), "-c".into(), script];
+    let op = pty::Op::Spawn { cmd, cwd: None, env: None, cols: 80, rows: 24, status_token: None };
+    let shell = raw(&sock, &pty::Request { v: pty::VERSION, op });
+    let mut wrapper = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let op = garenne::proto::Op::Adopt {
+        agent: garenne::session::Agent::Claude,
+        pty: shell["id"].as_str().unwrap().into(),
+        pty_sock: sock.to_string_lossy().into(),
+        cwd: l.core.dir.to_string_lossy().into(),
+        codex_home: None,
+        token: format!("{:032x}", 7),
+        wrapper_pid: Some(wrapper.id()),
+        resume: None,
+        relaunch: false,
+    };
+    let req = garenne::proto::Request { v: garenne::proto::VERSION, from: None, data: None, from_dir: None, op };
+    let v = raw(&l.core.sock(), &req);
+    assert_eq!(v["ok"], true, "{v}");
+    let id = l.sessions().into_iter().find(|s| s["pty"] == shell["id"]).unwrap()["id"].as_str().unwrap().to_string();
+
+    let mut ws = begin(&p, &site);
+    tell(&mut ws, json!({"t": "open", "session": id, "cols": 40, "rows": 20}));
+    answer(&mut ws, "opened");
+    ws.send(Message::binary(b"one\r".to_vec())).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&got).unwrap_or_default() != "one\n" {
+        assert!(Instant::now() < end, "届かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    wrapper.kill().unwrap();
+    wrapper.wait().unwrap();
+    ws.send(Message::binary(b"rm -rf two\r".to_vec())).unwrap();
+    answer(&mut ws, "closed");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::read_to_string(&got).unwrap(), "one\n");
 }
