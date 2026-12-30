@@ -732,6 +732,9 @@ pub fn clean_env(caller: &BTreeMap<String, String>) -> BTreeMap<String, String> 
                 && k != crate::process::MARK_ENV
                 && k != garenne_pty::STEP_SOCKS_ENV
                 && k != crate::queue::HELD_ENV
+                && k != crate::queue::WEIGHT_ENV
+                // 1回だけの許しと、試しの印
+                && !matches!(k, "GARENNE_IOS_SIM_SAID" | "IOS_SIM_TURN")
                 && !k.starts_with("CODEX_SANDBOX")
         })
         .map(|(k, v)| (k.clone(), v.clone()))

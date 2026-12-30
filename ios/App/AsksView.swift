@@ -31,6 +31,17 @@ struct AsksView: View {
                     let show = ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"]
                     guard let show, !show.isEmpty, mac.state != nil, path.isEmpty else { return }
                     round.start()
+                    if show == "later" {
+                        try? await Task.sleep(for: .seconds(2))
+                        round.postpone()
+                    }
+                    // 答えてから回す(両方の取り消しが並ぶ)
+                    if show == "both", let ask = round.current, let c = ask.choices.first {
+                        try? await Task.sleep(for: .seconds(1))
+                        round.answer(c, to: ask)
+                        try? await Task.sleep(for: .seconds(1.5))
+                        round.postpone()
+                    }
                     if show == "answer", let ask = round.current, let c = ask.choices.first {
                         try? await Task.sleep(for: .seconds(1))
                         round.answer(c, to: ask)

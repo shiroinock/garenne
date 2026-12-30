@@ -216,6 +216,13 @@ impl Store {
         Ok(out)
     }
 
+    /// セッションが最後に仕事を受けたか上げた時刻:届いた知らせ(本体が書いたものを除く)と、送った報告。無ければ 0
+    pub fn worked_ms(&mut self, session: &str) -> Result<u64> {
+        let sent = self.reports_by(&[session.to_string()])?.first().map_or(0, |n| n.at_ms);
+        let mine = self.inbox(session)?.notices.iter().filter(|n| !n.from.starts_with("garenne:")).map(|n| n.at_ms);
+        Ok(mine.max().unwrap_or(0).max(sent))
+    }
+
     /// `from` のセッションが上げた報告。宛て先を問わず、新しいものから
     pub fn reports_by(&mut self, from: &[String]) -> Result<Vec<Notice>> {
         let mut out = Vec::new();
@@ -536,6 +543,22 @@ mod tests {
         // 見ても、済んだことにはならない
         assert_eq!(s.status("desk").unwrap().read, 2);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn work_is_what_was_handed_over_or_reported() {
+        let dir = std::env::temp_dir().join(format!("garenne-worked-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Store::new(dir.clone()).unwrap();
+        let mut put = |to: &str, from: &str, kind| {
+            s.notify(to, from, kind, "x".into(), None, None, None).unwrap();
+            ["impl", "other"].map(|id| s.worked_ms(id).unwrap() > 0)
+        };
+        // 本体が書いたものは、仕事を渡したことにならない
+        assert_eq!(put("impl", "garenne:task", Kind::Info), [false, false]);
+        assert_eq!(put("impl", "lead", Kind::Info), [true, false]);
+        assert_eq!(put("lead", "other", Kind::Report), [true, true]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -445,6 +445,158 @@
       ],
       "type": "string"
     },
+    "LoadBand": {
+      "properties": {
+        "end_ms": {
+          "description": "まだ動いていれば無し",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "heavy": {
+          "description": "重いものか(軽いものは、薄く見せる)",
+          "type": "boolean"
+        },
+        "start_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start_ms",
+        "heavy"
+      ],
+      "type": "object"
+    },
+    "LoadKind": {
+      "description": "重さの持ち主の種類(印を選ぶため)",
+      "oneOf": [
+        {
+          "enum": [
+            "simulator",
+            "system",
+            "app"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "work",
+          "description": "列で流しているものと、ワークフローの段",
+          "type": "string"
+        },
+        {
+          "const": "session",
+          "description": "エージェントのセッション",
+          "type": "string"
+        }
+      ]
+    },
+    "LoadPoint": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cpu": {
+          "description": "全部のコアのうち、使っている割合(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "load": {
+          "description": "1分の平均の負荷",
+          "format": "double",
+          "type": "number"
+        },
+        "memory": {
+          "description": "使っているメモリの割合(%)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "swap_mb": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at_ms",
+        "load",
+        "memory",
+        "swap_mb"
+      ],
+      "type": "object"
+    },
+    "LoadSpike": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "load": {
+          "format": "double",
+          "type": "number"
+        },
+        "tops": {
+          "items": {
+            "$ref": "#/$defs/LoadTop"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at_ms",
+        "load",
+        "tops"
+      ],
+      "type": "object"
+    },
+    "LoadTop": {
+      "properties": {
+        "cpu": {
+          "description": "1コアを使い切ると 100",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/LoadKind"
+        },
+        "memory_mb": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "仕事の題か、アプリの名前",
+          "type": "string"
+        },
+        "what": {
+          "description": "何をしているか(コマンド・段の名前など)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "cpu",
+        "memory_mb"
+      ],
+      "type": "object"
+    },
     "LooseTask": {
       "description": "チケット無しで始めたタスク",
       "properties": {
@@ -500,6 +652,96 @@
       },
       "required": [
         "title"
+      ],
+      "type": "object"
+    },
+    "Monitor": {
+      "properties": {
+        "bands": {
+          "description": "列で流していたものが、動いていた時間(古いものから。いま動いているものも)",
+          "items": {
+            "$ref": "#/$defs/LoadBand"
+          },
+          "type": "array"
+        },
+        "cores": {
+          "description": "コアの数。負荷がこれを大きく超えると、重く感じる(記録がまだ無ければ 0)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "now_ms": {
+          "description": "本体の時計で、作った時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "points": {
+          "description": "重さの移り変わり(古いものから)",
+          "items": {
+            "$ref": "#/$defs/LoadPoint"
+          },
+          "type": "array"
+        },
+        "pressure": {
+          "description": "メモリの圧力(1 ふつう・2 注意・4 危ない。記録がまだ無ければ 0)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "重い処理の列(動いているもの、流す順の待っているもの)",
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          },
+          "type": "array"
+        },
+        "spikes": {
+          "description": "続けて重かったところの、いちばん高いとき",
+          "items": {
+            "$ref": "#/$defs/LoadSpike"
+          },
+          "type": "array"
+        },
+        "tops": {
+          "description": "いま重いもの(CPU の多い順)と、それを見た時刻",
+          "items": {
+            "$ref": "#/$defs/LoadTop"
+          },
+          "type": "array"
+        },
+        "tops_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "waiting": {
+          "items": {
+            "$ref": "#/$defs/QueueItem"
+          },
+          "type": "array"
+        },
+        "warning": {
+          "description": "列の設定が使えない、など",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "now_ms",
+        "cores",
+        "pressure",
+        "points",
+        "bands",
+        "spikes",
+        "tops",
+        "running",
+        "waiting"
       ],
       "type": "object"
     },
@@ -847,6 +1089,68 @@
       ],
       "type": "object"
     },
+    "QueueItem": {
+      "properties": {
+        "cmd": {
+          "type": "string"
+        },
+        "ends_ms": {
+          "description": "終わる時刻の見込み(分からないか、いつもより長引いていれば無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "heavy": {
+          "type": "boolean"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "late": {
+          "description": "動いていて、いつもより長引いている",
+          "type": "boolean"
+        },
+        "name": {
+          "description": "仕事の題か、頼んだもの(「窓口」など)",
+          "type": "string"
+        },
+        "queued_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "started_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "starts_ms": {
+          "description": "流し始める時刻の見込み(待っているものだけ。分からなければ無し)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "cmd",
+        "heavy",
+        "queued_ms"
+      ],
+      "type": "object"
+    },
     "RecentNotice": {
       "description": "人に見せる知らせ。送り手が一覧から外れたあとも誰からかが分かるように、本体の記録から添える",
       "properties": {
@@ -960,6 +1264,17 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "monitor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Monitor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "monitor の答え"
         },
         "notices": {
           "description": "peek の答え",
@@ -1689,6 +2004,19 @@
           "properties": {
             "op": {
               "const": "board",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)",
+          "properties": {
+            "op": {
+              "const": "monitor",
               "type": "string"
             }
           },

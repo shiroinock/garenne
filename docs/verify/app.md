@@ -42,7 +42,7 @@ scripts/verify.sh app <置き場> asks 16
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` が窓口の ID |
 | `palette` | コマンドパレット(⌘⇧P)と、メニューとの揃い | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもので、キーが右に揃い、使えないものが薄い。`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため) |
 | `views` | 切り替えの画面の2つのビュー(エージェント・ターミナル)の行き来と大きさ、⌘W・⌘⇧W・ワークスペースを閉じるとき | `SELFTEST done`。`SELFTEST BAD` が無い。秒は 200。`5-narrow` と `5-narrow-palette` で、箱が窓からはみ出さない。その幅でも、止めて閉じる札と名前の札が出る(`narrow-asks`・`narrow-rename`)。デタッチの無い置き場で、実装の役のセッションを1つ立ててから流す。⌘W の動きを変えたら、次の全部で、閉じても止まらず ⌘P に出ることを見る:本体が立てたエージェント(`agent-kept`)、シェルで立てたエージェント(`shell-agent-kept`)、待っているだけのシェルと何かを動かしているシェル(`detached`・`infos`)、ワークスペースの最後のペイン(`last-pane`・`last-alive`)、ワークスペースごと(`space-kept`) |
-| `asks` | 人が決める質問への答え | `SELFTEST answered`。`SELFTEST BAD` が無い(自動入力の候補の窓が出ていない)。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出る |
+| `asks` | 人が決める質問に、選ばずに文だけで答える(断られる文・欄の説明・引っ込むこと・答えた跡) | `SELFTEST answered` の `asks` が空。`SELFTEST BAD` が無い(自動入力の候補の窓も出ていない)。先に、本体の手順の「止まったワークフローを作る」で、人に上げるところまで流す。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出て、ワークフローは止まったまま |
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
@@ -53,6 +53,7 @@ scripts/verify.sh app <置き場> asks 16
 | `desk` | 窓口が知らせを受け取れていないときの印(読んでいない・終わった・狭い窓・ステータスバーを消したとき)と、答えるモードの一覧の下に残る「答えたもの」 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh kanban <置き場>` を流す(終わりに窓口を止めるので、置き場は使い回さない)。ほかの試しと並べない(ステータスバーの設定を変えるため) |
 | `quote` | 選んだ文の引用(ターミナル・ビューワー・マウスを受けるプログラムの中。質問の文は `answer` で見る)と、断るとき | `SELFTEST done` で、`BAD` が無い。先に、置き場の `bin/claude` を `bin/claude.old` に変え、`scripts/verify-agent.py` を `bin/claude` に置いてから、実装の役のセッションを立て、人への質問を1つ送っておく(`$GARENNE_BIN ask`)。入った文は、置き場の `got-*.bin` に残る(`ESC[200~` と `ESC[201~` の間にあり、外に改行が無いこと)。クリップボードは、試しだけのものを使う(人のものは変わらない) |
 | `status` | 下のステータスバー(使用量の色・ペース・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い。メーターの色は、前に出して流さないと灰色になる |
+| `monitor` | リソースモニター(右下の印。本体から届いたもの・混んでいる・跳ねたところ・空いている・記録が無い) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-real` は本体が集めたもの、ほかは作りもの |
 | `slide` | サイドバーの滑り込みとガラス(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。ガラスの透け方は、前に出して流さないと写らない。`timing` は、押してから動き出すまで(`first`)・着くまで(`arrived`)・ターミナルの大きさが変わった時刻(`resized`。1回だけ)と、描き直しの間。用意は `sidebar` と同じ |
 | `board` | チケットと routine の一覧(⌘⇧T) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、下の「チケットと routine を用意する」を流し、秒は 32 |
 | `answer` | 答えるモード(⌘⇧A)の、いる列と場所の枠・キーだけで選ぶ(`k1`〜`k5` と `2-undo` が、その連続の絵)・答える・取り消す・あとで・ターミナルとの行き来・狭い窓 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh answer <置き場>` を流す。秒は 130。入った引用と画像の場所は、置き場の `got-*.bin` に残る(画像は1枚ずつ、別の貼り付けになる)。`borrow` と `close` は、ペインに出ているターミナルを借りて、閉じたら返すか |

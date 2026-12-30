@@ -6,38 +6,123 @@ struct RunView: View {
     let round: Round
     /// 文を添えて答える選択肢
     @State private var writing: Writing?
-    @State private var drag = 0.0
+    /// 画面に出している質問。答えるのも回すのも、流れ(`round`)の側はその場で済み、画面は動きのあとから追う
+    @State private var shown: AskShown?
+    /// 払っている長さ(左が負)。動きを減らす設定では、カードは動かさず、印だけで見せる
+    @State private var pull = 0.0
+    @State private var offset = CGSize.zero
+    @State private var opacity = 1.0
+    @State private var moving = false
+    @State private var size = CGSize.zero
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var sideways = false
 
     var body: some View {
         ZStack {
-            if let ask = round.current {
+            if let ask = shown {
+                // 動きは、質問ごとに作り直される中身(id)の外に付ける(中に付けると、新しいカードは終わりの位置で現れ、入ってこない)
                 card(ask).id(ask.id)
+                    .offset(x: offset.width + (still ? 0 : pull), y: offset.height)
+                    .opacity(opacity)
+                    // 動いているあいだに押したものは、どの質問への答えにもしない
+                    .allowsHitTesting(!moving)
+                    .background(alignment: .trailing) { if !still { mark } }
+                    // カードが動かないときは、裏の印が見えないので、上に出す
+                    .overlay(alignment: .trailing) { if still { mark } }
             } else {
                 finished
             }
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .background(Color(.systemGroupedBackground))
         .navigationTitle(round.current == nil ? "" : "残り \(round.todo.count)件")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if round.current != nil {
-                Button(round.isGone ? "次へ" : "あとで") { round.isGone ? round.next() : round.postpone() }
+                // 入れ替わっているあいだに続けて押しても、まだ見ていない次のものを回さない
+                Button(round.isGone ? "次へ" : "あとで") { round.isGone ? round.next() : round.postpone() }.disabled(moving)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { Foot(mac: mac, round: round) }
         .sheet(item: $writing) { c in
             WriteView(ask: c.ask, choice: c.choice, round: round).veiled()
         }
-        .onChange(of: round.current?.id) {
-            drag = 0
-            sideways = false
-        }
-        .onChange(of: sideways) { if sideways { drag = 0 } }
+        .onAppear { shown = round.current }
+        .onChange(of: round.current?.id) { follow() }
+        .onChange(of: sideways) { if sideways { pull = 0 } }
         #if DEBUG
         // 試しの撮影で、文の欄を開く
         .task { if ProcessInfo.processInfo.environment["GARENNE_TRIAL_SHOW"] == "write" { writing = round.current.flatMap { a in a.choices.last.map { Writing(ask: a, choice: $0) } } } }
         #endif
+    }
+
+    /// 離すと「あとで」になるところまで払っている
+    private var armed: Bool { !moving && !round.isGone && pull < -110 }
+
+    /// 流れの側で替わった質問に、画面を合わせる。前のものは、したことの向きに抜ける(あとで=左、答えた=上)。戻したものは、
+    /// 抜けた側から帰ってくる
+    private func follow() {
+        guard !moving, shown?.id != round.current?.id else { return }
+        moving = true
+        sideways = false
+        // 払ったところから抜ける
+        if !still { offset.width = pull }
+        pull = 0
+        let move = round.move
+        // 画面の外まで抜けるものは、どこへ行ったかが見えるように、薄れさせずに動かす
+        let leaves = !still && (move == .postponed || move == .answered)
+        withAnimation(still ? .easeIn(duration: 0.12) : .easeInOut(duration: leaves ? 0.3 : 0.18)) {
+            if !leaves { opacity = 0 }
+            if !still { offset = away(move) }
+        } completion: {
+            opacity = 0
+            shown = round.current
+            offset = still ? .zero : from(move)
+            Task {
+                // 出てくる位置で1度描かせてから、動かす(同じ更新にまとまると、抜けた側から帰ってくる)
+                try? await Task.sleep(for: .milliseconds(20))
+                withAnimation(still ? .easeOut(duration: 0.12) : .snappy(duration: 0.24)) {
+                    opacity = 1
+                    offset = .zero
+                } completion: {
+                    moving = false
+                    // 動いているあいだに、また替わっていれば追う
+                    follow()
+                }
+            }
+        }
+    }
+
+    /// 上のバーと切り欠きの高さより大きい値(その裏まで抜けきるように、足して動かす)
+    private let bars = 200.0
+
+    private func away(_ m: Round.Move) -> CGSize {
+        switch m {
+        case .postponed: CGSize(width: -size.width, height: 0)
+        case .answered: CGSize(width: 0, height: -size.height - bars)
+        case .step, .unpostponed, .undone: CGSize(width: 0, height: 60)
+        }
+    }
+
+    private func from(_ m: Round.Move) -> CGSize {
+        switch m {
+        case .unpostponed: CGSize(width: -size.width, height: 0)
+        case .undone: CGSize(width: 0, height: -size.height - bars)
+        case .step, .postponed, .answered: CGSize(width: 0, height: 60)
+        }
+    }
+
+    private var mark: some View {
+        Label("あとで", systemImage: armed ? "clock.fill" : "clock")
+            .font(.title3.bold())
+            .foregroundStyle(armed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            .scaleEffect(armed ? 1.25 : 1, anchor: .trailing)
+            .animation(still ? nil : .snappy(duration: 0.15), value: armed)
+            .padding(still ? 14 : 24)
+            .background { if still { Capsule().fill(.regularMaterial) } }
+            .opacity(pull < 0 && !round.isGone ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 
     private func card(_ ask: AskShown) -> some View {
@@ -57,26 +142,25 @@ struct RunView: View {
         }
         .clipShape(.rect(cornerRadius: 24))
         .padding(.horizontal, 12)
-        .offset(x: drag)
-        .background(alignment: .trailing) {
-            Label("あとで", systemImage: "clock").font(.title3.bold()).foregroundStyle(.orange).padding(24).opacity(drag < 0 ? 1 : 0)
-        }
+        // 離すとどうなるかが、離す前に手でも分かるように
+        .sensoryFeedback(trigger: armed) { _, now in now ? .impact(weight: .light) : nil }
         // 払うと「あとで」。答えは、払っただけでは決まらない
         .simultaneousGesture(
             DragGesture(minimumDistance: 24)
                 .onChanged { v in
-                    if sideways { return }
+                    if sideways || moving { return }
                     let d = v.translation
-                    if drag < 0 || (d.width < 0 && abs(d.width) > abs(d.height) * 2) {
-                        drag = min(0, d.width)
+                    if pull < 0 || (d.width < 0 && abs(d.width) > abs(d.height) * 2) {
+                        pull = min(0, d.width)
                         round.swiping()
                     }
                 }
                 .onEnded { _ in
-                    if drag < 0 { round.swiping() }
-                    if drag < -110, !round.isGone { round.postpone() } else { withAnimation(.snappy) { drag = 0 } }
+                    if moving { return }
+                    if pull < 0 { round.swiping() }
+                    if armed { round.postpone() } else { withAnimation(still ? nil : .snappy) { pull = 0 } }
                 })
-        .accessibilityAction(named: "あとで") { round.postpone() }
+        .accessibilityAction(named: "あとで") { if !moving { round.postpone() } }
     }
 
     private func choices(_ ask: AskShown) -> some View {
@@ -87,7 +171,7 @@ struct RunView: View {
             ForEach(ask.choices, id: \.key) { c in
                 Button {
                     // 払っている指が、この上で離れただけのものは、答えにしない
-                    guard drag == 0 else { return }
+                    guard pull == 0, !moving else { return }
                     if c.text == nil { round.answer(c, to: ask) } else { writing = Writing(ask: ask, choice: c) }
                 } label: {
                     Text(c.label).multilineTextAlignment(.center).frame(maxWidth: .infinity)
@@ -176,16 +260,8 @@ struct Foot: View {
 
     var body: some View {
         ZStack {
-            if let p = round.pending {
-                HStack {
-                    Text("「\(p.choice.label)」と答えた").lineLimit(1)
-                    Spacer()
-                    Button("取り消す") { round.undo() }.bold()
-                }
-                .padding(.horizontal, 18)
-                .frame(maxWidth: .infinity, minHeight: 50)
-                .glassEffect(in: .capsule)
-                .padding(.horizontal, 12)
+            if round.justPostponed != nil || round.pending != nil {
+                band
             } else if let at = mac.readAt {
                 status(at)
             }
@@ -196,6 +272,30 @@ struct Foot: View {
         } message: {
             Text(mac.trouble?.hint ?? "")
         }
+    }
+
+    /// 「戻す」はいつも左の端、答えの取り消しはいつも右の端。どちらの期限が先に切れても、押そうとした所が別の操作に替わらない
+    private var band: some View {
+        HStack(spacing: 12) {
+            if round.justPostponed != nil { Button("戻す") { round.unpostpone() }.bold() }
+            Text(said).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
+            if round.pending != nil {
+                Button(round.justPostponed == nil ? "取り消す" : "答えを取り消す") { round.undo() }.bold()
+            }
+        }
+        // 大きな文字でも、両方の操作が帯の中に収まるように
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .glassEffect(in: .capsule)
+        .padding(.horizontal, 12)
+    }
+
+    private var said: String {
+        if let a = round.justPostponed { return round.pending == nil ? "「\(a.question)」をあとに回した" : "あとに回した" }
+        return round.pending.map { "「\($0.choice.label)」と答えた" } ?? ""
     }
 
     private func status(_ at: Date) -> some View {

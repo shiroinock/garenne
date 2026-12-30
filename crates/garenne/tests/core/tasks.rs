@@ -270,16 +270,16 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
 
     // マージされずに閉じたら、リードに、置き換えるか取りやめるかを聞く(1度だけ)
     pr(7, "CLOSED");
-    let q = wait_for(&lead, "マージされずに閉じた");
+    let q = wait_for(&lead, "マージされないまま閉じられました");
     assert_eq!(q["kind"], "question");
     assert!(q["body"].as_str().unwrap().contains(&format!("garenne answer {id}/pr-1 replace <")), "{q}");
     std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(from_core(&lead, "マージされずに閉じた").len(), 1);
-    assert!(from_core(&desk, "マージされずに閉じた").is_empty());
+    assert_eq!(from_core(&lead, "マージされないまま閉じられました").len(), 1);
+    assert!(from_core(&desk, "マージされないまま閉じられました").is_empty());
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
     // リードが答えずに終わったら、窓口に聞き直す
     ok(&l.cli(&["stop", &lead]));
-    wait_for(&desk, "マージされずに閉じた");
+    wait_for(&desk, "マージされないまま閉じられました");
 
     // 置き換えて、置き換え先がマージされた。残った新しいファイルがあれば、片付けられない理由を1度だけ知らせる
     let pr_ask = format!("{id}/pr-1");
@@ -291,18 +291,30 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     refused(l.cli(&["task", "raise", &pr_ask, "x"]), "人に上げるものでない");
     refused(l.cli(&["answer", &pr_ask, "replace"]), "題を添える");
     refused(l.cli_as(Some(&lead), &["answer", &pr_ask, "cancel"]), "そのタスクのリードだけ");
+    // 人が文で答えたら、PR はそのまま。窓口が返事を添えて出し直すと、伝えた文と返事が付く
+    ok(&l.cli(&["answer", &pr_ask, "other", "なぜ閉じたのか教えて"]));
+    assert_eq!(task_json(&l, &id)["prs"][0]["state"], "closed");
+    ok(&l.cli_as(Some(&desk), &["task", "word", &pr_ask, "別の PR を出してよいですか?", "起動を速くする直しです。"]));
+    ok(&l.cli_as(Some(&desk), &["task", "raise", &pr_ask, "別の直しに入れ替えるため"]));
+    let shown: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+    let body = shown[0]["background"].as_str().unwrap_or_default();
+    assert!(body.contains("なぜ閉じたのか教えて") && body.contains("返事:\n別の直しに入れ替えるため"), "{shown}");
+    let heard = task_json(&l, &id)["heard"][0].take();
+    assert!(heard["back"] == true && heard["reply"] == "別の直しに入れ替えるため", "{heard}");
+    // 上げ直せるのは、文で答えて返事を待っているあいだだけ
+    assert!(!l.cli_as(Some(&desk), &["task", "raise", &pr_ask, "もう一度"]).status.success());
     ok(&l.cli_as(Some(&desk), &["answer", &pr_ask, "replace", "やり直し"]));
     refused(l.cli(&["answer", &pr_ask, "cancel"]), "聞いていない");
     let t = task_json(&l, &id);
     assert_eq!((&t["prs"][0]["state"], &t["prs"][1]["title"]), (&"superseded".into(), &"やり直し".into()));
-    assert_eq!((&t["answers"][0]["choice"], &t["answers"][0]["by"]), (&"replace".into(), &desk.as_str().into()));
+    assert_eq!((&t["answers"][1]["choice"], &t["answers"][1]["by"]), (&"replace".into(), &desk.as_str().into()));
     pr(8, "OPEN");
     ok(&l.cli(&["task", "pr", "link", "--task", &id, "2", "8"]));
     std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
     pr(8, "MERGED");
     let q = wait_for(&desk, "junk.txt");
     let body = q["body"].as_str().unwrap();
-    assert!(body.contains("捨ててよいか") && body.contains(&format!("garenne task raise {id}/left-1")), "{q}");
+    assert!(body.contains("捨ててよいですか") && body.contains(&format!("garenne task raise {id}/left-1")), "{q}");
     std::thread::sleep(Duration::from_millis(800));
     assert_eq!(from_core(&desk, "junk.txt").len(), 1);
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
@@ -328,6 +340,10 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     // 窓口は、自分では捨てられない。見立てを添えて人に上げる(前に聞いたものは上げられない)
     refused(l.cli_as(Some(&desk), &["answer", &second, "discard"]), "人が決める");
     refused(l.cli_as(Some(&desk), &["task", "raise", &first, "要らない"]), "聞いていない");
+    ok(&l.cli_as(
+        Some(&desk),
+        &["task", "word", &second, "試し書きを捨ててよいですか?", "作業のあとに、試し書きが残りました。"],
+    ));
     ok(&l.cli_as(Some(&desk), &["task", "raise", &second, "junk.txt は試し書き。捨ててよいと思う"]));
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     let background = asks[0]["background"].as_str().unwrap();

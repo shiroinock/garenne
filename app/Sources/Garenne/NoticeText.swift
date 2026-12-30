@@ -45,7 +45,12 @@ struct NoticeBody: View {
         }
         // サイドバーが滑り込む動きに乗せない(前の文と重なって見えるので)
         .animation(nil, value: made)
-        .task(id: expand == nil) {
+        // 同じ質問のまま、文が書き直された
+        .onChange(of: text) {
+            made = NoticeText.make(text, cwd: cwd)
+            (pictured, looked) = (expand == nil ? PicturedText.draft(text) : nil, false)
+        }
+        .task(id: [expand == nil ? "open" : "", text]) {
             guard expand == nil, !looked else { return }
             if pictured == nil { pictured = PicturedText.draft(text) }
             let t = text

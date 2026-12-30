@@ -543,6 +543,16 @@ enum TaskCmd {
         /// 何が足りないか・何が消えるかと、自分の見立て(画像は、絶対パスを書くとその場に並ぶ)
         note: String,
     },
+    /// 本体が人に聞くことの、題と短い説明を書く(人の画面では、いちばん上に出る)。そのチケットを覚えていない人が、いきなり
+    /// 読んで分かるように書く。通ったもの・確かめられなかったものの一覧と、選択肢の意味は、本体が下に出す
+    Word {
+        /// 聞いていることの ID(`garenne asks` に出る)
+        ask: String,
+        /// 題。何を決めてほしいか(1行。例:「看板のカードの並べ替えを、見た目を確かめないまま仕上げてよいですか?」)
+        question: String,
+        /// 短い説明。人にとって何が変わるのか、何が大丈夫で、何がまだか
+        body: String,
+    },
     /// 枠に残ったマージされていない変更を、残すと答える(様子が変わるまで、聞き直さず、片付けもしない)
     Keep {
         /// タスクの ID(既定は、いまいるフォルダのタスク)
@@ -961,7 +971,17 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
-            let line = |t: Tier, r: Option<Role>| println!("{}\t{}", t.name(), p.get(r, t));
+            let line = |t: Tier, r: Option<Role>| {
+                // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
+                let first = p.to_start(r, t);
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
+                let others = if others.is_empty() {
+                    String::new()
+                } else {
+                    format!("、ほかの候補 {}", others.join("・"))
+                };
+                println!("{}\t{first}{others}", t.name());
+            };
             for &t in Tier::value_variants() {
                 line(t, *role);
             }
@@ -1057,7 +1077,7 @@ fn start_by_tier(
     }
     let all = garenne::profile::load()?.with_context(no_profiles)?;
     let (name, p) = all.pick(profile)?;
-    let a = p.get(role, tier).clone();
+    let a = p.to_start(role, tier).clone();
     eprintln!("garenne: プロファイル {name} の {} は {a}", tier.name());
     Ok(Starting { agent: a.agent, model: Some(a.model), effort: a.effort, prompt: joined(words) })
 }
@@ -2014,12 +2034,23 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
             eprintln!("garenne: タスク {} の枠に残った変更は、残す(様子が変われば、聞き直す)", t.id);
             Ok(())
         }
+        TaskCmd::Word { ask, question, body } => {
+            let id = ask.split_once('/').map(|(t, _)| t.to_string());
+            let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
+            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body }).await?;
+            eprintln!("garenne: 質問の文を書いた。人には、これが題と説明として出る");
+            Ok(())
+        }
         TaskCmd::Raise { ask, note } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
             use garenne::proto::TaskAct;
             let flow = ask.contains("/flow-");
-            let act = if flow { TaskAct::FlowRaise { ask, note } } else { TaskAct::LeftRaise { ask, note } };
+            let can_word = true;
+            let act = match flow {
+                true => TaskAct::FlowRaise { ask, note, can_word },
+                false => TaskAct::LeftRaise { ask, note, can_word },
+            };
             print_raised(&task_act(sock, id, act).await?);
             Ok(())
         }

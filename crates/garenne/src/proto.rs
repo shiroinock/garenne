@@ -128,6 +128,8 @@ pub enum TaskAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         said: Option<String>,
     },
+    /// 聞いたこと `ask` に、選ばずに文で答えた(`Reply` から読み替える。何も許さず、何も進めない)
+    Words { ask: String, text: String },
     /// まだ作っていない PR の、本文(と題)を書く
     WritePr { n: u32, title: Option<String>, body: String },
     /// 枠に残った変更を残すと答える
@@ -139,7 +141,15 @@ pub enum TaskAct {
     /// 枠に残った変更を、片付けで捨ててよいと答える。聞かれたものを ID で指す `Reply` からだけ選べる(じかに頼むと断る)
     Discard,
     /// 枠に残った変更を捨ててよいか(聞いていること `ask`)を、見立て `note` を添えて人に上げる
-    LeftRaise { ask: String, note: String },
+    LeftRaise {
+        ask: String,
+        note: String,
+        /// 呼び手が、質問の文を書ける版か(`garenne task word`)
+        #[serde(default)]
+        can_word: bool,
+    },
+    /// 人への質問 `ask` の、題と短い説明を書く
+    Word { ask: String, question: String, body: String },
     /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
     Clean,
     /// ワークフロー `name` を始める(進めているものがあれば断る)。`def` は定義の TOML(呼び手が見つけて確かめたものを
@@ -168,7 +178,13 @@ pub enum TaskAct {
     /// ワークフローをやめる(流しているコマンドは止める)
     FlowStop,
     /// 止まって聞いていること `ask` を、見立て `note` を添えて人に上げる
-    FlowRaise { ask: String, note: String },
+    FlowRaise {
+        ask: String,
+        note: String,
+        /// 呼び手が、質問の文を書ける版か(`garenne task word`)
+        #[serde(default)]
+        can_word: bool,
+    },
     /// 人に聞く前に待つことを付ける。済むまで、本体がこのタスクについて聞くことを、人に出さない
     Hold { why: String },
     /// 待つこと `n` が済んだ。`note` は確かめた結果(マージの質問に添える)

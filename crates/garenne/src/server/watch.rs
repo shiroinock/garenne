@@ -44,14 +44,54 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         Ok(t.all().flat_map(of).collect::<Vec<_>>())
     });
     let Ok(waits) = waits.await else { return };
+    // 上げたあとに直したものがコミットされ、窓口に聞いているものも、長く動かなければ人に出すので、画面に流し直す
+    let left = with_tasks(core, |t| {
+        let of = |t: &crate::task::TaskRec| {
+            let asks = t.asks().into_iter().map(|a| a.id);
+            let asks: Vec<_> = asks.filter(|a| super::tasks::handed(t, a) && t.quiet(a).is_none()).collect();
+            asks.into_iter().map(|a| (t.clone(), a)).collect::<Vec<_>>()
+        };
+        Ok(t.all().flat_map(of).collect::<Vec<_>>())
+    });
+    for (t, ask) in left.await.unwrap_or_default() {
+        if super::tasks::left_idle(core, &t, &ask).await.is_some_and(|w| w >= 2 * super::tasks::idle_ms()) {
+            core.touch();
+        }
+    }
     waited.retain(|k, _| waits.iter().any(|(_, w, _)| w == k));
     for (since, key, title) in waits {
-        if now < waited.get(&key).map_or(since + long, |t| t + 12 * long) {
+        // 上限まで落ちたものと、人が文で答えたものは、人より先に窓口を起こす(動いていれば起こさず、止まったら数え直す)
+        let i = key.0.clone();
+        let t = with_tasks(core, move |t| Ok(t.get(&i).cloned())).await.ok().flatten();
+        let handed = t.as_ref().filter(|t| super::tasks::handed(t, &key.1));
+        let idle = match handed {
+            Some(t) => super::tasks::left_idle(core, t, &key.1).await,
+            None => None,
+        };
+        // 人に出すところまで来ていれば、画面に流し直す
+        if idle.is_some_and(|w| w >= 2 * super::tasks::idle_ms()) {
+            core.touch();
+        }
+        if handed.is_some() && idle.is_none() {
+            waited.remove(&key);
             continue;
         }
-        let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
+        if waited.get(&key).map_or(handed.is_none() && now < since + long, |t| now < t + 12 * long) {
+            continue;
+        }
+        let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { continue };
         let (id, why) = (&key.0, &key.2);
-        let how = if why == crate::ask::LEAD {
+        let how = if let Some(h) = t.as_ref().and_then(|t| t.heard_on(&key.1)) {
+            format!(
+                "人は「{}」と文で答えている(許しではない)。リードがいれば聞き、いなければ代わりに受ける。返事は `garenne task word {}` で文を書き直してから `garenne task raise {} \"<返事>\"`。このまま動かなければ、人にもう一度出る。",
+                h.text, key.1, key.1
+            )
+        } else if idle.is_some() {
+            format!(
+                "決めた回数まで落ちて止まっている。直したものがコミットされれば、やり直せる。人に決めてほしいことがあれば `garenne task raise {} \"<見立て>\"` で上げる(先に `garenne task word`)。このまま動かなければ、人に出る。",
+                key.1
+            )
+        } else if why == crate::ask::LEAD {
             format!(
                 "リード(いなければ窓口)が決めるのを待っている。`garenne task show {id}` で様子を見て、リードがいれば聞き、いなければ代わりに決める。"
             )
@@ -62,7 +102,9 @@ async fn tell_long_waits(core: &Arc<Core>, waited: &mut Waited) {
         };
         let min = now.saturating_sub(since) / 60_000;
         let body = format!("タスク {id}「{title}」は、「{why}」を {min} 分待っている。人には出していない。{how}");
-        match core_notify(core, desk, crate::proto::Kind::Info, body).await {
+        // ふつうの知らせでは起きないので、動いてほしいものは質問として送る
+        let kind = if idle.is_some() { crate::proto::Kind::Question } else { crate::proto::Kind::Info };
+        match core_notify(core, desk, kind, body).await {
             Ok(_) => _ = waited.insert(key, now),
             Err(e) => eprintln!("garenne: タスク {id} が長く待っていることを、窓口に知らせられない: {e:#}"),
         }
@@ -84,7 +126,7 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
         // 人が画面で答えたのに、知らせる先がいなかったもの・読まれないまま相手がいなくなったものを知らせる
         // (終わったタスクのものは、窓口に)
         let answered = with_tasks(&core, |t| {
-            Ok(t.all().filter(|t| t.answers.iter().any(|a| a.screen)).map(|t| t.id.clone()).collect::<Vec<_>>())
+            Ok(t.all().filter(|t| t.answers.iter().any(|a| a.to_tell())).map(|t| t.id.clone()).collect::<Vec<_>>())
         });
         for id in answered.await.unwrap_or_default() {
             tell_answers(&core, &id).await;
@@ -199,7 +241,7 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
             continue;
         }
         let ask = crate::ask::pr_id(&id, p.n);
-        let Some(body) = t.asks().into_iter().find(|a| a.id == ask).map(|a| a.notice()) else { continue };
+        let Some(body) = t.asks().into_iter().find(|a| a.id == ask).map(|a| a.notice(false)) else { continue };
         if tell(core, &t, to, Kind::Question, body).await {
             told.insert(key, to.clone());
         }
@@ -344,9 +386,9 @@ pub(super) async fn watch_task(core: &Arc<Core>, t: crate::task::TaskRec, told: 
                                 wait.join("・")
                             ),
                         };
-                        format!("{}\n見立ては、もう上げてある。{next}", a.notice())
+                        format!("{}\n見立ては、もう上げてある。{next}", a.notice(true))
                     }
-                    false => format!("{}\n{}", a.notice(), left_how(&a.id)),
+                    false => format!("{}\n{}", a.notice(false), left_how(&a.id)),
                 },
                 None => format!(
                     "タスク {id}「{}」の PR がどれも片付けられる状態になったので、本体が片付けようとしたが、できなかった:\n{msg}",
