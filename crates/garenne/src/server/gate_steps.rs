@@ -230,11 +230,19 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
     let mut last = seen;
     let mut verdict = judge(&last);
     if verdict == Verdict::Pass {
-        verdict = policy(t, require, head)?;
+        let (got, on_ci) = policy(t, require, head)?;
+        // 人に聞く前に、GitHub で見るとした検査も通っていること
+        verdict = match crate::gate::on_ci(&on_ci, &last, waited) {
+            Verdict::Pass => got,
+            v => v,
+        };
         if verdict == Verdict::Pass {
             // 方針を読むあいだに、head が進んだかもしれない
             last = github::see(dir, &at, &url)?;
             verdict = judge(&last);
+            if verdict == Verdict::Pass {
+                verdict = crate::gate::on_ci(&on_ci, &last, waited);
+            }
         }
     }
     // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
@@ -247,15 +255,16 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
     Ok(Looked { url, head: Some(last.head), base, queue: last.queue, verdict })
 }
 
-/// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る
-fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
+/// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る。GitHub で見る検査の名前も返す
+fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<(Verdict, Vec<String>)> {
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let user = crate::policy::user_file();
     let change = |start| crate::review::change(Path::new(&t.worktree), head, start, user.as_deref());
     // 別のブランチから始めたタスクでも、そのブランチの分まで PR に入るので、その全部を見る
     let Change { effects, .. } = change(Since::Main)?;
+    let on_ci = crate::review::each(&effects, |e| &e.ci);
     if let Some(why) = crate::gate::lacking(f, require, &effects, &change(Since::Start(&t.start))?.effects) {
-        return Ok(Verdict::Moved(why));
+        return Ok((Verdict::Moved(why), on_ci));
     }
     let asked: Vec<String> = effects
         .iter()
@@ -264,9 +273,10 @@ fn policy(t: &TaskRec, require: &[String], head: &str) -> Result<Verdict> {
         })
         .collect();
     if !asked.is_empty() && !f.consented(Consent::Policy, head) {
-        return Ok(Verdict::Ask(Consent::Policy, format!("方針が人の承認を求めるファイル:\n- {}", asked.join("\n- "))));
+        let why = format!("方針が人の承認を求めるファイル:\n- {}", asked.join("\n- "));
+        return Ok((Verdict::Ask(Consent::Policy, why), on_ci));
     }
-    Ok(Verdict::Pass)
+    Ok((Verdict::Pass, on_ci))
 }
 
 /// GitHub に聞けなかったときの、待っているもの

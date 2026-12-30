@@ -1224,6 +1224,7 @@ fn print_effect(e: &garenne::policy::Effect) {
     }
     lines("review", &e.review);
     lines("checks", &e.checks);
+    lines("ci", &e.ci);
     match &e.verify {
         VerifyEffect::Steps { steps } => lines("verify", steps),
         VerifyEffect::None { by } => line("verify", "none", by),
@@ -2357,6 +2358,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
             Some(RunResult::Void) => "数えない",
+            Some(RunResult::Skipped) if !r.on_ci.is_empty() => "GitHub で見る",
             Some(RunResult::Skipped) => "流さずに通した",
             Some(RunResult::Waived) => "人が進めると決めた",
         };

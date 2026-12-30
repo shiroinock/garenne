@@ -150,6 +150,39 @@ fn ci(f: &Flow, pr: &Seen, head: &str, waited: Waited) -> Verdict {
     Verdict::Pass
 }
 
+/// 手元で流さずに GitHub で見ることにした検査 `names`(方針の `ci`)が、PR の今の head で本当に通っているか。必須の検査かに
+/// よらずに見る。GitHub は、飛ばしたものも通ったものとして返すので、ここでは通りと数えない
+pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
+    let mut wait = Vec::new();
+    for name in names {
+        // 同じ名前の検査が2つ以上あれば、その全部
+        let shown = crate::github::one_line(name);
+        let same: Vec<_> = pr.checks.iter().filter(|c| c.name == shown).collect();
+        if same.is_empty() {
+            // これから付くかもしれない
+            if !waited.ci || pr.running > 0 {
+                wait.push(shown);
+                continue;
+            }
+            return Verdict::Stuck(format!(
+                "方針が GitHub で見るとした検査「{shown}」が、PR に無い(方針の ci の名前が違うか、検査が流れていない)"
+            ));
+        }
+        if same.iter().any(|c| c.ok == Some(false)) {
+            return Verdict::Fail(format!("GitHub で見るとした検査「{shown}」が落ちた"));
+        }
+        if same.iter().any(|c| c.ok.is_none()) {
+            wait.push(shown);
+        } else if same.iter().any(|c| c.skipped) {
+            return Verdict::Stuck(format!("方針が GitHub で見るとした検査「{shown}」を、GitHub が流さずに飛ばした"));
+        }
+    }
+    match wait.is_empty() {
+        true => Verdict::Pass,
+        false => Verdict::Wait(format!("CI({})", wait.join("・"))),
+    }
+}
+
 /// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`all` は PR に入る変更の全部の、
 /// `own` はこのタスクの変更の、今の方針(実機チェックは、タスクの変更だけを確かめるので)
 pub fn lacking(
@@ -235,7 +268,7 @@ mod tests {
             merge_state: "CLEAN".into(),
             checks: checks
                 .iter()
-                .map(|(n, r, ok)| Check { name: n.to_string(), required: *r, ok: *ok, started: None })
+                .map(|(n, r, ok)| Check { name: n.to_string(), required: *r, ok: *ok, skipped: false, started: None })
                 .collect(),
             queue: false,
             running: 0,
@@ -295,6 +328,30 @@ mod tests {
         // 一部でも流し直して、まだ落ちていれば、別の回
         assert!(!same(&[("a", true, yes, "10:20"), ("b", true, no, "10:05")]));
         assert!(!same(&[("a", true, no, "10:20"), ("b", true, no, "10:05")]));
+    }
+
+    #[test]
+    fn what_is_left_to_github_must_have_really_passed() {
+        let check = |name: &str, ok, skipped| Check { name: name.into(), required: true, ok, skipped, started: None };
+        let of = |checks: Vec<Check>, running, waited| {
+            on_ci(&["test".into(), "lint".into()], &Seen { checks, running, ..pr(&[]) }, waited)
+        };
+        let lint = || check("lint", Some(true), false);
+        assert_eq!(of(vec![check("test", Some(true), false), lint()], 0, DONE), Verdict::Pass);
+        assert!(matches!(of(vec![check("test", Some(false), false), lint()], 0, DONE), Verdict::Fail(_)));
+        assert!(matches!(of(vec![check("test", None, false), lint()], 0, DONE), Verdict::Wait(_)));
+        // 飛ばしたものは、GitHub では通ったものとして返る
+        assert!(matches!(of(vec![check("test", Some(true), true), lint()], 0, DONE), Verdict::Stuck(_)));
+        // 名前の違うものは、待ってから止める。まだ付くかもしれないうちは待つ
+        let typo = || vec![check("tset", Some(true), false), lint()];
+        assert!(matches!(of(typo(), 0, DONE), Verdict::Stuck(w) if w.contains("「test」")));
+        assert!(matches!(of(typo(), 1, DONE), Verdict::Wait(_)));
+        assert!(matches!(of(typo(), 0, Waited { push: true, ci: false }), Verdict::Wait(_)));
+        // 同じ名前のものが2つあれば、どちらも通っていること
+        let two = vec![check("test", Some(true), false), check("test", None, false), lint()];
+        assert!(matches!(of(two, 0, DONE), Verdict::Wait(_)));
+        // 方針に何も無ければ、見ない
+        assert_eq!(on_ci(&[], &pr(&[]), DONE), Verdict::Pass);
     }
 
     #[test]

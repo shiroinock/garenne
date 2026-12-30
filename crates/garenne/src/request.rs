@@ -360,7 +360,7 @@ mod tests {
             },
         );
         apply(&mut f, 1, FlowEvent::Run { n: 1, head: "h".into(), to: None });
-        apply(&mut f, 1, FlowEvent::Checks { n: 1, checks: want.to_vec() });
+        apply(&mut f, 1, FlowEvent::Checks { n: 1, checks: want.to_vec(), on_ci: Vec::new() });
         apply(&mut f, 5, FlowEvent::ended(1, RunResult::Passed, "".into(), Next::Finish));
         let of = |ran: &[Ran]| checked(&want, "h", f.as_ref(), ran);
         assert!(of(&[]).0[0].from.contains("段 checks"));

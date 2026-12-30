@@ -1395,6 +1395,46 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed");
 }
 
+/// 方針が GitHub で見るとした検査は、手元で流さず、関門が、今の head で本当に通ったのを見るまで通さない
+#[test]
+fn checks_left_to_github_are_seen_at_the_gate() {
+    let l = Launcher::with_env(FAST);
+    let (id, lead, slot) = task_with(&l, PR_STEPS);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let conf = dir.join("config/garenne/policy.toml");
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nci = [\"test\"]\n").unwrap();
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    // ほかの検査は通ったが、方針に書いた名前のものが無い
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 1);
+    ok(&run(&["task", "flow", "done", "1", "--task", &id]));
+    let asking = || wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
+    let f = asking();
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
+    let checks = f["runs"].as_array().unwrap().iter().find(|r| r["step"] == "checks").unwrap();
+    assert_eq!((&checks["result"], &checks["on_ci"][0]), (&"skipped".into(), &"test".into()), "{f}");
+    assert!(ok(&l.cli(&["task", "show", &id])).contains("GitHub で見る"));
+    // GitHub が飛ばしたものは、通ったと数えない
+    let test = |status: &str, conclusion: &str| {
+        let both = format!("{},{}", ci("COMPLETED", "SUCCESS"), ci(status, conclusion).replace("nix", "test"));
+        std::fs::write(dir.join("ci"), both).unwrap();
+    };
+    test("COMPLETED", "SKIPPED");
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let asked = f["asked"].clone();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
+    assert!(f["status"]["reason"].as_str().unwrap().contains("飛ばした"), "{f}");
+    // 本当に通れば、関門を通る
+    test("COMPLETED", "SUCCESS");
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+}
+
 /// 方針が求める承認は、人が自分で答えたときだけ効く。待つあいだに手でマージされたら、答えを待たずに終わる
 #[test]
 fn approval_at_the_gate_is_only_taken_from_the_human() {

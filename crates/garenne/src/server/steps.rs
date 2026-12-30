@@ -272,15 +272,15 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
         None => {
             let (d, h) = (s.dir(), head.clone());
             let checks = tokio::task::spawn_blocking(move || {
-                crate::review::checks(&d, &h, crate::policy::user_file().as_deref())
+                crate::review::checks_and_ci(&d, &h, crate::policy::user_file().as_deref())
             });
             match checks.await? {
-                Ok(c) if c.is_empty() => return s.no_checks(n).await,
-                Ok(c) => {
+                Ok((c, on_ci)) if c.is_empty() => return s.no_checks(n, on_ci).await,
+                Ok((c, on_ci)) => {
                     let name = c.join(" && ");
                     many = c.len();
                     let checks = c.clone();
-                    s.end(n, move |_| FlowEvent::Checks { n, checks }).await?;
+                    s.end(n, move |_| FlowEvent::Checks { n, checks, on_ci }).await?;
                     let argv = ["sh", "-c", RUN_CHECKS, "checks"].map(String::from).into_iter().chain(c).collect();
                     (argv, name)
                 }
@@ -807,16 +807,23 @@ impl StepCtx<'_> {
         self.void(n, "で、動かして確かめた答えを使えない", why, output, verify).await
     }
 
-    /// 方針に、変えたファイルの検査が無い。流さずに通す
-    async fn no_checks(&self, n: u32) -> Result<bool> {
+    /// 方針に、変えたファイルを手元で流す検査が無い。流さずに進む。GitHub で見る検査 `on_ci` があれば、関門がそれを見る
+    async fn no_checks(&self, n: u32, on_ci: Vec<String>) -> Result<bool> {
         let wf = crate::workflow::parse(&self.f.def)?;
+        let note = match on_ci.is_empty() {
+            true => "方針に、変えたファイルの検査(checks)が無いので飛ばした".to_string(),
+            false => format!("手元では流さず、マージの前に、GitHub で通ったかを見る: {}", on_ci.join("・")),
+        };
+        if !on_ci.is_empty() {
+            self.end(n, move |_| FlowEvent::Checks { n, checks: Vec::new(), on_ci }).await?;
+        }
         self.end(n, move |f| FlowEvent::Ended {
             n,
             result: RunResult::Skipped,
             head: None,
             exit: None,
             output: None,
-            note: Some("方針に、変えたファイルの検査(checks)が無いので飛ばした".into()),
+            note: Some(note),
             verify: None,
             skip: None,
             next: f.after(&wf, true),

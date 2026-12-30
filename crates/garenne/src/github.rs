@@ -190,6 +190,8 @@ pub struct Check {
     pub required: bool,
     /// 通った・落ちた。まだなら None
     pub ok: Option<bool>,
+    /// GitHub が、流さずに済ませた(`ok` は通ったものとして返る)
+    pub skipped: bool,
     /// 始まった時刻(GitHub が返した形のまま。分からなければ無し)
     pub started: Option<String>,
 }
@@ -298,7 +300,8 @@ fn read_seen(out: &str) -> Result<Seen> {
             (text(c, "context")?, ok)
         };
         let started = c["startedAt"].as_str().or(c["createdAt"].as_str()).map(Into::into);
-        checks.push(Check { name: one_line(&name), required, ok, started });
+        let skipped = matches!(c["conclusion"].as_str(), Some("NEUTRAL" | "SKIPPED"));
+        checks.push(Check { name: one_line(&name), required, ok, skipped, started });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
