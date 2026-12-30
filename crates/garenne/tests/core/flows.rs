@@ -34,7 +34,7 @@ fn task_in(l: &Launcher, step: &str, env: &[(&str, &str)]) -> (String, String, P
 }
 
 /// ワークフローが `want` の様子になるまで待つ
-fn wait_flow(l: &Launcher, id: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+pub fn wait_flow(l: &Launcher, id: &str, want: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         let f = task_json(l, id)["flow"].take();
