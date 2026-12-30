@@ -87,17 +87,21 @@ pub fn destination(dir: &Path) -> Option<String> {
     resolved(one).map(|s| s.to_string().to_lowercase())
 }
 
-/// タスクを立てるときに覚えておく、push する先。GitHub のリポジトリと書いてあるのに、置き換えで別のところへ行くときは、書いてある
-/// ほうを覚える(もう書き換わっていても、push の前に断れるように)
+/// タスクを立てるときに覚えておく、push する先。GitHub のリポジトリと書いてあるのに、置き換えで別のところ(手元のフォルダなど)へ行く
+/// ときは、その行き先も書いておく(試しのために、わざとそうしたリポジトリでも、変わっていないかを比べられるように)
 pub fn meant(dir: &Path) -> Option<String> {
-    destination(dir).or_else(|| origin(dir).ok().map(|s| s.to_string().to_lowercase()))
+    destination(dir).or_else(|| {
+        let written = origin(dir).ok()?.to_string().to_lowercase();
+        let push = git(dir, &["remote", "get-url", "--push", "--all", "origin"]).ok()?;
+        Some(format!("{written}(行き先は {})", without_login(&push)))
+    })
 }
 
 /// [`origin`] と同じ。ただし、push する先が、タスクを立てたとき(`was`)と違えば断る(試しの台本などが、worktree で共用している
 /// 設定を書き換えていると、別のところへ push する)
 pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
     if let Some(was) = was {
-        let now = destination(dir);
+        let now = meant(dir);
         if now.as_deref() != Some(was) {
             bail!(
                 "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
@@ -536,11 +540,12 @@ mod tests {
         // 置き換えで、別のところへ行く(`origin` だけでは分からない)
         run(&["config", "url./tmp/fake.git.insteadOf", "git@github.com:Me/proj.git"]);
         assert!(origin(&d).is_ok() && !ok());
-        // 書き換わっているあいだに立てたタスクでも、断る
-        assert!(meant(&d) == was && origin_as(&d, meant(&d).as_deref()).is_err());
+        // 試しのために、わざと置き換えてから立てたタスクは、変わらなければ通す
+        let toy = meant(&d);
+        assert!(toy.as_deref().is_some_and(|t| t.contains("/tmp/fake.git")) && origin_as(&d, toy.as_deref()).is_ok());
         run(&["config", "--unset", "url./tmp/fake.git.insteadOf"]);
         run(&["remote", "set-url", "origin", "https://github.com/me/other"]);
-        assert!(!ok() && origin_as(&d, None).is_ok());
+        assert!(!ok() && origin_as(&d, None).is_ok() && origin_as(&d, toy.as_deref()).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

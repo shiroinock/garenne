@@ -799,8 +799,15 @@ impl StepCtx<'_> {
         // だれにも届かなくても、本体の記録には残す
         eprintln!("garenne: タスク {} の段 {}: {why}", self.t.id, self.f.at);
         let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
-        let desk = holder_of(self.core, crate::session::Role::Desk).await.ok().map(|d| (d, "窓口に伝えた"));
-        let lead = self.t.lead.clone().map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝える"));
+        let desk = holder_of(self.core, crate::session::Role::Desk)
+            .await
+            .ok()
+            .map(|d| (d, "窓口に伝えた。戻すかが決まるまで、流し直さない"));
+        let lead = self
+            .t
+            .lead
+            .clone()
+            .map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝え、戻すかが決まるまで、流し直さない"));
         for (to, said) in desk.into_iter().chain(lead) {
             let kind = crate::proto::Kind::Report;
             match core_notify_as(self.core, crate::TASK_SENDER, to, kind, body.clone(), None).await {
