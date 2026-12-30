@@ -693,6 +693,51 @@
                 "type": "object"
               },
               {
+                "properties": {
+                  "branch": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "raised_by_review",
+                    "type": "string"
+                  },
+                  "why": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "t",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "t": {
+                    "const": "raised_on",
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t",
+                  "branch",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
                 "$ref": "#/$defs/Worded",
                 "properties": {
                   "t": {
@@ -1723,6 +1768,15 @@
               "agent": {
                 "$ref": "#/$defs/Agent"
               },
+              "ask_human": {
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "aspects": {
                 "items": {
                   "type": "string"
@@ -2614,6 +2668,51 @@
             "required": [
               "t",
               "words"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "raised_by_review",
+                "type": "string"
+              },
+              "why": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "t",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "t": {
+                "const": "raised_on",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "branch",
+              "url"
             ],
             "type": "object"
           },

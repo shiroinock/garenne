@@ -78,6 +78,8 @@ const COUNTED: &[&str] = &[
     "doctor.jsonl",
     "targets.jsonl",
     "trials.jsonl",
+    // 片付けた記録。読めなければ、残すと決めたものを確かめ直すだけ
+    "cleaned.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える
     "acted.json",
 ];
@@ -614,7 +616,7 @@ mod tests {
             }
         }
         // データの置き場のものでない
-        const OTHERS: &[&str] = &["start.json", "schema.json", "credentials.json", "records.json"];
+        const OTHERS: &[&str] = &["start.json", "schema.json", "credentials.json", "records.json", "package.json"];
         let known: Vec<String> = shapes().records.into_iter().map(|r| r.name).collect();
         let covered = |n: &str| known.iter().any(|k| k == n) || COUNTED.contains(&n) || OTHERS.contains(&n);
         let mut files = Vec::new();
