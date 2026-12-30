@@ -455,7 +455,7 @@ fn a_step_does_not_start_the_core_that_runs_it() {
     let socks = std::fs::read_to_string(slot.join("deps/socks")).unwrap();
     l.crash();
     let core = |sock: &Path| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+        let mut c = garenne();
         c.args(["asks"]).env("GARENNE_STEP_SOCKS", socks.trim_end()).env("GARENNE_CORE_SOCK", sock);
         c.env("GARENNE_DATA_DIR", l.core.dir.join("data")).output().unwrap()
     };
@@ -1306,7 +1306,7 @@ const FAST: &[(&str, &str)] =
 /// 本体を殺して、同じ間隔で立て直す
 fn restart_fast(l: &mut Launcher) {
     l.crash();
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_garenne"));
+    let mut c = garenne();
     c.envs(FAST.iter().copied());
     l.core.child = Launcher::serve(c, &l.core.dir);
     wait_sock(&l.core.sock());
