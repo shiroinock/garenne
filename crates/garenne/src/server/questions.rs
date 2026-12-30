@@ -85,13 +85,10 @@ pub(super) async fn answer_question(
     let task = q.task.clone();
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
-    // マージしてよいと言ったあとの答えは、マージを待てという意味かもしれない(本体には分からない)ので、選んだだけのものでも、
-    // 前の許しを取り消して聞き直す。断られる答えでは取り消さず、受けるものは、答えより先に取り消しを書く
+    // 残っているマージの許しを取り消す(`recall`)。断られる答えでは取り消さず、受けるものは、答えより先に書く
     let again = (ask.clone(), choice.clone(), text.clone(), who.clone());
-    let asker = caller(core, &Some(q.by.clone())).await?;
     with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;
-    let of = q.task.clone();
-    with_tasks(core, move |t| crate::recall::by_answer(t, &asker, of.as_deref())).await?;
+    with_tasks(core, crate::recall::by_answer).await?;
     let q = with_questions(core, move |q| q.answer(&ask, &choice, text, who)).await?;
     tell_askers(core).await;
     if let Some(a) = &q.answer {

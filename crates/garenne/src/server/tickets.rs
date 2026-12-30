@@ -228,16 +228,7 @@ pub(super) async fn ticket_change(
     // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
-    // 取りやめる・担当から外す・担当を替えると、その仕事にもらっていたマージの許しは取り消す
-    let off = match crate::recall::ticket_off(&act) {
-        Some((id, what)) => Some((get(core, id).await?, what)),
-        None => None,
-    };
     let res = change(core, act, from, who.clone(), screen).await;
-    if let Some((old, what)) = off {
-        let now = get(core, &old.id).await?;
-        with_tasks(core, move |t| crate::recall::by_ticket(t, &old, &now, what)).await?;
-    }
     core.touch();
     let res = res?;
     // 窓口が自分で頼んだことでは、窓口を起こさない
@@ -628,8 +619,16 @@ async fn get(core: &Arc<Core>, id: &str) -> Result<Ticket> {
 }
 
 async fn shift(core: &Arc<Core>, id: &str, m: Move) -> Result<Ticket> {
-    let id = id.to_string();
-    with_tickets(core, move |t| t.shift(&id, m)).await
+    let key = id.to_string();
+    let (old, now) = with_tickets(core, move |t| {
+        let old = t.get(&key)?.clone();
+        Ok((old, t.shift(&key, m)?))
+    })
+    .await?;
+    // 動いたすぐあとに書く(担当に知らせるのを待つあいだに、マージされないように)
+    let state = now.state;
+    with_tasks(core, move |t| crate::recall::by_ticket(t, &old, state)).await?;
+    Ok(now)
 }
 
 fn moved(to: State, by: &Option<String>, why: Option<String>, said: Option<String>) -> Move {

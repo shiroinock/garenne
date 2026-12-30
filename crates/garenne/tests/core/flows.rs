@@ -1581,7 +1581,7 @@ fn a_later_word_takes_the_consent_back() {
 /// (何をしたら取り消すかの場合分けは recall.rs の試験。ここは、質問への答えとチケットの頼みの、2つのつなぎを見る)
 #[test]
 fn what_the_human_does_while_waiting_takes_the_consent_back() {
-    for what in ["ほかの仕事の担当だった窓口の質問に答えた", "チケットを取りやめた"] {
+    for what in ["ほかの仕事の担当の質問に答えた", "チケットを取りやめた"] {
         let l = Launcher::with_env(FAST);
         let ticket = std::cell::RefCell::new(String::new());
         let (id, _, dir) = merge_task_after(&l, "", |id, _| {
@@ -1608,12 +1608,11 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
         if what == "チケットを取りやめた" {
             ok(&l.cli(&["ticket", "cancel", &ticket]));
         } else {
-            // 前の仕事に入ったままの窓口
+            // どの仕事のことかは、本体には分からない
             let repo = task_json(&l, &id)["repo"].as_str().unwrap().to_string();
             let other = ok(&l.cli(&["task", "new", "--cwd", &repo, "別の仕事"])).trim().to_string();
-            let was = task_json(&l, &other)["lead"].as_str().unwrap().to_string();
-            ok(&l.cli(&["role", &was, "desk"]));
-            pick_on_screen(&l, ok(&l.cli_as(Some(&was), &ask)).trim(), "2");
+            let lead = task_json(&l, &other)["lead"].as_str().unwrap().to_string();
+            pick_on_screen(&l, ok(&l.cli_as(Some(&lead), &ask)).trim(), "2");
         }
         std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
         let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["asked"].as_u64() > Some(1));
