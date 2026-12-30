@@ -57,6 +57,17 @@ pub fn draft_ci(f: &Flow, pr: &Seen, base: &str, head: &str, waited: Waited) -> 
     }
 }
 
+/// 今の段より前に下書きの CI を待つ段があるのに、commit `head` では、まだ通っていないか(止まっているあいだに直した、など)
+pub fn before_draft_ci(f: &Flow, head: &str) -> bool {
+    let Ok(wf) = crate::workflow::parse(&f.def) else { return false };
+    let before = wf
+        .steps
+        .iter()
+        .take_while(|s| s.id != f.at)
+        .any(|s| Some(s.id.as_str()) == wf.builtin(crate::workflow::Builtin::DraftCi));
+    before && wf.builtin(crate::workflow::Builtin::DraftCi).is_some_and(|id| !passed(f, id, head))
+}
+
 /// 確かめた commit の、開いている PR でなければ、そのこと
 fn apart(pr: &Seen, base: &str, head: &str, waited: Waited) -> Option<Verdict> {
     match pr.state {

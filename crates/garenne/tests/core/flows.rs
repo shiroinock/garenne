@@ -1306,7 +1306,7 @@ state=$(cat state)
 case "$1 $2" in
 'api user') cat owner;;
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":$([ -e draft ] && echo true || echo false)}]" || echo '[]';;
-'pr create') while [ -e making ]; do sleep 0.02; done; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
+'pr create') while [ -e making ]; do sleep 0.02; done; case "$*" in *--draft*) [ -e nodraft ] && { touch refused; echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; };; esac; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
 'pr ready') case "$*" in *--undo*) touch undo-asked; while [ -e undoing ]; do sleep 0.02; done; [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
@@ -1484,6 +1484,47 @@ fn a_draft_is_lifted_only_after_its_ci() {
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert!(!draft());
+}
+
+/// 実機チェックで止まっているあいだに直したら、前の commit の CI を頼りに動かし始めず、直しに戻って出し直す。下書きを使えない
+/// リポジトリでも、ふつうの PR で同じように進む
+#[test]
+fn verifying_waits_for_the_ci_of_what_it_runs() {
+    let l = Launcher::with_env(FAST);
+    let steps = format!(
+        "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\n{VERIFY}\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n"
+    );
+    let (id, lead, slot) = task_with(&l, &steps);
+    let dir = fake_github(&l, &slot);
+    std::fs::write(dir.join("nodraft"), "").unwrap();
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    verify_policy(&l, "verify.md");
+    answer_verify(&l, "", &[(1, "unverified", &[])]);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    commit(&slot, "verify.md");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let implement = || wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let done = |f: &serde_json::Value| {
+        ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    };
+    done(&implement());
+    wait_flow(&l, &id, |f| f["at"] == "ver" && f["status"]["state"] == "asking");
+    assert!(dir.join("refused").exists() && !dir.join("draft").exists());
+    // 直してから、同じ段をやり直す
+    commit(&slot, "b.txt");
+    answer_verify(&l, "", &[(1, "passed", &[])]);
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = implement();
+    let last = f["runs"].as_array().unwrap().iter().rev().find(|r| r["step"] == "ver").unwrap();
+    assert!(last["result"] == "void" && last["verify"].is_null(), "{f}");
+    assert!(last["note"].as_str().unwrap().contains("CI がまだ通っていない"), "{f}");
 }
 
 /// 下書きに戻しているあいだにやめたら、直したものを push しない

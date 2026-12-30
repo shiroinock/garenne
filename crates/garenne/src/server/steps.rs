@@ -716,6 +716,21 @@ fn prepare_verify(
 pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) -> Result<bool> {
     use crate::verify::{SkipReason, Verdict};
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    // 前の commit の CI が通ったことで、今の中身を動かし始めない
+    if crate::gate::before_draft_ci(s.f, &head) {
+        let wf = crate::workflow::parse(&s.f.def)?;
+        let why =
+            "いまの commit では、下書きの PR の CI がまだ通っていない(止まっているあいだに中身が変わった)".to_string();
+        return s
+            .end(n, move |f| {
+                let next = match f.back(&wf) {
+                    Some(step) => Next::Step { step },
+                    None => Next::Ask { reason: why.clone(), limit: false },
+                };
+                FlowEvent::ended(n, RunResult::Void, why, next)
+            })
+            .await;
+    }
     let purpose = match s.purpose().await {
         Ok(p) => p,
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
