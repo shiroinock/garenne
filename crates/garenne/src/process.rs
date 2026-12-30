@@ -100,6 +100,12 @@ pub(crate) fn group_alive(pgid: u32) -> bool {
     })
 }
 
+/// プロセスの入っているグループ
+pub(crate) fn group_of(pid: u32) -> Option<u32> {
+    let p = i32::try_from(pid).ok().filter(|p| *p > 0)?;
+    u32::try_from(unsafe { libc::getpgid(p) }).ok()
+}
+
 /// 動いているプロセス(回収を待つだけのものは除く)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Running {
@@ -313,12 +319,40 @@ pub(crate) struct Family {
     /// 終わるよう頼んだ(SIGTERM を送った)もの
     asked: std::collections::HashSet<(u32, u64)>,
     mark: Option<String>,
+    /// `whole` の頭の親(頭が終わったあとも、同じ親の隣のものを見分けるため)
+    beside: Option<u32>,
 }
 
 impl Family {
     /// `root` は、頭の PID と、立てたときに見た立った時刻(あとから引き直すと、番号を使い回した別のものを頭とみなす)
     pub fn new(root: Option<(u32, u64)>, mark: Option<&str>) -> Family {
-        Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into) }
+        Family { seen: root.into_iter().collect(), asked: Default::default(), mark: mark.map(Into::into), beside: None }
+    }
+
+    /// 人が止めるコマンド `root` と、一緒に止めるもの。子孫と、コマンドがグループの頭なら、同じグループで親と離れて残ったもの。
+    /// グループのほかのもの(シェルのパイプでつないだ `tee` など)は、`root` のものではないので含めない
+    pub fn whole(root: (u32, u64)) -> Family {
+        let mut f = Family::new(Some(root), None);
+        f.look_whole(root.0);
+        f
+    }
+
+    /// 同じく、いまの分を覚え直す
+    pub fn look_whole(&mut self, root: u32) {
+        let all = running();
+        // 離れたものの親は、1 か、Linux では `systemd --user` など。`root` と同じ親のもの(パイプの隣)と、グループの中に親がいるものは違う
+        self.beside = self.beside.or_else(|| Some(all.iter().find(|p| p.pid == root)?.parent));
+        let beside = self.beside;
+        // 親が分からなければ、1 のものだけにする(隣のものを巻き込まないように)
+        let alone =
+            |parent: u32| parent == 1 || (beside.is_some_and(|b| b != parent) && group_of(parent) != Some(root));
+        let left = |p: &&Running| p.pid != root && group_of(p.pid) == Some(root) && alone(p.parent);
+        self.seen.extend(all.iter().filter(left).map(|p| (p.pid, p.start)));
+        self.add(&all);
+    }
+
+    pub fn has(&self, pid: u32) -> bool {
+        self.seen.contains_key(&pid)
     }
 
     /// 前に止め切れなかったものを足す(もういなければ、次に見たときに忘れる)
@@ -386,6 +420,21 @@ impl Family {
         self.seen.extend(all.iter().filter(marked).map(|p| (p.pid, p.start)));
     }
 
+    /// 覚えたものに、終わるよう1度だけ頼む
+    pub fn ask(&mut self) {
+        for (pid, start) in self.parents_first(&running()) {
+            if pid > 1 && process_start(pid) == Some(start) && self.asked.insert((pid, start)) {
+                unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+            }
+        }
+    }
+
+    /// 子孫(いま増えたものも)が、まだ残っているか
+    pub fn left(&mut self) -> bool {
+        self.look();
+        !self.seen.is_empty()
+    }
+
     /// 残っているものを全部止める。止めるあいだに増えたものも止め、`wait` のうちに止め切れなかったものの PID と立った時刻を返す
     /// (いなくなれば空)。
     /// 半分の時間までは、自分で後始末をして終わるのを待つ(git が裏で流す掃除などが、ロックのファイルを残さないように)
@@ -444,6 +493,16 @@ mod tests {
             assert!(f.stop(Duration::from_secs(5)).is_empty());
             assert!(!wait.join().unwrap().success());
         }
+    }
+
+    /// 本体を立てたものを止めても、本体が立てたほかのものは含めない
+    #[test]
+    fn what_the_core_started_is_not_under_who_started_the_core() {
+        let me = std::process::id();
+        let p = |pid, parent| Running { pid, parent, start: 1, tty: false };
+        let mut f = Family::new(Some((7, 1)), None);
+        f.add(&[p(7, 1), p(6, 7), p(me, 7), p(8, me), p(9, 8)]);
+        assert!(f.has(7) && f.has(6) && !f.has(me) && !f.has(8) && !f.has(9));
     }
 
     /// 5 秒のうちに終わるか

@@ -271,6 +271,16 @@ pub struct Records {
     tasks: Vec<(String, Vec<Value>)>,
 }
 
+/// 人が途中で止めたものは、流した長さも終わり方も当てにならない(失敗とも、短く済んだとも数えない)。待った長さだけを残す
+fn without_stopped(mut e: Value) -> Value {
+    if e["stopped"] == true {
+        for k in ["ran_ms", "exit", "signal"] {
+            e[k] = Value::Null;
+        }
+    }
+    e
+}
+
 impl Records {
     pub fn load(data: &Path) -> Result<Records> {
         let mut tasks = Vec::new();
@@ -292,7 +302,7 @@ impl Records {
         }
         let read = |name: &str| lines(&data.join(name));
         Ok(Records {
-            queue: read("queue.jsonl")?,
+            queue: read("queue.jsonl")?.into_iter().map(without_stopped).collect(),
             tickets: read("tickets.jsonl")?,
             questions: read("questions.jsonl")?,
             subagents: read("subagents.jsonl")?,
