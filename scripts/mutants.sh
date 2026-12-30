@@ -33,11 +33,26 @@ run)
   files=()
   for f in "${FILES[@]}"; do files+=(--file "$f"); done
   code=0
+  # 差分の組み立てを速くする(バックトレースの行番号は要らない)
+  export CARGO_PROFILE_DEV_DEBUG=false
+  # 先に1度組み立てて、並べる置き場のそれぞれに写す(外の部品を、置き場の数だけ組み立て直さないように)
+  timeout --signal INT --kill-after 10 "$left" cargo test --package garenne --lib --no-run || code=$?
+  left=$((until - $(date +%s)))
   # `--lib` は --cargo-arg で渡す(--cargo-test-arg では組み立てに効かず、tests/core まで毎回組み立てる)。
-  # 並べるのは、1つに 2GB ほど見て 4 つ(GitHub の Linux は 4 コア・16GB)
-  timeout --signal INT --kill-after 10 "$left" \
-    cargo mutants --in-diff "$dir/diff" --output "$dir" --package garenne "${files[@]}" --cargo-arg=--lib \
-    --jobs 4 --annotations none --colors never || code=$?
+  # 並べるのは、1つに 2GB ほど見て 4 つ(GitHub の Linux は 4 コア・16GB)。時間で切り上げても、いつも同じ所が残らないように混ぜる
+  if [ "$code" = 0 ] && [ "$left" -gt 0 ]; then
+    timeout --signal INT --kill-after 10 "$left" \
+      cargo mutants --in-diff "$dir/diff" --output "$dir" --package garenne "${files[@]}" --cargo-arg=--lib \
+      --jobs 4 --copy-target true --shuffle --caught --annotations none --colors never || code=$?
+  elif [ "$code" = 0 ]; then
+    code=124
+  elif [ "$code" != 124 ] && [ "$code" != 137 ]; then
+    code=4
+  fi
+  # かかった長さ(秒)を、記録に出す
+  [ ! -s "$dir/mutants.out/outcomes.json" ] || jq --raw-output '
+    .outcomes[] | "\(.summary)\t\([.phase_results[] | "\(.phase) \(.duration | round)"] | join(" "))\t\(.scenario | if type == "string" then . else .Mutant.name end)"
+  ' "$dir/mutants.out/outcomes.json" || true
   echo "$code" > "$dir/code"
   ;;
 summary)
