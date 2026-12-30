@@ -74,7 +74,13 @@ impl Operating {
         all.0 += 1;
         let n = all.0;
         let since_ms = crate::store::now_ms();
-        let v = crate::screen::OperatingView { device: d.id.clone(), name: d.name.clone(), since_ms, session: None };
+        let v = crate::screen::OperatingView {
+            device: d.id.clone(),
+            name: d.name.clone(),
+            since_ms,
+            session: None,
+            who: None,
+        };
         all.1.insert(n, v);
         n
     }

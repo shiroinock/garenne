@@ -384,12 +384,15 @@ struct OperatingView: Codable, Equatable, Sendable {
     /// 開いているターミナルのセッション(まだ開いていなければ無し)
     var session: String?
     var sinceMs: UInt64
+    /// そのセッションの呼び名(例:「看板の速さ」のリード)
+    var who: String?
 
     enum CodingKeys: String, CodingKey {
         case device
         case name
         case session
         case sinceMs = "since_ms"
+        case who
     }
 }
 

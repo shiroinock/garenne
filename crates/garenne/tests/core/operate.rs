@@ -297,11 +297,18 @@ fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) {
 
 /// `t` の答えが来るまで読む(あいだの出力は捨てる)
 fn answer(ws: &mut WebSocket<TcpStream>, t: &str) -> Value {
+    let end = Instant::now() + Duration::from_secs(30);
     loop {
-        let m = next(ws).unwrap();
-        if m["t"] == t {
-            return m;
+        match ws.read().unwrap() {
+            Message::Text(m) => {
+                let m: Value = serde_json::from_str(&m).unwrap();
+                if m["t"] == t {
+                    return m;
+                }
+            }
+            m => assert!(!m.is_close(), "{m:?}"),
         }
+        assert!(Instant::now() < end, "{t} が来ない");
     }
 }
 
@@ -345,7 +352,7 @@ fn a_terminal_is_seen_and_typed_into() {
             assert!(Instant::now() < end, "{}", snap["operating"]);
         }
     };
-    seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"] == desk.as_str());
+    seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"] == desk.as_str() && o[0]["who"] == "窓口");
 
     // Mac の画面が大きさを決めたら知らせ、触ると、この端末の大きさに戻る
     let view = |c: u16, r: u16| {
@@ -370,21 +377,32 @@ fn a_terminal_is_seen_and_typed_into() {
     answer(&mut ws, "refused");
     ws.send(Message::binary("まだ打てる".as_bytes().to_vec())).unwrap();
     until_shown(&mut ws, "まだ打てる");
-    // 1通の上限いっぱいの貼り付けを続けても、つなぎは切れない(持ち手が受け取るまで待たせる)
-    for _ in 0..40 {
-        ws.send(Message::binary(vec![b'x'; 16 << 10])).unwrap();
-    }
-    tell(&mut ws, json!({"t": "list"}));
-    answer(&mut ws, "sessions");
-
+    // 閉じる直前に打ったものも、届く
+    ws.send(Message::binary("閉じる前".as_bytes().to_vec())).unwrap();
     // 閉じても、中のものは動き続け、つなぎも続く
     tell(&mut ws, json!({"t": "close"}));
     answer(&mut ws, "closed");
     seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"].is_null());
     tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
     answer(&mut ws, "opened");
-    until_shown(&mut ws, "ひみつの文");
+    until_shown(&mut ws, "閉じる前");
+    // 打ったものを受け取ってもらえなくなっても、断られるだけで、すぐ閉じられる(持ち手を止めて、詰まらせる)
+    let holder = std::fs::read_to_string(l.core.dir.join("pty.pid")).unwrap();
+    let signal =
+        |s: &str| assert!(std::process::Command::new("kill").args([s, holder.trim()]).status().unwrap().success());
+    signal("-STOP");
+    for _ in 0..150 {
+        ws.send(Message::binary(vec![b'x'; 16 << 10])).unwrap();
+    }
+    let from = Instant::now();
+    tell(&mut ws, json!({"t": "close"}));
+    answer(&mut ws, "refused");
+    answer(&mut ws, "closed");
+    assert!(from.elapsed() < Duration::from_secs(5));
+    signal("-CONT");
     // セッションが終わったら、そう知らせる
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    answer(&mut ws, "opened");
     ok(&l.cli(&["stop", &desk]));
     answer(&mut ws, "closed");
     done(stage(&mut s, &p, false));
@@ -392,9 +410,9 @@ fn a_terminal_is_seen_and_typed_into() {
     seen(&mut s, &|o| o.is_null());
 
     // どれを開いたかは残り、打ったものと画面の中身は、どこにも残らない
-    let all = record(&l, 6);
+    let all = record(&l, 7);
     let opened: Vec<_> = all.iter().filter(|e| e["t"] == "opened").map(|e| e["session"].as_str().unwrap()).collect();
-    assert_eq!(opened, [desk.as_str(), desk.as_str()]);
+    assert_eq!(opened, [desk.as_str(); 3]);
     let log = std::fs::read_to_string(l.core.dir.join("log")).unwrap();
     assert!(!log.contains("ひみつの文") && !format!("{all:?}").contains("ひみつの文"));
 }
@@ -460,9 +478,9 @@ fn a_silent_phone_is_let_go() {
     assert_eq!((all.len(), &all[2]["why"]), (3, &json!("端末が切った")));
 }
 
-/// シェルのペインのエージェントが終わったら、残ったシェルには打たせない
+/// シェルのペインのエージェントは開けない(終わったあと、打った文がシェルで動いてしまう)
 #[test]
-fn the_shell_left_by_an_agent_is_not_reached() {
+fn an_agent_in_a_shell_pane_is_not_opened() {
     use garenne_pty::proto as pty;
     let (l, _t) = launch();
     let mut s = Screen::subscribed(&l.core.dir);
@@ -495,18 +513,14 @@ fn the_shell_left_by_an_agent_is_not_reached() {
     let id = l.sessions().into_iter().find(|s| s["pty"] == shell["id"]).unwrap()["id"].as_str().unwrap().to_string();
 
     let mut ws = begin(&p, &site);
+    tell(&mut ws, json!({"t": "list"}));
+    let all = answer(&mut ws, "sessions");
+    assert!(all["sessions"].as_array().unwrap().iter().all(|s| s["id"] != id.as_str()), "{all}");
     tell(&mut ws, json!({"t": "open", "session": id, "cols": 40, "rows": 20}));
-    answer(&mut ws, "opened");
-    ws.send(Message::binary(b"one\r".to_vec())).unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    while std::fs::read_to_string(&got).unwrap_or_default() != "one\n" {
-        assert!(Instant::now() < end, "届かない");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    assert!(answer(&mut ws, "refused")["error"].as_str().unwrap().contains("シェルのペイン"));
+    ws.send(Message::binary(b"rm -rf x\r".to_vec())).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!got.exists());
     wrapper.kill().unwrap();
     wrapper.wait().unwrap();
-    ws.send(Message::binary(b"rm -rf two\r".to_vec())).unwrap();
-    answer(&mut ws, "closed");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(std::fs::read_to_string(&got).unwrap(), "one\n");
 }

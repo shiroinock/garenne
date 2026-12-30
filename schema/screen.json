@@ -854,6 +854,13 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "who": {
+          "description": "そのセッションの呼び名(例:「看板の速さ」のリード)",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
