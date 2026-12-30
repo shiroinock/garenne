@@ -234,8 +234,9 @@ pub(super) async fn ticket_change(
         if let Err(e) = with_tickets(core, |ts| ts.drop_turns(&Default::default())).await {
             eprintln!("garenne: クラウドに出す番のチケットを見直せない: {e:#}");
         }
-        core.wake.placing.notify_one();
     }
+    // 直したあとの取りやめだけを記録できなかったときも、裏で取りやめる
+    core.wake.placing.notify_one();
     core.touch();
     let res = res?;
     // 窓口が自分で頼んだことでは、窓口を起こさない

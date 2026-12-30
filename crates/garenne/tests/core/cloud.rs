@@ -130,3 +130,18 @@ fn the_cloud_settings_live_in_a_file_the_previous_core_does_not_read() {
     std::fs::remove_file(lab.dir.join("config/garenne/cloud.toml")).unwrap();
     lab.until("既定で動かない", || lab.turn(&a));
 }
+
+/// 指摘 5
+#[test]
+fn what_was_taken_back_stays_here_after_it_is_cancelled_and_picked_again() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    ok(&lab.desk(&["cloud", &a, "--back", "--why", "手元で見たい"]));
+    ok(&lab.l.cli(&["ticket", "cancel", &a]));
+    ok(&lab.l.cli(&["ticket", "pick", &a]));
+    lab.until("決めない", || lab.turn(&a) || lab.kind(&a).is_some());
+    assert_eq!(lab.kind(&a).as_deref(), Some("returned"));
+    ok(&lab.desk(&["edit", &a, "--place", "anywhere"]));
+    lab.until("付け直しても、番にならない", || lab.turn(&a));
+}

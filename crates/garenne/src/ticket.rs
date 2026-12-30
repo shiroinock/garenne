@@ -165,7 +165,8 @@ pub struct Ticket {
     /// クラウドに出さないと本体が決めたわけ(まだ決めていなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stay: Option<Stay>,
-    /// 人か窓口が、クラウドに出すのを取りやめて手元に戻した(`place` を付け直すまで、また出す番にしない)
+    /// 人か窓口が、クラウドに出すのを取りやめて手元に戻した(`place` を付け直すまで、また出す番にしない。取りやめて未着手に戻しても
+    /// 同じ)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub returned: bool,
     pub state: State,
@@ -675,6 +676,9 @@ pub struct Tickets {
     last_woke: u64,
     /// 窓口に知らせた、クラウドに出す番のもの(出す番になったときと、時間を過ぎたときの、1度ずつ)
     told_turns: std::collections::BTreeSet<Turn>,
+    /// 試験で、あと何回書いたら、書けなくするか
+    #[cfg(test)]
+    fail_after: Option<u32>,
 }
 
 /// クラウドに出していないわけ
@@ -767,7 +771,6 @@ impl Tickets {
                 if t.state.closed() || moved.to == State::Assigned || t.cloud_turn() {
                     t.cloud = None;
                 }
-                t.returned &= !t.state.closed();
                 t.stay = None;
                 t.state = moved.to;
                 // 未着手から離れたら、並びからも外れる(戻ってきたら、並べ直すまでは優先度の順)
@@ -810,6 +813,10 @@ impl Tickets {
     }
 
     fn write(&mut self, ev: Event) -> Result<()> {
+        #[cfg(test)]
+        if let Some(n) = &mut self.fail_after {
+            *n = n.checked_sub(1).context("試験で、書けなくした")?;
+        }
         let line = Line { v: LINE_VERSION, at_ms: now_ms(), ev };
         append_json(&self.path, &line)?;
         self.apply(line.at_ms, line.ev);
@@ -983,6 +990,10 @@ impl Tickets {
         if t.cloud.is_none() || t.state.closed() {
             bail!("チケット {id} は、クラウドに出す番でない({})", not_out(t));
         }
+        // 取りやめを記録しそびれたもの
+        if let Err(s) = self.look(t, Ok(true), 0, 1) {
+            bail!("チケット {id} は、いまはクラウドに頼めない({})", s.why);
+        }
         self.cloud(id, Did::Sent { by, session, branch, said })
     }
 
@@ -1044,7 +1055,11 @@ impl Tickets {
             None => None,
         };
         let after = edit.after.map(|a| self.check_after(Some(id), a)).transpose()?;
-        self.record(id, Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })
+        self.write(Event::Edited { id: id.into(), edit: Edit { body, after, ..edit } })?;
+        // 直して当てはまらなくなったものを、窓口が頼む前に取りやめる
+        self.drop_turns(&BTreeMap::new())
+            .context("チケットは直したが、クラウドに頼むのを取りやめたことを記録できない。もう一度直す")?;
+        self.get(id).cloned()
     }
 
     fn want(&self, t: &Ticket) -> crate::naming::Want {
@@ -1345,6 +1360,36 @@ mod tests {
         let raw = std::fs::read(dir.join("tickets.jsonl")).unwrap();
         assert!(raw.split(|c| *c == b'\n').filter(|l| !l.is_empty()).all(|l| check_line(l).is_ok()));
         assert_eq!((&Tickets::parse(&raw).list, &Tickets::load(&dir).unwrap().list), (&t.list, &t.list));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// 公開のリポジトリの「どこでも」のものを1つ書いて、クラウドに頼む番にする
+    fn with_turn(name: &str) -> (PathBuf, Tickets, String) {
+        let dir = std::env::temp_dir().join(format!("garenne-tickets-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut t = Tickets::load(&dir).unwrap();
+        let any = Ticket { place: Where::Anywhere, ..ticket("a", Priority::Normal, &[]) };
+        let a = t.add(any).unwrap().id;
+        t.place(&BTreeMap::from([("/r".to_string(), Ok(true))]), 3).unwrap();
+        assert!(t.get(&a).unwrap().cloud_turn());
+        (dir, t, a)
+    }
+
+    /// 指摘 6
+    #[test]
+    fn an_edit_fails_when_the_turn_it_ends_cannot_be_recorded() {
+        let (dir, mut t, a) = with_turn("edit-fails");
+        // 直したことは書けて、続く取りやめが書けない
+        t.fail_after = Some(1);
+        let got = t.edit(&a, Edit { place: Some(Where::Mac), ..Default::default() });
+        assert!(got.is_err(), "取りやめを書けないのに、成功を返した");
+        t.fail_after = None;
+        assert_eq!(t.get(&a).unwrap().place, Where::Mac);
+        assert!(t.sent(&a, None, "s".into(), "b".into(), None).is_err());
+        // 次の見直しで、取りやめる
+        t.place(&BTreeMap::new(), 3).unwrap();
+        assert_eq!(t.get(&a).unwrap().stay.as_ref().unwrap().kind, StayKind::NeedsMac);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
