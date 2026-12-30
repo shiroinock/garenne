@@ -207,6 +207,12 @@ impl Questions {
     fn apply(&mut self, at_ms: u64, ev: Event) {
         match ev {
             Event::Asked(q) | Event::AskedPermit(q) => {
+                // 同じ許しを聞き直したら、前のものは取り下げ(1行で書くので、あいだで本体が落ちて両方が残ることが無い)
+                if let Some(f) = &q.permit {
+                    let same =
+                        |o: &&mut Question| o.open() && o.by == q.by && o.permit.as_ref().is_some_and(|p| p.same(f));
+                    self.list.values_mut().filter(same).for_each(|o| o.withdrawn = true);
+                }
                 self.list.insert(q.id.clone(), Question { at_ms, ..*q });
             }
             Event::Answered { id, answer } => {
@@ -355,32 +361,17 @@ impl Questions {
         ticket: Option<String>,
         f: Form,
     ) -> Result<Question> {
-        let same = |o: &Form| {
-            let at = match (o.pr(), f.pr()) {
-                (Some(a), Some(b)) => a.url == b.url,
-                _ => o.target == f.target,
-            };
-            at && o.what == f.what
-        };
-        let old = |q: &&Question| q.open() && q.by == by && q.permit.as_ref().is_some_and(same);
-        let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
         let choice = |key: &str, label: &str| Choice { key: key.into(), label: label.into(), text: None };
         let choices = vec![choice(crate::permission::YES, "いいよ"), choice(crate::permission::NO, "だめ")];
-        let q = self.push(by, task, ticket, f.question(), None, None, choices, None, Some(f))?;
-        for id in old {
-            self.record(Event::Withdrawn { id })?;
-        }
-        Ok(q)
+        self.push(by, task, ticket, f.question(), None, None, choices, None, Some(f))
     }
 
-    /// 許しの質問の、PR の様子を読み直したものにする(もう答えたか、取り下げていれば、何もしない)
-    pub fn refresh(&mut self, id: &str, f: Form) -> Result<()> {
-        match self.list.get(id).filter(|q| q.open()) {
-            Some(q) if q.permit.as_ref() != Some(&f) => {
-                self.record(Event::Refreshed { id: id.into(), permit: Box::new(f) })
-            }
-            _ => Ok(()),
+    /// 許しの質問の、PR の様子を読み直したものにして返す。もう答えたか、取り下げていれば断る
+    pub fn refresh(&mut self, id: &str, f: Form) -> Result<Question> {
+        if self.get_open(id)?.permit.as_ref() != Some(&f) {
+            self.record(Event::Refreshed { id: id.into(), permit: Box::new(f) })?;
         }
+        Ok(self.list[id].clone())
     }
 
     /// 本体が取り下げる(もう答えたか、取り下げていれば、何もしない)

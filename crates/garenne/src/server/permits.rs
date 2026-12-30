@@ -115,10 +115,10 @@ async fn again(core: &Arc<Core>, q: &Question, mut f: Form) -> Result<Question> 
             return Err(lapse(core, q, &format!("この PR は、いまは{why}ので、聞く理由が足りない")).await);
         }
         f.target = Target::Pr(now);
-        let (id, new) = (q.id.clone(), f.clone());
-        with_questions(core, move |q| q.refresh(&id, new)).await?;
     }
-    Ok(Question { permit: Some(f), ..q.clone() })
+    // 読むあいだに答えが出ていれば、出し直さない
+    let id = q.id.clone();
+    with_questions(core, move |q| q.refresh(&id, f)).await
 }
 
 const MOVED: &str = "聞いたあとに、PR の中身が動いた(前の中身への許しは効かない)";
@@ -136,7 +136,7 @@ async fn lapse(core: &Arc<Core>, q: &Question, why: &str) -> anyhow::Error {
         return e.context("許しの質問を取り下げられない");
     }
     tell_lapsed(core).await;
-    anyhow::anyhow!("{why}ので、この質問は取り下げた。聞いたセッションに知らせたので、要るなら聞き直す")
+    anyhow::anyhow!("{why}ので、この質問は取り下げた。聞いたセッションに知らせるので、要るなら聞き直す")
 }
 
 /// 取り下げたことを、まだ知らせていないセッションに知らせる。知らせられなければ、次の見張りでもう一度試す
@@ -174,6 +174,8 @@ pub(super) async fn fresh(core: &Arc<Core>, q: &Question, choice: &str) -> Resul
     let now = tokio::task::spawn_blocking(move || crate::github::open_head(&dir, &url)).await?;
     let now = now.context("PR が聞いたときのままかを、GitHub に確かめられないので、「いいよ」をまだ受けられない。少し待って、もう一度答える")?;
     match now {
+        // 聞いているあいだに、時刻が来たかもしれない
+        Some(_) if expired(f) => Err(lapse(core, q, LATE).await),
         Some(h) if h == pr.head => Ok(()),
         Some(_) => Err(lapse(core, q, MOVED).await),
         None => Err(lapse(core, q, CLOSED).await),

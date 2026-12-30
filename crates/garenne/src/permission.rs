@@ -280,6 +280,15 @@ impl Form {
         }
     }
 
+    /// 同じ対象に、同じことを聞いているか
+    pub fn same(&self, o: &Form) -> bool {
+        let at = match (self.pr(), o.pr()) {
+            (Some(a), Some(b)) => a.url == b.url,
+            _ => self.target == o.target,
+        };
+        at && self.what == o.what
+    }
+
     pub fn question(&self) -> String {
         format!("{}。進めてよいですか?", self.what.trim_end_matches(['。', '.']))
     }
