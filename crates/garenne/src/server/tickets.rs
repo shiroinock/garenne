@@ -592,7 +592,13 @@ async fn change(
                 &format!("チケット {id} は、タスク {task} に移った。手を付けていれば、止めて様子を伝える。"),
             )
             .await;
-            // 担当を記録したあとで見る(記録する前に始まったものは、tell_begun が頼んだ人を見つけられないので、ここで伝える)
+            // 担当を記録する前に始まっていたら、そのときは頼んだ人を見つけられていないので、ここで知らせる
+            if let Some(lead) = res.session.clone() {
+                let id = lead.clone();
+                if with_sessions(core, move |s, _| Ok(s.get(&id).is_some_and(|r| r.stage.is_none()))).await? {
+                    tell_begun(core, &lead).await;
+                }
+            }
             let stage = stage_of(core, res.session.as_deref()).await;
             Ok(Response { tickets: Some(vec![t]), stage, ..res })
         }

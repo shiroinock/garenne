@@ -2257,16 +2257,20 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Show { id, json } => {
             let (res, _) = client::request(sock, Op::Task { id }).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            let (res, _) = client::request(sock, Op::Sessions).await?;
+            let lead = res.sessions.unwrap_or_default().into_iter().find(|s| Some(&s.rec.id) == t.lead.as_ref());
+            let stage = lead.filter(|s| s.state == "running").and_then(|s| s.rec.stage);
             if json {
-                println!("{}", serde_json::to_string_pretty(&t)?);
+                let mut v = serde_json::to_value(&t)?;
+                if let (Some(s), Some(o)) = (stage, v.as_object_mut()) {
+                    o.insert("lead_stage".into(), serde_json::to_value(s)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
             }
             // 人に出しているかは、本体が決める(知らせる先がいるかも見るので)
             let (res, _) = client::request(sock, Op::Asks).await?;
-            let quiet = res.quiet.unwrap_or_default();
-            let (res, _) = client::request(sock, Op::Sessions).await?;
-            let lead = res.sessions.unwrap_or_default().into_iter().find(|s| Some(&s.rec.id) == t.lead.as_ref());
-            print_task(&t, &quiet, lead.filter(|s| s.state == "running").and_then(|s| s.rec.stage));
+            print_task(&t, &res.quiet.unwrap_or_default(), stage);
             Ok(())
         }
         TaskCmd::Pr { cmd } => {

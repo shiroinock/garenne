@@ -1306,7 +1306,8 @@ struct Snapshot: Codable, Equatable, Sendable {
 
 /// 最初の頼みを受け取るまでの段
 enum Stage: String, Codable, Equatable, Sendable, CaseIterable {
-    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある)
+    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある。Codex は、最初の頼みを受け取るまで
+    /// 何も届けないので、入力欄が開いて待っていても、これのまま)
     case spawned
     /// エージェントが始まり、最初の頼みを待っている
     case ready

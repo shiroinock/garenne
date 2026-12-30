@@ -113,7 +113,8 @@ pub struct SessionRec {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある)
+    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある。Codex は、最初の頼みを受け取るまで
+    /// 何も届けないので、入力欄が開いて待っていても、これのまま)
     Spawned,
     /// エージェントが始まり、最初の頼みを待っている
     Ready,
@@ -123,7 +124,7 @@ impl Stage {
     /// 人に見せる文
     pub fn text(self) -> &'static str {
         match self {
-            Stage::Spawned => "まだ始まっていない(エージェントの立ち上がりを待っている)",
+            Stage::Spawned => "まだ始まっていない(エージェントから、まだ何も届いていない)",
             Stage::Ready => "まだ始まっていない(最初の頼みを待っている)",
         }
     }

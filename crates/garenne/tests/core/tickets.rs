@@ -1011,6 +1011,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert_eq!((&v["stage"], &v["free"]), (&"spawned".into(), &false.into()), "{v}");
     assert!(ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
     assert!(ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
+    assert_eq!(task_json(&l, &task)["lead_stage"], "spawned");
     assert!(unread(&l, &desk).is_empty());
     // 人が始めたものは、知らせる先が無いので、見かたを言う
     let b = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo.to_str().unwrap()])).trim().to_string();
@@ -1030,5 +1031,6 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     );
     let lead_of = |t: &str| leads(&l)["tasks"].as_array().unwrap().iter().find(|v| v["task"] == t).unwrap().clone();
     assert!(lead_of(&task)["stage"].is_null());
+    assert!(task_json(&l, &task)["lead_stage"].is_null());
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }
