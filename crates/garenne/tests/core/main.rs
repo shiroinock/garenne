@@ -14,6 +14,7 @@ mod lifecycle;
 mod load;
 mod names;
 mod operate;
+mod permits;
 mod phone;
 mod policy;
 mod profile;

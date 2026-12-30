@@ -31,6 +31,7 @@ pub mod naming;
 pub mod operate;
 pub mod pace;
 pub mod page;
+pub mod permission;
 pub mod permit;
 pub mod phone;
 pub mod pick;
