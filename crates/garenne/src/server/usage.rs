@@ -25,6 +25,30 @@ pub(super) async fn watch_usage(core: Arc<Core>, every: Duration) {
     }
 }
 
+/// エージェントごとの、週の枠のペース(仕事の振り分けに使う)。読めなければ、どれも当てにならないとする(先頭のままになる)
+pub(super) async fn paces(
+    core: &Arc<Core>,
+) -> impl Fn(Agent) -> Result<crate::pace::Pace, String> + Send + Sync + use<> {
+    let c = core.clone();
+    let got = tokio::task::spawn_blocking(move || {
+        // 聞いていなければ、前の本体が残した数字で決めない
+        if usage_poll_interval().is_none() {
+            return (Vec::new(), Vec::new());
+        }
+        // 記録が読めなければ、枠が途中で戻されたかが分からないので、どれも当てにしない
+        let lines = match crate::usage::lines(&c.data_dir) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("garenne: 振り分けのための、使用量の記録を読めない: {e:#}");
+                return (Vec::new(), Vec::new());
+            }
+        };
+        (c.usage.lock().unwrap_or_else(|e| e.into_inner()).all(), lines)
+    });
+    let (usage, lines) = got.await.unwrap_or_default();
+    move |a| crate::pace::pace(a, usage.iter().find(|u| u.agent == a), &lines, now())
+}
+
 pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
     let c = core.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<()> {

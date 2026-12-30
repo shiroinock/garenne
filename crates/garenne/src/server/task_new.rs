@@ -51,6 +51,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             effort,
             tier: None,
             why: Some(crate::pick::Why::of(named)),
+            choices: Vec::new(),
             prompt: Some(prompt),
             cwd: rec.worktree.clone(),
             env,

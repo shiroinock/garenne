@@ -227,7 +227,7 @@ final class KanbanState: ObservableObject {
     /// `item` があれば、その詳細から見せる(閉じるまでは、戻ると看板になる)
     func open(_ item: String? = nil) {
         if !isOpen {
-            SwitcherState.shared.close()
+            SwitcherState.closeSearch()
             OverviewState.shared.close()
             AnswerState.shared.close()
             // 閉じてすぐ開いたときは、まだ戻していない
@@ -243,9 +243,31 @@ final class KanbanState: ObservableObject {
         if let item { select(item) }
     }
 
+    /// 看板がキーを受けたら、書き足す欄を出す
+    private var writes = false
+
+    /// 看板を開いて、TODO を書き足す欄を出す。看板が載るのと同時に出すと、載った看板が、欄からキーを取ってしまう
+    func openWriting() {
+        guard isOpen else {
+            writes = true
+            return open()
+        }
+        // 欄は列の上のボタンから出るので、詳細を見ていれば、先に列へ戻す
+        guard item != nil else { return writing = true }
+        escape()
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen, item == nil { writing = true } }
+    }
+
+    /// 看板が載って、キーを受けた
+    func landed() {
+        guard writes else { return }
+        writes = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.duration + 0.1) { [self] in if isOpen { writing = true } }
+    }
+
     func close() {
         guard isOpen else { return }
-        (isOpen, writing) = (false, false)
+        (isOpen, writing, writes) = (false, false, false)
         PicturePick.shared.clear()
         TaskPageState.shared.watch(nil)
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
@@ -704,11 +726,12 @@ private struct KanbanKeys: NSViewRepresentable {
             left = window
             guard KanbanState.shared.isOpen else { return }
             window.makeFirstResponder(self)
+            KanbanState.shared.landed()
             // 書いていた欄が消えたときと、Tab で後ろのペインに移ったときは、受け直す(見えないターミナルに字が入らないように)
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
                 MainActor.assumeIsolated {
                     DispatchQueue.main.async {
-                        guard let self, KanbanState.shared.isOpen, let w = self.window else { return }
+                        guard let self, KanbanState.shared.isOpen, !SwitcherState.searching, let w = self.window else { return }
                         let r = w.firstResponder
                         if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
                     }
