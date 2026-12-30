@@ -20,6 +20,7 @@ mod calls;
 mod cleanup;
 mod codex_queue;
 mod deliver;
+mod disk;
 mod flows;
 mod gate_steps;
 mod leftover;
@@ -397,6 +398,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
+    }
+    if let Some(every) = crate::disk::every() {
+        tokio::spawn(disk::watch(core.clone(), Duration::from_millis(every.min(300_000))));
     }
     if let Some(every) = permits::interval() {
         tokio::spawn(permits::watch(core.clone(), every));

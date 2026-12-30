@@ -198,6 +198,19 @@ pub async fn run(data: &Path) -> Result<Report> {
     Ok(r)
 }
 
+/// 使っていないと確かめられた枠の `target` と、その大きさ(使っているかもしれないものは入れない)。確かめきれなければ None
+pub(crate) async fn idle_targets(data: &Path) -> Option<Vec<(PathBuf, u64)>> {
+    let mut r = Report::default();
+    let known = records(data, &mut r, false);
+    let alive = alive(&known.sessions, &mut r.unknown).await;
+    if known.tasks_broken {
+        return None;
+    }
+    slots(&crate::worktree::root().ok()?, data, &crate::process::seen(), &known, &alive, &mut r);
+    let idle = r.slots.into_iter().filter(|s| s.blocked.is_none()).map(|s| s.path.join("target"));
+    Some(idle.filter(|t| t.is_dir()).map(|t| (size(&t), t)).map(|(b, t)| (t, b)).collect())
+}
+
 /// 記録から分かったこと
 #[derive(Default)]
 struct Known {
