@@ -86,8 +86,12 @@ const COUNTED: &[&str] = &[
     "leftovers.jsonl",
     // 役の決まりを足し直した回数
     "reminders.jsonl",
-    // 量ったディスクの量(最後のものを見せるだけ)
+    // 量ったディスクの量。読めなければ、作業の量では片付けをきつくしないだけ(空きは、その場で見る)
     "disk.jsonl",
+    // きつく片付けた前後の量
+    "tight.jsonl",
+    // 重い処理を待たせた回数と長さ
+    "disk-wait.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える
     "acted.json",
 ];
@@ -220,6 +224,12 @@ pub struct Answer {
 
 /// `new` の版が書いたものを、`old` の版が読むと何が起きるか
 pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
+    compare_toward(old, new, false)
+}
+
+/// `new` の版が書いたものを、`to` の版が読むと何が起きるか。`ahead` なら、`to` は新しい版:いまの版が書かない記録と欄は、
+/// `to` が足したもので、無い前提で読めるように作ってあるので、言わない
+fn compare_toward(old: &Shapes, new: &Shapes, ahead: bool) -> Answer {
     let (mut verdict, mut notes) = (Verdict::Clean, Vec::new());
     let mut add = |v: Verdict, note: String| {
         verdict = verdict.max(v);
@@ -274,14 +284,14 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             };
             add(v, format!("{}:前の版が使わない欄や値がある({}){what}", n.label, few(&d.lost)));
         }
-        if !d.gone.is_empty() {
+        if !d.gone.is_empty() && !ahead {
             let light = o.on_unknown == OnUnknown::Skip && d.gone.iter().all(|g| is_light(n, g));
             let v = if light { Verdict::Hides } else { Verdict::Loses };
             let at = few(&d.gone);
             add(v, format!("{}:いまの版がもう書かない欄がある({at})。前の版は、無いものとして読む", n.label));
         }
     }
-    for o in old.records.iter().filter(|o| new.records.iter().all(|n| n.name != o.name)) {
+    for o in old.records.iter().filter(|o| !ahead && new.records.iter().all(|n| n.name != o.name)) {
         let note = format!("{}:いまの版は、もう書いていない。前の版は、入れ替えたときの古い中身から続ける", o.label);
         add(Verdict::Loses, note);
     }
@@ -289,9 +299,9 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
 }
 
 /// 前の版の garenne に記録の形を聞いて、比べる
-pub fn ask(old: &Path) -> Answer {
+pub fn ask(old: &Path, ahead: bool) -> Answer {
     match shapes_of(old) {
-        Ok(s) => compare(&s, &shapes()),
+        Ok(s) => compare_toward(&s, &shapes(), ahead),
         Err(e) => Answer { verdict: Verdict::Unknown, notes: vec![format!("{e:#}")] },
     }
 }
@@ -305,17 +315,20 @@ fn shapes_of(garenne: &Path) -> Result<Shapes> {
     serde_json::from_slice(&out.stdout).context("前の版の出した形が読めない")
 }
 
-pub fn print(a: &Answer) {
+pub fn print(a: &Answer, ahead: bool) {
     println!(
         "{}",
         match a.verdict {
+            Verdict::Clean | Verdict::Hides if ahead => "新しい版に進める",
+            Verdict::Unknown if ahead => "新しい版に進めるか、分からない",
+            Verdict::Loses if ahead => "新しい版に進むと、失うものがある",
             Verdict::Clean => "前の版に戻せる",
             Verdict::Hides => "前の版に戻せる。戻しているあいだ、見えなくなるものがある(新しい版に戻れば、また見える)",
             Verdict::Unknown => "前の版に戻せるか、分からない",
             Verdict::Loses => "前の版に戻すと、失うものがある",
         }
     );
-    a.notes.iter().for_each(|n| println!("- {n}"));
+    a.notes.iter().for_each(|n| println!("- {}", if ahead { n.replace("前の版", "その版") } else { n.clone() }));
 }
 
 /// 比べて出た所 `at`(`種類 の 欄 の …`)が、知らないまま進めても困らないものか([`LIGHT`])
@@ -930,6 +943,33 @@ mod tests {
         assert_eq!(gone::<One<u32>, Had>(), Vec::<String>::new());
         // 種類が減るのは困らない。種類の中の欄(v2 の made の new)が減るのは言う
         assert_eq!(gone::<v2::Line, v1::Line>(), ["made の new"]);
+    }
+
+    /// 新しい版に進むときは、その版が足した欄と記録を言わない。いまの版が書くものを読めないときと、口の版は言う
+    #[test]
+    fn going_ahead_asks_only_what_is_written() {
+        let now = shapes();
+        let ahead = |change: &dyn Fn(&mut Shapes)| {
+            let mut to = now.clone();
+            change(&mut to);
+            compare_toward(&to, &now, true).verdict
+        };
+        let ticket = |s: &mut Shapes| s.records.iter().position(|r| r.name == "tickets.jsonl").unwrap();
+        assert_eq!(
+            ahead(&|s| {
+                let i = ticket(s);
+                s.records[i].reads["properties"]["added"] = json!({"type": "string"});
+                let more = Shape { name: "added.jsonl".into(), ..s.records[0].clone() };
+                s.records.push(more);
+            }),
+            Verdict::Clean
+        );
+        let lacks = |s: &mut Shapes| {
+            let i = ticket(s);
+            s.records[i].reads["oneOf"].as_array_mut().unwrap().pop();
+        };
+        assert_eq!(ahead(&lacks), Verdict::Loses);
+        assert_eq!(ahead(&|s| s.holder += 1), Verdict::Loses);
     }
 
     /// 知らない値を「分からない」と読む版には、値が増えても困らない

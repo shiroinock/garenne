@@ -8,6 +8,19 @@ import SwiftUI
 /// 画面のシェルは、PTY の持ち手のセッション(ID は terminal.id に覚える)。本体が立てたセッションには `garenne attach` でつなぐ。
 /// 画面を閉じても、選び替えても、持ち手の中のセッションは生き残る。
 @main
+enum Entry {
+    static func main() {
+        // 使うプログラムの場所を書いて終わる(scripts/release.sh が、配る形のアプリを確かめる)。画面には触らない
+        let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--print-program-path", let key = ["garenne": "GARENNE_BIN", "garenne-pty": "GARENNE_PTY"][args[2]] {
+            guard let path = Launch.binary(args[2], envKey: key) else { exit(1) }
+            print(path)
+            exit(0)
+        }
+        GarenneApp.main()
+    }
+}
+
 struct GarenneApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
@@ -263,7 +276,7 @@ enum Launch {
     /// 見つからないときの案内(.app はリポジトリの result を見ないので、包み直すよう案内する)
     static func notFound(_ name: String, envKey: String) -> String {
         if Bundle.main.bundleURL.pathExtension == "app" {
-            return "\(name) が見つからない。リポジトリで scripts/app.sh を流して包み直すか、\(envKey)=<\(name) の場所> を付けて起動する"
+            return "\(name) が見つからない。リリースから取ったものなら、一緒に入っていた core フォルダの隣に置く。リポジトリなら scripts/app.sh を流して包み直す。または、\(envKey)=<\(name) の場所> を付けて起動する"
         }
         return "\(name) が見つからない。リポジトリで nix build .#garenne を流すか、\(envKey)=<\(name) の場所> を付けて起動する"
     }
@@ -280,12 +293,13 @@ enum Launch {
             return message(notFound("garenne-pty", envKey: "GARENNE_PTY"))
         }
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        return (shellEnv(shell: shell) + [pty, "open", "--id-file", idFile(shell: key), "--cwd", FileManager.default.currentDirectoryPath, "--", shell, "-l"])
+        let changes = hidden() + shellEnv(shell: shell)
+        return ((changes.isEmpty ? [] : ["/usr/bin/env"] + changes) + [pty, "open", "--id-file", idFile(shell: key), "--cwd", FileManager.default.currentDirectoryPath, "--", shell, "-l"])
             .map(shellQuote).joined(separator: " ")
     }
 
-    /// 包んだ画面(.app)が、包んだときの garenne(Info.plist に書いたもの)を使っていれば、それを今のもの(本体を
-    /// 立てるときに使う)にする。使っている garenne が Info.plist のものと違う(`GARENNE_BIN` や PATH で別のものを
+    /// 包んだ画面(.app)が、組になっている garenne(`packagedPath`)を使っていれば、それを今のもの(本体を
+    /// 立てるときに使う)にする。使っている garenne がそれと違う(`GARENNE_BIN` や PATH で別のものを
     /// 指した)ときと、リポジトリから立てた開発版の画面は、今のものを差し替えない(このときは何も呼ばない)
     /// 決めたあとで、前の版の garenne で動いている本体があれば、裏で止めて今の garenne で立て直す(画面を更新したあとに、
     /// 前の版の本体が動き続けないように。セッションは持ち手の中で動き続け、画面はつなぎ直す)
@@ -297,14 +311,21 @@ enum Launch {
 
     private static func packaged(_ garenne: String) -> Bool {
         Bundle.main.bundleURL.pathExtension == "app"
-            && Bundle.main.object(forInfoDictionaryKey: "GarenneGARENNE_BIN") as? String == garenne
+            && packagedPath("garenne", envKey: "GARENNE_BIN") == garenne
     }
 
     private static func setup(_ garenne: String) -> String? {
         run(garenne, ["shell-setup"] + (packaged(garenne) ? ["--current"] : []))
     }
 
-    /// シェルに渡す環境(`/usr/bin/env K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
+    /// シェルに渡さない環境(`/usr/bin/env` の `-u`)。libghostty は、使うリソースの場所をシェルにも渡す。配る形のアプリの中には
+    /// シェルの統合を入れていないので(scripts/app-bundle.sh)、渡すと、Ghostty の説明どおりにそれを読む人の設定が、無いファイルを探す
+    private static func hidden() -> [String] {
+        let dir = ProcessInfo.processInfo.environment["GHOSTTY_RESOURCES_DIR"] ?? GhosttyRuntime.resourcesDir()
+        return FileManager.default.fileExists(atPath: dir + "/shell-integration") ? [] : ["-u", "GHOSTTY_RESOURCES_DIR"]
+    }
+
+    /// シェルに足す環境(`/usr/bin/env` の `K=V …`)。人がシェルで打った `claude`・`codex` を garenne のラッパーに通し、
     /// mod や hook を付けて立てるため(`garenne shell-setup` がラッパーを用意し、差し替える環境を返す)。
     /// garenne が見つからない・用意できないときは、何も足さない(シェルはそのまま使える)
     private static func shellEnv(shell: String) -> [String] {
@@ -313,9 +334,8 @@ enum Launch {
               let env = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: String] else { return [] }
         // ZDOTDIR の差し替えは zsh のときだけ(ほかのシェルには、PATH の先頭に置くだけ)
         let zsh = (shell as NSString).lastPathComponent == "zsh"
-        let pairs = env.filter { zsh || ($0.key != "ZDOTDIR" && $0.key != "GARENNE_ZDOTDIR_ORIG") }
+        return env.filter { zsh || ($0.key != "ZDOTDIR" && $0.key != "GARENNE_ZDOTDIR_ORIG") }
             .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
-        return pairs.isEmpty ? [] : ["/usr/bin/env"] + pairs
     }
 
     /// 自分だけが使えるフォルダ(0700)を作る。途中のフォルダも同じ。もうあれば、そのまま使う(権限は変えない)
@@ -443,19 +463,32 @@ enum Launch {
         return path.isEmpty ? nil : path
     }
 
+    /// 立てたことのあるシェルのキー(ID のファイルがあるもの)
+    static func shellKeys() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? []).compactMap { name in
+            if name == "terminal.id" { return mainShell }
+            guard name.hasPrefix("terminal-"), name.hasSuffix(".id") else { return nil }
+            return String(name.dropFirst("terminal-".count).dropLast(".id".count))
+        }.sorted()
+    }
+
+    /// 答えが通っていないので、終わるのを一度やめたか(次に頼まれると終わる)。アプリを外から閉じる `scripts/app-swap.sh` が、頼む前に見る
+    static func noteQuitStopped(_ on: Bool) {
+        let file = stateDir() + "/quit-stopped"
+        guard on else { return _ = try? FileManager.default.removeItem(atPath: file) }
+        try? privateDir(stateDir())
+        try? Data("\(ProcessInfo.processInfo.processIdentifier)\n".utf8).write(to: URL(fileURLWithPath: file), options: .atomic)
+    }
+
     /// 前に立ち上げていたときに片付け終わらなかったシェルを、片付け直す
     @MainActor
     static func finishClosing() {
-        // 並べ方にもデタッチの一覧にも無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
+        // 並べ方にもデタッチの一覧にも無いシェルの ID のファイル(並べ方を書き出す前に落ちた、など)も片付けに回す
+        // (並べ方が読めなかったときは、全部デタッチの一覧に入っている)
         let used = Set(Workspace.shared.spaces.flatMap { $0.root.panes }.compactMap {
             if case .shell(let k) = $0.content { k } else { nil }
         } + Workspace.shared.detached)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? [] {
-            let key: String? = name == "terminal.id" ? mainShell
-                : (name.hasPrefix("terminal-") && name.hasSuffix(".id")
-                    ? String(name.dropFirst("terminal-".count).dropLast(".id".count)) : nil)
-            if let key, !used.contains(key) { Closing.add(key) }
-        }
+        for key in shellKeys() where !used.contains(key) { Closing.add(key) }
         let keys = Closing.all()
         guard !keys.isEmpty else { return }
         DispatchQueue.global().async { keys.forEach(cleanUp) }
@@ -585,7 +618,27 @@ enum Launch {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// プログラムの場所:`envKey` の環境変数、無ければ `.app` に包んだときに Info.plist に書いた場所(そこに無ければ
+    /// この画面と組になっている `name` の場所。`.app` に包んだときに Info.plist に書いたもの。書いていなければ(GitHub の
+    /// リリース)、同じフォルダに並べて配られた `core` のもの(版が、この画面と同じときだけ)
+    private static func packagedPath(_ name: String, envKey: String) -> String? {
+        if let written = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String {
+            return written.hasPrefix("/") && isProgram(written) ? written : nil
+        }
+        return beside(Bundle.main.bundleURL, version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, name)
+    }
+
+    /// `app` と同じフォルダの `core` にある `name`(その版が `version` のときだけ)
+    static func beside(_ app: URL, version: String?, _ name: String) -> String? {
+        let app = app.standardizedFileURL
+        let core = app.deletingLastPathComponent().appendingPathComponent("core")
+        guard app.pathExtension == "app", let version,
+              let build = try? String(contentsOf: core.appendingPathComponent("share/garenne/build"), encoding: .utf8),
+              build.trimmingCharacters(in: .whitespacesAndNewlines) == version else { return nil }
+        let path = core.appendingPathComponent("bin/\(name)").path
+        return isProgram(path) ? path : nil
+    }
+
+    /// プログラムの場所:`envKey` の環境変数、無ければ画面と組になっているもの(`packagedPath`。そこに無ければ
     /// 次へ)、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)
     static func binary(_ name: String, envKey: String) -> String? {
         let env = ProcessInfo.processInfo.environment
@@ -599,10 +652,7 @@ enum Launch {
         }
         // 包んだときの場所は Info.plist から読む(環境変数にすると、ペインのシェルや、その中で立てた開発版の画面にも
         // 受け継がれるので)
-        if let packaged = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String,
-           packaged.hasPrefix("/"), isProgram(packaged) {
-            return packaged
-        }
+        if let packaged = packagedPath(name, envKey: envKey) { return packaged }
         // PATH の空の項目は作業フォルダのこと(シェルと同じ)。ペインの中から立てたときは、ラッパーの置き場
         // (GARENNE_WRAP_DIR の1つ上、wrap/bin と wrap/cli/…)の下を飛ばす(そこの garenne は、ペインを開いた画面のもの。
         // 開発版の画面が、それを拾わないように)。シンボリックリンクをたどってから比べる

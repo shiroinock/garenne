@@ -35,7 +35,7 @@ status sessions 60
 monitor sessions 80
 answer answer 130
 answer-out answer 80
-kanban kanban 130
+kanban kanban 150
 image sessions 80
 viewer viewer 80
 1 sessions 17

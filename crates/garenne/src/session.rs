@@ -103,6 +103,31 @@ pub struct SessionRec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-record-only" = true))]
     pub pick: Option<crate::pick::Pick>,
+    /// 最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない
+    /// ので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+}
+
+/// 最初の頼みを受け取るまでの段
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある。Codex は、最初の頼みを受け取るまで
+    /// 何も届けないので、入力欄が開いて待っていても、これのまま)
+    Spawned,
+    /// エージェントが始まり、最初の頼みを待っている
+    Ready,
+}
+
+impl Stage {
+    /// 人に見せる文
+    pub fn text(self) -> &'static str {
+        match self {
+            Stage::Spawned => "まだ始まっていない(エージェントから、まだ何も届いていない)",
+            Stage::Ready => "まだ始まっていない(最初の頼みを待っている)",
+        }
+    }
 }
 
 /// 読むだけの役(レビュー)の Claude Code に渡す道具(設計の文書の「6.」の「役ごとの起動の設定」)。`--allowedTools` は
@@ -162,6 +187,11 @@ enum Event {
         id: String,
         conversation: String,
     },
+    /// 立ち上がりの段が進んだ(`None` は、最初の頼みを受け取った)
+    Stage {
+        id: String,
+        stage: Option<Stage>,
+    },
 }
 
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
@@ -220,6 +250,11 @@ pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeM
             Event::Conversation { id, conversation } => {
                 assign_conversation(&mut list, &id, &conversation);
             }
+            Event::Stage { id, stage } => {
+                if let Some(r) = list.get_mut(&id) {
+                    r.stage = stage;
+                }
+            }
         }
     }
     list
@@ -232,6 +267,8 @@ pub struct Sessions {
     reserved: std::collections::BTreeSet<String>,
     /// 記録する前に届いた会話の ID(エージェントの立ち上がりが、本体の記録より先に会話を知らせたとき)
     pending_conversation: BTreeMap<String, String>,
+    /// 記録する前に届いた、立ち上がりの段
+    pending_stage: BTreeMap<String, Option<Stage>>,
     /// 記録が変わるたびに増える数(画面に一覧を流し直すきっかけにする)
     revision: u64,
 }
@@ -241,7 +278,14 @@ impl Sessions {
         let path = data_dir.join("sessions.jsonl");
         let buf = read_repaired(&path)?.unwrap_or_default();
         let list = parse(&path, &buf, |what| eprintln!("garenne: {what}"));
-        Ok(Sessions { path, list, reserved: Default::default(), pending_conversation: Default::default(), revision: 0 })
+        Ok(Sessions {
+            path,
+            list,
+            reserved: Default::default(),
+            pending_conversation: Default::default(),
+            pending_stage: Default::default(),
+            revision: 0,
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<&SessionRec> {
@@ -275,6 +319,7 @@ impl Sessions {
     pub fn release(&mut self, id: &str) {
         self.reserved.remove(id);
         self.pending_conversation.remove(id);
+        self.pending_stage.remove(id);
     }
 
     pub fn started(&mut self, rec: SessionRec) -> Result<()> {
@@ -286,7 +331,33 @@ impl Sessions {
         if let Some(conv) = self.pending_conversation.remove(&id) {
             self.set_conversation(&id, &conv)?;
         }
+        if let Some(stage) = self.pending_stage.remove(&id) {
+            self.reached(&id, stage)?;
+        }
         Ok(())
+    }
+
+    /// 立ち上がりが `stage`(`None` は、最初の頼みを受け取った)まで来た。戻ることは無い。最初の頼みを、いま初めて受け取った
+    /// なら true
+    pub fn reached(&mut self, id: &str, stage: Option<Stage>) -> Result<bool> {
+        // 「無い」がいちばん先なので、並べ替えて比べる
+        let rank = |s: Option<Stage>| (s.is_none(), s);
+        if self.reserved.contains(id) {
+            let at = self.pending_stage.entry(id.to_string()).or_insert(stage);
+            if rank(stage) > rank(*at) {
+                *at = stage;
+            }
+            return Ok(false);
+        }
+        let Some(rec) = self.list.get_mut(id) else { bail!("本体が知らないセッション: {id}") };
+        if rank(stage) <= rank(rec.stage) {
+            return Ok(false);
+        }
+        let ev = Event::Stage { id: id.to_string(), stage };
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev })?;
+        rec.stage = stage;
+        self.revision += 1;
+        Ok(stage.is_none())
     }
 
     /// 読むだけの道具で立っているかを書き換える(同じ起動のまま、立て直したとき)
@@ -331,6 +402,10 @@ impl Sessions {
 
     /// いまの会話の ID を記録する(変わったときだけ書く)
     pub fn set_conversation(&mut self, id: &str, conversation: &str) -> Result<()> {
+        // 会話の ID は、エージェントが始まると届く
+        if self.reserved.contains(id) || self.list.contains_key(id) {
+            self.reached(id, Some(Stage::Ready))?;
+        }
         // 立てている最中(予約中)なら、記録したときに付ける(resume で立て直すときは、前の記録より新しい)
         if self.reserved.contains(id) {
             self.pending_conversation.insert(id.to_string(), conversation.to_string());
@@ -935,7 +1010,35 @@ mod tests {
             relaunchable: false,
             read_only: false,
             pick: None,
+            stage: None,
         }
+    }
+
+    #[test]
+    fn a_begun_session_stays_begun_after_a_restart() {
+        let dir = tmp("stage");
+        let mut s = Sessions::load(&dir).unwrap();
+        let at = |s: &Sessions, id: &str| s.get(id).unwrap().stage;
+        s.started(SessionRec { stage: Some(Stage::Spawned), ..rec("a") }).unwrap();
+        assert_eq!(at(&Sessions::load(&dir).unwrap(), "a"), Some(Stage::Spawned));
+        s.set_conversation("a", "talk").unwrap();
+        assert_eq!(at(&s, "a"), Some(Stage::Ready));
+        // 最初の頼みを受け取ったと言うのは、1回だけ
+        assert!(s.reached("a", None).unwrap());
+        assert!(!s.reached("a", None).unwrap());
+        // 会話が変わっても、本体が起動し直しても、戻らない
+        s.set_conversation("a", "talk-2").unwrap();
+        assert_eq!(at(&s, "a"), None);
+        assert_eq!(at(&Sessions::load(&dir).unwrap(), "a"), None);
+        // 記録する前に届いたものも、なくさない
+        let id = s.mint_id(Agent::Codex, |_| false).unwrap();
+        s.reached(&id, None).unwrap();
+        s.set_conversation(&id, "talk-3").unwrap();
+        s.started(SessionRec { agent: Agent::Codex, stage: Some(Stage::Spawned), ..rec(&id) }).unwrap();
+        assert_eq!(at(&s, &id), None);
+        // 前の版が書いた記録には段が無い。始まっているとみなす
+        s.started(rec("old")).unwrap();
+        assert_eq!(at(&Sessions::load(&dir).unwrap(), "old"), None);
     }
 
     #[test]
