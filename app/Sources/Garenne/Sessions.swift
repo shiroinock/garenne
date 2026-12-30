@@ -292,6 +292,8 @@ final class SessionsModel: ObservableObject {
                 } else {
                     s.state = "running"
                     s.activity = i.status
+                    // 始まったかは本体が持つので、持ち手には分からない。作業中と届いていれば、始まっている
+                    if i.status?.state == "working" { s.stage = nil }
                 }
             } else {
                 s.state = "gone"
