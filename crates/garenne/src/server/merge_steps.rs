@@ -124,11 +124,15 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     };
     let rejected = merge::passed_over(f, crate::review::Severity::Important);
     let rejected = rejected.iter().map(|i| format!("{}(わけ:{})", i.summary, i.reason.as_deref().unwrap_or("-")));
+    let mut raised = t.raised_now();
+    if !f.looked(head) {
+        raised.push("(いまの中身では、レビューがまだ答えていない)".into());
+    }
     let mut out = String::new();
     for (head, items) in [
         ("ふつうのマージと違うところ", permit::unusual(&facts)),
         ("見送った重い指摘", rejected.collect()),
-        ("レビューが、人に聞いたほうがよいとしたところ", f.raised(head).unwrap_or_default()),
+        ("レビューが、人に聞いたほうがよいとしたところ", raised),
         ("この仕事で、前に答えたこと", told.to_vec()),
     ] {
         if !items.is_empty() {

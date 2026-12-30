@@ -62,6 +62,24 @@ pub struct Report {
 const RAISED: usize = 10;
 const RAISED_CHARS: usize = 300;
 
+/// 人に見せられる数と長さにする。切ったら、切ったと分かるようにする
+fn readable(all: Vec<String>) -> Vec<String> {
+    let more = all.len().saturating_sub(RAISED);
+    let short = |w: String| {
+        let w = crate::visible_line(w.trim());
+        match w.char_indices().nth(RAISED_CHARS) {
+            Some((i, _)) => format!("{}…(長いので切った)", &w[..i]),
+            None if w.is_empty() => "(わけは書いていない)".into(),
+            None => w,
+        }
+    };
+    let mut out: Vec<String> = all.into_iter().take(RAISED).map(short).collect();
+    if more > 0 {
+        out.push(format!("ほか {more} 件(多いので切った)"));
+    }
+    out
+}
+
 /// 答えの形。Codex の `--output-schema` は、どの項目も `required` に入れ、ほかの項目を許さない形だけを受け付ける
 pub fn schema() -> serde_json::Value {
     serde_json::json!({
@@ -517,10 +535,9 @@ impl Reviewer {
         if !missing.is_empty() {
             bail!("レビューが、渡した観点の {} 番を見ていない", missing.join("・"));
         }
-        let short = |w: String| crate::visible_line(&w.chars().take(RAISED_CHARS).collect::<String>());
         Ok(Report {
             findings: r.findings.into_iter().map(Finding::shown).collect(),
-            ask_human: r.ask_human.map(|all| all.into_iter().take(RAISED).map(short).collect()),
+            ask_human: r.ask_human.map(readable),
             ..r
         })
     }
@@ -779,7 +796,10 @@ heavy = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
         assert_eq!(raised("[]"), Some(vec![]));
         assert_eq!(raised("[\"消すと戻せない\"]"), Some(vec!["消すと戻せない".to_string()]));
         let many = serde_json::to_string(&vec!["あ".repeat(1000); 50]).unwrap();
-        assert!(raised(&many).is_some_and(|v| v.len() == RAISED && v[0].chars().count() == RAISED_CHARS));
+        assert!(raised(&many).is_some_and(|v| {
+            v.len() == RAISED + 1 && v[0].ends_with("(長いので切った)") && v[RAISED] == "ほか 40 件(多いので切った)"
+        }));
+        assert_eq!(raised("[\" \"]"), Some(vec!["(わけは書いていない)".to_string()]));
         assert!(codex.answer(with("\"無し\"").as_bytes(), 2).is_err());
         // 使えない番号は無しとし、ほかの指摘まで捨てない
         let odd = report.replace("\"line\":null", "\"line\":-1").replace("\"aspect\":1", "\"aspect\":0");

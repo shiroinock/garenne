@@ -100,6 +100,10 @@ pub struct TaskRec {
     /// やめた。前にもらったマージの許しは、そのとき取り消す。マージの質問に出し、その PR がマージされたら消す
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_merge: Option<Refused>,
+    /// レビューが、マージの前に人に聞いたほうがよいとしたわけ(ワークフローのチケットと組)。AI は足せるだけで、消せない:ワークフローを
+    /// 始め直しても残し、使わなかった答えのものも積む。その PR がマージされたら消す
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raised: Vec<(Option<String>, String)>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
@@ -560,6 +564,10 @@ enum Event {
     Spoke {
         words: String,
     },
+    /// レビューが、マージの前に人に聞いたほうがよいとした(使わなかった答えのものも)
+    RaisedByReview {
+        why: Vec<String>,
+    },
     /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
     Worded(Worded),
     /// 残った変更は残すと答えた
@@ -986,6 +994,14 @@ impl Tasks {
         self.record(id, Event::Spoke { words: "人が「ワークフローをやめる」と答えた".into() })
     }
 
+    /// レビューが、人に聞いたほうがよいとしたわけを積む
+    pub fn raise_from_review(&mut self, id: &str, why: Vec<String>) -> Result<()> {
+        if why.is_empty() {
+            return Ok(());
+        }
+        self.record(id, Event::RaisedByReview { why }).map(drop)
+    }
+
     /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、進めていて、許しが残っているものだけ
     pub fn take_back(&mut self, why: &str, hit: impl Fn(&TaskRec) -> bool) -> Result<()> {
         use crate::flow::Consent;
@@ -1261,6 +1277,16 @@ impl Tasks {
 }
 
 impl TaskRec {
+    /// いま進めているワークフローのマージの前に、人に聞いたほうがよいとされたわけ(どのチケットのものか分からないものも)
+    pub fn raised_now(&self) -> Vec<String> {
+        let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
+        self.raised
+            .iter()
+            .filter(|(k, _)| k.is_none() || of.is_none() || k.as_ref() == of)
+            .map(|(_, w)| w.clone())
+            .collect()
+    }
+
     /// PR `p` の、予定の中の順。置き換えた先は、元の予定のところに入る
     pub fn place(&self, p: &PlannedPr) -> u32 {
         let mut p = p;
@@ -1467,6 +1493,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         holds: Vec::new(),
         heard: Vec::new(),
         refused_merge: None,
+        raised: Vec::new(),
         stops: Vec::new(),
     }
 }
@@ -1584,6 +1611,8 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 // その PR への言葉は済んだ(次の PR に持ち越さない)
                 if state == PrState::Merged && p.url.is_some() && p.url == t.flow.as_ref().and_then(|f| f.pr.clone()) {
                     t.refused_merge = None;
+                    let of = t.flow.as_ref().and_then(|f| f.ticket.clone());
+                    t.raised.retain(|(k, _)| k.is_some() && *k != of);
                 }
                 if head.is_some() {
                     p.head = head;
@@ -1684,6 +1713,15 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
         }
         Event::Spoke { words } => speak(t, words),
+        Event::RaisedByReview { why } => {
+            let of = t.flow.as_ref().and_then(|f| f.ticket.clone());
+            for w in why {
+                let w = (of.clone(), w);
+                if !t.raised.contains(&w) {
+                    t.raised.push(w);
+                }
+            }
+        }
         Event::AnswerTold { ask, n, told } => {
             let mine = t.answers.iter_mut().enumerate().filter(|(i, a)| n.map_or(a.ask == ask, |n| n == *i));
             mine.for_each(|(_, a)| a.told = Some(told.clone()));
@@ -2251,5 +2289,49 @@ mod tests {
         ] {
             assert_eq!(left(consent, ask, more), want, "{what}");
         }
+    }
+
+    /// レビューが上げたわけは、始め直しても・何度目のレビューでも残り、その PR がマージされたら消える
+    #[test]
+    fn what_a_review_raises_stays_until_the_merge() {
+        use crate::flow::FlowEvent;
+        let d = std::env::temp_dir().join(format!("garenne-raised-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        let start = |ticket: &str| FlowEvent::Started {
+            name: "x".into(),
+            def: String::new(),
+            first: "s".into(),
+            ticket: Some(ticket.into()),
+            named: true,
+            work: None,
+        };
+        let now = |t: &Tasks| t.get(&a).unwrap().raised_now();
+        t.flow(&a, |_| Ok(Some(start("tk-1")))).unwrap();
+        t.raise_from_review(&a, vec!["お金に関わる".into()]).unwrap();
+        t.raise_from_review(&a, vec![]).unwrap();
+        t.raise_from_review(&a, vec!["お金に関わる".into(), "消すと戻せない".into()]).unwrap();
+        for ev in [FlowEvent::Stopped, start("tk-1")] {
+            t.flow(&a, |_| Ok(Some(ev))).unwrap();
+        }
+        assert_eq!(now(&t), ["お金に関わる", "消すと戻せない"]);
+        // 並べて進めている、ほかのチケットのものとは混ぜない
+        t.flow(&a, |_| Ok(Some(start("tk-2")))).unwrap();
+        t.raise_from_review(&a, vec!["よそのこと".into()]).unwrap();
+        assert_eq!(now(&t), ["よそのこと"]);
+        t.flow(&a, |_| Ok(Some(start("tk-1")))).unwrap();
+        // 読み直しても同じ
+        let mut t = Tasks::load(&d).unwrap();
+        assert_eq!(now(&t).len(), 2);
+        let url = "https://github.com/me/r/pull/1";
+        t.plan(&a, "題", Some("tk-1".into()), None).unwrap();
+        t.link(&a, 1, url, PrState::Open, None).unwrap();
+        t.flow(&a, |_| Ok(Some(FlowEvent::Opened { url: url.into() }))).unwrap();
+        t.seen(&a, 1, PrState::Merged, None).unwrap();
+        assert!(now(&t).is_empty());
+        assert_eq!(t.get(&a).unwrap().raised.len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -301,6 +301,14 @@ impl Review {
         Ok(())
     }
 
+    /// 人に聞いたほうがよいとしたところ(無ければ空)
+    pub fn asks_human(&self) -> String {
+        match self.ask_human.as_deref() {
+            None | Some([]) => String::new(),
+            Some(all) => format!("人に聞いたほうがよいとしたところ:\n- {}\n", all.join("\n- ")),
+        }
+    }
+
     /// `garenne task flow log` と `garenne review` で見せる文
     pub fn text(&self) -> String {
         let mut s = format!("レビュー: {}\n", who(self.agent, self.model.as_deref(), &self.tier, self.pick.as_ref()));
@@ -309,9 +317,7 @@ impl Review {
         }
         let list = self.list(self.numbered());
         s.push_str(if list.is_empty() { "指摘は無い。\n" } else { &list });
-        if let Some(all) = self.ask_human.as_ref().filter(|a| !a.is_empty()) {
-            s.push_str(&format!("人に聞いたほうがよいとしたところ(マージの質問に出る):\n- {}\n", all.join("\n- ")));
-        }
+        s.push_str(&self.asks_human());
         s
     }
 
@@ -972,18 +978,9 @@ impl Flow {
         }
     }
 
-    /// レビューが、マージの前に人に聞いたほうがよいとしたわけ。いまの中身 `head` を見て答えたレビューが無ければ None。前の回に出たわけも
-    /// 残す(AI は足せるだけで、消せない)
-    pub fn raised(&self, head: &str) -> Option<Vec<String>> {
-        let seen = |r: &&StepRun| r.head == head && r.review.as_ref().is_some_and(|v| v.ask_human.is_some());
-        self.runs.iter().find(seen)?;
-        let mut all: Vec<String> = Vec::new();
-        for w in self.runs.iter().filter_map(|r| r.review.as_ref()?.ask_human.as_ref()).flatten() {
-            if !all.contains(w) {
-                all.push(w.clone());
-            }
-        }
-        Some(all)
+    /// いまの中身 `head` を見て、人に聞いたほうがよいところが無いかに答えたレビューがあるか
+    pub fn looked(&self, head: &str) -> bool {
+        self.runs.iter().any(|r| r.head == head && r.review.as_ref().is_some_and(|v| v.ask_human.is_some()))
     }
 
     /// このワークフローで、実装 `made` と別のエージェントが、commit `head` をもう見たか(直す前のものを見た回と、答えを使えなかった
@@ -1608,25 +1605,5 @@ mod tests {
             let e = r.check(&all).unwrap_err().to_string();
             assert!(e.contains(want), "{e}");
         }
-    }
-
-    /// 人に聞いたほうがよいわけは、いまの中身を見たレビューがあるときだけ答え、前の回のものも消えない
-    #[test]
-    fn what_a_review_raises_is_never_dropped() {
-        let run = |n: u32, head: &str, raised: Option<&[&str]>| {
-            serde_json::json!({"n": n, "step": "review", "head": head, "started_ms": 0, "result": "passed",
-                "review": {"agent": "claude", "tier": "heavy", "ask_human": raised}})
-        };
-        let raised = |runs: Vec<serde_json::Value>| {
-            let f =
-                serde_json::json!({"name": "x", "def": "", "at": "merge", "status": {"state": "ready"}, "runs": runs});
-            serde_json::from_value::<Flow>(f).unwrap().raised("h2")
-        };
-        assert_eq!(raised(vec![]), None);
-        assert_eq!(raised(vec![run(1, "h1", Some(&["a"]))]), None);
-        assert_eq!(raised(vec![run(1, "h2", None)]), None);
-        assert_eq!(raised(vec![run(1, "h2", Some(&[]))]), Some(vec![]));
-        let both = vec![run(1, "h1", Some(&["a"])), run(2, "h2", Some(&["b", "a"]))];
-        assert_eq!(raised(both), Some(vec!["a".to_string(), "b".into()]));
     }
 }
