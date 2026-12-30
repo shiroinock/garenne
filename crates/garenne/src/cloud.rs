@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 pub const CLOUD: &str = "cloud";
 
 /// どこでできるか
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(extend("x-other" = true))]
 pub enum Where {
     /// この Mac が要る(画面・Xcode・人のファイルなど)
     Mac,
@@ -69,8 +70,9 @@ impl Limits {
 }
 
 /// クラウドに出さないわけの種類(あとで数える)
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
+#[schemars(extend("x-other" = true))]
 pub enum StayKind {
     /// 着手してよいと人が言っていないか、もう未着手でない
     NotAllowed,
@@ -94,14 +96,14 @@ pub enum StayKind {
 }
 
 /// 出さないと決めたわけ
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Stay {
     pub kind: StayKind,
     pub why: String,
 }
 
 /// クラウドに出すと決めたこと。セッションの番号(`ran.sent`)が無いあいだは「クラウドに未依頼」
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Out {
     #[serde(flatten)]
     pub ran: Ran,
@@ -122,7 +124,7 @@ impl Out {
 }
 
 /// 記録に残す、クラウドに出すことについての出来事(時刻は、記録の行にある)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, schemars::JsonSchema)]
 #[serde(tag = "did", rename_all = "snake_case")]
 pub enum Did {
     /// 出すと決めた(未依頼になった)

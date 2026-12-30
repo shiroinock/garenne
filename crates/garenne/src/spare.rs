@@ -51,7 +51,7 @@ impl Spare {
 }
 
 /// 1つのエージェントの見立て。始めたか見送ったかと一緒に記録に残す
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Look {
     pub agent: Agent,
     pub keep: u32,

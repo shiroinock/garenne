@@ -79,7 +79,7 @@ impl State {
 }
 
 /// 渡した先
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Assignee {
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,7 +90,7 @@ pub struct Assignee {
 }
 
 /// 状態を変えた記録
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Move {
     pub to: State,
     /// 変えたセッション(人なら無し。本体なら `garenne:task`)
@@ -118,13 +118,13 @@ pub struct Move {
 }
 
 /// 済みにした根拠の PR と、その前の状態(人が戻すときに使う)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct ByPr {
     pub url: String,
     pub was: State,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Ticket {
     pub id: String,
     pub title: String,
@@ -310,7 +310,7 @@ pub fn only_merges_left(prs: &[&crate::task::PlannedPr]) -> bool {
 }
 
 /// 窓口を起こしたきっかけ
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
     Written,
@@ -341,7 +341,7 @@ impl Cause {
 }
 
 /// 直すこと(無いものは変えない)
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -592,7 +592,7 @@ pub struct OpenPr {
 /// 前の版の未着手を、候補に移したわけ
 const SWEPT: &str = "未着手を「人が着手してよいと言ったもの」だけにしたので、人の言葉が記録に無いものを候補に移した";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -600,7 +600,7 @@ struct Line {
     ev: Event,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Created {
@@ -638,7 +638,7 @@ enum Event {
 }
 
 /// 窓口を起こした知らせ
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, schemars::JsonSchema)]
 pub struct Woke {
     pub to: String,
     pub causes: Vec<Cause>,
@@ -665,6 +665,11 @@ pub type Turn = (String, u64, bool);
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)

@@ -17,7 +17,7 @@ const GRACE: u64 = 3 * DAY;
 const GRACE_ENV: &str = "GARENNE_SETUP_GRACE_MS";
 
 /// 人にしか片付けられないもの
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Made {
     /// 済んだ印を付けるときの名前
     pub key: String,
@@ -36,7 +36,7 @@ pub struct Step {
 }
 
 /// 1つの機能のために、人が作るもの
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Feature {
     pub id: String,
     pub name: String,
@@ -89,7 +89,7 @@ const FEATURES: &[Known] = &[
 ];
 
 /// 1つの機能の、使っている様子と、片付けたところ
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Rec {
     feature: Feature,
     /// 初めて見た時刻
@@ -121,6 +121,11 @@ pub struct Rec {
 }
 
 type Book = BTreeMap<String, Rec>;
+
+/// ファイルの形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Book>(0)
+}
 
 /// 使っていないのに残っている設定
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]

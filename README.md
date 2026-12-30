@@ -1097,6 +1097,7 @@ open app/build/Garenne.app
 - 署名はアドホック(この Mac で動かすだけ)。
 - アイコンは `app/Icon/AppIcon.png`(角を丸めて影を付けた 1024px)から、macOS の `sips`・`iconutil` で `.icns` を作って入れる。元の絵は `app/Icon/artwork.png`(Codex の画像生成で作った。うさぎの巣穴が集まった丘)。
 
+- **前の版に戻せるか:** `garenne records --compare <前の版の garenne>` が、いまの版の書く記録を前の版が読めるかを言う(戻せる・見えなくなるものがある・失うものがある・分からない)。比べるのは記録の形だけで、記録そのものは読まない。形が同じで意味だけが変わったものは、分からない。形はコードから作り、`schema/records.json` にも書き出す(形を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。PR の差分に出る)。
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
 - テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う(`scripts/ghosttykit.sh` が `$XDG_DATA_HOME/garenne/ghostty/v1.4.0/share` に置く。`GHOSTTY_RESOURCES_DIR` で変えられる)。Ghostty の設定の `initial-command` は効かない(いつも持ち手につなぐ)。
 - 持ち手との口の版が変わったあとは、前の版の持ち手を止めてから起動する(`pkill -f "garenne-pty serve"`。中のセッションも終わる)。つなげないときは、エラーをウィンドウに出し、キーを押すまで閉じない。
