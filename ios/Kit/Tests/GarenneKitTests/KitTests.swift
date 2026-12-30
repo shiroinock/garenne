@@ -220,6 +220,51 @@ let listJSON = """
     }
 
     /// 先に頼んだものの答えが遅れて届いても、新しい一覧を戻さない
+    @Test func candidatesArePickedOnce() async throws {
+        let keep = MemoryKeep()
+        keep.save(Registration(at: at, token: "t"))
+        let mac = mac(keep)
+        let board = Board(mac: mac)
+        func ticket(_ id: String, _ priority: String, _ state: String) -> String {
+            #"{"id":"\#(id)","title":"\#(id)","priority":"\#(priority)","state":"\#(state)","waiting":[],"steps":[],"moved_ms":1}"#
+        }
+        let all = [ticket("a", "low", "candidate"), ticket("b", "high", "candidate"), ticket("c", "high", "todo"), ticket("d", "high", "candidate")]
+        func serve(_ tickets: [String], pick: Result<(Int, [String: String], String), URLError>) {
+            let json = #"{"stamp":"0a","state":{"tickets":[\#(tickets.joined(separator: ","))],"loose":[]}}"#
+            FakeDoor.answer { r in
+                switch r.url!.path {
+                case "/api/board": .success((200, [:], json))
+                case "/api/pick": pick
+                default: .success((200, [:], listJSON))
+                }
+            }
+        }
+        serve(all, pick: .success((409, [:], #"{"error":"もう候補ではない"}"#)))
+        await board.refresh()
+        // 候補だけを、優先度の高いものから
+        #expect(board.candidates?.map(\.id) == ["b", "d", "a"])
+        await board.pick("b")
+        guard case .failed(let why) = board.picks["b"] else { Issue.record("断られたのに、済んだ"); return }
+        #expect(why.contains("もう候補ではない") && board.candidates?.count == 3)
+
+        serve(all, pick: .success((200, [:], #"{"ok":true}"#)))
+        async let first: Void = board.pick("b")
+        async let second: Void = board.pick("b")
+        _ = await (first, second)
+        await board.pick("b")
+        #expect(board.picks["b"] == .done && board.candidates?.map(\.id) == ["d", "a"])
+        let sent = FakeDoor.seen.filter { $0.request.url?.path == "/api/pick" }
+        #expect(sent.count == 1)
+        #expect(try JSONDecoder().decode(PickReq.self, from: sent[0].body).ticket == "b")
+        // 人が候補に戻したら、また選べる
+        await board.refresh()
+        #expect(board.picks["b"] == nil)
+        // 登録を外したら、残さない
+        try mac.part()
+        await board.refresh()
+        #expect(board.candidates == nil)
+    }
+
     @Test func lateAnswersAreDropped() async {
         let turn = Mutex(0)
         FakeDoor.answer { _ in
