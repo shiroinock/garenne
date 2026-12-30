@@ -54,7 +54,7 @@ import os, re, sys
 BAD = {
     "人のフォルダのパス": rb"/Users/(?!runner/)[A-Za-z0-9._-]+/",
     "一時のフォルダのパス": rb"/private/(?:tmp|var/folders)/[A-Za-z0-9._-]{2,}/",
-    "GitHub のトークン": rb"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60}",
+    "GitHub のトークン": rb"gh[pousr]_(?:[A-Za-z0-9]{36}|[0-9]+_eyJ[A-Za-z0-9_-]{20})|github_pat_[A-Za-z0-9_]{60}",
     # 続けて置かれた指定の名前(--ask-for-…)と見分けるため、大文字と数字のどちらもあるものだけ
     "Anthropic・OpenAI の鍵": rb"(?<![A-Za-z0-9])sk-(?=[A-Za-z_-]{0,39}[0-9])(?=[a-z0-9_-]{0,39}[A-Z])[A-Za-z0-9_-]{40}",
     "AWS の鍵": rb"AKIA[0-9A-Z]{16}",
@@ -62,8 +62,9 @@ BAD = {
     "秘密鍵": rb"-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}",
 }
 bad = files = 0
-for d, _, names in os.walk(sys.argv[1]):
-    for n in names:
+for d, dirs, names in os.walk(sys.argv[1]):
+    # フォルダを指すリンクは、フォルダのほうに入る
+    for n in names + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
         p = os.path.join(d, n)
         if os.path.islink(p):
             to = os.readlink(p)
