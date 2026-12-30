@@ -116,8 +116,6 @@ const LIGHT: &[(&str, &[&str])] = &[
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
     ("subagents.jsonl", &["*"]),
-    // 見込みが出ないあいだ、余った枠での始めを見送る
-    ("usage.jsonl", &["*"]),
     ("setup.json", &["*"]),
 ];
 

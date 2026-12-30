@@ -4897,13 +4897,14 @@
           "Need": {
             "type": "string",
             "x-words": [
-              "os",
-              "arch",
-              "xcode",
+              "os = 値",
+              "arch = 値",
+              "xcode >= 版",
               "display",
               "build",
               "human-files",
-              "data"
+              "data = public・private",
+              "tool.<名前> >= 版"
             ]
           },
           "Priority": {
@@ -5478,9 +5479,9 @@
                 "x-words": [
                   "FREQ=DAILY",
                   "FREQ=WEEKLY",
-                  "BYDAY",
-                  "BYHOUR",
-                  "BYMINUTE"
+                  "BYDAY=SU,MO,TU,WE,TH,FR,SA",
+                  "BYHOUR=0〜23(, で並べる)",
+                  "BYMINUTE=0〜59(1つ)"
                 ]
               }
             },
@@ -6228,9 +6229,7 @@
     },
     {
       "label": "使用量",
-      "light": [
-        "*"
-      ],
+      "light": [],
       "line": 0,
       "name": "usage.jsonl",
       "on_unknown": "skip",
