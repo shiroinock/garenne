@@ -379,6 +379,25 @@ pub struct Reviewer {
     pub agent: Agent,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// 選んだわけ
+    pub why: crate::pick::Why,
+}
+
+impl Reviewer {
+    /// プロファイルが無いときのもの
+    pub fn plain(agent: Agent) -> Reviewer {
+        Reviewer { agent, model: None, effort: None, why: crate::pick::Why::NoProfile }
+    }
+
+    pub fn of(a: &crate::profile::Assignment, why: crate::pick::Why) -> Reviewer {
+        Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone(), why }
+    }
+
+    /// 記録に残す形。`tier` は頼んだ重さ
+    pub fn pick(&self, tier: Tier) -> crate::pick::Pick {
+        let (model, effort) = (self.model.clone(), self.effort.clone());
+        crate::pick::Pick { model, effort, tier: Some(tier), why: self.why.clone() }
+    }
 }
 
 /// 重さ `tier` のレビューを誰に見せるか。`other_than` は、別のエージェントに見せる段での、実装した側([`implementer`])。プロファイルに
@@ -386,32 +405,28 @@ pub struct Reviewer {
 pub fn reviewer(profile: Option<&Profile>, tier: Tier, allowed: &[Tier], other_than: Option<Agent>) -> Reviewer {
     let Some(p) = profile else {
         let agent = if other_than == Some(Agent::Claude) { Agent::Codex } else { Agent::Claude };
-        return Reviewer { agent, model: None, effort: None };
+        return Reviewer::plain(agent);
     };
     let mut a = p.get(Some(Role::Review), tier);
     if let Some(made) = other_than {
         a = near(p, tier, allowed, |a| a != made).unwrap_or(a);
     }
-    of(a)
+    Reviewer::of(a, p.why(Some(Role::Review), tier, a))
 }
 
 /// `agent` の割り当てを、近い重さから探す
 pub(crate) fn of_agent(p: &Profile, tier: Tier, allowed: &[Tier], agent: Agent) -> Option<Reviewer> {
-    near(p, tier, allowed, |a| a == agent).map(of)
-}
-
-fn of(a: &crate::profile::Assignment) -> Reviewer {
-    Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone() }
+    near(p, tier, allowed, |a| a == agent).map(|a| Reviewer::of(a, crate::pick::Why::Named))
 }
 
 /// 実際に実装した側:`since`(ワークフローを始めたとき)より後に立てたか、仕事を受けたか上げた実装の役のうち、いちばん
 /// あとのもの。前の回から待っているだけのものは数えない。いなければ、自分で進めたリード。`all` は、タスクの中のセッションと、
 /// 最後に仕事を受けたか上げた時刻
-pub fn implementer(all: &[(SessionRec, u64)], lead: Option<&str>, since: u64) -> Option<Agent> {
+pub fn implementer<'a>(all: &'a [(SessionRec, u64)], lead: Option<&str>, since: u64) -> Option<&'a SessionRec> {
     let last = |(s, worked): &(SessionRec, u64)| s.started_ms.max(*worked);
     let implements = |x: &&(SessionRec, u64)| x.0.role.or(x.0.last_role) == Some(Role::Implement) && last(x) >= since;
     let made = all.iter().filter(implements).max_by_key(|x| last(x));
-    made.or_else(|| all.iter().find(|x| Some(x.0.id.as_str()) == lead)).map(|x| x.0.agent)
+    made.or_else(|| all.iter().find(|x| Some(x.0.id.as_str()) == lead)).map(|x| &x.0)
 }
 
 fn near<'a>(
@@ -661,7 +676,7 @@ mod tests {
         let new = rec("n", "codex", "implement", 20, 0);
         let newer = rec("m", "claude", "implement", 30, 0);
         let of = |all: &[&(SessionRec, u64)]| {
-            implementer(&all.iter().map(|x| (*x).clone()).collect::<Vec<_>>(), Some("l"), 10)
+            implementer(&all.iter().map(|x| (*x).clone()).collect::<Vec<_>>(), Some("l"), 10).map(|s| s.agent)
         };
         assert_eq!(of(&[&lead]), Some(Agent::Claude));
         assert_eq!(of(&[&lead, &idle]), Some(Agent::Claude));
@@ -675,7 +690,7 @@ mod tests {
     #[test]
     fn answers_are_read_and_unseen_aspects_are_refused() {
         let report = r#"{"findings":[{"severity":"important","file":"a.rs","line":null,"summary":"s","scenario":"c","aspect":1}],"aspects":[1,2]}"#;
-        let of = |agent| Reviewer { agent, model: None, effort: None };
+        let of = Reviewer::plain;
         let (claude, codex) = (of(Agent::Claude), of(Agent::Codex));
         let wrap = |err: bool, out: &str| {
             format!(r#"{{"type":"result","subtype":"success","is_error":{err},"structured_output":{out}}}"#)
@@ -705,7 +720,7 @@ mod tests {
 
     #[test]
     fn commands_only_read() {
-        let of = |agent| Reviewer { agent, model: Some("m".into()), effort: Some("high".into()) };
+        let of = |agent| Reviewer { model: Some("m".into()), effort: Some("high".into()), ..Reviewer::plain(agent) };
         let argv = |a| of(a).argv(Path::new("/m"), Path::new("/m/schema.json")).unwrap();
         let has = |v: &[String], want: &[&str]| v.windows(want.len()).any(|w| w == want);
         let claude = argv(Agent::Claude);

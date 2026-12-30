@@ -36,6 +36,7 @@ impl std::fmt::Display for Assignment {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
+    name: String,
     /// 基本の割り当ての候補(`Tier` の順)。どれも1つ以上ある
     base: [Vec<Assignment>; 3],
     overrides: Vec<(Role, Tier, Vec<Assignment>)>,
@@ -63,6 +64,15 @@ impl Profile {
         match role {
             Some(Role::Review) => self.prefer(role, tier, Agent::Claude),
             _ => self.get(role, tier),
+        }
+    }
+
+    /// 引いたもの `a` を選んだわけ
+    pub fn why(&self, role: Option<Role>, tier: Tier, a: &Assignment) -> crate::pick::Why {
+        let profile = self.name.clone();
+        match a == self.get(role, tier) {
+            true => crate::pick::Why::First { profile },
+            false => crate::pick::Why::Fit { profile },
         }
     }
 
@@ -155,7 +165,7 @@ pub fn parse(text: &str) -> Result<Profiles> {
                         errs.add(&at, "名前は、小文字の英字で始め、小文字の英字・数字・- だけで 32 文字まで");
                     }
                     if let Some(p) = profile(&at, v, &mut errs) {
-                        profiles.insert(name.clone(), p);
+                        profiles.insert(name.clone(), Profile { name: name.clone(), ..p });
                     }
                 }
             }
@@ -216,7 +226,7 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
         errs.add(at, format!("段階 {} の割り当てが無い(3つとも書く)", missing.join("・")));
     }
     let [Some(light), Some(standard), Some(heavy)] = base else { return None };
-    Some(Profile { base: [light, standard, heavy], overrides })
+    Some(Profile { name: String::new(), base: [light, standard, heavy], overrides })
 }
 
 /// 選べる言葉を並べる
