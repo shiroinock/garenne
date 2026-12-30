@@ -32,7 +32,7 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     std::fs::rename(config.join("push.toml.tmp"), config.join("push.toml")).unwrap();
     let kept = || std::fs::read_to_string(data.join("setup.json")).unwrap_or_default();
     wait("設定を覚えない", &|| kept().contains("push.toml") && kept().contains("\"unused_ms\": null"));
-    assert!(left().is_empty() && ok(&l.cli(&["setup"])).contains("使っている"));
+    assert!(left().is_empty() && ok(&l.cli(&["setup"])).contains("設定してある"));
     assert!(ok(&l.cli(&["doctor"])).contains("使っていないのに残っている設定: 0 件"));
     let before = inbox().matches("使っていないまま残っている").count();
 

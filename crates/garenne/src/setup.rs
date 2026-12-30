@@ -203,12 +203,17 @@ fn files(config: Option<&Path>, f: &Feature, on: bool) -> Result<Vec<PathBuf>> {
         if !f.files.iter().any(ours) || e.file_type()?.is_dir() {
             continue;
         }
+        // 手で直すファイルの控え(`places.toml.bak` など)は、本体が読まないので数えない
+        if f.by_hand.is_some() && !f.files.iter().any(|n| name.eq_ignore_ascii_case(n)) {
+            continue;
+        }
         // ほかの機能の設定だけが書いてあるものは、数えない。書き間違えていて分からなければ、さっきまでと同じとみなす
         let about = FEATURES.iter().find(|k| (k.feature)().id == f.id).map(|k| k.about);
         let ours = match (about, std::fs::read_to_string(e.path())) {
             (Some(about), Ok(t)) => about(&t).unwrap_or(on),
             // 機能のコードが無くなると、中身を見分けられない。ほかの設定も入っているファイルは、人に任せる
             (None, _) if f.by_hand.is_some() => false,
+            (Some(_), Err(_)) if f.by_hand.is_some() => on,
             _ => true,
         };
         if ours {
@@ -346,13 +351,16 @@ pub fn note(data: &Path, id: &str, f: impl FnOnce(&mut Rec)) {
     }
 }
 
-/// `garenne setup`:手で作った設定と、その様子
+/// `garenne setup`:手で作った設定と、その様子。本体が止まっているか前の版でも、見せたあとに外された設定を追えるように、書いておく
 pub fn list(data: &Path) -> Result<String> {
-    let mut book = read(data)?;
-    let unused = refresh(&mut book, crate::config_dir().as_deref(), data, now_ms())?;
+    let see = |book: &mut Book| {
+        let unused = refresh(book, crate::config_dir().as_deref(), data, now_ms())?;
+        Ok((book.clone(), unused))
+    };
+    let (book, unused) = if data.is_dir() { edit(data, see)? } else { see(&mut read(data)?)? };
     let mut out = String::new();
     for r in book.values().filter(|r| !unused.iter().any(|u| u.id == r.feature.id)) {
-        out += &format!("{}({}): 使っている\n", r.feature.name, r.feature.id);
+        out += &format!("{}({}): 設定してある\n", r.feature.name, r.feature.id);
     }
     for u in &unused {
         out += &(lines(u).join("\n") + "\n");
@@ -695,6 +703,11 @@ mod tests {
         book.get_mut("far").unwrap().kept = Some("のちに使う".into());
         write("order = [\"nobody\"]\n");
         assert!(refresh(&mut book, Some(&c), &d, 4).unwrap()[0].kept.is_some());
+        std::fs::write(&p, [0xff]).unwrap();
+        assert!(refresh(&mut book, Some(&c), &d, 5).unwrap()[0].kept.is_some(), "中身を読めないときも");
+        write("");
+        std::fs::write(c.join("places.toml.bak"), "[place.a]\nconnect = \"ssh\"\nhost = \"a@b\"\n").unwrap();
+        assert!(refresh(&mut book, Some(&c), &d, 6).unwrap()[0].files.is_empty(), "控えは、本体が読まない");
         assert!(u.files.is_empty() && u.by_hand.is_some() && u.left.len() > 1, "{u:?}");
     }
 

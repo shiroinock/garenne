@@ -840,6 +840,10 @@ async fn push_once(core: &Arc<Core>, send: bool) -> Result<bool> {
             if c.stopping.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
+            // 鍵を読むあいだに設定を外したなら、もう送らない
+            if !matches!(crate::push::Settings::load(), Ok(Some(_))) {
+                break;
+            }
             let Some((to, old)) = push().begin(&id, note)? else { continue };
             let given = {
                 // 記録の鍵を持ったまま頼む。取り消しか切ることが済んだあとに、送り始めることは無い
