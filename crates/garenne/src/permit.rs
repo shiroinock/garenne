@@ -114,7 +114,7 @@ pub fn unusual(x: &Facts) -> Vec<String> {
 
 /// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書。名前を変えた・消したものは、
 /// 元の名前でも一覧に入る。大文字と小文字は区別しない(macOS では、同じファイルを指しうる)
-fn guards(path: &str) -> bool {
+pub(crate) fn guards(path: &str) -> bool {
     let p = path.to_lowercase();
     // フォルダそのものを、リンクなどに置き換えたときも
     let under = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'));

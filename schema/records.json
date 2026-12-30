@@ -3695,7 +3695,13 @@
     },
     {
       "label": "質問",
-      "light": [],
+      "light": [
+        "asked_permit",
+        "lapsed",
+        "lapse_told",
+        "refreshed",
+        "asked の permit"
+      ],
       "line": 1,
       "name": "questions.jsonl",
       "on_unknown": "skip",
@@ -3820,6 +3826,151 @@
             ],
             "type": "object"
           },
+          "Form": {
+            "properties": {
+              "change": {
+                "type": "string"
+              },
+              "harm": {
+                "type": "string"
+              },
+              "no": {
+                "type": "string"
+              },
+              "reasons": {
+                "items": {
+                  "$ref": "#/$defs/Kind"
+                },
+                "type": "array"
+              },
+              "target": {
+                "$ref": "#/$defs/Target"
+              },
+              "until_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "what": {
+                "type": "string"
+              },
+              "yes": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "target",
+              "what",
+              "reasons",
+              "yes",
+              "no",
+              "change",
+              "harm"
+            ],
+            "type": "object"
+          },
+          "Kind": {
+            "enum": [
+              "craft",
+              "redo",
+              "findings",
+              "own_pr",
+              "own_ci",
+              "nits",
+              "candidate",
+              "start_todo",
+              "merge",
+              "done_by_pr",
+              "merge_other",
+              "tickets",
+              "request",
+              "skip_check",
+              "delete",
+              "publish",
+              "money",
+              "weaken",
+              "post",
+              "pr_meta",
+              "stop_others",
+              "machine",
+              "swap",
+              "human_only"
+            ],
+            "type": "string"
+          },
+          "Pr": {
+            "properties": {
+              "draft": {
+                "type": "boolean"
+              },
+              "failed": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "files": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "guards": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "head": {
+                "type": "string"
+              },
+              "passed": {
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "skipped": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "some": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              },
+              "waiting": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "url",
+              "title",
+              "head",
+              "draft",
+              "passed",
+              "failed",
+              "waiting",
+              "skipped",
+              "files",
+              "some",
+              "guards"
+            ],
+            "type": "object"
+          },
           "Question": {
             "properties": {
               "background": {
@@ -3845,6 +3996,16 @@
               },
               "id": {
                 "type": "string"
+              },
+              "permit": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Form"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "question": {
                 "type": "string"
@@ -3997,6 +4158,59 @@
               "verified"
             ],
             "type": "object"
+          },
+          "Target": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/Pr",
+                "properties": {
+                  "is": {
+                    "const": "pr",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "is"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "is": {
+                    "const": "ticket",
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "is",
+                  "id",
+                  "title"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "is": {
+                    "const": "text",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "is",
+                  "text"
+                ],
+                "type": "object"
+              }
+            ]
           }
         },
         "oneOf": [
@@ -4005,6 +4219,19 @@
             "properties": {
               "t": {
                 "const": "asked",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "$ref": "#/$defs/Question",
+            "properties": {
+              "t": {
+                "const": "asked_permit",
                 "type": "string"
               }
             },
@@ -4046,6 +4273,62 @@
             "required": [
               "t",
               "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "lapsed",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "why"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "lapse_told",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "permit": {
+                "$ref": "#/$defs/Form"
+              },
+              "t": {
+                "const": "refreshed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "permit"
             ],
             "type": "object"
           },

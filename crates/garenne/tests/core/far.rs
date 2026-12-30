@@ -382,11 +382,13 @@ fn the_queue_sends_what_cannot_run_here() {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
-            if q["waiting"][0]["hold"].as_str().is_some_and(|h| h.contains(why)) {
-                assert_eq!(q["running"], serde_json::json!([]), "枠を使ったまま");
+            // 前に流したものが列から消えるのは、そのコマンドが返ったあとになることがある
+            if q["waiting"][0]["hold"].as_str().is_some_and(|h| h.contains(why))
+                && q["running"] == serde_json::json!([])
+            {
                 return;
             }
-            assert!(Instant::now() < end, "{why} が出ない: {q}");
+            assert!(Instant::now() < end, "{why} が出ないか、枠を使ったまま: {q}");
             std::thread::sleep(Duration::from_millis(100));
         }
     };

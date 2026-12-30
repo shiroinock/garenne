@@ -74,6 +74,8 @@ pub struct Rule {
     pub kind: Kind,
     /// 初めの表
     pub level: Level,
+    /// 人に見せる短い名前(窓口が人に聞くとき、「聞く理由」に書く)
+    pub name: &'static str,
     pub what: &'static str,
     /// 本体が、人の言葉が無ければ断るもの(ほかは、役が守る)
     pub kept: bool,
@@ -83,8 +85,8 @@ pub struct Rule {
     pub heavy: bool,
 }
 
-const fn rule(kind: Kind, level: Level, what: &'static str) -> Rule {
-    Rule { kind, level, what, kept: false, fixed: false, heavy: false }
+const fn rule(kind: Kind, level: Level, name: &'static str, what: &'static str) -> Rule {
+    Rule { kind, level, name, what, kept: false, fixed: false, heavy: false }
 }
 const fn kept(r: Rule) -> Rule {
     Rule { kept: true, ..r }
@@ -100,54 +102,90 @@ use Level::{Ask, Go, Tell};
 
 /// 初めの表。いまの決まりを写したもので、広げていない。見せる順
 pub const RULES: [Rule; 24] = [
-    rule(Kind::Craft, Go, "頼まれたことの中での、作り方・ファイルの分け方・試し方を決める"),
+    rule(Kind::Craft, Go, "作り方を決める", "頼まれたことの中での、作り方・ファイルの分け方・試し方を決める"),
     kept(rule(
         Kind::Redo,
         Go,
+        "検査のやり直し",
         "直して、検査や実機チェックをやり直す(決めた回数まで。そのあとは、直し終えていて、同じ段をやり直すだけのものを、窓口が続けてよい)",
     )),
-    rule(Kind::Findings, Go, "レビューの指摘を、直すか見送るか決める(見送ったわけは残す)"),
-    rule(Kind::OwnPr, Go, "ユーザーのリポジトリで、作業用のブランチに push し、PR を出し、題と本文を直す"),
-    rule(Kind::OwnCi, Go, "ユーザーのリポジトリの PR で、CI を流し直す・下書きを外す"),
-    rule(Kind::Nits, Go, "見送った小さい指摘を、「あとで直す」の issue に書く"),
-    rule(Kind::Candidate, Go, "思いついた仕事を、候補として書く"),
+    rule(Kind::Findings, Go, "レビューの指摘の扱い", "レビューの指摘を、直すか見送るか決める(見送ったわけは残す)"),
+    rule(
+        Kind::OwnPr,
+        Go,
+        "自分の PR を出す",
+        "ユーザーのリポジトリで、作業用のブランチに push し、PR を出し、題と本文を直す",
+    ),
+    rule(Kind::OwnCi, Go, "CI の流し直し", "ユーザーのリポジトリの PR で、CI を流し直す・下書きを外す"),
+    rule(Kind::Nits, Go, "小さい指摘の記録", "見送った小さい指摘を、「あとで直す」の issue に書く"),
+    rule(Kind::Candidate, Go, "候補を書く", "思いついた仕事を、候補として書く"),
     kept(rule(
         Kind::StartTodo,
         Go,
+        "TODO の着手",
         "TODO にあるもの(人が着手してよいと言ったもの)を、Mac に余裕があれば始める(窓口か、待っているリードが自分で)",
     )),
     kept(rule(
         Kind::Merge,
         Tell,
+        "ふつうのマージ",
         "ユーザーのリポジトリの PR をマージする(窓口だけ。CI が全部通り、直していない重い指摘が無く(見送ったものは、わけを読んで決める)、小さい指摘を issue に残すとき。いまは、本体に頼むマージは、どの決まりにしてあっても人が決める)",
     )),
     kept(rule(
         Kind::DoneByPr,
         Tell,
+        "片付いていた仕事の済み",
         "まだ始めていない仕事を、もう片付いていたとして済みにする(窓口のほかは、マージ済みの PR を根拠にするときだけ)",
     )),
     kept(rule(
         Kind::MergeOther,
         Ask,
+        "注意の要るマージ",
         "上に当てはまらないマージ(CI が通らない・付いていない、直していない重い指摘や落ちた検査が残っている、守りに関わるファイル(.github/・.garenne/ の下と docs/SECURITY.md)を変える、依存の大きい版上げ。いまは、これも人が決める)",
     )),
     fixed(rule(
         Kind::Tickets,
         Ask,
+        "仕事を始める・やめる",
         "新しい仕事に着手する・やめる・担当を変える(自分で書いた候補の取りやめを除く。本体が断るのは、チケットの分だけ)",
     )),
-    rule(Kind::Request, Ask, "頼まれたことを減らす・あとの PR に回す・目的や見た目を変える"),
-    fixed(rule(Kind::SkipCheck, Ask, "確かめずに進める、決めた回数まで落ちたものを、直さずに続ける・やめる")),
-    heavy(fixed(rule(Kind::Delete, Ask, "まだマージしていない変更や、自分が作っていないファイル・データを消す"))),
-    heavy(rule(Kind::Publish, Ask, "公開・デプロイ(非公開のものを公開にするのも)")),
-    heavy(rule(Kind::Money, Ask, "お金がかかること")),
-    heavy(rule(Kind::Weaken, Ask, "守りを弱めること(権限・ブランチの決まり・鍵やパスワードの扱い・検査を外す)")),
-    rule(Kind::Post, Ask, "外への投稿と、ほかの人のリポジトリへの push・PR(「あとで直す」の issue を除く)"),
-    rule(Kind::PrMeta, Ask, "PR のラベル・向き先・レビュアーを変える"),
-    rule(Kind::StopOthers, Ask, "自分が立てていないプログラムを止める"),
-    rule(Kind::Machine, Ask, "Mac の設定を変える"),
-    rule(Kind::Swap, Ask, "いま使っている garenne を、新しい版に入れ替える"),
-    fixed(rule(Kind::HumanOnly, Ask, "routine をオンにする・今すぐ流す、この表を変える(人の操作でだけできる)")),
+    rule(Kind::Request, Ask, "頼まれたことを変える", "頼まれたことを減らす・あとの PR に回す・目的や見た目を変える"),
+    fixed(rule(
+        Kind::SkipCheck,
+        Ask,
+        "確かめずに進める",
+        "確かめずに進める、決めた回数まで落ちたものを、直さずに続ける・やめる",
+    )),
+    heavy(fixed(rule(
+        Kind::Delete,
+        Ask,
+        "消すこと",
+        "まだマージしていない変更や、自分が作っていないファイル・データを消す",
+    ))),
+    heavy(rule(Kind::Publish, Ask, "公開・デプロイ", "公開・デプロイ(非公開のものを公開にするのも)")),
+    heavy(rule(Kind::Money, Ask, "お金のかかること", "お金がかかること")),
+    heavy(rule(
+        Kind::Weaken,
+        Ask,
+        "守りを弱めること",
+        "守りを弱めること(権限・ブランチの決まり・鍵やパスワードの扱い・検査を外す)",
+    )),
+    rule(
+        Kind::Post,
+        Ask,
+        "外への投稿",
+        "外への投稿と、ほかの人のリポジトリへの push・PR(「あとで直す」の issue を除く)",
+    ),
+    rule(Kind::PrMeta, Ask, "PR のラベル・向き先", "PR のラベル・向き先・レビュアーを変える"),
+    rule(Kind::StopOthers, Ask, "ほかのプログラムを止める", "自分が立てていないプログラムを止める"),
+    rule(Kind::Machine, Ask, "Mac の設定", "Mac の設定を変える"),
+    rule(Kind::Swap, Ask, "garenne の入れ替え", "いま使っている garenne を、新しい版に入れ替える"),
+    fixed(rule(
+        Kind::HumanOnly,
+        Ask,
+        "人だけの操作",
+        "routine をオンにする・今すぐ流す、この表を変える(人の操作でだけできる)",
+    )),
 ];
 
 /// どの表でもしないこと
@@ -265,7 +303,7 @@ impl Table {
         for l in Level::ALL {
             s.push_str(&format!("\n{}:\n", l.label()));
             for r in RULES.iter().filter(|r| self.level(r.kind, None) == l) {
-                s.push_str(&format!("- {}({})\n", r.what, r.kind.name()));
+                s.push_str(&format!("- {}:{}({})\n", r.name, r.what, r.kind.name()));
             }
         }
         for (name, levels) in &self.repo {
@@ -487,6 +525,11 @@ mod tests {
         }
         assert_eq!(RULES.len(), Kind::value_variants().len());
         assert!(RULES.iter().filter(|r| r.heavy || r.fixed).all(|r| r.level == Level::Ask));
+        // 人に見せる名前は、理由の行からどれかが分かるように、空でなく、ほかの名前の中にも入らない
+        for r in &RULES {
+            assert!(!r.name.trim().is_empty(), "{:?}", r.kind);
+            assert_eq!(RULES.iter().filter(|o| o.name.contains(r.name)).count(), 1, "{}", r.name);
+        }
         let text = Table::default().text();
         assert!(RULES.iter().all(|r| text.contains(r.what)) && text.contains(NEVER), "{text}");
     }
