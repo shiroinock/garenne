@@ -78,7 +78,10 @@ fn time_limit() -> Duration {
 
 /// `agent` を `env` と `cwd` で立てたときの認証の種類。`env` は、認証の変数を外したあとの、子に渡すもの
 pub fn check(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path) -> Auth {
-    let limit = Limit::new(time_limit());
+    check_within(agent, env, cwd, Limit::new(time_limit()))
+}
+
+fn check_within(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path, limit: Limit) -> Auth {
     let args: &[&str] = match agent {
         Agent::Claude => {
             match project_vars(cwd, env, limit) {
@@ -464,6 +467,57 @@ mod tests {
         assert_eq!((long.ok, long.out.len() as u64, &long.err[..]), (true, MAX_ANSWER, &b"done\n"[..]));
         assert!(t.elapsed() < Duration::from_secs(20));
         assert!(ask(Command::new("/nonexistent/claude"), Limit::new(Duration::from_secs(1))).is_err());
+    }
+
+    /// 認証を聞かれたら `sh` を流す振りの CLI で確かめて、断る文を返す(断らなければ None)
+    fn refused(name: &str, agent: Agent, sh: &str, limit: Duration) -> Option<String> {
+        let dir = std::env::temp_dir().join(format!("garenne-login-{name}-{}-{}", agent.name(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 自分で書くと、同時に立った別の子が書き込みの口を持っているあいだ起こせない(Text file busy)ので、別のプロセスに書かせる
+        let write = r#"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""#;
+        let bin = dir.join(agent.name());
+        assert!(Command::new("sh").args(["-c", write, "sh", sh]).arg(&bin).status().unwrap().success());
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default());
+        let env = BTreeMap::from([("PATH".to_string(), path)]);
+        let auth = check_within(agent, &env, &dir, Limit::new(limit));
+        std::fs::remove_dir_all(&dir).unwrap();
+        auth.refusal(agent)
+    }
+
+    #[test]
+    fn a_login_check_that_times_out_is_refused_with_a_reason() {
+        for agent in [Agent::Claude, Agent::Codex] {
+            let begun = Instant::now();
+            let why = refused("slow", agent, "exec sleep 60", Duration::from_millis(500)).expect("断らない");
+            assert!(begun.elapsed() < Duration::from_secs(30), "待ち続けた");
+            let name = agent.name();
+            for want in [
+                format!("{name} の認証の種類を確かめられない({name} が時間内(0.5 秒)に答えない)"),
+                format!("`garenne auth check {name}`"),
+                format!("`{}`", login_command(agent)),
+            ] {
+                assert!(why.contains(&want), "{want}: {why}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_login_answer_that_cannot_be_read_is_refused_with_a_reason() {
+        for (agent, of) in [(Agent::Claude, "claude auth status"), (Agent::Codex, "codex login status")] {
+            let sh = "echo sk-secret; echo sk-secret >&2; exit 0";
+            let why = refused("odd", agent, sh, Duration::from_secs(30)).expect("断らない");
+            let name = agent.name();
+            for want in [
+                format!("{name} の認証の種類を確かめられない({of} の答えを読めない)"),
+                format!("`garenne auth check {name}`"),
+                format!("`{}`", login_command(agent)),
+            ] {
+                assert!(why.contains(&want), "{want}: {why}");
+            }
+            // 答えの中身は出さない
+            assert!(!why.contains("sk-secret"), "{why}");
+        }
     }
 
     #[test]

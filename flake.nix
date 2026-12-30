@@ -190,6 +190,7 @@
                 # 自分の方針ファイルが読めることを、試験で見る
                 ./.garenne
                 ./mods/garenne-claude/.claude-plugin
+                ./mods/garenne-claude/.mcp.json
                 ./mods/garenne-claude/hooks
               ];
             };
@@ -294,6 +295,10 @@
         ${if pkgs.stdenv.hostPlatform.isDarwin then "garenne-portable" else null} = portable pkgs;
         # 配るバイナリに入る部品が、全部、ライセンスの一覧にあるか
         third-party-licenses = (licenses pkgs).check;
+        accept-mcp = pkgs.runCommand "garenne-accept-mcp" { } ''
+          ${pkgs.python3}/bin/python3 ${./scripts/accept-mcp.py} ${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne}/bin/garenne
+          touch "$out"
+        '';
         spec =
           pkgs.runCommand "garenne-spec"
             {

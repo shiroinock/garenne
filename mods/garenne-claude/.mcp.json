@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "garenne": {
+      "command": "${GARENNE_BIN:-garenne}",
+      "args": ["mcp"]
+    }
+  }
+}
