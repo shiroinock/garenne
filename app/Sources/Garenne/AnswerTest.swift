@@ -481,6 +481,13 @@ extension SelfTest {
                                        windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseUp ? 0 : 1).map { NSApp.postEvent($0, atStart: false) }
                 }
             }
+            /// 文を書く欄の真ん中(部品の大きさは macOS の版で違うので、場所は聞く)
+            func note() -> CGPoint {
+                func find(_ v: NSView) -> NSView? { (v as? NSTextField).flatMap { $0.isEditable && !$0.isHiddenOrHasHiddenAncestor ? $0 : nil } ?? v.subviews.lazy.compactMap(find).first }
+                guard let f = find(box) else { log("SELFTEST BAD 文の欄が見つからない"); return .zero }
+                let p = f.convert(NSPoint(x: f.bounds.midX, y: f.bounds.midY), to: nil)
+                return CGPoint(x: p.x, y: w.frame.height - p.y)
+            }
             func toTerminal() async { w.makeFirstResponder(mine); await rest(0.4) }
             await toTerminal()
             let away = ws.focusedPane?.content == .session(lead)
@@ -488,13 +495,13 @@ extension SelfTest {
             await rest(0.5)
             check("click-margin", away && responder() == "AskPaneView" && ws.focusedPane?.content == .ask(ask.id))
             await toTerminal()
-            click(w, at(120, 163))
+            click(w, note())
             await rest(0.6)
             check("click-note", (w.firstResponder as? NSTextView)?.isEditable == true && ws.focusedPane?.content == .ask(ask.id))
             click(w, at(4, box.bounds.height - 6))
             await rest(0.5)
             // 書いていた欄からターミナルに移り、余白を押すと、欄でなく選択肢に戻る
-            click(w, at(120, 163))
+            click(w, note())
             await rest(0.6)
             await toTerminal()
             click(w, at(4, box.bounds.height - 6))
