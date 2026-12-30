@@ -40,7 +40,8 @@ final class AskPaneView: NSHostingView<AnyView> {
     init(ask: String, pane: UUID) {
         (self.ask, self.pane, memory) = (ask, pane, AskMemory(ask, .shared))
         super.init(rootView: AnyView(EmptyView()))
-        rootView = AnyView(AskPane(id: ask, model: .shared, memory: memory, touched: { [weak self] in self?.take() }, back: { [weak self] in self?.resume() }))
+        rootView = AnyView(AskPane(id: ask, model: .shared, memory: memory, touched: { [weak self] in self?.take() }, back: { [weak self] in self?.resume() })
+            .onExitCommand { [weak self] in self?.take(leave: true) })
         // 中身の大きさで、ペインの大きさを決めさせない
         sizingOptions = []
     }
@@ -102,12 +103,12 @@ final class AskPaneView: NSHostingView<AnyView> {
     }
 
     /// 押したところが受け手にならないもの(余白・選択肢など)でも、キーを受ける。枠だけがここに付いて、打ったキーが隣のターミナルに
-    /// 届かないように。文を選んでいるときは、選んだままにする
-    private func take() {
+    /// 届かないように。文を選んでいるときは、選んだままにする。`leave` なら、書いていた欄からも出る
+    private func take(leave: Bool = false) {
         DispatchQueue.main.async { [weak self] in
             guard let self, !SwitcherState.takesKeys else { return }
             if let r = responder {
-                guard let t = r as? NSText, !t.isEditable, t.selectedRange.length == 0 else { return }
+                guard let t = r as? NSText, t.isEditable ? leave : t.selectedRange.length == 0 else { return }
             }
             memory.field = nil
             window?.makeFirstResponder(self)
@@ -116,7 +117,10 @@ final class AskPaneView: NSHostingView<AnyView> {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        if hit != nil, let e = NSApp.currentEvent, e.type == .leftMouseDown, e.window === window, responder == nil { take() }
+        if hit != nil, let e = NSApp.currentEvent, e.type == .leftMouseDown, e.window === window {
+            // 欄の外を押したら、書いていた欄から出る(数字で選び直せるように)
+            take(leave: !(hit is NSText || hit is NSTextField))
+        }
         return hit
     }
 
@@ -164,7 +168,7 @@ private struct AskPane: View {
                 if let ask {
                     AskCard(model: model, ask: ask, answersFirst: low, memory: memory, writes: memory.writes)
                         .onAppear { DispatchQueue.main.async(execute: back) }
-                    Text("1〜9 選ぶ   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
+                    Text("1〜9 選ぶ   esc 欄から出る   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {
                     if let last = memory.last { Text(last.question).font(.headline).textSelection(.enabled) }
                     // つながっていないあいだは、質問が無くなったのではなく、読めないだけ

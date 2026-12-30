@@ -508,6 +508,9 @@ extension SelfTest {
             await rest(0.8)
             let t = w.firstResponder as? NSTextView
             check("resume at=\(t?.selectedRange() ?? NSRange()) text=\(t?.string ?? "-")", t?.isEditable == true && t?.string == "書きかけ" && t?.selectedRange() == NSRange(location: 4, length: 0))
+            key("\u{1b}", 53)
+            await rest(0.5)
+            check("esc", responder() == "AskPaneView" && !st.isOpen)
             // 看板の後ろに隠れているあいだは、受け手にならず、答えもしない
             let before = model.drafts[ask.id]
             KanbanState.shared.toggle()
