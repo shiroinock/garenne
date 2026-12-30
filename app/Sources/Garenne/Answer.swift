@@ -303,7 +303,7 @@ final class AnswerState: ObservableObject {
     func narrowed() { if narrow, column != .terminal, moved == moves { talking = false } }
 
     func toList() {
-        SwitcherState.shared.close()
+        SwitcherState.closeSearch()
         guard listShown, !order.isEmpty else { return }
         moved = moves
         (column, returns) = (.list, returns + 1)

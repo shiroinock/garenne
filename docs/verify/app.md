@@ -46,7 +46,7 @@ scripts/verify.sh app <置き場> asks 16
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、窓口から `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
-| `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-board-area` は、サイドバーのところだけを view で撮ったもので、`1-board` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い、チケットが1枚はある置き場で流す(ペインが1枚のところから始め、チケットの詳細の上でも見るため)。秒は 40 |
+| `sidebar` | 右のサイドバー(開け閉め・キー・幅・狭い窓・閉じているあいだ) | `SELFTEST done`。`SELFTEST BAD` が無い。`1-board-area` は、サイドバーのところだけを view で撮ったもので、`1-board` の右側と同じ絵になる。先に、下の「チケットと routine を用意する」を流し、`layout.json` の無い置き場で流す(ペインが1枚のところから始めるため)。秒は 40 |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、窓口に知らせを送っておく(読まない)。ロック中は流せない |
 | `first-board` | 立ち上げてから初めてサイドバーを開くとき(2回・用意が済む前) | `SELFTEST done`。`first` の行の `sliding` は滑っているあいだの、`after` は着いたあとの、いちばん長いコマの間。`blocked` は主スレッドが続けてふさがった長さ(ロック中でも出る)。先に、`ticket add` でチケットを40件ほど入れておく。終わりに、骨組みが出る開き方の全コマを、フォルダに書き出す |

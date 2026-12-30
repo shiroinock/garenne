@@ -21,7 +21,8 @@ enum AppSpot: String, CaseIterable {
     static let everywhere = Set(allCases)
 }
 
-/// キーを割り当てた操作でない技(⌘クリックなど)。パレットからは使えないので、カンペにだけ出す
+/// キーを割り当てた操作でない技(⌘クリックなど)。パレットからは使えない。操作とキーの一覧(チートシート)を作るときに出すもので、
+/// まだどこにも出していない
 struct AppTip: Identifiable {
     let id: String
     let title: String
@@ -58,7 +59,7 @@ struct AppCommand: Identifiable {
     var detail: () -> String? = { nil }
     /// 入り切りするものの、いまの様子
     var isOn: (() -> Bool)?
-    /// いま使えるか。パレットでは薄く出し、選べなくする(キーのカンペとしては見えるように)。メニューはいつも押せる
+    /// いま使えるか。パレットでは薄く出し、選べなくする(どのキーかは見えるように)。メニューはいつも押せる
     /// (止めると、そのキーがターミナルに入るので)
     var isReady: () -> Bool = { true }
     /// いまは無いもの(使っていない番号のワークスペース)。パレットに出さない

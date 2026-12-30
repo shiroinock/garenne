@@ -149,6 +149,28 @@ enum PaletteTest {
             hide()
             await wait(900)
         }
+        // 答えるモードの上に重ねたまま、⌘[ ⌘] で後ろの列に移ると、パレットは閉じる(開いたままキーだけ取られないように)
+        AnswerState.shared.open()
+        await wait(1200)
+        for (name, c, code) in [("back", "[", UInt16(33)), ("next", "]", 30)] {
+            await open()
+            key(c, code, .command)
+            await wait(600)
+            // 行き先が無ければ(質問の相手のターミナルが無い)、何も起きず、パレットがキーを受けたまま
+            let stays = name == "next" && AnswerState.shared.partner == nil
+            check("answer-\(name)-closes", AnswerState.shared.isOpen && (stays ? st.isOpen && field() != nil : !st.isOpen))
+            st.close()
+        }
+        // パレットを閉じる呼び出しを忘れた移り方が無いか(質問が無い置き場でも見る)
+        for (name, go) in [("list", { AnswerState.shared.toList() }), ("question", { AnswerState.shared.toQuestion() }), ("terminal", { AnswerState.shared.toTerminal() })] as [(String, @MainActor () -> Void)] {
+            await open()
+            go()
+            await wait(300)
+            check("answer-to-\(name)-closes", !st.isOpen || (name == "terminal" && AnswerState.shared.partner == nil && field() != nil))
+            st.close()
+        }
+        AnswerState.shared.close()
+        await wait(900)
         // 答えるモードの上から「ペインを閉じる」を使うと、メニューと同じく、答えるモードだけが閉じる
         AnswerState.shared.open()
         await wait(1200)
