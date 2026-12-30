@@ -203,6 +203,8 @@ pub(super) struct Looked {
     /// 見た PR の head と、向き先
     pub head: Option<String>,
     pub base: String,
+    /// 作業フォルダのブランチ
+    pub branch: String,
     /// マージの順番待ち(merge queue)を使う
     pub queue: bool,
     /// 最後に読んだ PR の様子(PR が無ければ無し)
@@ -227,7 +229,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             Some(p) => (p.url.clone(), github::see(dir, &at, &p.url)?),
             None => {
                 let verdict = Verdict::Stuck(format!("ブランチ {branch} の PR が無い"));
-                return Ok(Looked { url: String::new(), head: None, base, queue: false, seen: None, verdict });
+                return Ok(Looked { url: String::new(), head: None, base, branch, queue: false, seen: None, verdict });
             }
         },
     };
@@ -249,7 +251,7 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             verdict = Verdict::Stuck(why);
         }
     }
-    Ok(Looked { url, head: Some(last.head.clone()), base, queue: last.queue, seen: Some(last), verdict })
+    Ok(Looked { url, head: Some(last.head.clone()), base, branch, queue: last.queue, seen: Some(last), verdict })
 }
 
 /// 取り直した既定ブランチの先端の方針で、流したものが足りているかと、人の承認が要るかを見る
@@ -395,6 +397,10 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
             }
             Ok(l) => {
                 errors = 0;
+                if !l.url.is_empty() {
+                    let (id, branch, url) = (s.t.id.clone(), l.branch.clone(), l.url.clone());
+                    with_tasks(s.core, move |t| t.raised_on(&id, &branch, &url)).await?;
+                }
                 // はじめて見た PR は、先に記録してから見直す(前の PR について許したことを、当てないように)
                 if !l.url.is_empty() && known.as_ref() != Some(&l.url) {
                     found(s, n, &l).await?;

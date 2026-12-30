@@ -1684,7 +1684,9 @@ fn what_a_review_raises_reaches_the_human_even_after_a_restart() {
     };
     let (id, lead, _) = merge_task_after(&l, "", |_, _| answer(&["消すと戻せない"]));
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
-    assert!(f["status"]["reason"].as_str().unwrap().contains("- 消すと戻せない"), "{f}");
+    // この PR のものと分かっているので、ブランチの名前は添えない
+    let why = f["status"]["reason"].as_str().unwrap();
+    assert!(why.contains("- 消すと戻せない") && !why.contains("を見たとき"), "{why}");
     answer(&[]);
     ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
     ok(&l.cli_as(Some(&lead), &["task", "flow", "start", "mini", "--task", &id]));

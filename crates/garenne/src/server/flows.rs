@@ -385,7 +385,7 @@ pub(super) fn flow_notice(
         }
         FlowStatus::Judging { run, .. } => {
             let review = f.judging().map(|(_, r)| r);
-            let list = review.map(|r| crate::flow::cut(r.list(r.numbered()) + &r.asks_human())).unwrap_or_default();
+            let list = review.map(|r| crate::flow::cut(r.asks_human() + &r.list(r.numbered()))).unwrap_or_default();
             (
                 Kind::Info,
                 format!(

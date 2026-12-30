@@ -527,6 +527,17 @@ impl Reviewer {
         Ok(v)
     }
 
+    /// 標準出力の答えから、人に聞いたほうがよいとしたわけだけを読む。答えのほかのところが使えなくても読む(わけは、答えを使わなくても残す)
+    pub fn raised(&self, out: &[u8]) -> Vec<String> {
+        let v = match self.agent {
+            Agent::Claude => claude_result(out).map(|v| v["structured_output"].clone()),
+            Agent::Codex => serde_json::from_slice(out).ok(),
+        };
+        let all = v.and_then(|v: serde_json::Value| v["ask_human"].as_array().cloned()).unwrap_or_default();
+        // 文でないものも、上がったこととして残す
+        readable(all.iter().map(|w| w.as_str().map_or_else(|| w.to_string(), String::from)).collect())
+    }
+
     /// 標準出力から答えを読む。`aspects` は渡した観点の数で、見ていない観点があれば断る。エラーに答えの中身は出さない
     pub fn answer(&self, out: &[u8], aspects: usize) -> Result<Report> {
         let r: Report = structured(self.agent, out)?;
@@ -801,6 +812,12 @@ heavy = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
         }));
         assert_eq!(raised("[\" \"]"), Some(vec!["(わけは書いていない)".to_string()]));
         assert!(codex.answer(with("\"無し\"").as_bytes(), 2).is_err());
+        // 使わない答え(見ていない観点がある・エラーで終わった)からも、わけは読む
+        let one = with("[\"お金\"]");
+        assert!(codex.answer(one.as_bytes(), 3).is_err());
+        assert_eq!(codex.raised(one.as_bytes()), ["お金"]);
+        assert_eq!(claude.raised(wrap(true, &one).as_bytes()), ["お金"]);
+        assert!(codex.raised(b"x").is_empty() && claude.raised(b"[]").is_empty());
         // 使えない番号は無しとし、ほかの指摘まで捨てない
         let odd = report.replace("\"line\":null", "\"line\":-1").replace("\"aspect\":1", "\"aspect\":0");
         let f = &codex.answer(odd.as_bytes(), 2).unwrap().findings[0];

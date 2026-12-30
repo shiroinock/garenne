@@ -84,7 +84,15 @@ fn ready(t: &TaskRec, head: &str, waited: Waited, told: &[String], write: Level)
     // 必須でない CI がまだ動いているだけなら、聞く前に、終わるのを少し待つ
     if !waited_ci && unsettled(&seen) {
         let verdict = Verdict::Wait("CI が全部終わるの".into());
-        return Ok(Ready::No(Looked { url, base, seen: None, verdict, head: l.head, queue: l.queue }));
+        return Ok(Ready::No(Looked {
+            url,
+            base,
+            seen: None,
+            verdict,
+            head: l.head,
+            branch: l.branch,
+            queue: l.queue,
+        }));
     }
     let why = format!("関門を通った: {url}{}", notes(t, head, &seen, told, write)?);
     Ok(Ready::Ask(Consent::Merge, head.to_string(), why))

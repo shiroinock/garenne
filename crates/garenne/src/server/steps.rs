@@ -459,9 +459,14 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             }
         };
         let _ = std::fs::remove_dir_all(&at);
-        (report, kept, used)
+        (report, reviewer.raised(&out), kept, used)
     };
-    let (ended, (report, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
+    let branch = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &branch)).await?;
+    let (ended, (report, raised, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    // 人に聞いたほうがよいわけは、この答えを使わなくても残す(AI は足せるだけで、消せない)
+    let (id, branch) = (s.t.id.clone(), branch.ok().filter(|b| !b.is_empty()));
+    with_tasks(s.core, move |t| t.raise_from_review(&id, raised, branch)).await?;
     let name = p.reviewer.agent.name();
     let why = match ended {
         Ok(Ended::Cancelled) => return Ok(true),
@@ -486,9 +491,6 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let text = review.text();
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
-    // 人に聞いたほうがよいわけは、この答えを使わなくても残す(AI は足せるだけで、消せない)
-    let (id, why) = (s.t.id.clone(), review.ask_human.clone().unwrap_or_default());
-    with_tasks(s.core, move |t| t.raise_from_review(&id, why)).await?;
     // どの commit への答えかを言えないので使わないが、中身は読めるように残す
     if let Some(moved) = s.moved(&head, "流しているあいだに").await? {
         return s.unreviewed(n, moved, Some(output)).await;
@@ -503,7 +505,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             "タスク {}:段 {} のレビュー({n} 番)に、重い指摘は無かった。次の段に進む。\n{}",
             s.t.id,
             s.f.at,
-            crate::flow::cut(text)
+            crate::flow::cut(review.asks_human() + &review.list(review.numbered()))
         );
         tell(s.core, s.t, &to, crate::proto::Kind::Info, body).await;
     }

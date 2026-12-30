@@ -100,10 +100,10 @@ pub struct TaskRec {
     /// やめた。前にもらったマージの許しは、そのとき取り消す。マージの質問に出し、その PR がマージされたら消す
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_merge: Option<Refused>,
-    /// レビューが、マージの前に人に聞いたほうがよいとしたわけ(ワークフローのチケットと組)。AI は足せるだけで、消せない:ワークフローを
-    /// 始め直しても残し、使わなかった答えのものも積む。その PR がマージされたら消す
+    /// レビューが、マージの前に人に聞いたほうがよいとしたわけ。AI は足せるだけで、消せない:ワークフローを始め直しても残し、使わなかった
+    /// 答えのものも積み、この PR のものと言い切れなくても見せる。その PR がマージされたら消す
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub raised: Vec<(Option<String>, String)>,
+    pub raised: Vec<Concern>,
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
@@ -567,6 +567,13 @@ enum Event {
     /// レビューが、マージの前に人に聞いたほうがよいとした(使わなかった答えのものも)
     RaisedByReview {
         why: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// ブランチ `branch` を見たときに上がったわけは、PR `url` のもの
+    RaisedOn {
+        branch: String,
+        url: String,
     },
     /// 人への質問 `ask` の、題と短い説明を書いた(前に書いたものがあれば、置き換える)
     Worded(Worded),
@@ -995,11 +1002,20 @@ impl Tasks {
     }
 
     /// レビューが、人に聞いたほうがよいとしたわけを積む
-    pub fn raise_from_review(&mut self, id: &str, why: Vec<String>) -> Result<()> {
+    pub fn raise_from_review(&mut self, id: &str, why: Vec<String>, branch: Option<String>) -> Result<()> {
         if why.is_empty() {
             return Ok(());
         }
-        self.record(id, Event::RaisedByReview { why }).map(drop)
+        self.record(id, Event::RaisedByReview { why, branch }).map(drop)
+    }
+
+    /// ブランチ `branch` で上がったわけを、その PR に結び付ける(その PR がマージされたら消せるように)
+    pub fn raised_on(&mut self, id: &str, branch: &str, url: &str) -> Result<()> {
+        let new = |c: &Concern| c.branch.as_deref() == Some(branch) && c.pr.as_deref() != Some(url);
+        if !self.get(id).is_some_and(|t| t.raised.iter().any(new)) {
+            return Ok(());
+        }
+        self.record(id, Event::RaisedOn { branch: branch.into(), url: url.into() }).map(drop)
     }
 
     /// 前にもらったマージの許しを、取り消す(`why` は、取り消したわけ)。`hit` のタスクのうち、進めていて、許しが残っているものだけ
@@ -1276,15 +1292,30 @@ impl Tasks {
     }
 }
 
+/// レビューが、マージの前に人に聞いたほうがよいとしたこと
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Concern {
+    pub why: String,
+    /// 見たブランチ(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// そのブランチの PR(関門で分かる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<String>,
+}
+
 impl TaskRec {
-    /// いま進めているワークフローのマージの前に、人に聞いたほうがよいとされたわけ(どのチケットのものか分からないものも)
+    /// マージの前に、人に聞いたほうがよいとされたわけ。いまの PR のものと言い切れないものも、見たブランチを添えて出す(絞ると、隠れる道が
+    /// できる)
     pub fn raised_now(&self) -> Vec<String> {
-        let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
-        self.raised
-            .iter()
-            .filter(|(k, _)| k.is_none() || of.is_none() || k.as_ref() == of)
-            .map(|(_, w)| w.clone())
-            .collect()
+        let pr = self.flow.as_ref().and_then(|f| f.pr.as_ref());
+        let show = |c: &Concern| match &c.branch {
+            Some(b) if c.pr.is_none() || c.pr.as_ref() != pr => {
+                format!("{}(ブランチ {} を見たとき)", c.why, crate::visible_line(b))
+            }
+            _ => c.why.clone(),
+        };
+        self.raised.iter().map(show).collect()
     }
 
     /// PR `p` の、予定の中の順。置き換えた先は、元の予定のところに入る
@@ -1611,8 +1642,10 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 // その PR への言葉は済んだ(次の PR に持ち越さない)
                 if state == PrState::Merged && p.url.is_some() && p.url == t.flow.as_ref().and_then(|f| f.pr.clone()) {
                     t.refused_merge = None;
-                    let of = t.flow.as_ref().and_then(|f| f.ticket.clone());
-                    t.raised.retain(|(k, _)| k.is_some() && *k != of);
+                }
+                if state == PrState::Merged && p.url.is_some() {
+                    let url = p.url.clone();
+                    t.raised.retain(|c| c.pr != url);
                 }
                 if head.is_some() {
                     p.head = head;
@@ -1713,14 +1746,15 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
         }
         Event::Spoke { words } => speak(t, words),
-        Event::RaisedByReview { why } => {
-            let of = t.flow.as_ref().and_then(|f| f.ticket.clone());
-            for w in why {
-                let w = (of.clone(), w);
-                if !t.raised.contains(&w) {
-                    t.raised.push(w);
+        Event::RaisedByReview { why, branch } => {
+            for why in why {
+                if !t.raised.iter().any(|c| c.why == why && c.branch == branch) {
+                    t.raised.push(Concern { why, branch: branch.clone(), pr: None });
                 }
             }
+        }
+        Event::RaisedOn { branch, url } => {
+            t.raised.iter_mut().filter(|c| c.branch.as_ref() == Some(&branch)).for_each(|c| c.pr = Some(url.clone()));
         }
         Event::AnswerTold { ask, n, told } => {
             let mine = t.answers.iter_mut().enumerate().filter(|(i, a)| n.map_or(a.ask == ask, |n| n == *i));
@@ -2291,9 +2325,9 @@ mod tests {
         }
     }
 
-    /// レビューが上げたわけは、始め直しても・何度目のレビューでも残り、その PR がマージされたら消える
+    /// レビューが上げたわけは、始め直しても・別のチケットで始めても見え、その PR がマージされたときだけ消える
     #[test]
-    fn what_a_review_raises_stays_until_the_merge() {
+    fn what_a_review_raises_stays_until_its_pr_is_merged() {
         use crate::flow::FlowEvent;
         let d = std::env::temp_dir().join(format!("garenne-raised-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -2309,29 +2343,32 @@ mod tests {
             work: None,
         };
         let now = |t: &Tasks| t.get(&a).unwrap().raised_now();
+        let raise = |t: &mut Tasks, why: &[&str], b: &str| {
+            t.raise_from_review(&a, why.iter().map(|w| w.to_string()).collect(), Some(b.into())).unwrap()
+        };
+        let url = |n: u32| format!("https://github.com/me/r/pull/{n}");
         t.flow(&a, |_| Ok(Some(start("tk-1")))).unwrap();
-        t.raise_from_review(&a, vec!["お金に関わる".into()]).unwrap();
-        t.raise_from_review(&a, vec![]).unwrap();
-        t.raise_from_review(&a, vec!["お金に関わる".into(), "消すと戻せない".into()]).unwrap();
-        for ev in [FlowEvent::Stopped, start("tk-1")] {
+        raise(&mut t, &["お金"], "one");
+        raise(&mut t, &[], "one");
+        raise(&mut t, &["お金", "消す"], "one");
+        for n in [1, 2] {
+            t.plan(&a, "題", Some("tk-1".into()), None).unwrap();
+            t.link(&a, n, &url(n), PrState::Open, None).unwrap();
+        }
+        // 上に積んだ、同じチケットの別の PR
+        raise(&mut t, &["権限"], "two");
+        for ev in [FlowEvent::Stopped, start("tk-2"), FlowEvent::Opened { url: url(1) }] {
             t.flow(&a, |_| Ok(Some(ev))).unwrap();
         }
-        assert_eq!(now(&t), ["お金に関わる", "消すと戻せない"]);
-        // 並べて進めている、ほかのチケットのものとは混ぜない
-        t.flow(&a, |_| Ok(Some(start("tk-2")))).unwrap();
-        t.raise_from_review(&a, vec!["よそのこと".into()]).unwrap();
-        assert_eq!(now(&t), ["よそのこと"]);
-        t.flow(&a, |_| Ok(Some(start("tk-1")))).unwrap();
-        // 読み直しても同じ
+        t.raised_on(&a, "one", &url(1)).unwrap();
+        assert_eq!(now(&t), ["お金", "消す", "権限(ブランチ two を見たとき)"]);
+        // 読み直しても同じ。1本目がマージされても、2本目のものは残る
         let mut t = Tasks::load(&d).unwrap();
-        assert_eq!(now(&t).len(), 2);
-        let url = "https://github.com/me/r/pull/1";
-        t.plan(&a, "題", Some("tk-1".into()), None).unwrap();
-        t.link(&a, 1, url, PrState::Open, None).unwrap();
-        t.flow(&a, |_| Ok(Some(FlowEvent::Opened { url: url.into() }))).unwrap();
         t.seen(&a, 1, PrState::Merged, None).unwrap();
+        assert_eq!(now(&t), ["権限(ブランチ two を見たとき)"]);
+        t.raised_on(&a, "two", &url(2)).unwrap();
+        t.seen(&a, 2, PrState::Merged, None).unwrap();
         assert!(now(&t).is_empty());
-        assert_eq!(t.get(&a).unwrap().raised.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
