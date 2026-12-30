@@ -1,0 +1,7 @@
+garenne に同梱する、第三者の部品のライセンス
+Third-party licenses for the software bundled with garenne
+
+garenne 自身のライセンスは、ここには含まない。
+1. Rust の部品(garenne・garenne-pty・garenne-vt に入るもの)
+2. Rust の標準ライブラリ
+3. Ghostty(アプリの中の GhosttyKit、本体の libghostty-vt、テーマ・シェルの統合・terminfo)と、その中の部品

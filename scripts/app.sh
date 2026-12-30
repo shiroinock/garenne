@@ -73,7 +73,8 @@ rm -rf "$tmp"
 # garenne:// のリンクは、アプリの置き場に包んだものだけが受ける(作業場所で包んだものにも付けると、macOS がそちらを開きうる)
 links=
 [ -z "$used" ] || links=--links
-"$root/scripts/app-bundle.sh" "$bin" "$tmp" "$version" "$build" --core "$store" $links
+"$root/scripts/app-bundle.sh" "$bin" "$tmp" "$version" "$build" \
+  --licenses "$store/share/garenne/third-party-licenses.txt" --core "$store" $links
 if [ -n "$used" ]; then
   "$root/scripts/app-swap.sh" install "$tmp" "$dest"
   rm -rf "$tmp"

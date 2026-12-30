@@ -1,0 +1,12 @@
+# 配るバイナリにリンクされる Rust の部品のライセンスを、cargo-about で集めるときの決まり(licenses/default.nix)。
+# 許すライセンス。載っていないものしか選べない部品が増えると、一覧が作れず、nix flake check が落ちる。
+# 「A か B」の部品は、先に書いてあるほうを選ぶ。いま要るものだけを書く
+accepted = ["MIT", "BSD-2-Clause", "BSD-3-Clause", "Unicode-3.0"]
+# flake の systems と同じ
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
