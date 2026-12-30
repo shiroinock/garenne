@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 mod adopt;
 mod board;
 mod cleanup;
+mod cloud;
 mod codex_queue;
 mod deliver;
 mod flows;
@@ -53,6 +54,7 @@ mod windows;
 use adopt::*;
 use board::*;
 use cleanup::*;
+use cloud::*;
 use codex_queue::*;
 use deliver::*;
 use flows::*;
@@ -381,6 +383,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
+    }
+    if let Some(every) = cloud_poll_interval() {
+        tokio::spawn(watch_cloud(core.clone(), every));
     }
     if let Some(every) = waits_poll_interval() {
         tokio::spawn(watch_waits(core.clone(), every));
