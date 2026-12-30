@@ -541,7 +541,9 @@ fn a_ticket_whose_request_was_handed_out_is_not_given_locally() {
     ok(&lab.l.cli(&["ticket", "unpick", &a]));
     ok(&lab.l.cli(&["ticket", "pick", &a]));
     assert!(!ready(&lab), "選び直したら、手元に渡せるものになった");
-    ok(&lab.desk(&["cloud", &a, "--back", "--why", "立てなかった"]));
+    let o = lab.desk(&["cloud", &a, "--back", "--why", "立てなかった"]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("頼む文は、もう渡してある"), "二重になりうると言わない: {o:?}");
     assert!(ready(&lab));
 }
 

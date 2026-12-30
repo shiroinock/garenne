@@ -457,8 +457,16 @@ async fn change(
         TicketAct::CloudBack { id, why } => {
             access::cloud_ticket(&who)?;
             let why = crate::ask::check_note(Some(why))?.context("手元に戻すわけを、1行で書く(--why)")?;
-            let (t, let_go) = with_tickets(core, move |ts| ts.bring_back(&id, from, why)).await?;
-            Ok(Response { let_go, ..one(t) })
+            let back = with_tickets(core, move |ts| {
+                let handed = ts.get(&id)?.asked();
+                ts.bring_back(&id, from, why).map(|(t, session)| (t, session, handed))
+            });
+            let (t, let_go, handed) = back.await?;
+            // 立てたあと、番号を書く前に戻すと、止めるものが分からないまま、手元でも始まる
+            let hint = (handed && let_go.is_none()).then(|| {
+                "頼む文は、もう渡してある。その文でクラウドのセッションを立てていれば、手元と二重になるので、先に止める".into()
+            });
+            Ok(Response { let_go, hint, ..one(t) })
         }
         TicketAct::Give { id, task, why, said } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
