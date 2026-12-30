@@ -183,6 +183,19 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     }
 }
 
+/// 手元で流さずに GitHub で見るとした検査のうち、今の方針 `on_ci` には無いもの。手元でも GitHub でも見ないまま、見たことに
+/// しないように、検査の段からやり直す
+pub fn dropped(f: &Flow, on_ci: &[String]) -> Option<String> {
+    use crate::workflow::{Builtin, Script, StepKind};
+    let wf = crate::workflow::parse(&f.def).ok()?;
+    let checks =
+        wf.steps.iter().filter(|s| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Checks), .. }));
+    let last = checks.filter_map(|s| f.runs.iter().rev().find(|r| r.step == s.id && r.result.is_some()));
+    let mut left = last.filter(|r| r.result == Some(RunResult::Skipped)).flat_map(|r| &r.on_ci);
+    let gone = left.find(|name| !on_ci.contains(name))?;
+    Some(format!("GitHub で見るとした検査「{}」が、今の方針には無い", crate::github::one_line(gone)))
+}
+
 /// 流したときより方針が増えて、足りなくなったもの(検査と、動かして確かめる手順)。`all` は PR に入る変更の全部の、
 /// `own` はこのタスクの変更の、今の方針(実機チェックは、タスクの変更だけを確かめるので)
 pub fn lacking(
@@ -352,6 +365,25 @@ mod tests {
         assert!(matches!(of(two, 0, DONE), Verdict::Wait(_)));
         // 方針に何も無ければ、見ない
         assert_eq!(on_ci(&[], &pr(&[]), DONE), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_check_left_to_github_cannot_vanish_from_the_policy() {
+        let def = "description = \"x\"\n[[step]]\nid = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n";
+        let of = |result, left: &[&str], now: &[&str]| {
+            let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            let mut f = flow(&[("checks", "h", result)]);
+            f.def = def.into();
+            f.runs[0].on_ci = names(left);
+            dropped(&f, &names(now))
+        };
+        let skipped = RunResult::Skipped;
+        assert_eq!(of(skipped, &["test"], &["test", "lint"]), None);
+        assert!(of(skipped, &["test"], &[]).unwrap().contains("「test」"));
+        assert!(of(skipped, &["test", "lint"], &["test"]).unwrap().contains("「lint」"));
+        // 手元で流したもの・もともと無いものは、変わらない
+        assert_eq!(of(RunResult::Passed, &["test"], &[]), None);
+        assert_eq!(of(skipped, &[], &[]), None);
     }
 
     #[test]

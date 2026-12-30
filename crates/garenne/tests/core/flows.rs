@@ -1456,9 +1456,14 @@ fn checks_left_to_github_are_seen_at_the_gate() {
     let asked = f["asked"].clone();
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
     assert!(f["status"]["reason"].as_str().unwrap().contains("飛ばした"), "{f}");
+    // 方針から名前が消えたら、見たことにせず、検査の段からやり直す
+    std::fs::write(&conf, "").unwrap();
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nci = [\"test\"]\n").unwrap();
     // 本当に通れば、関門を通る
     test("COMPLETED", "SUCCESS");
-    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
 
