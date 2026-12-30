@@ -397,3 +397,35 @@ fn a_rewritten_remote_that_is_not_github_is_not_sent() {
         lab.not_sent(id, "github.com のリポジトリでない");
     }
 }
+
+/// 2回目の指摘 3
+#[test]
+fn a_sent_ticket_gives_no_second_request() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    ok(&lab.desk(&["cloud", &a, "--sent", "s1", "--branch", "o/x"]));
+    let o = lab.desk(&["cloud", &a]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("秘密の本文"), "2つ目の文が出た: {o:?}");
+    refused(o, "依頼済み(セッション s1");
+    // 手元に戻して付け直せば、また頼める
+    ok(&lab.desk(&["cloud", &a, "--back", "--why", "やり直す"]));
+    ok(&lab.desk(&["edit", &a, "--place", "anywhere"]));
+    lab.until("番にならない", || lab.turn(&a));
+    ok(&lab.desk(&["cloud", &a]));
+}
+
+/// 2回目の指摘 3:同じ番号なら、ブランチの書き間違いを直せる
+#[test]
+fn a_second_session_does_not_replace_the_first() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let a = lab.add_turn(&repo, "Alpha");
+    let sent = |session: &str, branch: &str| lab.desk(&["cloud", &a, "--sent", session, "--branch", branch]);
+    ok(&sent("s1", "o/x"));
+    let o = sent("s2", "o/y");
+    assert_eq!(lab.ticket(&a)["cloud"]["ref"], "s1", "前のセッションを上書きした: {o:?}");
+    refused(o, "依頼済み(セッション s1");
+    ok(&sent("s1", "o/z"));
+    assert_eq!(lab.ticket(&a)["cloud"]["branch"], "o/z");
+}

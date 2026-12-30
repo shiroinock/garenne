@@ -69,21 +69,25 @@ pub(super) async fn ask_cloud(
         bail!("確かめているあいだに origin が変わった。もう一度頼む");
     }
     let max = crate::cloud::Limits::load().context("クラウドに頼む数の上限が分からないので、頼めない")?.max;
-    let (i, standing) = (id.clone(), sent.is_some());
-    let ok = with_tickets(core, move |ts| ts.askable(&i, Some(&public), max).cloned()).await;
+    let (i, session) = (id.clone(), sent.as_ref().map(|s| s.0.clone()));
+    let standing = session.is_some();
+    let ok = with_tickets(core, move |ts| ts.askable(&i, session.as_deref(), Some(&public), max).cloned()).await;
     let t = match ok {
         Ok(t) => t,
         Err(e) => {
             // 頼めないものを、待たせたままにしない
             core.wake.placing.notify_one();
-            let stop = if standing { "。もう立てたセッションがあれば、止める" } else { "" };
+            let stop = if standing {
+                "。--sent に書いたセッションを、もう立てていれば止める"
+            } else {
+                ""
+            };
             bail!("{e:#}{stop}");
         }
     };
     let Some((session, branch)) = sent else {
         let repo = t.github.as_deref().context("GitHub のリポジトリが、記録に無い")?;
-        let own = || format!("{}/cloud-{}", repo.split('/').next().unwrap_or(repo).to_lowercase(), t.id);
-        let branch = t.cloud.as_ref().and_then(|o| o.branch.clone()).unwrap_or_else(own);
+        let branch = format!("{}/cloud-{}", repo.split('/').next().unwrap_or(repo).to_lowercase(), t.id);
         let text = crate::cloud::prompt(&t, repo, &branch);
         return Ok(Response { ok: true, text: Some(text), ..Default::default() });
     };

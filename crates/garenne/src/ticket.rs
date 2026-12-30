@@ -1044,10 +1044,16 @@ impl Tickets {
         Ok(t)
     }
 
-    /// 未依頼か依頼済みのものを、いまクラウドに頼んでよいか。未依頼になったときの答えは使わず、いまの様子と、呼び手がいま確かめた
-    /// `public`・`max` で決め直す
-    pub fn askable(&self, id: &str, public: Option<&Public>, max: usize) -> Result<&Ticket> {
+    /// いまクラウドに頼んでよいか。未依頼になったときの答えは使わず、いまの様子と、呼び手がいま確かめた `public`・`max` で決め直す。
+    /// `session` は、もう立てたセッション(依頼済みのものは、同じ番号でだけ書き直せる)
+    pub fn askable(&self, id: &str, session: Option<&str>, public: Option<&Public>, max: usize) -> Result<&Ticket> {
         let t = self.in_cloud(id)?;
+        if let Some(was) = t.cloud.as_ref().and_then(|o| o.ran.sent.as_deref()).filter(|was| session != Some(was)) {
+            bail!(
+                "チケット {id} は、もうクラウドに依頼済み(セッション {was})。やり直すなら、そのセッションを止め、\
+                 `garenne ticket cloud {id} --back --why <わけ>` で手元に戻してから、`--place anywhere` を付け直す"
+            );
+        }
         // 頼んであるものは、もう上限に入っている
         let (out, max) = match self.turns().iter().position(|x| x.id == id) {
             Some(n) => (self.sent_out() + n, max),
@@ -1078,7 +1084,7 @@ impl Tickets {
         Ok(())
     }
 
-    /// 窓口か人が、クラウドのセッションを立てた(書き間違いは、書き直せる)
+    /// 窓口か人が、クラウドのセッションを立てた(ブランチの書き間違いは、書き直せる)
     pub fn sent(
         &mut self,
         id: &str,
@@ -1088,7 +1094,7 @@ impl Tickets {
         said: Option<String>,
     ) -> Result<Ticket> {
         // 公開かと上限は、呼び手が先に確かめる([`Tickets::askable`])。ここでは、取りやめを記録しそびれたものを断る
-        self.askable(id, None, usize::MAX)?;
+        self.askable(id, Some(&session), None, usize::MAX)?;
         self.cloud(id, Did::Sent { by, session, branch, said })
     }
 
@@ -1446,7 +1452,9 @@ mod tests {
         // 上限を下げたら、並びの後ろのものから取りやめる
         let late = t.add(any("late")).unwrap().id;
         t.place(&public, 3).unwrap();
-        assert!(t.askable(&late, Some(&shown()), 2).is_ok() && t.askable(&late, Some(&shown()), 1).is_err());
+        assert!(
+            t.askable(&late, None, Some(&shown()), 2).is_ok() && t.askable(&late, None, Some(&shown()), 1).is_err()
+        );
         t.drop_turns(&public, Some(1)).unwrap();
         assert!(t.get(&a).unwrap().cloud_turn() && !t.get(&late).unwrap().cloud_turn());
         t.shift(&late, to(State::Cancelled, None)).unwrap();
