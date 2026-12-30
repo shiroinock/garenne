@@ -112,7 +112,7 @@ extension SelfTest {
             await rest(0.3)
             if was == routines().last?.name { key("", 126); await rest(0.3) }
             check("routine-picked", st.pickedRoutine(routines())?.name != was)
-            if let r = routines().first(where: { !$0.on }), let c = r.config {
+            if let r = routines().first(where: { !$0.on && $0.config != nil }), let c = r.config {
                 st.routine = r.name
                 await rest(0.4)
                 BoardState.shared.turnOn(r, c)
