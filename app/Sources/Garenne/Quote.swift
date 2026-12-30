@@ -32,7 +32,7 @@ final class Quote {
         var older = false
     }
 
-    /// いま選んである文。サイドバーを押すとキーの受け手が移るので、手前のペインのものも見る
+    /// いま選んである文。重ねた画面を開くとキーの受け手が移るので、手前のペインのものも見る
     var standing: Set<String> {
         let at = [window?.firstResponder, TerminalStore.shared.existing(Workspace.shared.focused).map { ($0 as? ViewerView)?.focusTarget ?? $0 }]
         return Set(at.compactMap { source($0)?.text })
@@ -69,9 +69,10 @@ final class Quote {
             }
             return
         }
-        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像だけは、選んだものが見えている)
+        // 窓に重ねた画面が出ているあいだは、見えているのが選んだ文でも入れる先でもない(看板の画像と文だけは、選んだものが見えている)
+        let r = window?.firstResponder
         let onKanban = KanbanState.shared.isOpen && !SwitcherState.searching && !OverviewState.shared.isOpen
-            && !(images ?? PicturePick.shared.shown).isEmpty
+            && (!(images ?? PicturePick.shared.shown).isEmpty || !(r is TerminalNSView) && !PaneContent.holds(r) && (source(r) != nil || held?.kind == "kanban"))
         guard !SwitcherState.takesKeys || onKanban else { return }
         guard let m = material(images) else { return }
         let ws = Workspace.shared
@@ -90,8 +91,8 @@ final class Quote {
                 return refuse("\(SessionsModel.shared.fullName(of: session.id)) は終わったので、引用を入れられない", "ended", m.count)
             }
             guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
-            // 看板と、重ねて出しているサイドバーは、入れた先を隠すので閉じる
-            SidebarState.shared.yield()
+            // 看板は、入れた先を隠すので閉じる
+            Overlays.yield()
             ws.focus(space: ws.current, pane: pane)
         }
     }
@@ -214,7 +215,7 @@ final class Quote {
     private var window: NSWindow? { NSApp.keyWindow ?? NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
 
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
-    /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、サイドバーなどの選択は外れるので、先に読んでおく
+    /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、ほかの画面の選択は外れるので、先に読んでおく
     private var held: (text: String, kind: String)?
     func hold() { held = source(window?.firstResponder) }
     func release() { held = nil }
@@ -228,7 +229,7 @@ final class Quote {
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
         if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
-        let kind = AnswerState.shared.isOpen ? "answer" : SidebarState.shared.hasKeys ? "sidebar" : "viewer"
+        let kind = AnswerState.shared.isOpen ? "answer" : KanbanState.shared.isOpen ? "kanban" : "viewer"
         if let t = r as? NSText {
             // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
             let ranges = (t as? NSTextView)?.selectedRanges.map(\.rangeValue) ?? [t.selectedRange]
@@ -299,7 +300,7 @@ final class Quote {
 
 #if DEBUG
 extension SelfTest {
-    /// 引用の試し(GARENNE_SELFTEST=quote)。ターミナル・ビューワー・サイドバー・マウスを受けるプログラムの中で選んで ⌘⇧C を押し、入れた
+    /// 引用の試し(GARENNE_SELFTEST=quote)。ターミナル・ビューワー・マウスを受けるプログラムの中で選んで ⌘⇧C を押し、入れた
     /// 先のペインと、断るときを見る。入った文そのものは、偽のエージェントが書き残したもので確かめる(docs/verify/app.md)
     static func quote() async {
         let ws = Workspace.shared, model = SessionsModel.shared
@@ -359,7 +360,6 @@ extension SelfTest {
         ] { log("SELFTEST \(got == want ? "ok" : "BAD") format-\(name)") }
         await rest(3)
         SelfTest.front()
-        SidebarState.shared.close()
         main()?.setFrame(NSRect(x: 80, y: 100, width: 1400, height: 800), display: true)
         await rest(1)
         press()
