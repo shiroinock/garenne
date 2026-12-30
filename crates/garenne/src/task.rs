@@ -1275,6 +1275,33 @@ impl TaskRec {
         self.past_flows.iter().map(|f| &**f).chain(&self.flow)
     }
 
+    /// いまのワークフローで進めている PR の予定。出したものは、その URL で見る(置き換えたら、置き換えた先)。始め直したばかり
+    /// で、やめた前の流れの PR がまだ残っていれば、その続きか次の PR かが分からないので、無しとする
+    pub fn this_pr(&self) -> Option<&PlannedPr> {
+        let f = self.flow.as_ref()?;
+        let of = |url: &String| {
+            let mut p = self.prs.iter().find(|p| p.url.as_ref() == Some(url))?;
+            // 記録がおかしくても回り続けないように、数で切る
+            for _ in 0..self.prs.len() {
+                let Some(next) = self.prs.iter().find(|q| q.replaces == Some(p.n)) else { break };
+                p = next;
+            }
+            Some(p).filter(|p| !matches!(p.state, PrState::Cancelled | PrState::Superseded))
+        };
+        if let Some(p) = f.pr.as_ref().and_then(of) {
+            return Some(p);
+        }
+        // PR の段に着く前にやめた流れは、飛ばす
+        let mut old = self.past_flows.iter().rev().filter(|p| p.ticket == f.ticket);
+        let last = old.find(|p| p.pr.is_some() || p.status != crate::flow::FlowStatus::Stopped);
+        let left =
+            last.filter(|l| l.status == crate::flow::FlowStatus::Stopped).and_then(|l| l.pr.as_ref()).and_then(of);
+        match left.is_some_and(|p| p.state != PrState::Merged) {
+            true => None,
+            false => self.next_pr(),
+        }
+    }
+
     /// ワークフローが次に出す PR の予定。どのチケットのものかが分かっていれば、ほかのチケットの予定は選ばない
     pub fn next_pr(&self) -> Option<&PlannedPr> {
         let of = self.flow.as_ref().and_then(|f| f.ticket.as_ref());
@@ -2223,5 +2250,54 @@ mod tests {
         ts.unread.push("t-9".into());
         assert!(ts.shared("t-1", "u1", "o/1", &commits).is_some_and(|w| w.contains("t-9")));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 分けた仕事では、いま進めている PR の題で呼ぶ。どれか分からなければ、チケットの言葉で呼ぶ
+    #[test]
+    fn a_split_work_is_called_by_the_pr_in_progress() {
+        let pr = |n: u32, state: &str, ticket: &str, url: Option<&str>| serde_json::json!({"n": n, "title": format!("題{n}"), "state": state, "ticket": ticket, "url": url});
+        let mut t = from_created("t-1", 0, created("1"));
+        t.prs = serde_json::from_value(serde_json::json!([
+            pr(1, "merged", "tk-a", Some("u1")),
+            pr(2, "open", "tk-a", Some("u2")),
+            pr(3, "not_created", "tk-a", None),
+            pr(4, "not_created", "tk-b", None),
+            pr(5, "not_created", "tk-a", None)
+        ]))
+        .unwrap();
+        t.flow =
+            serde_json::from_value(serde_json::json!({"name": "x", "def": "", "ticket": "tk-a", "at": "a", "asked": 1,
+            "work": "チケットの言葉", "status": {"state": "ready"}, "runs": [], "pr": "u2"}))
+            .unwrap();
+        let name = |t: &TaskRec| t.work_name(t.flow.as_ref().unwrap());
+        assert_eq!(name(&t), "題2");
+        t.flow.as_mut().unwrap().pr = None;
+        assert_eq!(name(&t), "題3");
+        // 始め直したら、前の流れの PR の続きか、次の PR かが分からないので、決めつけない
+        let mut old = t.flow.clone().unwrap();
+        (old.pr, old.status) = (Some("u2".into()), crate::flow::FlowStatus::Stopped);
+        t.past_flows.push(std::sync::Arc::new(old));
+        assert_eq!(name(&t), "チケットの言葉");
+        // PR の段に着く前に、もう一度やめても同じ
+        let mut early = t.flow.clone().unwrap();
+        early.status = crate::flow::FlowStatus::Stopped;
+        t.past_flows.push(std::sync::Arc::new(early));
+        assert_eq!(name(&t), "チケットの言葉");
+        t.past_flows.clear();
+        // 置き換えたら、置き換えた先がいまの PR。取りやめたら、次の予定
+        let mut r = t.clone();
+        r.flow.as_mut().unwrap().pr = Some("u2".into());
+        r.prs[1].state = PrState::Superseded;
+        r.prs[4].replaces = Some(2);
+        assert_eq!(name(&r), "題5");
+        r.prs[4].replaces = None;
+        r.prs[1].state = PrState::Cancelled;
+        assert_eq!(name(&r), "題3");
+        // 置き換えただけなら、分けた仕事ではない
+        t.prs.retain(|p| p.n == 2 || p.n == 3);
+        t.prs[0].state = PrState::Superseded;
+        assert_eq!(t.work_name(t.flow.as_ref().unwrap()), "チケットの言葉");
+        t.prs.retain(|p| p.n == 3);
+        assert_eq!(name(&t), "チケットの言葉");
     }
 }

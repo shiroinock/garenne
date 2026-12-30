@@ -369,7 +369,7 @@ pub(super) fn flow_notice(
                 (Some(why), _) if why == crate::ask::REPLY => {
                     let said = t.heard_on(&aid).map(|h| h.text.as_str()).unwrap_or_default();
                     format!(
-                        "\n人は「{said}」と文で答えている(許しではない)。人には、いまは出していない。直すことなら直してコミットする。返事が要るなら、{}、`garenne task raise {aid} \"<返事>\"` で出し直す。",
+                        "\n人は「{said}」と文で答えている(許しではない)。人には、いまは出していない。直すことなら直してコミットする。返事が要るなら、`garenne task raise {aid} \"<返事>\"` で出し直す。その前に、質問の文を書く:{}",
                         crate::ask::how_to_word(&aid)
                     )
                 }
@@ -380,7 +380,7 @@ pub(super) fn flow_notice(
                 (Some(why), _) if why == crate::ask::DESK => format!("\n差分が、頼まれたことに合っているかを見て決める。見送った重い指摘のわけに納得できないときと、お金・公開・守り・消すと戻せないものに関わる見送りは、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で人に上げる(人が決めるまで、窓口だけではマージできなくなる)。上げる前に、{}",
  crate::ask::how_to_word(&aid)),
                 (Some(why), false) if why == crate::ask::LEAD => format!(
-                    "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、{}、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる。だれも動かないまま長くなれば、人にも出る。",
+                    "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる(だれも動かないまま長くなれば、人にも出る)。その前に、質問の文を書く:{}",
                     crate::ask::how_to_word(&aid)
                 ),
                 (None, false) if f.at_limit() => {
