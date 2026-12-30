@@ -46,6 +46,14 @@ pub struct Feature {
     pub data: Vec<String>,
     /// 片付ける順
     pub made: Vec<Made>,
+    /// 設定のファイルにほかの設定も入っているときの、手での外し方(無ければ、ファイルごと消してよい)
+    #[serde(default)]
+    pub by_hand: Option<String>,
+}
+
+/// 一覧の1行
+pub fn made(key: &str, what: &str, place: &str, undo: &str) -> Made {
+    Made { key: key.into(), what: what.into(), place: place.into(), undo: undo.into() }
 }
 
 struct Known {
@@ -55,6 +63,8 @@ struct Known {
     steps: &'static [Step],
     /// 設定はあるのに、使っていないわけ
     unused: fn(&Path, &Rec, u64) -> Option<String>,
+    /// 設定のファイル1つに、この機能のことが書いてあるか(読めない形なら、書いてあるとみなす)
+    about: fn(&str) -> bool,
     /// 設定のファイル1つに書いてある、ほかに作ったものの場所(鍵や番号の値は返さない)
     places: fn(&str) -> Vec<String>,
 }
@@ -65,6 +75,7 @@ const FEATURES: &[Known] = &[
         feature: crate::push::setup,
         steps: crate::push::STEPS,
         unused: crate::push::unused,
+        about: |_| true,
         places: crate::push::places,
     },
     Known {
@@ -72,6 +83,7 @@ const FEATURES: &[Known] = &[
         steps: crate::far::STEPS,
         // 使ったかは残していないので、設定を外したときだけ出す
         unused: |_, _, _| None,
+        about: |t| crate::places::over_ssh(t).is_none_or(|p| !p.is_empty()),
         places: crate::far::places,
     },
 ];
@@ -120,6 +132,9 @@ pub struct Unused {
     pub files: Vec<PathBuf>,
     /// 人が片付けるもの(順番どおり。済んだものは入れない)
     pub left: Vec<Made>,
+    /// 設定の、手での外し方(無ければ `garenne setup remove` で消す)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_hand: Option<String>,
     /// 設定のファイルに書いてあった、ほかに作ったものの場所(ファイルを消したあとも、片付ける相手が分かるように)
     pub places: Vec<String>,
     /// 残すと人が決めたわけ(片付けるものとしては数えず、窓口にも知らせない)
@@ -174,7 +189,12 @@ fn files(config: Option<&Path>, f: &Feature) -> Result<Vec<PathBuf>> {
                 .strip_prefix(f.as_str())
                 .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
         };
-        if f.files.iter().any(ours) && !e.file_type()?.is_dir() {
+        if !f.files.iter().any(ours) || e.file_type()?.is_dir() {
+            continue;
+        }
+        // ほかの機能の設定だけが書いてあるものは、数えない
+        let about = FEATURES.iter().find(|k| (k.feature)().id == f.id).map(|k| k.about);
+        if about.is_none_or(|about| std::fs::read_to_string(e.path()).map_or(true, |t| about(&t))) {
             out.push(e.path());
         }
     }
@@ -255,6 +275,7 @@ fn refresh(book: &mut Book, config: Option<&Path>, data: &Path, now: u64) -> Res
             why,
             files,
             left,
+            by_hand: rec.feature.by_hand.clone(),
             places: rec.places.clone(),
             kept: rec.kept.clone(),
         });
@@ -334,7 +355,10 @@ pub fn lines(u: &Unused) -> Vec<String> {
     if !u.files.is_empty() {
         out.push("  この Mac のファイル:".into());
         out.extend(u.files.iter().map(|p| format!("    {}", p.display())));
-        out.push(format!("    片付けるなら: garenne setup remove {}(消すものを見せるだけ。--yes で消す)", u.id));
+        out.push(match &u.by_hand {
+            Some(how) => format!("    片付けるなら: {how}"),
+            None => format!("    片付けるなら: garenne setup remove {}(消すものを見せるだけ。--yes で消す)", u.id),
+        });
     }
     if !u.left.is_empty() && !u.places.is_empty() {
         out.push("  設定に書いてあった場所(片付ける相手は、ここから分かる):".into());
@@ -357,6 +381,9 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
     let run = |book: &mut Book| {
         refresh(book, config.as_deref(), data, now_ms())?;
         let f = book.get(id).with_context(|| format!("{id} という設定は無い(`garenne setup` で見る)"))?.feature.clone();
+        if let Some(how) = &f.by_hand {
+            bail!("ほかの設定も入っているので、garenne からは消さない。{how}");
+        }
         // 使っているかを決める始めの1つから消す(途中でしくじっても、機能は止まっている)
         let mut all = files(config.as_deref(), &f)?;
         let main = f.files.first().cloned().unwrap_or_default();
@@ -419,7 +446,8 @@ pub fn done(data: &Path, id: &str, key: &str) -> Result<String> {
             bail!("{key} というものは無い({} のどれか)", keys.join("・"));
         };
         if !files(config.as_deref(), &r.feature)?.is_empty() {
-            bail!("先に、この Mac の設定のファイルを片付ける(`garenne setup remove {id}`)");
+            let how = r.feature.by_hand.clone().unwrap_or_else(|| format!("`garenne setup remove {id}`"));
+            bail!("先に、この Mac の設定を片付ける({how})");
         }
         // 順番を守る(鍵を無効にする前に、鍵の写しを消したことにしない、など)
         if let Some(first) = r.feature.made.iter().take_while(|m| m.key != key).find(|m| !r.done.contains_key(&m.key)) {
@@ -450,10 +478,13 @@ mod tests {
         }
         out += &format!(
             "\n## 片付け\n\n使わなくなったら、`garenne doctor` に出続け、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
-             `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n\
-             1. `garenne setup remove {0}` で、この Mac から消すもの({1})を見て、`--yes` を付けて消す。\n",
+             `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n1. {1}\n",
             f.id,
-            f.files.iter().chain(&f.data).map(|n| format!("`{n}`")).collect::<Vec<_>>().join("・")
+            f.by_hand.clone().unwrap_or_else(|| format!(
+                "`garenne setup remove {}` で、この Mac から消すもの({})を見て、`--yes` を付けて消す。",
+                f.id,
+                f.files.iter().chain(&f.data).map(|n| format!("`{n}`")).collect::<Vec<_>>().join("・")
+            ))
         );
         for (i, m) in f.made.iter().enumerate() {
             out += &format!(
@@ -617,6 +648,23 @@ mod tests {
         assert!(book["push"].kept.is_none() && book["push"].first_ms == 99 * day);
     }
 
+    /// ほかの設定も入っているファイルは、この機能のことが書いてあるときだけ数え、ファイルごとは消させない
+    #[test]
+    fn a_shared_file_is_cleaned_by_hand() {
+        let (_t, c, d) = dirs();
+        let mut book = Book::new();
+        let p = c.join("places.toml");
+        let write = |t: &str| std::fs::write(&p, t).unwrap();
+        write("order = [\"here\"]\n[place.here]\nconnect = \"local\"\nexcept = [\"build\"]\n");
+        assert!(refresh(&mut book, Some(&c), &d, 1).unwrap().is_empty() && book.is_empty(), "この機械の好みだけ");
+        write("[place.studio]\nconnect = \"ssh\"\nhost = \"ci@studio\"\nkey = \"/k/studio\"\n");
+        assert!(refresh(&mut book, Some(&c), &d, 2).unwrap().is_empty() && book.contains_key("far"));
+        write("[place.here]\nconnect = \"local\"\n");
+        let u = refresh(&mut book, Some(&c), &d, 3).unwrap().pop().unwrap();
+        assert_eq!(u.places, ["ci@studio", "/k/studio"]);
+        assert!(u.files.is_empty() && u.by_hand.is_some() && u.left.len() > 1, "{u:?}");
+    }
+
     /// 機能のコードが先に消えても、写しておいた一覧から出し続け、片付けられる
     #[test]
     fn a_setup_outlives_its_code() {
@@ -628,6 +676,7 @@ mod tests {
             files: vec!["old.toml".into()],
             data: vec![],
             made: vec![made],
+            by_hand: None,
         };
         let rec = Rec {
             feature,

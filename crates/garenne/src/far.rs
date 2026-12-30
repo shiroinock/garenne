@@ -4,7 +4,7 @@
 //! SSH の上の git で渡すので、向こうは「どの中身を流したか」を番号で確かめられる。頼みには番号を付け、同じ番号は何度届いても
 //! 1度だけ流す。出力は向こうに番号つきで残り、切れたら続きの番号から読む。流れたか分からないものを、通ったことにしない。
 
-use crate::setup::{Feature, Made, Step};
+use crate::setup::{Feature, Step, made};
 use crate::worktree::{git, git_command};
 use anyhow::{Context, Result, bail};
 use base64ct::{Base64, Encoding};
@@ -73,31 +73,60 @@ impl Host {
     }
 }
 
-/// 人が作るものと、片付ける順(`setup.rs`)
+/// 人が作るものと、片付ける順(`setup.rs`)。呼べないようにしてから、向こうの Mac を元に戻す
 pub fn setup() -> Feature {
-    let made = |key: &str, what: &str, place: &str, undo: &str| Made {
-        key: key.into(),
-        what: what.into(),
-        place: place.into(),
-        undo: undo.into(),
-    };
     Feature {
         id: "far".into(),
         name: "別の Mac での検査".into(),
-        files: vec!["far.toml".into()],
+        files: vec!["places.toml".into()],
         data: vec![],
+        by_hand: Some(
+            "`places.toml` から、`connect = \"ssh\"` の `[place.…]` の節と、`order` の中のその名前を、手で消す(この Mac の設定も入っているので、ファイルは消さない)。"
+                .into(),
+        ),
         made: vec![
             made(
                 "user",
                 "検査専用の利用者",
                 "向こうの Mac の「システム設定」→「ユーザとグループ」",
-                "ホームフォルダごと消す(受け口の鍵の行と、置き場の `~/garenne-far` も一緒に消える)。",
+                "ログアウトさせてから、ホームフォルダごと消す(受け口の鍵の行と、置き場の `~/garenne-far` も一緒に消える)。",
             ),
             made(
                 "ssh-key",
                 "この Mac の SSH の鍵",
                 "設定に `key` で書いた場所(無ければ `~/.ssh`)",
-                "この検査のためだけに作ったものなら、鍵と `.pub` を消す。ほかでも使っているなら、そのままでよい。",
+                "検査のためだけに作ったものなら、鍵と `.pub`、`~/.ssh/known_hosts` の向こうの Mac の行を消す。ほかでも使っているなら、そのままでよい。",
+            ),
+            made(
+                "login",
+                "リモートログイン",
+                "向こうの Mac の「システム設定」→「一般」→「共有」",
+                "切る。ほかの人が使っているなら、許す相手から検査の利用者を外すだけにする。",
+            ),
+            made(
+                "sshd",
+                "SSH を鍵だけにする設定",
+                "向こうの Mac の `/etc/ssh/sshd_config.d/000-garenne.conf`",
+                "`sudo rm` で消す(パスワードでも入れるように戻る。鍵だけのままがよければ、残してよい)。",
+            ),
+            made(
+                "sleep",
+                "眠らせない設定",
+                "向こうの Mac の `pmset`",
+                "`sudo pmset -a sleep <控えた値>` で、前の値に戻す。",
+            ),
+            made(
+                "nix",
+                "Nix と、`/etc/nix/nix.conf` に足した行",
+                "向こうの Mac",
+                "ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行だけを消す。",
+            ),
+            made("xcode", "Xcode と Metal の部品", "向こうの Mac", "ほかで使わないなら、アプリを消す。"),
+            made(
+                "tailscale",
+                "Tailscale の決まりと、向こうの Mac の札",
+                "Tailscale の管理画面の Access controls と Machines",
+                "札を外し、控えておいた、変える前の決まりに戻す。",
             ),
         ],
     }
@@ -105,21 +134,41 @@ pub fn setup() -> Feature {
 
 /// 用意の手順(`docs/setup/far.md` に書き出す)
 pub const STEPS: &[Step] = &[
-    Step { makes: &["ssh-key"], how: "この Mac で、検査のためだけの SSH の鍵を作る。" },
     Step {
         makes: &["user"],
-        how: "向こうの Mac に、検査専用の、管理者でない利用者を作る。`~/.ssh/authorized_keys` に、この口だけを許す形で鍵を書く。シェルは開けず、転送もできない。シークレットもログインも置かない(送ったコードが、その利用者としてそのまま動くため)。
+        how: "向こうの Mac に、検査専用の、管理者でない利用者を作り、1度ログインしておく。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。",
+    },
+    Step {
+        makes: &["login", "sshd"],
+        how: "向こうの Mac で、リモートログインを入れ、検査の利用者だけに許す。`/etc/ssh/sshd_config.d/000-garenne.conf` に、パスワードでは入れない設定を書く。
+
+```text
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+```",
+    },
+    Step { makes: &["xcode", "nix"], how: "向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。" },
+    Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g` で**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
+    Step {
+        makes: &["ssh-key"],
+        how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。
 
 ```text
 restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
 ```",
     },
     Step {
-        makes: &["far.toml"],
-        how: "この Mac の `~/.config/garenne/far.toml` に、相手と、要れば鍵の場所を書く。
+        makes: &["tailscale"],
+        how: "Tailscale の決まりを、向こうの Mac からは始められない形にする。**変える前の中身を全部控えてから**変え、向こうの Mac に札(tag)を付ける。",
+    },
+    Step {
+        makes: &["places.toml"],
+        how: "この Mac の `~/.config/garenne/places.toml` に、実行先を足す。
 
 ```toml
-host = \"garenne-ci@mini\"
+[place.studio]
+connect = \"ssh\"
+host = \"ci@studio\"
 key = \"<SSH の鍵のファイル>\"
 ```",
     },
@@ -127,7 +176,7 @@ key = \"<SSH の鍵のファイル>\"
 
 /// 設定に書いてある、相手と鍵のファイルの場所
 pub fn places(text: &str) -> Vec<String> {
-    toml::from_str::<Host>(text).into_iter().flat_map(|h| std::iter::once(h.host).chain(h.key)).collect()
+    crate::places::over_ssh(text).into_iter().flatten().flat_map(|h| std::iter::once(h.host).chain(h.key)).collect()
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

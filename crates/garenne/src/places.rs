@@ -181,6 +181,15 @@ pub fn load() -> Result<Vec<Place>> {
     parse(&text).with_context(|| format!("{} の書き方が違う", path.display()))
 }
 
+/// 設定の中身 `text` に書いてある SSH の相手(読めない形なら None)
+pub fn over_ssh(text: &str) -> Option<Vec<crate::far::Host>> {
+    let of = |p: Place| match p.connect {
+        Connect::Ssh { host, key } => Some(crate::far::Host { host, key }),
+        _ => None,
+    };
+    Some(parse(text).ok()?.into_iter().filter_map(of).collect())
+}
+
 fn parse(text: &str) -> Result<Vec<Place>> {
     let File { order, place } = toml::from_str(text)?;
     let mut all = Vec::new();

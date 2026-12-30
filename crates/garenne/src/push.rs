@@ -8,7 +8,7 @@
 //! 本体は鍵を受け取らない。送るたびに `op run --env-file=push.env.tpl -- garenne push-send` を立て、その子だけが鍵を読んで署名する。
 //! 子は署名したら待ち、本体が1台ずつ、登録が残っているのを確かめてから届け先を渡す(鍵を取り出す数秒のあいだに取り消されても、送らない)。
 
-use crate::setup::{DAY, Feature, Made, Rec, Step};
+use crate::setup::{DAY, Feature, Rec, Step, made};
 use crate::store::now_ms;
 use anyhow::{Context, Result, bail};
 use base64ct::{Base64UrlUnpadded, Encoding};
@@ -52,12 +52,6 @@ pub const SETUP: &str = "push";
 
 /// 人が作るものと、片付ける順。送るのを止めてから、鍵を無効にし、写しを消す
 pub fn setup() -> Feature {
-    let made = |key: &str, what: &str, place: &str, undo: &str| Made {
-        key: key.into(),
-        what: what.into(),
-        place: place.into(),
-        undo: undo.into(),
-    };
     Feature {
         id: SETUP.into(),
         name: "iPhone の通知".into(),
@@ -96,6 +90,7 @@ pub fn setup() -> Feature {
                 "アプリも使わなくなるなら、外すか、アプリの ID ごと消す。アプリを使い続けるなら、そのままでよい(外しても、Xcode が足し直す)。",
             ),
         ],
+        by_hand: None,
     }
 }
 
