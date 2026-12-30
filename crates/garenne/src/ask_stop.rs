@@ -114,7 +114,7 @@ pub fn lacking(f: Found, waiting: usize) -> String {
         0 => "`garenne ask permit` で聞き(項目は `garenne ask permit --help`)、出た文の全部を、変えずに書き足す。"
             .to_string(),
         n => format!(
-            "答えを待っている許しの質問が {n} つある。同じことを聞くなら、`garenne ask permit --show` で出し直した文の全部を、変えずに\
+            "答えを待っている許しの質問が {n} つある。同じことを聞くなら、`garenne ask permit --show <質問の ID>`(ID は `garenne asks`)で出し直した文の全部を、変えずに\
              書き足す。別のことなら、`garenne ask permit` で聞いて、出た文の全部を書き足す。"
         ),
     };
@@ -129,7 +129,7 @@ pub fn lacking(f: Found, waiting: usize) -> String {
 }
 
 /// 1つの返事を、どうしたか
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Did {
     /// 許しを聞いていない
@@ -148,12 +148,15 @@ pub enum Did {
     NoCore,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, schemars::JsonSchema)]
 pub struct Line {
     pub v: u32,
     pub at_ms: u64,
     pub session: String,
     pub did: Did,
+    /// Stop の hook(ほかのものも)が続けさせた返事か
+    #[serde(default)]
+    pub more: bool,
     #[serde(default)]
     pub formed: usize,
     #[serde(default)]
@@ -162,16 +165,29 @@ pub struct Line {
 
 const LINE_VERSION: u32 = 1;
 
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
+}
+
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
 }
 
-/// このセッションの前の返事を、この仕組みが止めたか、止めたうえで通したか。Claude Code の `stop_hook_active` は、ほかの hook が
+/// いまのやりとり(人の頼みから、返事が終わるまで)で、この仕組みがもう止めたか。Claude Code の `stop_hook_active` は、ほかの hook が
 /// 続けさせたときにも真になるので、それだけでは決めない
-fn sent_back(data: &Path, session: &str) -> bool {
-    let log = std::fs::read(data.join(FILE)).unwrap_or_default();
-    let mut lines = log.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Line>(l).ok());
-    lines.find(|l| l.session == session).is_some_and(|l| matches!(l.did, Did::Stopped | Did::LetGo))
+fn sent_back(log: &[u8], session: &str) -> bool {
+    let lines = log.split(|b| *b == b'\n').rev().filter_map(|l| serde_json::from_slice::<Line>(l).ok());
+    for l in lines.filter(|l| l.session == session && l.did != Did::Unseen) {
+        if l.did == Did::Stopped {
+            return true;
+        }
+        // やりとりの、はじめの返事まで戻った
+        if !l.more {
+            break;
+        }
+    }
+    false
 }
 
 /// 見つけたものと、もう1度書き直させたあとか(`again`)から、どうするかを決める
@@ -195,10 +211,13 @@ struct Input {
 
 /// Stop の hook。返すのは、標準出力に書く JSON(止めないなら無し)。窓口でないと分かれば、何もせず、何も残さない
 pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) -> Option<String> {
+    let input = raw.and_then(|r| serde_json::from_str::<Input>(&r).ok());
+    let more = input.as_ref().is_some_and(|i| i.stop_hook_active);
+    let path = data.join(FILE);
     let keep = |did, f: Option<Found>| {
         let (formed, loose) = f.map_or((0, 0), |f| (f.formed, f.loose));
-        let line = Line { v: LINE_VERSION, at_ms: now_ms(), session: session.into(), did, formed, loose };
-        append_json(&data.join(FILE), &line).is_ok()
+        let line = Line { v: LINE_VERSION, at_ms: now_ms(), session: session.into(), did, more, formed, loose };
+        append_json(&path, &line).is_ok()
     };
     let ask = crate::client::request_as(sock, Some(session.into()), Op::AskRules);
     let Ok(Ok((res, _))) = tokio::time::timeout(WAIT, ask).await else {
@@ -208,12 +227,15 @@ pub async fn hook(sock: &Path, data: &Path, session: &str, raw: Option<String>) 
     if res.role != Some(crate::session::Role::Desk) {
         return None;
     }
-    let Some(input) = raw.and_then(|r| serde_json::from_str::<Input>(&r).ok()) else {
+    // 途中で切れた行が残っていれば直す(続けて書くと、どちらも読めなくなる)
+    let log = crate::store::read_repaired(&path);
+    let Some(input) = input else {
         keep(Did::Unseen, None);
         return None;
     };
     let found = judge(&input.last_assistant_message, &res.permits);
-    let did = decide(found, input.stop_hook_active && sent_back(data, session));
+    // 記録を読めなければ、もう止めたかが分からないので、止めたことにする
+    let did = decide(found, more && log.map_or(true, |l| sent_back(&l.unwrap_or_default(), session)));
     // 止めたことを残せなければ、次も止めてしまうので、止めない
     (keep(did, Some(found)) && did == Did::Stopped)
         .then(|| serde_json::json!({ "decision": "block", "reason": lacking(found, res.permits.len()) }).to_string())
@@ -269,6 +291,43 @@ mod tests {
         for (what, open, text, formed, loose) in cases {
             let open: Vec<String> = open.iter().map(|s| s.to_string()).collect();
             assert_eq!(judge(&text, &open), Found { formed, loose }, "{what}");
+        }
+    }
+
+    #[test]
+    fn one_exchange_is_sent_back_once_even_beside_other_hooks() {
+        use Did::*;
+        // 前の返事(古いものから。止めたか、続けさせた返事か)と、もう止めたとみなすか
+        let cases: &[(&[(Did, bool)], bool)] = &[
+            (&[], false),
+            (&[(Plain, false)], false),
+            (&[(Stopped, false)], true),
+            (&[(Stopped, false), (LetGo, true)], true),
+            // 直ったあとに、ほかの hook が続けさせた
+            (&[(Stopped, false), (Fixed, true)], true),
+            (&[(Stopped, false), (NoCore, true)], true),
+            (&[(Plain, false), (Stopped, true), (Fixed, true)], true),
+            // 前のやりとりで止めたもの
+            (&[(Stopped, false), (Fixed, true), (Plain, false)], false),
+        ];
+        for (before, want) in cases {
+            let mut log = Vec::new();
+            for (did, more) in *before {
+                for (session, did) in [("me", *did), ("other", Stopped)] {
+                    let l = Line {
+                        v: LINE_VERSION,
+                        at_ms: 1,
+                        session: session.into(),
+                        did,
+                        more: *more,
+                        formed: 0,
+                        loose: 0,
+                    };
+                    log.extend(serde_json::to_vec(&l).unwrap());
+                    log.push(b'\n');
+                }
+            }
+            assert_eq!(sent_back(&log, "me"), *want, "{before:?}");
         }
     }
 

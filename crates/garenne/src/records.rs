@@ -82,8 +82,6 @@ const COUNTED: &[&str] = &[
     "cleaned.jsonl",
     // 裏に残ったものを止めた数
     "leftovers.jsonl",
-    // 窓口の返事を、書き終えたところで見た結果の数
-    "ask-stops.jsonl",
     // 役の決まりを足し直した回数
     "reminders.jsonl",
     // 量ったディスクの量(最後のものを見せるだけ)
@@ -123,6 +121,8 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 同じことを重ねて書かないためと、集計だけに使う
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
+    // 読めなければ、窓口の同じ返事を、もう1度書き足させることがあるだけ
+    ("ask-stops.jsonl", &["*"]),
 ];
 
 pub fn shapes() -> Shapes {
@@ -148,6 +148,7 @@ pub fn shapes() -> Shapes {
         one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
         one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
         one("waits.jsonl", "リードの待ち", Skip, crate::waits::shape()),
+        one("ask-stops.jsonl", "窓口の返事を見た結果", Skip, crate::ask_stop::shape()),
         one("starts.jsonl", "リードを始めた記録", Skip, crate::room::shape()),
         one("subagents.jsonl", "副エージェント", Skip, crate::subagents::shape()),
         one("usage.jsonl", "使用量", Skip, crate::usage::shape()),
