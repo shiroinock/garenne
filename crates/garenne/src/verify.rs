@@ -532,7 +532,7 @@ pub fn receive(
         });
     }
     for p in 1..=procedures {
-        if !checks.iter().any(|c| c.procedure as usize == p && c.result != Outcome::Noticed) {
+        if !checks.iter().any(|c| c.procedure as usize == p && (c.result != Outcome::Noticed || c.later.is_some())) {
             problems.push(format!("手順 {p} を確かめたことが、答えに無い"));
         }
     }
@@ -738,6 +738,12 @@ mod tests {
         let a = later("noticed", 3);
         assert_eq!((a.verdict(), a.checks[1].later), (Verdict::Passed, Some(3)));
         assert!(a.checks[1].plain.is_some());
+        // 後の PR に分けたものだけの手順も、答えたことになる
+        let only = serde_json::json!({"checks": [
+            {"procedure": 1, "did": "a", "result": "passed", "evidence": ["a.png"], "note": null, "plain": null, "later": null},
+            {"procedure": 2, "did": "b", "result": "noticed", "evidence": [], "note": null, "plain": null, "later": 3}]});
+        let only = receive(Agent::Codex, only.to_string().as_bytes(), 2, &[3], &ev, &data).unwrap();
+        assert_eq!(only.verdict(), Verdict::Passed);
         assert!(matches!(later("noticed", 4).verdict(), Verdict::Unusable(w) if w.contains("予定 4")));
         assert_eq!((later("failed", 3).verdict(), later("failed", 3).checks[1].later), (Verdict::Failed, None));
         let e = receive(Agent::Codex, br#"{"himitsu":1}"#, 1, &[], &ev, &data).unwrap_err().to_string();

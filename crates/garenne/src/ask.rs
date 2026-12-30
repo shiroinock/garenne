@@ -295,8 +295,11 @@ impl TaskRec {
     /// ワークフロー `f` で進めている作業の題
     pub fn work_name(&self, f: &crate::flow::Flow) -> String {
         // いくつかの PR に分けた仕事なら、いま進めている PR の題(チケットの言葉では、どの分のことか分からない)
-        let of = |p: &&crate::task::PlannedPr| f.ticket.as_ref().is_none_or(|t| p.is_for(t));
-        let split = self.prs.iter().filter(|p| p.state != crate::task::PrState::Cancelled).filter(of).count() > 1;
+        use crate::task::{PlannedPr, PrState};
+        // 前の版が書いた予定には、チケットが無い
+        let of = |p: &&PlannedPr| f.ticket.as_ref().is_none_or(|t| p.is_for(t) || p.ticket.is_none());
+        let live = |p: &&PlannedPr| !matches!(p.state, PrState::Cancelled | PrState::Superseded);
+        let split = self.prs.iter().filter(live).filter(of).count() > 1;
         let this = self.this_pr().filter(of).filter(|_| split || f.ticket.is_some()).map(|p| p.title.clone());
         let (first, then) = if split { (this, f.work.clone()) } else { (f.work.clone(), this) };
         first.or(then).unwrap_or_else(|| self.title.clone())

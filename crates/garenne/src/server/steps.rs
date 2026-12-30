@@ -659,7 +659,8 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     };
     s.keep_picked(n, &who, tier).await;
     let (agent, count, tmp) = (who.agent, m.procedures.len(), at.clone());
-    let after: Vec<u32> = s.t.later_prs().iter().map(|l| l.n).collect();
+    let planned = s.t.later_prs();
+    let after: Vec<u32> = planned.iter().map(|l| l.n).collect();
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
         let ended = crate::store::now_ms();
@@ -710,6 +711,16 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     if let Some(moved) = s.moved(&head, "流しているあいだに").await? {
         verified.moved = true;
         return s.unverified(n, moved, Some(output), Some(verified)).await;
+    }
+    // 確かめているあいだに予定が変わったなら、「後の PR で入れる」と言った根拠が無い
+    let used: Vec<u32> = verified.checks.iter().filter_map(|c| c.later).collect();
+    if !used.is_empty() {
+        let now = now(s, n).await?.map(|t| t.later_prs()).unwrap_or_default();
+        let same = |n: &u32| planned.iter().find(|p| p.n == *n) == now.iter().find(|p| p.n == *n);
+        if !used.iter().all(same) {
+            let why = "確かめているあいだに、後の PR の予定が変わった".to_string();
+            return s.unverified(n, why, Some(output), Some(verified)).await;
+        }
     }
     let (result, note) = match verdict {
         Verdict::Unusable(why) => return s.unverified(n, why, Some(output), Some(verified)).await,
