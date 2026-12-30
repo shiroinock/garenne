@@ -84,8 +84,20 @@ pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> 
     let exe = exe.map_or_else(|| "場所が分からない".to_string(), |e| e.display().to_string());
     // 口の版とデータの置き場を確かめる。同じ版なら、置き場の違う本体は頼みを断る。版が違えば、断りの文面から本体の
     // 版を読む(読めなければ、版を持つ前の古い本体とする)。違う版の本体は置き場を見ずに断るので、置き場は鍵で見る
-    match request_as(sock, None, Op::ScreenSocket).await {
+    // 固まっている本体は答えない。前の版に戻すときは、それも止める(ふつうの立て直しでは、答えるのを待つ)
+    let asked = request_as(sock, None, Op::ScreenSocket);
+    let answer = match newer_too {
+        true => tokio::time::timeout(Duration::from_secs(5), asked).await.ok(),
+        false => Some(asked.await),
+    };
+    let hung = answer.is_none();
+    match answer.unwrap_or_else(|| Err(anyhow::anyhow!("本体が答えない"))) {
         Ok(_) => {}
+        Err(_) if hung => {
+            if !core_lock_held(data) {
+                return Ok(false);
+            }
+        }
         Err(e) => {
             let msg = format!("{e:#}");
             let theirs = msg
@@ -114,9 +126,17 @@ pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> 
     unsafe { libc::kill(pid, libc::SIGTERM) };
     // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。終わらなければ諦める(重ねて
     // 立てないように)
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut deadline = std::time::Instant::now() + Duration::from_secs(if hung { 5 } else { 45 });
+    let mut killed = false;
     while !core_ended(sock, data, pid).await {
         if std::time::Instant::now() >= deadline {
+            // 前の版に戻すときは、終わらない本体を落とす(記録は、途中で落ちても読めるように書いている)
+            if newer_too && !killed && crate::process::process_start(pid as u32) == Some(started) {
+                killed = true;
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                deadline += Duration::from_secs(5);
+                continue;
+            }
             bail!("前の版の本体(PID {pid})が 45 秒で終わらない");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;

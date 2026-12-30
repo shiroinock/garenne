@@ -17,6 +17,10 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dest="${1:-$root/app/build/Garenne.app}"
+# 相対の場所でも、~/Applications の下かどうかを見分けられるように、絶対の場所にする
+case "$dest" in /*) ;; *) dest="$PWD/$dest" ;; esac
+mkdir -p "$(dirname "$dest")"
+dest="$(cd "$(dirname "$dest")" && pwd)/$(basename "$dest")"
 case "$dest" in
   *.app) ;;
   *) echo "置き場は .app で終わる名前にする: $dest" >&2; exit 2 ;;
