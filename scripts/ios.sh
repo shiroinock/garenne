@@ -31,6 +31,7 @@ app="$root/ios/build/Build/Products/Debug-iphonesimulator/Garenne.app"
 build() {
   local conf="$1" dest="$2"
   shift 2
+  "$root/scripts/swiftterm.sh"
   xc xcodebuild -quiet -project "$root/ios/Garenne.xcodeproj" -scheme Garenne -configuration "$conf" \
     -destination "$dest" -derivedDataPath "$root/ios/build" GARENNE_TEAM_ID= GARENNE_BUNDLE_ID=dev.garenne.phone "$@" build
 }
@@ -39,6 +40,8 @@ check() {
   /usr/bin/python3 -I "$root/scripts/ios-device-test.py"
   /usr/bin/python3 -I "$root/scripts/ios-sim-test.py"
   xc swift test --package-path "$root/ios/Kit"
+  "$root/scripts/swiftterm.sh"
+  xc swift test --package-path "$root/ios/Terminal"
   # 手元の Team ID とアプリの ID は使わない(記録に出さない)。シミュレーターでは、署名はその場限りのものになる
   build Debug 'generic/platform=iOS Simulator'
   # 端末向けは、シミュレーターと違うところ(カメラ、つなぐ先の絞り)があるので、署名せずに組み立てるところまで見る
@@ -101,6 +104,6 @@ sim() {
 case "${1:-}" in
   check) check ;;
   sim) shift; sim "$@" ;;
-  device) shift; exec /usr/bin/python3 -I "$root/scripts/ios-device.py" "$@" ;;
+  device) "$root/scripts/swiftterm.sh"; shift; exec /usr/bin/python3 -I "$root/scripts/ios-device.py" "$@" ;;
   *) die "使い方: ios.sh check | sim … | device …" ;;
 esac
