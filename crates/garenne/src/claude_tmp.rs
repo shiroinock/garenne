@@ -64,7 +64,9 @@ fn find(root: &Path, id: &str, resume: Option<&str>) -> Option<PathBuf> {
     let talk = resume.filter(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
     // `<フォルダ>/claude-<uid>/<プロジェクト>/<会話の ID>`
     let kids = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-    kids(root).into_iter().find(|d| kids(d).iter().flat_map(|u| kids(u)).any(|p| p.join(talk).is_dir()))
+    // 片付けの途中のもの(`.` で始まる)は、渡さない
+    let whole = |d: &PathBuf| d.file_name().and_then(|n| n.to_str()).is_some_and(|n| !n.starts_with('.'));
+    kids(root).into_iter().filter(whole).find(|d| kids(d).iter().flat_map(|u| kids(u)).any(|p| p.join(talk).is_dir()))
 }
 
 /// garenne が付けたものか(garenne の中から立てるほかのものに、受け継がせないために見る。人が自分で付けたものは残す)
@@ -84,6 +86,8 @@ const GIT: Duration = Duration::from_secs(20);
 const AGAIN_MS: u64 = 86_400_000;
 /// 消す前に、脇に置いたもの(動いていれば戻す)
 const HELD: &str = ".held-";
+/// 脇に置いたものの、元の場所を書いたファイルの名前の終わり
+const FROM: &str = ".from";
 /// 消すと決めたもの
 const GONE: &str = ".gone-";
 /// git に聞くときに付けるもの:リポジトリの設定に書いてあるコマンドを動かさず、中のファイルも書き換えない
@@ -127,8 +131,12 @@ pub fn tidy(known: &Known) {
 fn tidy_in(root: &Path, known: &Known, now: u64) -> Result<()> {
     let names: Vec<PathBuf> = std::fs::read_dir(root)?.flatten().map(|e| e.path()).collect();
     let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+    put_back(root)?;
     // 前に、消している途中で終わったもの
     for p in names.iter().filter(|p| name(p).starts_with(GONE)) {
+        if alive(p, &Running::now()?) {
+            continue;
+        }
         if let Err(e) = trial::remove(p) {
             eprintln!("garenne: {e:#}");
         }
@@ -207,17 +215,39 @@ fn take(root: &Path, dir: &Path, p: &Path) -> Result<bool> {
     }
     let mark = crate::session::random_base36(8)?;
     let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
+    // 確かめているあいだに本体が終わっても、次の回に戻せるように、元の場所を書いておく
+    let from = root.join(format!("{HELD}{mark}{FROM}"));
+    std::fs::write(&from, p.to_str().context("場所が UTF-8 でない")?)?;
     std::fs::rename(p, &held)?;
     // 中を作業フォルダにしたものは、脇の名前で見える
     let used = Running::now().map(|now| alive(dir, &now) || alive(&held, &now));
     if matches!(used, Ok(false)) && !p.exists() {
         std::fs::rename(&held, &gone)?;
+        let _ = std::fs::remove_file(&from);
         trial::remove(&gone)?;
         return Ok(true);
     }
     ensure!(!p.exists(), "片付けているあいだに作り直されたので、前のものを {} に残した", held.display());
     std::fs::rename(&held, p)?;
+    let _ = std::fs::remove_file(&from);
     used.map(|_| false)
+}
+
+/// 脇に置いたまま本体が終わったものを、元の場所に戻す(元の場所がふさがっていれば、触らない)
+fn put_back(root: &Path) -> Result<()> {
+    for from in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
+        let name = from.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let Some(held) = name.strip_suffix(FROM).filter(|n| n.starts_with(HELD)).map(|n| root.join(n)) else {
+            continue;
+        };
+        let to = PathBuf::from(std::fs::read_to_string(&from)?);
+        if held.exists() && (to.exists() || !to.starts_with(root) || std::fs::rename(&held, &to).is_err()) {
+            eprintln!("garenne: 片付けの途中のものを戻せない: {}(元は {})", held.display(), to.display());
+            continue;
+        }
+        std::fs::remove_file(&from)?;
+    }
+    Ok(())
 }
 
 /// garenne のセッション `id` のフォルダに入っている、会話の ID
@@ -308,15 +338,9 @@ fn only_built(dir: &Path, b: &Path) -> Result<bool> {
         }
         Ok(false)
     }
-    // swift が取ってきた依存は、git のリポジトリの形で入っている
-    let fetched = |d: &Path| b.ends_with(".build") && (d.ends_with("checkouts") || d.ends_with("repositories"));
-    if b.join(".git").exists() {
+    // swift が取ってきた依存も git の形で入っているが、中を直したものと見分けにくいので、残すほうに倒す
+    if has_git(b)? {
         return Ok(false);
-    }
-    for d in dirs(b).iter().filter(|d| !fetched(d)) {
-        if has_git(d)? {
-            return Ok(false);
-        }
     }
     let mut up = b.ancestors().skip(1).take_while(|a| a.starts_with(dir));
     let Some(repo) = up.find(|a| a.join(".git").exists()) else { return Ok(true) };
@@ -669,13 +693,19 @@ mod tests {
         assert!(!take(&root, &d, &d).unwrap() && d.join("claude-501/s/1/scratchpad/memo.md").exists());
         c.kill().unwrap();
         c.wait().unwrap();
-        // 脇に残したものは、次の回にも消さない
+        // 脇に残したものは、次の回にも消さない。元の場所が分かれば、戻す
         std::fs::create_dir(root.join(format!("{HELD}x"))).unwrap();
+        std::fs::create_dir_all(root.join(format!("{HELD}y/claude-501/-w/31211364-3c64"))).unwrap();
+        std::fs::write(root.join(format!("{HELD}y{FROM}")), root.join("b").to_str().unwrap()).unwrap();
+        // 途中のものは、続きの会話に渡さない
+        assert_eq!(find(&root, "new", Some("31211364-3c64")), None);
         // 消せない、前の残り(ファイルなので、フォルダとして消せない)
         std::fs::write(root.join(format!("{GONE}x")), "").unwrap();
         let known = Known { ended: ["a".to_string()].into(), done: ["a".to_string()].into() };
         tidy_in(&root, &known, crate::store::now_ms() + KEEP_MS + 60_000).unwrap();
         assert!(!d.exists() && root.join(format!("{HELD}x")).exists());
+        assert!(root.join("b/claude-501").exists() && !root.join(format!("{HELD}y{FROM}")).exists());
+        assert_eq!(find(&root, "new", Some("31211364-3c64")), Some(root.join("b")));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
