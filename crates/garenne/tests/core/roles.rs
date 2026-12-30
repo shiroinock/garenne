@@ -209,6 +209,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
             from: None,
             data: None,
             from_dir: None,
+            via: Default::default(),
             op: Op::Adopt {
                 agent: garenne::session::Agent::Claude,
                 pty: pty.into(),
@@ -226,7 +227,17 @@ fn review_role_relaunches_a_pane_agent_read_only() {
         v
     };
     let as_session = |id: &str, op: Op| {
-        raw(&core_sock, &Request { v: garenne::proto::VERSION, from: Some(id.into()), data: None, from_dir: None, op })
+        raw(
+            &core_sock,
+            &Request {
+                v: garenne::proto::VERSION,
+                from: Some(id.into()),
+                data: None,
+                from_dir: None,
+                via: Default::default(),
+                op,
+            },
+        )
     };
     let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
     let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
@@ -267,6 +278,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     assert_eq!(args[i + 1], "conv-r");
     let i = args.iter().position(|x| x == "--tools").unwrap();
     assert_eq!(args[i + 1], "Read,Grep,Glob");
+    assert!(args.windows(2).any(|a| a == ["--disallowedTools", "mcp__*"]));
     assert!(args.contains(&"--plugin-dir".to_string()), "{args:?}");
     assert_eq!(role(&a), "review");
     // 頼みは一度きり
@@ -353,6 +365,7 @@ fn core_starts_review_read_only() {
     let out = l.out("claude");
     let i = out.iter().position(|a| a == "--tools").expect("道具を絞っていない");
     assert_eq!(out[i + 1], "Read,Grep,Glob");
+    assert!(out.windows(2).any(|a| a == ["--disallowedTools", "mcp__*"]));
     assert!(!l.cli(&["start", "codex", "--role", "review"]).status.success());
     // 読むだけで立てたものは、ほかの役を付けることも、外すこともできない(外すと、読めない声かけが届くので)
     assert!(!l.cli(&["role", &r, "lead", "--relaunch"]).status.success());

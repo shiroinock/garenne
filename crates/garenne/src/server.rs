@@ -16,6 +16,7 @@ use tokio::sync::broadcast;
 
 mod adopt;
 mod board;
+mod calls;
 mod cleanup;
 mod codex_queue;
 mod deliver;
@@ -271,6 +272,10 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         eprintln!("garenne: 守る枠の置き場を書いておけない: {e:#}");
     }
     let (acted, downs) = load_acted(&data_dir);
+    // 途中で落ちたとき、次の呼び出しの行を書きかけの行につなげない
+    if let Err(e) = crate::store::read_repaired(&data_dir.join("calls.jsonl")) {
+        eprintln!("garenne: 呼び出しの記録を読み直せない: {e:#}");
+    }
     let questions = crate::question::Questions::load(&data_dir)?;
     let mut tickets = crate::ticket::Tickets::load(&data_dir)?;
     if let Err(e) = tickets.sweep() {
@@ -573,6 +578,14 @@ async fn handle_op(
     pid: Option<i32>,
     busy: Busy,
 ) -> Result<()> {
+    let call = calls::Call::new(&core.data_dir, &req);
+    let mcp = req.via == proto::Via::Mcp;
+    let reply = async |wr: &mut tokio::net::unix::OwnedWriteHalf, mut res: Response| {
+        if let Some(call) = call {
+            res.tool_recorded = call.record(&res).await && mcp;
+        }
+        send(wr, &res).await
+    };
     let req = match req.op {
         // 流し続けるだけで、読んだことにはしないので、終わるのを待たない
         Op::Follow { session } => {
@@ -589,18 +602,18 @@ async fn handle_op(
                 Ok(()) => Response { ok: true, ..Default::default() },
                 Err(e) => Response::err(format!("{e:#}")),
             };
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::Queue => {
             let res = match queue_view(&core).await {
                 Ok(q) => Response { ok: true, queue: Some(q), ..Default::default() },
                 Err(e) => Response::err(format!("{e:#}")),
             };
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::Notify { to, kind, body, ticket, .. } => {
             let res = notify_from(&core, req.v, req.from, to, kind, body, ticket).await;
-            return send(&mut wr, &res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await;
+            return reply(&mut wr, res.unwrap_or_else(|e| Response::err(format!("{e:#}")))).await;
         }
         // 役から宛て先を決めるのに持ち手に聞くので、ここで待つ
         Op::NotifyRole { role, kind, body, ticket } => {
@@ -622,7 +635,7 @@ async fn handle_op(
             }
             .await
             .unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::NotifyUp { kind, body, ticket } => {
             let from = req.from.clone();
@@ -637,14 +650,14 @@ async fn handle_op(
             }
             .await
             .unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::ScreenSocket => {
             let res = match &core.screen_sock {
                 Some(p) => Response { ok: true, screen: Some(p.to_string_lossy().into_owned()), ..Default::default() },
                 None => Response::err("この本体は画面用の口で待てていない(理由は本体の記録にある)"),
             };
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         // git と持ち手とのやりとりがあるので、ここで待つ
         Op::TaskNew { .. }
@@ -656,7 +669,7 @@ async fn handle_op(
         | Op::Decisions { .. } => {
             let from = req.from.clone();
             let res = task_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::Ask { .. }
         | Op::AskPermit { .. }
@@ -667,15 +680,15 @@ async fn handle_op(
         | Op::Asks => {
             let from = req.from.clone();
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::Ticket { act } => {
             let res = ticket_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::Scope { act } => {
             let res = scope_op(&core, act, req.from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         Op::Remind { source } => {
             let res = remind::remind(&core, source, req.from).await;
@@ -687,7 +700,7 @@ async fn handle_op(
         }
         Op::Routine { act } => {
             let res = routine_op(&core, act, req.from, false).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         // 持ち手とのやりとりがあるので、ここで待つ
         Op::Start { .. }
@@ -701,7 +714,7 @@ async fn handle_op(
         | Op::Subagents { .. } => {
             let from = req.from.clone();
             let res = sessions_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
-            return send(&mut wr, &res).await;
+            return reply(&mut wr, res).await;
         }
         _ => req,
     };
@@ -712,5 +725,5 @@ async fn handle_op(
         Ok(Err(e)) => Response::err(format!("{e:#}")),
         Err(e) => Response::err(format!("本体の中で失敗した: {e}")),
     };
-    send(&mut wr, &res).await
+    reply(&mut wr, res).await
 }
