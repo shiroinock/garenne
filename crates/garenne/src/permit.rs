@@ -114,11 +114,12 @@ pub fn unusual(x: &Facts) -> Vec<String> {
 
 /// 必須の検査の中身を決めるものと、CI とリリースが呼ぶもの。検査の設定を変えなくても、ここを変えれば検査を弱められる。足し忘れは
 /// 試験で見る(`a_script_newly_called_by_the_checks_must_be_on_the_list`)
-const CALLED: [&str; 18] = [
+const CALLED: &[&str] = &[
+    // ビルドとテストに使う道具(crane・nixpkgs)の版。差し替えれば、テストを動かさずに通せる
+    "flake.lock",
     "flake.nix",
-    "licenses/check.py",
-    "licenses/default.nix",
-    "licenses/ghostty.nix",
+    // ライセンスの検査(許すライセンスの一覧も)
+    "licenses",
     "spec/check.sh",
     "scripts/accept-mcp.py",
     "scripts/app-bundle.sh",
@@ -142,7 +143,7 @@ pub(crate) fn guards(path: &str) -> bool {
     // フォルダそのものを、リンクなどに置き換えたときも
     let under = |dir: &str| p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'));
     // `scripts` や `licenses` を、フォルダごとリンクなどに置き換えたときも
-    let called = CALLED.iter().any(|c| p == *c || c.strip_prefix(&p).is_some_and(|r| r.starts_with('/')));
+    let called = CALLED.iter().any(|c| p == *c || c.strip_prefix(&p).is_some_and(|r| r.starts_with('/')) || under(c));
     under(".github") || under(".garenne") || p == "docs/security.md" || called
 }
 
@@ -212,7 +213,7 @@ mod tests {
 
     #[test]
     fn changing_the_flake_needs_a_person() {
-        assert!(guards("flake.nix") && guards("Flake.nix") && !guards("app/flake.nix"));
+        assert!(guards("flake.nix") && guards("Flake.nix") && guards("flake.lock") && !guards("app/flake.nix"));
     }
 
     #[test]
@@ -223,6 +224,7 @@ mod tests {
             "scripts/ios.sh",
             "spec/check.sh",
             "licenses/default.nix",
+            "licenses/rust.toml",
             "scripts",
         ] {
             assert!(guards(p), "{p}");
@@ -239,37 +241,49 @@ mod tests {
             "scripts/new.sh",
             "spec/merge_permit.qnt",
             "app/scripts/ci-cache.sh",
-            "flake.lock",
+            "licenses.md",
         ] {
             assert!(!guards(p), "{p}");
         }
     }
 
-    /// 名前は出るが、一覧に入れないと、わけを付けて決めたもの
-    const NOT_CHECKS: [(&str, &str); 4] = [
-        (
-            "scripts/verify-all.sh",
-            "画面の試し(app-trial.yml)が呼ぶ。人が手で始めるもので、必須の検査でもリリースでもない",
-        ),
-        ("scripts/verify.sh", "使い方の文に名前が出るだけ(ios.sh)。画面の試しからも呼ばれる"),
-        ("nix/libghostty-vt.nix", "Ghostty のソースの中のもの。版は flake.nix で決まる"),
-        ("Resources/ghostty/share/ghostty/shell-integration/bash/bash-preexec.sh", "Ghostty のソースの中のもの"),
+    /// 検査が使うが、一覧に入れないと、わけを付けて決めたもの(中のファイルも)
+    const LEFT_OUT: &[(&str, &str)] = &[
+        ("scripts/verify-all.sh", "画面の確かめ(app-trial.yml)。人が手で始めるもので、必須の検査でもリリースでもない"),
+        ("scripts/verify.sh", "画面の確かめ。使い方の文にも名前が出る"),
+        ("scripts/env.sh", "このリポジトリのファイルでない(試しの置き場に書き出すもの)"),
+        ("scripts/mcp-accept.py", "このリポジトリのファイルでない(使い方の文に出る、前の名前)"),
+        ("crates", "コードとテスト。レビューで見る"),
+        ("Cargo.toml", "コード"),
+        ("Cargo.lock", "コードの依存"),
+        ("schema", "コードから書き出したもの"),
+        ("docs/setup", "コードから書き出したもの"),
+        ("app", "コード"),
+        ("ios", "コード"),
+        ("mods", "コード"),
     ];
 
-    /// ワークフロー・flake.nix・一覧のものが呼ぶファイルは、全部一覧にある。一覧のものは、全部ある
+    /// 設計のモデル。`spec/check.sh`(検査のしかた)だけを、一覧で見る
+    const MODELS: &str = "spec";
+
+    /// ワークフロー・flake.nix・一覧のものが読み込むか呼ぶファイルは、全部、一覧にあるか、わけを付けて外してある
     #[test]
     fn a_script_newly_called_by_the_checks_must_be_on_the_list() {
         let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let read = |p: &str| std::fs::read_to_string(top.join(p)).unwrap_or_else(|e| panic!("{p}: {e}"));
-        let flows: Vec<String> = std::fs::read_dir(top.join(".github/workflows"))
-            .unwrap()
-            .map(|e| format!(".github/workflows/{}", e.unwrap().file_name().to_str().unwrap()))
-            .collect();
+        let inside = |dir: &str| -> Vec<String> {
+            let all = std::fs::read_dir(top.join(dir)).unwrap_or_else(|e| panic!("{dir}: {e}"));
+            all.map(|e| format!("{dir}/{}", e.unwrap().file_name().to_str().unwrap())).collect()
+        };
+        let flows = inside(".github/workflows");
         assert!(flows.len() >= 4, "{flows:?}");
+        let licenses = inside("licenses").into_iter().filter(|f| f.ends_with(".nix") || f.ends_with(".py"));
+        let listed = CALLED.iter().filter(|c| !["flake.lock", "licenses"].contains(c)).map(|c| c.to_string());
         let mut missing = std::collections::BTreeSet::new();
-        for from in flows.iter().map(String::as_str).chain(CALLED) {
-            for to in called_in(from, &read(from)) {
-                if !guards(&to) && !NOT_CHECKS.iter().any(|(p, _)| *p == to) {
+        for from in flows.iter().cloned().chain(licenses).chain(listed) {
+            let text = std::fs::read_to_string(top.join(&from)).unwrap_or_else(|e| panic!("{from}: {e}"));
+            for to in called_in(&from, &text) {
+                let left = |p: &str| to == p || to.strip_prefix(p).is_some_and(|r| r.starts_with('/'));
+                if !guards(&to) && to != MODELS && !LEFT_OUT.iter().any(|(p, _)| left(p)) {
                     missing.insert(format!("{to}({from} が呼ぶ)"));
                 }
             }
@@ -277,49 +291,63 @@ mod tests {
         assert!(missing.is_empty(), "検査が呼ぶのに、守りの一覧(CALLED)に無い: {missing:?}");
     }
 
-    /// `text`(`from` の中身)に出てくる、台本(`.sh`・`.py`)と、`scripts/` の中のもの、読み込む `.nix`。説明の行は見ない
+    /// `text`(`from` の中身)が読み込むか呼ぶもの。説明の行は見ない。
+    ///
+    /// `.nix` では、`./` か `../` で書いた場所の全部。ほかでは、`scripts/` の中のものと、`.sh`・`.py` で終わるもの(名前だけなら、
+    /// 同じフォルダか、ワークフローなら `scripts/` のもの)。`scripts/` の外の、拡張子の無いコマンドは見つけられない
     fn called_in(from: &str, text: &str) -> Vec<String> {
         let part = |c: char| c.is_ascii_alphanumeric() || "._-/".contains(c);
-        let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
-        let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
-        let words = lines.flat_map(|l| l.split(move |c| !part(c))).map(|w| w.trim_end_matches('.'));
-        let mut out = Vec::new();
-        for w in words {
-            let script = w.ends_with(".sh") || w.ends_with(".py") || w.ends_with(".nix");
-            let bare = w.trim_start_matches("./").trim_start_matches('/');
-            // `$root/scripts/…` のように、頭に変数が付くもの
-            let bare = bare.find("/scripts/").map_or(bare, |i| &bare[i + 1..]);
-            if bare.starts_with("scripts/") && bare.len() > "scripts/".len() {
-                out.push(bare.into());
-            } else if script && bare.contains('/') {
-                out.push(bare.into());
-            } else if script && !w.starts_with('/') && w.starts_with("./") {
-                out.push(if dir.is_empty() || from.starts_with(".github") {
-                    bare.into()
+        let own = from.rsplit_once('/').map_or("", |(d, _)| d);
+        let dir = if from.starts_with(".github") { "scripts" } else { own };
+        let join = |dir: &str, rel: &str| {
+            let mut at: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+            for p in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
+                if p == ".." {
+                    at.pop();
                 } else {
-                    format!("{dir}/{bare}")
-                });
+                    at.push(p)
+                }
+            }
+            at.join("/")
+        };
+        let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
+        let mut out = Vec::new();
+        for w in lines.flat_map(|l| l.split(move |c| !part(c))) {
+            // 文の終わりの点は落とす(`./.` は、いちばん上のフォルダ)
+            let w = if w.ends_with("/.") { w } else { w.trim_end_matches('.') };
+            let script = [".sh", ".py"].iter().any(|e| w.ends_with(e) && w.rsplit('/').next() != Some(e));
+            let at = w.find("scripts/").filter(|i| *i == 0 || w[..*i].ends_with('/'));
+            if let Some(i) = at.filter(|i| w.len() > i + "scripts/".len()) {
+                out.push(w[i..].to_string());
+            } else if from.ends_with(".nix") {
+                if w.starts_with("./") || w.starts_with("../") {
+                    out.push(join(own, w));
+                }
+            } else if script && !w.trim_start_matches(['.', '/']).contains('/') {
+                out.push(join(dir, w));
+            } else if script && !w.starts_with('/') {
+                out.push(join("", w));
             }
         }
+        out.retain(|p| !p.is_empty());
         out
     }
 
     #[test]
     fn calls_are_found_however_they_are_written() {
-        let of = |from, text| called_in(from, text);
-        assert_eq!(
-            of(".github/workflows/a.yml", "      - run: scripts/a.sh x\n      # scripts/b.sh\n"),
-            ["scripts/a.sh"]
-        );
-        assert_eq!(
-            of("flake.nix", "x = ${./scripts/a.py}; import ./licenses {}; readFile ./spec/b.sh;"),
-            ["scripts/a.py", "spec/b.sh"]
-        );
-        assert_eq!(of("flake.nix", "import ./tools/a.nix {"), ["tools/a.nix"]);
-        assert_eq!(
-            of("scripts/a.sh", "\"$root/scripts/b.sh\"\n\"${root}/scripts/tool\"\n"),
-            ["scripts/b.sh", "scripts/tool"]
-        );
+        let ci = ".github/workflows/a.yml";
+        for (from, text, want) in [
+            (ci, "      - run: scripts/a.sh x\n      # scripts/b.sh\n", &["scripts/a.sh"][..]),
+            (ci, "        working-directory: scripts\n        run: bash new.sh\n", &["scripts/new.sh"]),
+            (ci, "        run: tools/new.py\n", &["tools/new.py"]),
+            ("flake.nix", "x = ${./scripts/a.py}; import ./packaging { };", &["scripts/a.py", "packaging"]),
+            ("flake.nix", "root = ./.; src = ./crates;", &["crates"]),
+            ("licenses/default.nix", "-c ${./rust.toml} ../Cargo.lock", &["licenses/rust.toml", "Cargo.lock"]),
+            ("scripts/a.sh", "\"$root/scripts/b.sh\"\n\"${root}/scripts/tool\"\n", &["scripts/b.sh", "scripts/tool"]),
+            ("scripts/a.sh", "\"$(dirname \"$0\")/new.sh\"\n\"${here}/c.py\"\n", &["scripts/new.sh", "scripts/c.py"]),
+        ] {
+            assert_eq!(called_in(from, text), want, "{from}: {text}");
+        }
     }
 
     /// 事実の1つの値と、ふつうのマージの条件を満たすか

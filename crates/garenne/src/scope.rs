@@ -141,7 +141,7 @@ pub const RULES: [Rule; 24] = [
         Kind::MergeOther,
         Ask,
         "注意の要るマージ",
-        "上に当てはまらないマージ(CI が通らない・付いていない、直していない重い指摘や落ちた検査が残っている、守りに関わるファイル(.github/・.garenne/ の下・docs/SECURITY.md・flake.nix・CI とリリースが呼ぶスクリプト)を変える、依存の大きい版上げ。いまは、これも人が決める)",
+        "上に当てはまらないマージ(CI が通らない・付いていない、直していない重い指摘や落ちた検査が残っている、守りに関わるファイル(.github/・.garenne/ の下・docs/SECURITY.md・flake.nix・flake.lock・CI とリリースが呼ぶスクリプト)を変える、依存の大きい版上げ。いまは、これも人が決める)",
     )),
     fixed(rule(
         Kind::Tickets,
