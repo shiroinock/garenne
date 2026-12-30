@@ -572,10 +572,12 @@ extension SelfTest {
         let twice = String(got().dropFirst(empty.count))
         // 間を空けずに引用しても、同じ
         ws.focus(space: ws.current, pane: shell)
+        await rest(0.5)
         _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
         press()
-        await rest(0.1)
+        await rest(0.2)
         ws.focus(space: ws.current, pane: shell)
+        await rest(0.3)
         _ = terminal(shell).flatMap(\.surface).map { ghostty_surface_binding_action($0, "select_all", 10) }
         press()
         await rest(1)

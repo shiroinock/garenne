@@ -39,8 +39,8 @@ struct PicturedText {
     /// 1つの文で読む数
     private static let limit = 40
     /// 日本語や空白の入った場所(リンクは ASCII の範囲だけを拾うので)。どこまでが場所かは決めきれないので、読めたものだけを使う。
-    /// 重なるものも全部拾えるように、先読みで書く
-    private static let loose = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9/._~@-])(?=((?:~/|/)(?!/)[^\\n`\"「」]+?\\.[A-Za-z]{3,5}(?![A-Za-z0-9])))")
+    /// 重なるものも全部拾えるように、先読みで書く。`~/.local/` のようなフォルダの名前を、拡張子と取り違えない
+    private static let loose = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9/._~@-])(?=((?:~/|/)(?!/)[^\\n`\"「」]+?\\.[A-Za-z]{3,5}(?![A-Za-z0-9/])))")
 
     private static func isImage(_ t: String) -> Bool {
         (t.hasPrefix("/") || t.hasPrefix("~/")) && UTType(filenameExtension: (t as NSString).pathExtension)?.conforms(to: .image) ?? false
@@ -200,13 +200,14 @@ enum PicturesTest {
         check("split", shape("頭\n- 前:\(a)\n\n- 後:\(b)\n\n終わり") == ["頭\n- 前:\(a)\n\n- 後:\(b)", "[a/x.png,b/x.png]", "終わり"])
         check("code", shape("```\n\(a)\nx\n```\n終わり") == ["```\n\(a)\nx\n```", "[x.png]", "終わり"])
         check("unreadable", shape("\(dir)/bad.png \(dir)/none.png https://example.com/a/x.png a/x.png").isEmpty)
-        for (from, to) in [("a/x.png", "a/same/s.png"), ("b/x.png", "b/same/s.png"), ("a/x.png", "案 1.png"), ("a/x.png", "y.tif")] {
+        for (from, to) in [("a/x.png", "a/same/s.png"), ("b/x.png", "b/same/s.png"), ("a/x.png", "案 1.png"), ("a/x.png", ".local/案 2.png"), ("a/x.png", "y.tif")] {
             try? FileManager.default.createDirectory(atPath: ("\(dir)/\(to)" as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             try? FileManager.default.copyItem(atPath: "\(dir)/\(from)", toPath: "\(dir)/\(to)")
         }
         try? FileManager.default.createSymbolicLink(atPath: "\(dir)/link.png", withDestinationPath: a)
         check("parents", shape("\(dir)/a/same/s.png \(dir)/b/same/s.png").last == "[a/same/s.png,b/same/s.png]")
         check("loose", shape("見て:\(dir)/案 1.png と \(dir)/y.tif").last == "[案 1.png,y.tif]")
+        check("dot-folder", shape("見て:\(dir)/.local/案 2.png").last == "[案 2.png]")
         check("symlink", shape("\(dir)/link.png").last == "[link.png]")
         let kept = String(NoticeText.make("`cp \(a) \(b)`\n```\ncp \(a) z\n```\n`\(a)`", names: [a: "a/x.png", b: "b/x.png"]).characters)
         check("command", kept == "cp \(a) \(b)\n```\ncp \(a) z\n```\na/x.png")
