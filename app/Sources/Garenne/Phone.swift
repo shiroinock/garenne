@@ -157,9 +157,14 @@ struct PhoneWindow: View {
         } message: { _ in Text("その端末からは、すぐにつなげなくなる。使うには、もう一度登録する。") }
     }
 
+    /// 今年のものは、年を省く
     private static func used(_ d: PhoneDevice) -> String {
-        let day = { (ms: UInt64) in Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .abbreviated, time: .shortened) }
-        return "登録 \(day(d.pairedMs))" + (d.seenMs.map { " · 最後に使った \(day($0))" } ?? "")
+        let day = { (ms: UInt64) in
+            let at = Date(timeIntervalSince1970: Double(ms) / 1000)
+            let this = Calendar.current.isDate(at, equalTo: .now, toGranularity: .year)
+            return at.formatted(this ? .dateTime.month().day().hour().minute() : .dateTime.year().month().day().hour().minute())
+        }
+        return "登録 \(day(d.pairedMs))" + (d.seenMs.map { "\n最後に使った \(day($0))" } ?? "")
     }
 }
 
