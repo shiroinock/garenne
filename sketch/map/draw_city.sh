@@ -30,7 +30,7 @@ shot "$out/city.html" "$out/city-time-2.png" "$base&t=$((last / 2))" &
 wait
 # 交通(数が traffic/ にあり、時点が合うときだけ、重なって写る)
 shot "$out/city.html" "$out/traffic.png" "over=traffic" &
-shot "$out/city.html" "$out/traffic-busy.png" "over=traffic&zoom=3&at=${BUSY:-gate}" &
+shot "$out/city.html" "$out/traffic-busy.png" "over=traffic&zoom=3&at=${BUSY:-merge}" &
 shot "$out/city.html" "$out/traffic-select.png" "over=traffic&sel=${PICK:-session}" &
 wait
 shot "$out/city.html" "$out/traffic-core.png" "over=traffic&kind=1" &

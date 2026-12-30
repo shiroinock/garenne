@@ -45,7 +45,7 @@ function panels() {
 function sheet() {
   const city = DATA.cities[0], end = city.marks.length - 1, view = $("view");
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-  const known = (name) => { const i = city.buildings.findIndex((b) => b[0] === name || label(b[0]) === name); return i < 0 ? null : i; };
+  const known = (name) => { const i = city.buildings.findIndex((b) => b[0] === name || label(b[0]) === name || called(city, city.buildings.indexOf(b)) === name); return i < 0 ? null : i; };
   let way = want.get("way") in city.plans ? want.get("way") : Object.keys(city.plans)[0];
   let t = want.has("t") ? clamp(+want.get("t") || 0, 0, end) : end;
   let sel = want.has("sel") ? known(want.get("sel")) : null, hover = null;
@@ -121,7 +121,7 @@ function sheet() {
     box.innerHTML = `<h2></h2><p></p><table>${row("行数", num(n.code))}${row("頼られている数", n.used + (tests ? `(ほかに試験 ${tests})` : ""))}${row("頼っている数", out.length)}${row("中の関数と型", n.items)}${row("循環", n.ring ? n.ring + " 棟の輪の中" : "外")}${shown().flatMap((v) => v.rows?.({ city, town }, i) || []).map((r) => row(...r)).join("")}</table>${out.length ? "<h3>頼っている先(名前が出てくる回数)</h3><ul></ul>" : ""}`;
     box.querySelector("h2").textContent = b[0].split("/").pop();
     box.querySelector("p").textContent = `${b[0]}・${KIND_NAME[b[2]]}`;
-    for (const [, j, c] of out.slice(0, 6)) { const li = document.createElement("li"); li.textContent = `${label(city.buildings[j][0])}(${c})`; box.querySelector("ul").append(li); }
+    for (const [, j, c] of out.slice(0, 6)) { const li = document.createElement("li"); li.textContent = `${called(city, j)}(${c})`; box.querySelector("ul").append(li); }
     if (out.length > 6) { const li = document.createElement("li"); li.textContent = `ほか ${out.length - 6}`; box.querySelector("ul").append(li); }
     box.hidden = false;
     $("panel").hidden = true;
@@ -147,14 +147,23 @@ function sheet() {
     city.marks.forEach((x, i) => { ctx.globalAlpha = i === t ? 1 : 0.45; ctx.fillStyle = i === t ? C.ink : C.line; const h = (H - 2) * (x[4] / top); ctx.fillRect(8 + i * step - 3, H - h, 6, h); });
   }
 
-  // 凡例・題字欄・物差しを避けて、いちばん大きく入る縮尺と場所を探す
+  // 重ねるものの欄は、右上か、凡例の隣。街が大きく入るほうへ
+  function best(W, H) {
+    if (!shown().some((v) => v.panel)) return search(W, H, [0, 0, 0, 0]);
+    const box = $("panel"), L = $("legend").offsetWidth - 2, w = 358;
+    room = Math.max(box.offsetHeight + 14, room); // 引っ込んでいても空けておく(選ぶたびに街が動かないように)
+    const right = search(W, H, [W - w, 0, W, room]), left = search(W, H, [L, 0, L + w, room]), side = left.scale > right.scale * 1.03;
+    box.style.left = side ? L + "px" : "auto";
+    box.style.right = side ? "auto" : "-1px";
+    return side ? left : right;
+  }
+
+  // 凡例・題字欄・物差しと hole を避けて、いちばん大きく入る縮尺と場所を探す
   let room = 0;
   const fits = new Map();
-  function best(W, H) {
-    const holes = [$("legend"), $("block"), $("panel")].map((b) => [b.offsetWidth + 14, b.offsetHeight + 14]);
-    if (shown().some((v) => v.panel)) holes[2] = [358, room = Math.max(holes[2][1], room)]; // 引っ込んでいても空けておく(選ぶたびに街が動かないように)
-    else holes[2] = [0, 0];
-    const key = [way, W, H, holes].join();
+  function search(W, H, hole) {
+    const holes = [$("legend"), $("block")].map((b) => [b.offsetWidth + 14, b.offsetHeight + 14]);
+    const key = [way, W, H, holes, hole].join();
     if (fits.has(key)) return fits.get(key);
     const pts = city.plans[way].boxes.flatMap((b, i) => {
       const h = Math.max(...city.buildings[i][3].map((s) => s[8] || 0));
@@ -167,7 +176,7 @@ function sheet() {
         const ox = (sx * i) / 10 - x0 * scale, oy = (sy * j) / 10 - y0 * scale;
         if (pts.every(([u, v]) => {
           const x = u * scale + ox, y = v * scale + oy;
-          return !(x < holes[0][0] && y < holes[0][1]) && !(x > W - holes[1][0] && y > H - holes[1][1]) && !(x > W - holes[2][0] && y < holes[2][1]) && !(x < 104 && y > H * 0.55) && y > 26;
+          return !(x < holes[0][0] && y < holes[0][1]) && !(x > W - holes[1][0] && y > H - holes[1][1]) && !(x > hole[0] && x < hole[2] && y < hole[3]) && !(x < 104 && y > H * 0.55) && y > 26;
         })) { fits.set(key, { scale, ox, oy }); return fits.get(key); }
       }
     }
@@ -231,7 +240,7 @@ function sheet() {
     for (const [d, list] of groups) {
       const g = document.createElement("optgroup");
       g.label = city.districts[d][1];
-      for (const i of list) g.append(new Option(`${label(city.buildings[i][0])}(${num(town.now[i].code)}行)`, i));
+      for (const i of list) g.append(new Option(`${called(city, i)}(${num(town.now[i].code)}行)`, i));
       pickBox.append(g);
     }
     pickBox.value = sel != null && town.now[sel] ? sel : "";

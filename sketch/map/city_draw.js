@@ -25,6 +25,20 @@ function label(p, kind) {
 // どれも、無くてよい(key と title のほか)。g は drawCity が作る、描くための道具
 const OVERLAYS = [];
 
+// 街の中で、ほかと取り違えない呼び名。同じ呼び名の建物があれば、上のフォルダを添える
+const nameCache = new Map();
+function called(city, i) {
+  if (!nameCache.has(city)) {
+    const plain = city.buildings.map((b) => label(b[0], b[2])), count = new Map();
+    for (const s of plain) count.set(s, (count.get(s) || 0) + 1);
+    nameCache.set(city, plain.map((s, j) => {
+      const up = city.buildings[j][0].split("/").slice(0, -1).filter((x) => !["src", "Sources", "crates"].includes(x)).pop();
+      return count.get(s) > 1 && up && !s.includes("/") ? up + "/" + s : s;
+    }));
+  }
+  return nameCache.get(city)[i];
+}
+
 function colors() {
   const css = getComputedStyle(document.documentElement);
   return Object.fromEntries(["paper", "land", "road", "ink", "soft", "line", "rust", "mac", "iphone", "test", "tool", "knot", "field", "grass", "flow", "glow"].map((k) => [k, css.getPropertyValue("--" + k).trim()]));
@@ -308,7 +322,7 @@ function drawCity(papers, W, H, city, way, town, o) {
   for (const [s, x, y] of g.notes) put(s, x, y, 14, C.ink, [[0, 5], [0, -12], [0, 20], [26, 5], [-26, 5], [0, -34], [44, -20], [-44, -20], [0, 44]], "bold", true);
   const extra = sel == null ? over.flatMap((v) => v.names?.(g) || []).filter((i) => now[i]) : [];
   if (extra.length) named = [...new Set([...extra, ...named.slice(0, 6)])];
-  for (const i of named) put(label(city.buildings[i][0], city.buildings[i][2]), ...roofAt(i), i === sel ? 19 : 15, C.ink, around, "bold");
+  for (const i of named) put(called(city, i), ...roofAt(i), i === sel ? 19 : 15, C.ink, around, "bold");
   if (sel == null) {
     const mass = new Map();
     now.forEach((n, i) => { if (n) { const d = city.buildings[i][1], m = mass.get(d) || [0, 0]; mass.set(d, [m[0] + 1, m[1] + n.code]); } });

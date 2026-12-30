@@ -89,7 +89,7 @@ if (typeof OVERLAYS !== "undefined") (() => {
     const [p, q] = [pts[Math.max(0, i - 1)], pts[Math.min(pts.length - 1, i + 1)]], l = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
     return [x + ((q[1] - p[1]) / l) * d, y - ((q[0] - p[0]) / l) * d];
   });
-  const band = (n, k) => (0.7 + n * 0.4) * Math.min(k, 5);
+  const band = (n, k) => (0.7 + 0.046 * n * n) * Math.min(k, 5);
 
   function streets(g, d) {
     const { ctx, C, k, path, sel } = g, net = d.nets[g.way], lines = net.lines.map((l) => trace(g, l));
@@ -111,7 +111,7 @@ if (typeof OVERLAYS !== "undefined") (() => {
       for (const s of [1, -1]) { path(beside(pts, (s * w) / 2), false); ctx.stroke(); }
     });
     ctx.lineCap = "round"; // 帯:段が上がるほど太く、濃い
-    for (let n = 1; n <= TOPMOST; n++) strokes((e) => level(load(mine, e)) === n, () => { ctx.strokeStyle = C.flow; ctx.globalAlpha = 0.22 + 0.065 * n; ctx.lineWidth = band(n, k); });
+    for (let n = 1; n <= TOPMOST; n++) strokes((e) => level(load(mine, e)) === n, () => { ctx.strokeStyle = C.flow; ctx.globalAlpha = Math.min(1, 0.18 + 0.07 * n); ctx.lineWidth = band(n, k); });
     ctx.lineCap = "butt";
   }
 
@@ -214,7 +214,7 @@ if (typeof OVERLAYS !== "undefined") (() => {
         ...b[5].slice(0, 2).map(([f, n, mean]) => ["記録 " + f, `${num(n)}回・平均 ${size(mean)}`])];
     },
     panel(box, city, town, change) {
-      const d = of(city), name = (i) => label(...city.buildings[i].slice(0, 1), city.buildings[i][2]), el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+      const d = of(city), name = (i) => called(city, i), brief = (i) => label(city.buildings[i][0], city.buildings[i][2]), el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
       box.replaceChildren(el("h2", "交通"));
       if (d.at !== town.t) {
         box.append(el("p", `この時点の交通は測っていない。測ったのは ${city.marks[d.at][1]}(${d.commit})だけ。`));
@@ -231,17 +231,19 @@ if (typeof OVERLAYS !== "undefined") (() => {
         const x = j * 53 + 2, from = STEP ** (n - 1), text = from >= 1e4 ? num(Math.round(from / 1e4)) + "万" : num(from);
         let c = "";
         for (let s = 5; s < 46; s += Math.max(9.5, space(n))) c += `M${x + s} 14h5`;
-        return `<path d="M${x} 14h48" stroke="var(--flow)" stroke-width="${band(n, 2.3)}" opacity="${0.22 + 0.065 * n}"/><path d="${c}" stroke="var(--glow)" stroke-width="2.6"/><text x="${x + 24}" y="41" text-anchor="middle" font-size="13" fill="var(--ink)">${text}〜</text>`;
+        return `<path d="M${x} 14h48" stroke="var(--flow)" stroke-width="${band(n, 2)}" opacity="${Math.min(1, 0.18 + 0.07 * n)}"/><path d="${c}" stroke="var(--glow)" stroke-width="2.6"/><text x="${x + 24}" y="41" text-anchor="middle" font-size="13" fill="var(--ink)">${text}〜</text>`;
       }).join("") + "</svg>";
       box.append(scale, el("p", `${unit() === "回" ? "回数" : "1万回のうちの回数"}。1段で4倍、ここには1段おきに出す`));
       const table = (title, rows) => { box.append(el("h3", title)); const t = el("table"); for (const r of rows) { const tr = el("tr"); r.forEach((c) => tr.append(el("td", c))); t.append(tr); } box.append(t); };
       table("いちばん混む道(幅は、どれも測れていない)", busiest(d, pick, 5).map(([v, i], n) => [`${rank(n)} ${name(d.roads[i][0])} → ${name(d.roads[i][1])}`, times(v) + unit()]));
       const totals = totalsOf(d), mouths = d.roads.filter((r) => r[5]).map((r) => [r, blend(r[3], totals, pick.kind, pick.mix)]).sort((p, q) => p[0][5][2] - q[0][5][2] || q[1] - p[1]);
       const odd = oddRoads(mouths.map(([r, v]) => [r[5][2], v]));
-      if (mouths.length) table("幅の分かる道(細い順。1回の平均バイト)", mouths.map((m, j) => [`${j === odd.tight ? "◆ " : j === odd.loose ? "◇ " : ""}${m[0][5][0] === "core" ? "本体の口" : "持ち手の口"} ${name(m[0][0])}→${name(m[0][1])}`, size(m[0][5][2]), m[1] > 0 ? times(m[1]) + unit() : "通らない"]));
+      if (mouths.length) table("幅の分かる道(細い順。1回の平均バイト)", mouths.map((m, j) => [`${j === odd.tight ? "◆ " : j === odd.loose ? "◇ " : ""}${m[0][5][0] === "core" ? "本体の口" : "持ち手の口"} ${brief(m[0][0])}→${brief(m[0][1])}`, size(m[0][5][2]), m[1] > 0 ? times(m[1]) + unit() : "通らない"]));
       if (odd.tight != null || odd.loose != null) box.append(el("p", "◆ 細いのに混む ◇ 広いのに空く(この表の中で比べて)"));
       const idle = closed(d, pick);
       table(`試験が通っていない建物 ${idle.length} 棟`, idle.length ? idle.slice(0, 5).map(([i, n]) => [name(i), `関数 ${n}`]).concat(idle.length > 5 ? [[`ほか ${idle.length - 5} 棟`, ""]] : []) : [["無い", ""]]);
+      const dim = Object.entries(d.buildings).map(([i, b]) => [+i, b[0] - passed(b, pick), b[0]]).filter(([, n, all]) => n > 0 && n < all).sort((p, q) => q[1] - p[1] || p[0] - q[0]);
+      if (dim.length && idle.length < 4) table("通っていない関数の多い建物(一部は通っている)", dim.slice(0, 3).map(([i, n, all]) => [name(i), `${all} のうち ${n}`]));
     },
     want(q) { if (q.has("kind")) pick.kind = +q.get("kind"); if (q.has("mix")) pick.mix = q.get("mix"); },
   });
