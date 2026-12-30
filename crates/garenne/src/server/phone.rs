@@ -925,9 +925,10 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
     let asks = tokio::task::spawn_blocking(move || {
         let shown = |a: crate::ask::Ask| {
             let from = a.from.as_deref().map(|f| format!("{} から", names.who(Some(f))));
-            // リードが自分の仕事について聞いたものは、題を2度書かない
+            // 呼び名に同じ仕事の名前が入っていれば、2度書かない
+            let own = from.as_deref().zip(a.task.as_deref()).is_some_and(|(f, t)| names.says(f, t));
             let source = match (&a.title, from) {
-                (Some(t), Some(f)) if f.contains(t.as_str()) => f,
+                (Some(_), Some(f)) if own => f,
                 (t, f) => t.iter().chain(&f).cloned().collect::<Vec<_>>().join(" · "),
             };
             AskShown {

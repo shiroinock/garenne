@@ -23,6 +23,7 @@ mod flows;
 mod gate_steps;
 mod load;
 mod merge_steps;
+mod naming;
 mod page;
 mod phone;
 mod pty;
@@ -56,6 +57,7 @@ use flows::*;
 use gate_steps::*;
 use load::*;
 use merge_steps::*;
+use naming::*;
 use page::*;
 use phone::*;
 use pty::*;
@@ -364,6 +366,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = load_poll_interval() {
         tokio::spawn(watch_load(core.clone(), every));
+    }
+    if let Some(every) = names_poll_interval() {
+        tokio::spawn(watch_names(core.clone(), every));
     }
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
