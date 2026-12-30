@@ -297,7 +297,7 @@ pub async fn attach(path: &Path, id: &str) -> Result<Option<u32>> {
 }
 
 /// 枠を1つ読む。持ち手が切っていれば None
-async fn read_frame<R: tokio::io::AsyncRead + Unpin>(rd: &mut R) -> Result<Option<(u8, Vec<u8>)>> {
+pub async fn read_frame<R: tokio::io::AsyncRead + Unpin>(rd: &mut R) -> Result<Option<(u8, Vec<u8>)>> {
     let kind = match rd.read_u8().await {
         Ok(k) => k,
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),

@@ -56,6 +56,42 @@ pub(super) struct PhoneDoor {
     stages: Mutex<Stages>,
     /// 操作のつなぎを切る端末
     pub(super) cut: tokio::sync::broadcast::Sender<Cut>,
+    /// いま操作しているつなぎ(Mac の画面に見せる)
+    pub(super) operating: Operating,
+}
+
+/// いま操作しているつなぎ。番号は、つなぎごと
+#[derive(Default)]
+pub(super) struct Operating(Mutex<(u64, std::collections::BTreeMap<u64, crate::screen::OperatingView>)>);
+
+impl Operating {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, std::collections::BTreeMap<u64, crate::screen::OperatingView>)> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn add(&self, d: &Device) -> u64 {
+        let mut all = self.lock();
+        all.0 += 1;
+        let n = all.0;
+        let since_ms = crate::store::now_ms();
+        let v = crate::screen::OperatingView { device: d.id.clone(), name: d.name.clone(), since_ms, session: None };
+        all.1.insert(n, v);
+        n
+    }
+
+    pub(super) fn set(&self, n: u64, session: Option<&str>) {
+        if let Some(v) = self.lock().1.get_mut(&n) {
+            v.session = session.map(String::from);
+        }
+    }
+
+    pub(super) fn remove(&self, n: u64) {
+        self.lock().1.remove(&n);
+    }
+
+    pub(super) fn view(&self) -> Vec<crate::screen::OperatingView> {
+        self.lock().1.values().cloned().collect()
+    }
 }
 
 /// 操作のつなぎを切る相手
@@ -69,7 +105,14 @@ impl PhoneDoor {
     pub(super) fn new(rec: Phone, stages: Stages) -> Self {
         let on = tokio::sync::watch::channel(rec.on()).0;
         let cut = tokio::sync::broadcast::channel(16).0;
-        PhoneDoor { rec: Mutex::new(rec), on, at: Mutex::new(None), stages: Mutex::new(stages), cut }
+        PhoneDoor {
+            rec: Mutex::new(rec),
+            on,
+            at: Mutex::new(None),
+            stages: Mutex::new(stages),
+            cut,
+            operating: Operating::default(),
+        }
     }
 
     pub(super) fn stages(&self) -> std::sync::MutexGuard<'_, Stages> {

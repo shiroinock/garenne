@@ -5,7 +5,8 @@
 //!
 //! 切れるのは:触らないまま15分・端末の取り消し・段を下げる・口を切る(つなぎは、口の持つ作業の中で動くので、口と一緒に止まる)。
 //!
-//! いまは、確かめを通っても、できることがまだ無い(ターミナルは、この上に足す)。
+//! 確かめを通ったら、セッションの一覧を見て、1つのターミナルにつなげる。画面に出たものは、そのままのバイト列で流し、打ったものも
+//! そのまま渡す。どちらも、記録には残さない。
 
 use super::phone::{Cut, Res, with_phone};
 use super::*;
@@ -17,6 +18,7 @@ use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper_util::rt::TokioIo;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast::Receiver;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role, WebSocketConfig, frame::coding::CloseCode};
@@ -27,7 +29,7 @@ type Ws = WebSocketStream<TokioIo<Upgraded>>;
 /// 受け取る1通の上限
 const MAX_MESSAGE: usize = 16 << 10;
 
-/// 本体から端末へ
+/// 本体から端末へ。ターミナルに出たものは、これとは別に、バイナリの1通で流す
 #[derive(Serialize, JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub(super) enum OperateOut {
@@ -35,15 +37,58 @@ pub(super) enum OperateOut {
     Prove { nonce: String },
     /// 確かめが通った
     Ready,
+    /// 開けるセッション(`list` の答え)
+    Sessions { sessions: Vec<OperateSession> },
+    /// 開いた。このあとのバイナリは、このターミナルのもの。はじめに、いまの画面と履歴を戻すものが届く
+    Opened { session: String, cols: u16, rows: u16 },
+    /// 端末の大きさか、大きさを決める画面が替わった。`mine` でなければ、この大きさのまま見せる
+    Size { cols: u16, rows: u16, mine: bool },
+    /// 開いていたターミナルが終わったか、切れた(つなぎは続く)
+    Closed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<u32>,
+    },
+    /// 頼みを断った(つなぎは続く)
+    Refused { error: String },
 }
 
-/// 端末から本体へ
+/// 開けるセッション
+#[derive(Serialize, JsonSchema)]
+pub(super) struct OperateSession {
+    id: String,
+    /// 役と、している仕事
+    name: String,
+    /// working・idle・blocked など(分からなければ無し)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+}
+
+/// 端末から本体へ。打ったものは、これとは別に、バイナリの1通で送る(1通は 16 KB まで。長い貼り付けは分ける)
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub(super) enum OperateIn {
     /// `garenne-operate-v1`・つなぐ先(`アドレス:ポート`)・端末の ID・乱数を、改行でつないだ文への署名(ECDSA P-256、SHA-256。
     /// r と s を並べた 64 バイトを base64 に)
-    Proof { signature: String },
+    Proof {
+        signature: String,
+    },
+    /// 人が触った(キーを打った・押した・動かした)。15 分を数え直し、開いているターミナルの大きさを、この端末に合わせる。端末が
+    /// 自分で返す応答(問い合わせへの返事など)では送らない
+    Touch,
+    List,
+    /// ターミナルを開く(前に開いていたものは閉じる)
+    Open {
+        session: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// この端末で見せられる大きさが変わった
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+    /// 開いているターミナルを閉じる(中のものは動き続ける)
+    Close,
 }
 
 /// 切り替えを受けた、操作のつなぎの始まり
@@ -92,6 +137,8 @@ struct Session {
     why: &'static str,
     /// 書き終えるまで、本体の入れ替えを待たせる
     busy: Option<Busy>,
+    /// 画面に見せている番号
+    shown: u64,
 }
 
 impl Session {
@@ -99,7 +146,15 @@ impl Session {
     fn begin(core: Arc<Core>, device: Device, busy: Busy) -> Result<Session> {
         core.phone.stages().record(Event::Began { device: device.id.clone() })?;
         eprintln!("garenne: {} からの操作が始まった", device.name);
-        Ok(Session { core, device, why: "口が切れた", busy: Some(busy) })
+        let shown = core.phone.operating.add(&device);
+        core.touch();
+        Ok(Session { core, device, why: "口が切れた", busy: Some(busy), shown })
+    }
+
+    /// 開いているターミナルを、Mac の画面に見せる
+    fn show(&self, session: Option<&str>) {
+        self.core.phone.operating.set(self.shown, session);
+        self.core.touch();
     }
 }
 
@@ -108,6 +163,8 @@ impl Drop for Session {
         let (core, device, why) = (self.core.clone(), self.device.id.clone(), self.why.to_string());
         eprintln!("garenne: {} からの操作が終わった({why})", self.device.name);
         let busy = self.busy.take();
+        core.phone.operating.remove(self.shown);
+        core.touch();
         tokio::task::spawn_blocking(move || {
             write(&core, Event::Ended { device, why });
             drop(busy);
@@ -158,7 +215,7 @@ pub(super) async fn run(core: Arc<Core>, s: Start) {
     let why = tokio::select! {
         biased;
         why = cut_off(&mut cut, &s.device.id) => why,
-        why = serve(&mut ws) => why,
+        why = serve(&mut ws, &session) => why,
     };
     session.why = why;
     drop(session);
@@ -183,7 +240,15 @@ async fn close(mut ws: Ws, why: &str) {
 
 async fn send(ws: &mut Ws, m: &OperateOut) -> Result<(), &'static str> {
     let text = serde_json::to_string(m).map_err(|_| "本体の中で失敗した")?;
-    ws.send(Message::text(text)).await.map_err(|_| "端末が切った")
+    push(ws, Message::text(text)).await
+}
+
+/// 受け取らない端末(電波が切れた、など)を、いつまでも待たない
+async fn push(ws: &mut Ws, m: Message) -> Result<(), &'static str> {
+    match tokio::time::timeout(Duration::from_secs(20), ws.send(m)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err("端末が切った"),
+    }
 }
 
 /// 端末の鍵で確かめる。通らなければ、わけ
@@ -210,28 +275,191 @@ async fn prove(core: &Arc<Core>, ws: &mut Ws, d: &Device, at: &str) -> Result<()
 
 const LATE: &str = "触らないまま時間がたった";
 
+/// 開いているターミナル。捨てると、持ち手から離れる(中のものは動き続け、大きさは、残った画面のものに戻る)
+struct Terminal {
+    to: tokio::io::WriteHalf<BufReader<UnixStream>>,
+    from: tokio::sync::mpsc::Receiver<(u8, Vec<u8>)>,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+impl Terminal {
+    async fn open(core: &Arc<Core>, id: &str, size: (u16, u16)) -> Result<(Terminal, (u16, u16))> {
+        let want = id.to_string();
+        let rec = with_sessions(core, move |s, _| Ok(s.get(&want).cloned())).await?.context("そのセッションは無い")?;
+        if !agent_running(core, &rec).await? {
+            bail!("そのセッションは、もう動いていない");
+        }
+        let (cols, rows) = size;
+        let op = garenne_pty::proto::Op::Attach { id: rec.pty.clone(), cols, rows, follow: true };
+        let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), op);
+        let (res, stream) =
+            tokio::time::timeout(Duration::from_secs(10), ask).await.context("ターミナルの持ち手が答えない")??;
+        let (mut rd, to) = tokio::io::split(stream);
+        let (tx, from) = tokio::sync::mpsc::channel(8);
+        // 枠の途中で読むのをやめないように、読むのは別の作業にする
+        let reader = tokio::spawn(async move {
+            while let Ok(Some(f)) = garenne_pty::client::read_frame(&mut rd).await {
+                if tx.send(f).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok((Terminal { to, from, reader }, res.size.unwrap_or(size)))
+    }
+
+    async fn send(&mut self, kind: u8, body: &[u8]) -> Result<()> {
+        let frame = garenne_pty::proto::encode_frame(kind, body);
+        // 中のプログラムが読まずに詰まっていても、つなぎごと止まらないように
+        tokio::time::timeout(Duration::from_secs(5), self.to.write_all(&frame)).await??;
+        Ok(())
+    }
+}
+
+/// 次に届いた枠(開いていなければ、いつまでも待つ)
+async fn frame(t: &mut Option<Terminal>) -> Option<(u8, Vec<u8>)> {
+    match t {
+        Some(t) => t.from.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn list(core: &Arc<Core>) -> Result<OperateOut> {
+    let names = super::board::Names::load(core).await?;
+    let of = |s: proto::SessionView| OperateSession {
+        name: names.who(Some(&s.rec.id)),
+        state: s.activity.map(|a| a.state),
+        id: s.rec.id,
+    };
+    let all = views(core).await?.into_iter().filter(|s| s.state == "running");
+    Ok(OperateOut::Sessions { sessions: all.map(of).collect() })
+}
+
+/// 大きさとして使えるか(0 や、桁違いのもので、中のプログラムと持ち手を困らせない)
+fn fits(cols: u16, rows: u16) -> bool {
+    (2..=500).contains(&cols) && (1..=300).contains(&rows)
+}
+
 /// 確かめを通ったつなぎ。終わったわけを返す
-async fn serve(ws: &mut Ws) -> &'static str {
+async fn serve(ws: &mut Ws, session: &Session) -> &'static str {
+    let core = &session.core;
     if let Err(why) = send(ws, &OperateOut::Ready).await {
         return why;
     }
     let idle = shorter("GARENNE_OPERATE_IDLE_MS", IDLE);
-    // 延ばすのは、人が触ったことだけ。いまは、触れるものがまだ無いので、延びない
-    let until = Until::after(idle);
+    let mut until = Until::after(idle);
     let mut look = tokio::time::interval(idle.min(Duration::from_secs(5)));
+    let mut term: Option<Terminal> = None;
     loop {
-        tokio::select! {
-            // 眠っていたあとは、期限を先に見る
-            m = ws.next() => match m {
-                _ if until.passed() => return LATE,
-                // つながっているかを見るだけのもの(答えは、下の層が返す)
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                None | Some(Err(_) | Ok(Message::Close(_))) => return "端末が切った",
-                Some(Ok(_)) => return "この版では、まだ何も操作できない",
+        // 端末の頼みと時間切れを、流れ続ける出力より先に見る
+        let out = tokio::select! {
+            biased;
+            _ = look.tick() => if until.passed() { return LATE } else { continue },
+            m = ws.next() => {
+                // 眠っていたあとは、期限を先に見る
+                if until.passed() {
+                    return LATE;
+                }
+                match m {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    None | Some(Err(_) | Ok(Message::Close(_) | Message::Frame(_))) => return "端末が切った",
+                    Some(Ok(Message::Binary(b))) => {
+                        let Some(t) = &mut term else { continue };
+                        match t.send(garenne_pty::proto::FRAME_INPUT, &b).await {
+                            Ok(()) => continue,
+                            Err(_) => lost(&mut term, session, None),
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => match serde_json::from_str(&text) {
+                        Ok(OperateIn::Touch) => {
+                            until = Until::after(idle);
+                            let Some(t) = &mut term else { continue };
+                            match t.send(garenne_pty::proto::FRAME_OWN, &[]).await {
+                                Ok(()) => continue,
+                                Err(_) => lost(&mut term, session, None),
+                            }
+                        }
+                        Ok(OperateIn::List) => list(core).await.unwrap_or_else(|e| refused(&e)),
+                        Ok(OperateIn::Open { session: id, cols, rows }) => {
+                            until = Until::after(idle);
+                            if term.take().is_some() {
+                                session.show(None);
+                            }
+                            match open(session, &id, (cols, rows)).await {
+                                Ok((t, (cols, rows))) => {
+                                    term = Some(t);
+                                    session.show(Some(&id));
+                                    OperateOut::Opened { session: id, cols, rows }
+                                }
+                                Err(e) => refused(&e),
+                            }
+                        }
+                        Ok(OperateIn::Resize { cols, rows }) => match &mut term {
+                            Some(t) if fits(cols, rows) => {
+                                let size = garenne_pty::proto::resize_payload(cols, rows);
+                                match t.send(garenne_pty::proto::FRAME_RESIZE, &size).await {
+                                    Ok(()) => continue,
+                                    Err(_) => lost(&mut term, session, None),
+                                }
+                            }
+                            _ => continue,
+                        },
+                        Ok(OperateIn::Close) => lost(&mut term, session, None),
+                        // 確かめは1度きり。知らない頼みは、後の版のアプリのものかもしれないので、断るだけにする
+                        Ok(OperateIn::Proof { .. }) | Err(_) => OperateOut::Refused { error: "この版の本体は、その頼みを知らない".into() },
+                    },
+                }
             },
-            _ = look.tick() => if until.passed() {
-                return LATE;
-            }
+            f = frame(&mut term) => match f {
+                Some((garenne_pty::proto::OUT_DATA, b)) => {
+                    if let Err(why) = push(ws, Message::binary(b)).await {
+                        return why;
+                    }
+                    continue;
+                }
+                Some((garenne_pty::proto::OUT_SIZE, b)) if b.len() == 5 => OperateOut::Size {
+                    cols: u16::from_be_bytes([b[0], b[1]]),
+                    rows: u16::from_be_bytes([b[2], b[3]]),
+                    mine: b[4] == 1,
+                },
+                Some((garenne_pty::proto::OUT_EXIT, b)) => {
+                    let code = <[u8; 4]>::try_from(b.as_slice()).ok().map(u32::from_be_bytes);
+                    lost(&mut term, session, code)
+                }
+                Some(_) => continue,
+                None => lost(&mut term, session, None),
+            },
+        };
+        if let Err(why) = send(ws, &out).await {
+            return why;
         }
     }
+}
+
+/// 開いていたターミナルを離す
+fn lost(term: &mut Option<Terminal>, session: &Session, code: Option<u32>) -> OperateOut {
+    *term = None;
+    session.show(None);
+    OperateOut::Closed { code }
+}
+
+fn refused(e: &anyhow::Error) -> OperateOut {
+    OperateOut::Refused { error: format!("{e:#}") }
+}
+
+/// ターミナルを開く。どのセッションを開いたかを記録に書けるまで、中身は流さない(書けなければ、離す)
+async fn open(session: &Session, id: &str, size: (u16, u16)) -> Result<(Terminal, (u16, u16))> {
+    if !fits(size.0, size.1) {
+        bail!("ターミナルの大きさが使えない");
+    }
+    let got = Terminal::open(&session.core, id, size).await?;
+    let (core, device, name) = (session.core.clone(), session.device.id.clone(), id.to_string());
+    let write = move || core.phone.stages().record(Event::Opened { device, session: name });
+    tokio::task::spawn_blocking(write).await?.context("開いたことを記録に書けないので、開かない")?;
+    Ok(got)
 }

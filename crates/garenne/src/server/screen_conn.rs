@@ -365,6 +365,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                     .ok(),
                 usage: Some(core.usage.lock().unwrap_or_else(|e| e.into_inner()).all()),
                 paces: Some(core.paces.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+                operating: Some(core.phone.operating.view()).filter(|v| !v.is_empty()),
             })
         };
         match made.await {

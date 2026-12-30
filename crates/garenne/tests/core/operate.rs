@@ -180,9 +180,11 @@ fn a_signature_works_once_on_its_own_connection() {
     nonce(&mut e);
     e.send(Message::text(r#"{"t":"input","data":"ls"}"#)).unwrap();
     assert_eq!(next(&mut e).unwrap_err(), "確かめの形が違う");
-    // 確かめを通っても、いまは何も操作できない
-    a.send(Message::text(r#"{"t":"input","data":"ls"}"#)).unwrap();
-    assert_eq!(next(&mut a).unwrap_err(), "この版では、まだ何も操作できない");
+    // 確かめは1度きり。知らない頼みは断るだけで、つなぎは続く
+    for m in [json!({"t": "proof", "signature": sa}), json!({"t": "later"})] {
+        a.send(Message::text(m.to_string())).unwrap();
+        assert_eq!(next(&mut a).unwrap()["t"], "refused");
+    }
 }
 
 #[test]
@@ -276,4 +278,147 @@ fn a_session_is_on_the_record_from_start_to_end() {
     let all = record(&l, 5);
     assert_eq!((&all[3]["t"], &all[4]["t"]), (&json!("began"), &json!("ended")));
     assert_eq!(all[4]["why"], "本体を入れ替えた");
+}
+
+fn tell(ws: &mut WebSocket<TcpStream>, m: Value) {
+    ws.send(Message::text(m.to_string())).unwrap();
+}
+
+/// ターミナルの出力に `want` が出るまで読む
+fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) {
+    let mut all = Vec::new();
+    while !String::from_utf8_lossy(&all).contains(want) {
+        match ws.read().unwrap() {
+            Message::Binary(b) => all.extend_from_slice(&b),
+            m => assert!(!m.is_close(), "{m:?}"),
+        }
+    }
+}
+
+/// `t` の答えが来るまで読む(あいだの出力は捨てる)
+fn answer(ws: &mut WebSocket<TcpStream>, t: &str) -> Value {
+    loop {
+        let m = next(ws).unwrap();
+        if m["t"] == t {
+            return m;
+        }
+    }
+}
+
+#[test]
+fn a_terminal_is_seen_and_typed_into() {
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let mut ws = begin(&p, &site);
+    // 開く前に打っても、どこにも届かない
+    ws.send(Message::binary(b"nowhere\r".to_vec())).unwrap();
+    tell(&mut ws, json!({"t": "list"}));
+    let all = answer(&mut ws, "sessions");
+    let one = all["sessions"].as_array().unwrap().iter().find(|s| s["id"] == desk.as_str()).unwrap();
+    assert!(one["name"].as_str().unwrap().contains("窓口"), "{all}");
+    for bad in
+        [json!({"session": "claude-none", "cols": 40, "rows": 20}), json!({"session": desk, "cols": 0, "rows": 20})]
+    {
+        let mut m = bad;
+        m["t"] = "open".into();
+        tell(&mut ws, m);
+        answer(&mut ws, "refused");
+    }
+
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    let o = answer(&mut ws, "opened");
+    assert_eq!((&o["session"], &o["cols"], &o["rows"]), (&json!(desk), &json!(40), &json!(20)));
+    ws.send(Message::binary("ひみつの文".as_bytes().to_vec())).unwrap();
+    until_shown(&mut ws, "ひみつの文");
+    // Mac の画面に、どの端末がどれを開いているかが出る
+    let seen = |s: &mut Screen, ok: &dyn Fn(&Value) -> bool| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let snap = s.snaps.pop_front().unwrap_or_else(|| s.line());
+            if snap["t"] == "snapshot" && ok(&snap["operating"]) {
+                return;
+            }
+            assert!(Instant::now() < end, "{}", snap["operating"]);
+        }
+    };
+    seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"] == desk.as_str());
+
+    // Mac の画面が大きさを決めたら知らせ、触ると、この端末の大きさに戻る
+    let view = |c: u16, r: u16| {
+        let rec = l.sessions().into_iter().find(|s| s["id"] == desk.as_str()).unwrap();
+        let op =
+            garenne_pty::proto::Op::Attach { id: rec["pty"].as_str().unwrap().into(), cols: c, rows: r, follow: false };
+        let mut u = std::os::unix::net::UnixStream::connect(rec["pty_sock"].as_str().unwrap()).unwrap();
+        let req = serde_json::to_string(&garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op }).unwrap();
+        std::io::Write::write_all(&mut u, format!("{req}\n").as_bytes()).unwrap();
+        u
+    };
+    let mac = view(120, 50);
+    let m = answer(&mut ws, "size");
+    assert_eq!((&m["cols"], &m["rows"], &m["mine"]), (&json!(120), &json!(50), &json!(false)));
+    tell(&mut ws, json!({"t": "touch"}));
+    let m = answer(&mut ws, "size");
+    assert_eq!((&m["cols"], &m["rows"], &m["mine"]), (&json!(40), &json!(20), &json!(true)));
+    drop(mac);
+
+    // 閉じても、中のものは動き続け、つなぎも続く
+    tell(&mut ws, json!({"t": "close"}));
+    answer(&mut ws, "closed");
+    seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"].is_null());
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    answer(&mut ws, "opened");
+    until_shown(&mut ws, "ひみつの文");
+    // セッションが終わったら、そう知らせる
+    ok(&l.cli(&["stop", &desk]));
+    answer(&mut ws, "closed");
+    done(stage(&mut s, &p, false));
+    assert_eq!(next(&mut ws).unwrap_err(), "取り消された");
+    seen(&mut s, &|o| o.is_null());
+
+    // どれを開いたかは残り、打ったものと画面の中身は、どこにも残らない
+    let all = record(&l, 6);
+    let opened: Vec<_> = all.iter().filter(|e| e["t"] == "opened").map(|e| e["session"].as_str().unwrap()).collect();
+    assert_eq!(opened, [desk.as_str(), desk.as_str()]);
+    let log = std::fs::read_to_string(l.core.dir.join("log")).unwrap();
+    assert!(!log.contains("ひみつの文") && !format!("{all:?}").contains("ひみつの文"));
+}
+
+#[test]
+fn only_touching_keeps_it_open() {
+    let (l, _t) = launch_with(|_, cmd| {
+        cmd.env("GARENNE_OPERATE_IDLE_MS", "1500");
+    });
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    done(stage(&mut s, &p, true));
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let mut ws = begin(&p, &site);
+    tell(&mut ws, json!({"t": "open", "session": desk, "cols": 40, "rows": 20}));
+    answer(&mut ws, "opened");
+    // 触っているあいだは続く
+    let from = Instant::now();
+    while from.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(300));
+        tell(&mut ws, json!({"t": "touch"}));
+    }
+    // 端末が自分で返す応答(バイナリだけ)や、大きさの変更では延びない
+    let from = Instant::now();
+    ws.get_ref().set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    let why = loop {
+        let _ = ws.send(Message::binary(b"\x1b[1;1R".to_vec()));
+        let _ = ws.send(Message::text(json!({"t": "resize", "cols": 41, "rows": 20}).to_string()));
+        match ws.read() {
+            Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+        assert!(from.elapsed() < Duration::from_secs(15), "延びてしまう");
+    };
+    assert_eq!(why, "触らないまま時間がたった");
 }
