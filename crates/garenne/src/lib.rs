@@ -45,6 +45,7 @@ pub mod push;
 pub mod question;
 pub mod queue;
 pub mod recall;
+pub mod records;
 pub mod request;
 pub mod review;
 pub mod review_cmd;

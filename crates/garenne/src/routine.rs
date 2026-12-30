@@ -25,7 +25,7 @@ pub struct Config {
     /// どうなっていてほしいか(チケットの説明になる)
     pub goal: String,
     /// いつ(rrule のうち、毎日と曜日だけ)
-    #[schemars(with = "String")]
+    #[schemars(with = "String", extend("x-words" = WORDS))]
     pub when: When,
     /// 手元のリポジトリの場所(絶対パスか `~/`)
     pub repo: String,
@@ -61,7 +61,7 @@ impl Config {
 
 /// いつ。`FREQ=DAILY;BYHOUR=9` か `FREQ=WEEKLY;BYDAY=SA;BYHOUR=10`(`BYDAY` と `BYHOUR` は `,` で並べられる。`BYMINUTE` は無ければ 0)。
 /// 時刻はこの Mac の時刻
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
 pub struct When {
     /// 日曜から
@@ -70,6 +70,10 @@ pub struct When {
     hours: Vec<u8>,
     minute: u8,
 }
+
+/// 使える書き方。値の範囲も含めて、変えたらここも変える(前の版が読めるかを、[`crate::records`] が比べる)
+const WORDS: [&str; 5] =
+    ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY=SU,MO,TU,WE,TH,FR,SA", "BYHOUR=0〜23(, で並べる)", "BYMINUTE=0〜59(1つ)"];
 
 const DAYS: [(&str, &str); 7] =
     [("SU", "日"), ("MO", "月"), ("TU", "火"), ("WE", "水"), ("TH", "木"), ("FR", "金"), ("SA", "土")];
@@ -254,7 +258,7 @@ pub struct Skipped {
     pub why: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -263,7 +267,7 @@ struct Line {
     ev: Event,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
     /// 人がオンにした(そのときの中身)
@@ -326,6 +330,11 @@ impl Known {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 pub struct Routines {

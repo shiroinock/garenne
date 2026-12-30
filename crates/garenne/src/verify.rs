@@ -57,7 +57,7 @@ pub struct Evidence {
 }
 
 /// 確かめたこと1件を、人に見せる言葉で書いたもの
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Plain {
     /// 何をしてみたか
     pub tried: String,
@@ -79,7 +79,7 @@ impl Plain {
 }
 
 /// 確かめたこと1件
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Check {
     /// どの手順のものか(渡した手順の番号。1 から)
     pub procedure: u32,
@@ -125,7 +125,7 @@ pub enum Plan {
 }
 
 /// 手順が無いので飛ばすわけ
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     /// 方針に `verify` を書いた規則の当たらないファイルがある(人には「動かして確かめていない」と伝える)
