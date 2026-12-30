@@ -417,7 +417,8 @@ fn flat(root: &Value, v: &Value, out: &mut Flat) {
     out.words.extend(v["x-words"].as_array().into_iter().flatten().map(text));
     match &v["additionalProperties"] {
         Value::Bool(false) => out.closed = true,
-        m @ Value::Object(_) => out.map = Some(m.clone()),
+        // `true` は、値が何でもよい表
+        m @ (Value::Object(_) | Value::Bool(true)) => out.map = Some(m.clone()),
         _ => {}
     }
     for one in ["oneOf", "anyOf"].iter().flat_map(|k| v[k].as_array().into_iter().flatten()) {
@@ -845,6 +846,9 @@ mod tests {
         type Map = BTreeMap<String, u32>;
         assert!(!diff::<Closed, Map>().0.is_empty());
         assert_eq!(diff::<Map, Closed>().0, Vec::<String>::new());
+        type Any = BTreeMap<String, Value>;
+        assert_eq!(diff::<Map, Any>().0, ["決まっていない形"]);
+        assert_eq!(diff::<Any, Map>(), (vec![], vec![]));
         // 種類ごとの行が、1つの形になった
         #[derive(JsonSchema)]
         #[allow(dead_code)]
