@@ -100,6 +100,9 @@ pub struct QueueItem {
     pub name: String,
     pub cmd: String,
     pub heavy: bool,
+    /// ワークフローの段(ここからは、取り下げることも止めることもできない)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub step: bool,
     pub queued_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
@@ -199,6 +202,7 @@ fn item(j: &JobView, now: u64) -> QueueItem {
         name,
         cmd: cut(&j.job.cmd),
         heavy: j.job.weight == crate::queue::Weight::Heavy,
+        step: j.job.proc.is_none(),
         queued_ms: j.job.queued_ms,
         started_ms: j.job.started_ms,
         starts_ms: j.eta_ms.map(|e| now + e),

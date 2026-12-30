@@ -16,10 +16,28 @@ import SwiftUI
     /// 1度だけ聞く(試しが、作りものに差し替えるため)
     var held = false
 
+    /// 列の操作をしているもの(答えが来るまで、もう押せない)
+    @Published var busy: Set<UInt64> = []
+    /// 止めてよいか確かめているもの
+    @Published var asking: UInt64?
+    /// 列の操作が断られたわけ
+    @Published var refused: String?
+
+    func act(_ job: UInt64, _ op: ScreenRequestOp) {
+        guard let ask, busy.insert(job).inserted else { return }
+        (refused, asking) = (nil, nil)
+        Task {
+            do { _ = try await ask(op) } catch { refused = error.localizedDescription }
+            // 読み直せなくても、操作はできている(次に聞くときに直る)
+            if let m = try? await ask(.monitor).monitor { monitor = m }
+            busy.remove(job)
+        }
+    }
+
     /// 開いているあいだ、聞き続ける
     func watch() async {
         // 前に開いたときのものを、いまのものとして見せない
-        (spike, monitor, error) = (nil, nil, nil)
+        (spike, monitor, error, asking, refused) = (nil, nil, nil, nil, nil)
         while !Task.isCancelled {
             do {
                 if let ask {
@@ -330,25 +348,54 @@ private struct MonitorName: View {
 
 private struct MonitorQueue: View {
     let m: Monitor
+    @ObservedObject private var state = MonitorState.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             MonitorTitle(title: "作業のキュー", note: "動いている \(m.running.count) · 待っている \(m.waiting.count)")
+            if let e = state.refused { Label(e, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
             if m.running.isEmpty && m.waiting.isEmpty { Text("いまは無い").foregroundStyle(.secondary) }
-            ForEach(m.running, id: \.id) { row($0) { Image(systemName: "play.fill").foregroundStyle(.orange).accessibilityLabel("動いている") } }
-            ForEach(m.waiting.indices, id: \.self) { i in row(m.waiting[i]) { Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary) } }
+            ForEach(m.running, id: \.id) { i in
+                row(i) { Image(systemName: "play.fill").foregroundStyle(.orange).accessibilityLabel("動いている") } buttons: {
+                    if i.step != true { Button("止める…") { state.asking = i.id }.disabled(state.asking == i.id) }
+                }
+                if state.asking == i.id { sure(i) }
+            }
+            ForEach(Array(m.waiting.enumerated()), id: \.element.id) { n, i in
+                row(i) { Text("\(n + 1)").monospacedDigit().foregroundStyle(.secondary) } buttons: {
+                    if n > 0 { Button("先に流す") { state.act(i.id, .queueFirst(.init(job: i.id, queuedMs: i.queuedMs))) } }
+                    if i.step != true { Button("取り下げる") { state.act(i.id, .queueWithdraw(.init(job: i.id, queuedMs: i.queuedMs))) } }
+                }
+            }
             if let w = m.warning { Label(w, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
         }
     }
 
-    private func row(_ i: QueueItem, @ViewBuilder _ mark: () -> some View) -> some View {
+    private func row(_ i: QueueItem, @ViewBuilder _ mark: () -> some View, @ViewBuilder buttons: () -> some View) -> some View {
         HStack(spacing: 10) {
             mark().frame(width: 18)
             MonitorName(name: i.name, what: i.cmd)
             Spacer(minLength: 8)
             Text(MonitorText.times(i, m.nowMs)).font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+            if state.busy.contains(i.id) { ProgressView().controlSize(.small) } else { buttons().fixedSize() }
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    /// 止めてよいかの確かめ。吹き出しの中に出す(別の窓を出すと、吹き出しが閉じる)
+    private func sure(_ i: QueueItem) -> some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("「\(i.name)」の、流している途中の処理を止める。ここまでの分は、やり直しになる。頼んだエージェントには、人が止めたと伝える。")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Spacer()
+                    Button("やめておく") { state.asking = nil }
+                    Button("止める", role: .destructive) { state.act(i.id, .queueStop(.init(job: i.id, queuedMs: i.queuedMs))) }
+                }
+            }
+            .padding(6)
+        }
+        .padding(.leading, 28)
     }
 }
 
@@ -405,6 +452,32 @@ extension SelfTest {
         await rest(0.6)
         shot("2-spike")
         st.spike = nil
+        // 列の操作:押したものが、押したとおりに頼まれるか
+        let real = st.ask
+        var asked: [String] = []
+        st.ask = { op in
+            switch op {
+            case .queueFirst(let q): asked.append("first \(q.job)")
+            case .queueWithdraw(let q): throw NSError(domain: "試し", code: 1, userInfo: [NSLocalizedDescriptionKey: "もう流し始めている(試し \(q.job))"])
+            case .queueStop(let q): asked.append("stop \(q.job)")
+            default: break
+            }
+            return Reply(id: 0, monitor: full, ok: true)
+        }
+        st.asking = 1
+        await rest(0.6)
+        shot("2b-sure")
+        st.act(3, .queueFirst(.init(job: 3, queuedMs: 0)))
+        await rest(0.3)
+        check("sure-closed", st.asking == nil)
+        st.act(1, .queueStop(.init(job: 1, queuedMs: 0)))
+        await rest(0.3)
+        check("acts", asked == ["first 3", "stop 1"] && st.busy.isEmpty && st.refused == nil)
+        st.act(2, .queueWithdraw(.init(job: 2, queuedMs: 0)))
+        await rest(0.6)
+        check("refused", st.refused?.contains("もう流し始めている") == true && st.busy.isEmpty)
+        shot("2c-refused")
+        (st.ask, st.refused) = (real, nil)
         st.monitor = Monitor(bands: [], cores: 8, nowMs: now, points: points.map { LoadPoint(atMs: $0.atMs, cpu: 9, load: 3, memory: 52, swapMb: 0) }, pressure: 1, running: [], spikes: [], tops: [tops[3]], topsMs: now, waiting: [])
         await rest(1)
         shot("3-idle")
