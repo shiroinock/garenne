@@ -491,12 +491,20 @@ pub(super) async fn run_push(core: Arc<Core>) {
     // 続けてしくじったら、送るのは間を空ける(鍵が無い、つながらない、など)。答え待ちは見続ける
     let (mut failed, mut wait) = (0usize, 0u32);
     let mut said = String::new();
+    let mut stuck = false;
     loop {
         tokio::time::sleep(every).await;
         wait = wait.saturating_sub(1);
-        match push_once(&core, wait == 0).await {
+        // 印を書けなかったときも、この本体では呼ばない
+        let data = core.data_dir.clone();
+        let marked = tokio::task::spawn_blocking(move || crate::push::stopped(&data)).await.unwrap_or(true);
+        let send = wait == 0 && !marked && !stuck;
+        match push_once(&core, send).await {
             Ok(false) => {}
             Ok(true) => (failed, said) = (0, String::new()),
+            Err(e) if e.is::<crate::push::Stuck>() => {
+                stuck = !stop_push(&core, &e).await;
+            }
             Err(e) => {
                 failed += 1;
                 wait = [12, 60, 180][failed.min(3) - 1];
@@ -508,6 +516,33 @@ pub(super) async fn run_push(core: Arc<Core>) {
             }
         }
     }
+}
+
+/// op が返らないので、もう呼ばず、窓口に知らせる(人が `garenne push-check` を通すまで)。印を書けたか
+async fn stop_push(core: &Arc<Core>, why: &anyhow::Error) -> bool {
+    let data = core.data_dir.clone();
+    let marked = tokio::task::spawn_blocking(move || crate::push::stop(&data)).await;
+    let marked = match marked {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            eprintln!("garenne: {e:#}");
+            false
+        }
+        Err(_) => false,
+    };
+    let body = format!(
+        "iPhone への通知を止めた:{why:#}。くり返し窓を出さないように、もう op を呼ばない。\n\
+         人に、画面に窓が出ていないかを聞き、答えてもらってから `garenne push-check` を流す(何も送らない)。通れば、通知は自分で始め直す。"
+    );
+    eprintln!("garenne: {body}");
+    let told = match holder_of(core, crate::session::Role::Desk).await {
+        Ok(desk) => core_notify(core, desk, crate::proto::Kind::Info, body).await.map(|_| ()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = told {
+        eprintln!("garenne: 通知を止めたことを窓口に知らせられない: {e:#}");
+    }
+    marked
 }
 
 /// 1回見て、要るなら送る。送ったら true
