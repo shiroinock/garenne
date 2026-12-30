@@ -137,17 +137,22 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     Ok(out)
 }
 
+/// チケットの様子を見て、この仕事を離れたものがあれば、質問に出す(取りやめの取り消しを書く前に、本体が落ちていることがある)。鍵は、
+/// いつもタスク → チケットの順
+pub(super) async fn see_tickets(s: &StepCtx<'_>, head: &str) -> Result<()> {
+    let (c, id, h) = (s.core.clone(), s.t.id.clone(), head.to_string());
+    with_tasks(s.core, move |t| {
+        crate::recall::note_tickets(t, &c.tickets.lock().unwrap_or_else(|e| e.into_inner()), &id, &h)
+    })
+    .await
+}
+
 pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let from = tokio::time::Instant::now();
     let mut errors = 0;
     let (at, url, base, permit) = loop {
-        // チケットの様子を先に見る(取りやめの取り消しを書く前に、本体が落ちていることがある)。鍵は、いつもタスク → チケットの順
-        let (c, id, h) = (s.core.clone(), s.t.id.clone(), head.clone());
-        with_tasks(s.core, move |t| {
-            crate::recall::note_tickets(t, &c.tickets.lock().unwrap_or_else(|e| e.into_inner()), &id, &h)
-        })
-        .await?;
+        see_tickets(s, &head).await?;
         let Some(t) = now(s, n).await? else { return Ok(true) };
         let late = from.elapsed() >= gate_grace();
         let h = head.clone();

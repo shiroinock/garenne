@@ -4,10 +4,9 @@
 //! 見て決める(本体を立てずに試せる)。
 
 use crate::flow::Consent;
-use crate::task::{TaskRec, Tasks};
+use crate::task::{Refused, TaskRec, Tasks};
 use crate::ticket::{State, Ticket, Tickets};
 use anyhow::Result;
-use std::collections::BTreeSet;
 
 /// 人が、エージェントの質問かレビュー依頼に答えた。リードが、子の仕事や、もう渡した仕事のことを聞くこともあり、どの仕事のことかは
 /// 本体には分からないので、絞らずに、残っている許しを全部取り消す。許してからマージを頼むまでは、ふつう数秒なので、聞き直しは
@@ -22,10 +21,9 @@ pub fn by_answer(tasks: &mut Tasks) -> Result<()> {
 /// 取りやめる)は、関わる仕事だけ
 pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: State) -> Result<()> {
     let Some(what) = off(now) else { return Ok(()) };
-    let holder = old.assignee().map(|a| a.task.as_str());
-    let all = holder.is_some() && now != State::Assigned;
+    let all = old.assignee().is_some() && now != State::Assigned;
     let why = format!("チケット「{}」を{what}(関わりがあるかもしれないので、念のため、もう一度聞く)", old.title);
-    tasks.take_back(&why, |t| all || holder == Some(t.id.as_str()) || named(t).contains(&*old.id))
+    tasks.take_back(&why, |t| all || of(t, old))
 }
 
 /// チケットが `now` に動いたことが、マージの許しを取り消すわけになるなら、その言い方
@@ -38,35 +36,48 @@ fn off(now: State) -> Option<&'static str> {
     }
 }
 
-/// 仕事 `t` がいま進めている PR で片付けると、書いてあるチケット
-fn named(t: &TaskRec) -> BTreeSet<&str> {
-    let Some(f) = &t.flow else { return BTreeSet::new() };
-    let plan = t.prs.iter().filter(|p| f.pr.is_some() && p.url == f.pr);
-    let of = plan.flat_map(|p| p.ticket.iter().chain(&p.also));
-    f.ticket.iter().chain(of).map(String::as_str).collect()
+/// チケット `k` が、仕事 `t` のいまの PR に関わりうるか:PR かワークフローに書いてあるものと、渡したことのあるもの(書かずに、同じ PR で
+/// 直していることがある)
+fn of(t: &TaskRec, k: &Ticket) -> bool {
+    let plan = t.flow.as_ref().and_then(|f| f.pr.as_ref());
+    let plan = t.prs.iter().filter(|p| plan.is_some() && p.url.as_ref() == plan);
+    let named =
+        plan.flat_map(|p| p.ticket.iter().chain(&p.also)).chain(t.flow.iter().filter_map(|f| f.ticket.as_ref()));
+    let held = k.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == t.id));
+    held || named.into_iter().any(|id| *id == k.id)
 }
 
-/// 仕事 `t` のチケットのうち、取りやめたものと、もうこの仕事の担当でないものを、全部並べた文。どのチケットのものか書いていない仕事
-/// では、渡したことのあるものを見る。取り消しを書く前に本体が落ちていても、これで分かる
+/// 仕事 `t` のチケットのうち、取りやめたものと、もうこの仕事の担当でないものを、全部並べた文。取り消しを書く前に本体が落ちていても、
+/// これで分かる
 fn left_behind(t: &TaskRec, tickets: &Tickets) -> Option<String> {
-    let named = named(t);
-    let held = |k: &Ticket| k.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == t.id));
-    let of = |k: &&Ticket| if named.is_empty() { held(k) } else { named.contains(&*k.id) };
-    let mut all: Vec<&Ticket> = tickets.all().into_iter().filter(of).collect();
+    let mut all: Vec<&Ticket> = tickets.all().into_iter().filter(|k| of(t, k)).collect();
     all.sort_by(|a, b| a.id.cmp(&b.id));
     let left = all.into_iter().filter(|k| k.assignee().is_none_or(|a| a.task != t.id));
     let left: Vec<String> = left.filter_map(|k| Some(format!("チケット「{}」を{}", k.title, off(k.state)?))).collect();
     (!left.is_empty()).then(|| left.join("・"))
 }
 
-/// マージの段の頭で:チケットがこの仕事のものでなくなっていて、いまの様子の全部と `head` を見せたあとの許しでなければ、許しを
-/// 取り消して、質問に出す
+/// 人の言葉などのあとに、チケットのことを並べて見せてあるか
+fn shows(r: &Refused, why: &str) -> bool {
+    r.why.ends_with(why)
+}
+
+/// マージの段と、マージも一緒に聞く関門の頭で:チケットがこの仕事のものでなくなっていて、いまの様子の全部と `head` を見せたあとの
+/// 許しでなければ、許しを取り消して、質問に出す
 pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str, head: &str) -> Result<()> {
     let why = tasks.get(id).and_then(|t| {
         let why = left_behind(t, tickets)?;
         let allowed = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, head));
-        let shown = t.refused_merge.as_ref().is_some_and(|r| r.why == why);
-        (!shown || allowed && !settled(t, tickets, head)).then_some(why)
+        let shown = t.refused_merge.as_ref().is_some_and(|r| shows(r, &why));
+        if shown && (!allowed || settled(t, tickets, head)) {
+            return None;
+        }
+        // 人が言ったことは、消さずに前に置く
+        Some(match &t.refused_merge {
+            Some(r) if shown => r.why.clone(),
+            Some(r) => format!("{}・{why}", r.why),
+            None => why,
+        })
     });
     why.map_or(Ok(()), |w| tasks.object(id, &w))
 }
@@ -74,7 +85,7 @@ pub fn note_tickets(tasks: &mut Tasks, tickets: &Tickets, id: &str, head: &str) 
 /// `head` のマージを頼む直前に:チケットのことで聞くことが残っていないか(いまの様子の全部を見せたあとで、人が `head` をよいと言った
 /// なら、残っていない)
 pub fn settled(t: &TaskRec, tickets: &Tickets, head: &str) -> bool {
-    let known = |w: &str| t.refused_merge.as_ref().is_some_and(|r| r.why == w && r.allowed.as_deref() == Some(head));
+    let known = |w: &str| t.refused_merge.as_ref().is_some_and(|r| shows(r, w) && r.allowed.as_deref() == Some(head));
     left_behind(t, tickets).is_none_or(|w| known(&w))
 }
 
@@ -298,15 +309,49 @@ mod tests {
         }
     }
 
-    /// どのチケットのものか書いていない仕事では、渡したことのあるものを見る
+    /// PR にもワークフローにも書いていなくても、渡したことのあるチケットなら見る:担当から外したあとで取りやめても、聞き直す
     #[test]
-    fn work_without_a_named_ticket_looks_at_what_it_held() {
-        let mut p = Pair::new("unnamed", false);
-        let (x, y) = (p.x.clone(), p.y.clone());
-        p.allow("h");
-        p.to(&x, State::Done, None);
-        assert!(p.go("h"));
+    fn tickets_not_written_on_the_pr_are_looked_at_too() {
+        for named in [false, true] {
+            let mut p = Pair::new("unnamed", named);
+            let id = p.two.ids[0].clone();
+            let z = p
+                .ks
+                .add(serde_json::from_value(json!({"id": "", "title": "Z", "repo": "/r", "state": "todo"})).unwrap());
+            let z = z.unwrap().id;
+            p.to(&z, State::Assigned, Some(&id));
+            p.allow("h");
+            let x = p.x.clone();
+            p.to(&x, State::Done, None);
+            assert!(p.go("h"));
+            for state in [State::Todo, State::Cancelled] {
+                let old = p.ks.get(&z).unwrap().clone();
+                p.to(&z, state, None);
+                by_ticket(&mut p.two.t, &old, state).unwrap();
+                assert!(!p.go("h"), "{named} {state:?}");
+                p.allow("h");
+                assert!(p.go("h"));
+            }
+        }
+    }
+
+    /// チケットのことを足しても、人が言ったことは質問から消えない
+    #[test]
+    fn the_words_of_the_human_stay_beside_the_tickets() {
+        let mut p = Pair::new("words", true);
+        let (id, y) = (p.two.ids[0].clone(), p.y.clone());
+        p.two.t.object(&id, "人が「Y の分を外してから」と答えた").unwrap();
         p.to(&y, State::Cancelled, None);
-        assert!(!p.go("h"));
+        for _ in 0..2 {
+            assert!(!p.go("h"));
+            let why = p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().why;
+            assert_eq!(why, "人が「Y の分を外してから」と答えた・チケット「Y」を取りやめた");
+        }
+        // 別の commit を許してから戻しても、言ったことは残る
+        for head in ["h", "h2", "h"] {
+            p.allow(head);
+            assert!(p.go(head));
+        }
+        assert!(p.two.t.get(&id).unwrap().refused_merge.clone().unwrap().why.starts_with("人が「Y"));
     }
 }
