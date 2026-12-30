@@ -241,7 +241,7 @@ async fn turn_off_changed(core: &Arc<Core>) -> Result<()> {
 async fn tell_off(core: &Arc<Core>, name: &str, why: &str) -> Result<()> {
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
     let body = format!(
-        "routine {name} をオフに戻した:{why}。\nもう一度動かすなら、人が中身を確かめて、画面の「チケットと routine」(⌘⇧T)でオンにするか、ターミナルで `garenne routine on {name}` を打つ\
+        "routine {name} をオフに戻した:{why}。\nもう一度動かすなら、人が中身を確かめて、画面の「定期の作業」(⌘⇧T)でオンにするか、ターミナルで `garenne routine on {name}` を打つ\
          (セッションの中からはオンにできない)。"
     );
     core_notify_as(core, crate::TASK_SENDER, desk, crate::proto::Kind::Info, body, None).await?;

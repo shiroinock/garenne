@@ -42,7 +42,6 @@ extension SelfTest {
         log("SELFTEST start")
         await rest(1.5)
         size(1440, 900)
-        SidebarState.shared.close()
         await rest(2)
         let asks = model.asks.filter(\.onlyHuman)
         check("asks", asks.count >= 3)
@@ -389,8 +388,6 @@ extension SelfTest {
             (model.sessions[i].pane, model.sessions[i].pty) = (true, pty)
             model.sessions[i].activity = AgentStatus(state: "blocked")
             let left = ws.detached.contains(key2)
-            SidebarState.shared.open(.board)
-            await rest(0.5)
             toggle()
             st.pick(before.id)
             await rest(0.8)
@@ -399,8 +396,7 @@ extension SelfTest {
             size(700, 900)
             await rest(0.6)
             shot("8-away-narrow")
-            // サイドバーを重ねて出していても、戻したペインは隠れない。押し続けた return は、閉じたあとも、ペインに届かない
-            let covered = st.isOpen && SidebarState.shared.isOpen && SidebarState.shared.overlaid
+            // 押し続けた return は、閉じたあとも、ペインに届かない
             func post(_ type: NSEvent.EventType, _ c: String, again: Bool = false) -> Bool {
                 guard let w = window(), let e = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber, context: nil,
                                                                 characters: c, charactersIgnoringModifiers: c, isARepeat: again, keyCode: 36) else { return false }
@@ -415,7 +411,7 @@ extension SelfTest {
                 if post(.keyDown, "w", again: true) { swallowed += 1 }
             }
             _ = post(.keyUp, "\r")
-            check("bring-back-held \(swallowed) covered=\(covered)", swallowed == 8 && covered && !SidebarState.shared.isOpen && !post(.keyDown, "\r", again: true))
+            check("bring-back-held \(swallowed)", swallowed == 8 && !post(.keyDown, "\r", again: true))
             await rest(0.5)
             size(1440, 900)
             let there = if case .shell(let k) = ws.focusedPane?.content { k == key2 } else { false }
@@ -454,7 +450,6 @@ extension SelfTest {
         log("SELFTEST start")
         await rest(1.5)
         window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
-        SidebarState.shared.close()
         await until { model.asks.contains { $0.onlyHuman && $0.from != nil } }
         guard let ask = model.asks.first(where: { $0.onlyHuman && $0.from != nil }), let lead = ask.from else { return log("SELFTEST BAD no-ask") }
         func terminal() -> NSView? { ws.spaces.flatMap(\.root.panes).first { $0.content == .session(lead) }.flatMap { TerminalStore.shared.existing($0.id) } }

@@ -37,7 +37,6 @@ extension SelfTest {
         log("SELFTEST start")
         await rest(1.5)
         size(1440, 900)
-        SidebarState.shared.close()
         await rest(2)
         check("tucked-before", tucked() == [true, false])
         key("j", 38, [.command, .shift])
@@ -244,11 +243,21 @@ extension SelfTest {
             st.escape()
             await rest(0.5)
         }
-        // サイドバーで書きかけていても、頼むまで書く窓は出ない
-        BoardState.shared.adding = true
-        await rest(0.5)
-        check("no-writing", !st.writing)
-        BoardState.shared.adding = false
+        // 取りやめる:確かめを出してから。詳細を離れると、確かめは引っ込む。取りやめたら、看板に戻る
+        if let i = items().last(where: { $0.lane == .candidate }), let t = i.ticket {
+            let board = BoardState.shared
+            st.select(i.id)
+            await rest(0.5)
+            board.cancelling = t
+            await rest(0.3); shot("14-cancel")
+            st.escape()
+            check("cancel-left", board.cancelling == nil)
+            st.select(i.id)
+            await rest(0.4)
+            board.cancel(t)
+            await rest(1.5)
+            check("cancelled", st.isOpen && st.item == nil && !items().contains { $0.id == i.id } && board.errors[t.id] == nil)
+        } else { check("no-candidate", false) }
         st.writing = true
         await rest(0.8)
         BoardState.shared.draft.title = "看板から書いたもの"

@@ -126,7 +126,6 @@ enum PaletteTest {
             key(c, code, [.command, .shift])
             await wait(900)
             check("over-\(name)", !st.isOpen && shown())
-            SidebarState.shared.close()
             KanbanState.shared.close()
             OverviewState.shared.close()
             AnswerState.shared.close()

@@ -19,7 +19,7 @@ final class PaletteState: ObservableObject {
     /// 開く前にキーを受けていたもの
     private weak var before: NSResponder?
 
-    /// 後ろの画面(答えるモード・看板・ワークスペースの一覧・サイドバー)は閉じずに、上に重ねる。使った操作が、メニューから使ったのと
+    /// 後ろの画面(答えるモード・看板・ワークスペースの一覧)は閉じずに、上に重ねる。使った操作が、メニューから使ったのと
     /// 同じところで、同じように動くように(⌘P は、移る先を選ぶ画面なので閉じる)
     func open() {
         guard !isOpen else { return }

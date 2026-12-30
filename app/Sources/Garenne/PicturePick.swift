@@ -33,7 +33,7 @@ final class PicturePick: ObservableObject {
     var shown: [String] {
         let layer: PictureLayer = AnswerState.shared.isOpen ? .answer : KanbanState.shared.isOpen ? .kanban : .base
         let live = marks.allObjects.filter { m in
-            // 閉じたサイドバーは、窓の右の外に置いたままになる。送って見えなくなっただけのものは、並んでいるとみなす
+            // 送って見えなくなっただけのものは、並んでいるとみなす
             guard m.face == layer, !m.isHiddenOrHasHiddenAncestor, let w = m.window?.contentView else { return false }
             let r = m.convert(m.bounds, to: nil), all = w.convert(w.bounds, to: nil)
             return r.midX > all.minX && r.midX < all.maxX

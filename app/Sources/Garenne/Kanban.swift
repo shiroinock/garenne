@@ -20,6 +20,9 @@ enum KanbanText {
     static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "着手してよいことにする。空きができしだい、窓口がリードに渡す"
     static let unpick = "候補に戻す", unpickHelp = "着手してよいと言ったのを取り消す。もう一度選ぶまで、始まらない"
     static let said = "人の言葉"
+    static let cancel = "取りやめる…", cancelNow = "取りやめる", keep = "残す", copyId = "ID をコピー"
+    static let cancelHelp = "このチケットをやめる。戻すときは、窓口に頼む"
+    static func askCancel(_ s: TicketState) -> String { s == .assigned ? "リードに伝えて取りやめる?" : "取りやめる?" }
     static let first = "いちばん上へ", up = "上へ", down = "下へ", last = "いちばん下へ"
     static let openHere = "看板で開く", openHereHelp = "頼んだこと・PR・工程・決めたこと・報告を、時の順に見る"
 
@@ -209,7 +212,7 @@ final class KanbanState: ObservableObject {
     @Published var routine: String?
     /// 畳んだ列の全部を出しているか
     @Published var unfolded = false
-    /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
+    /// TODO を書き足す窓を出しているか
     @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
     /// 閉じたあと、列を頭まで送り直す
     let rewind = PassthroughSubject<Void, Never>()
@@ -273,6 +276,7 @@ final class KanbanState: ObservableObject {
         (isOpen, writing, writes) = (false, false, false)
         PicturePick.shared.clear()
         TaskPageState.shared.watch(nil)
+        BoardState.shared.closed()
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
         // 消えきってから、次に開くときの姿(看板の頭)に戻しておく
@@ -305,7 +309,16 @@ final class KanbanState: ObservableObject {
 
     /// 詳細なら看板に、看板なら閉じる
     func escape() {
-        if routines { routines = false } else if item != nil { (item, entry) = (nil, nil); TaskPageState.shared.watch(nil) } else { close() }
+        if routines {
+            routines = false
+            BoardState.shared.closed()
+        } else if item != nil {
+            (item, entry) = (nil, nil)
+            TaskPageState.shared.watch(nil)
+            if BoardState.shared.cancelling != nil { BoardState.shared.cancelling = nil }
+        } else {
+            close()
+        }
     }
 
     /// 定期の作業を見せる
@@ -615,9 +628,19 @@ private struct KanbanRow: View, Equatable {
                         Divider()
                         Button(KanbanText.unpick) { state.withdraw(t.id) }
                     }
+                    Divider()
+                    copy(t)
                 }
         } else {
             Button { state.select(i.id) } label: { face }.buttonStyle(.plain).help(i.title)
+                .contextMenu { if let t = i.ticket { copy(t) } }
+        }
+    }
+
+    private func copy(_ t: TicketView) -> some View {
+        Button(KanbanText.copyId) {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(t.id, forType: .string)
         }
     }
 }
@@ -771,7 +794,7 @@ private struct KanbanKeys: NSViewRepresentable {
                     DispatchQueue.main.async {
                         guard let self, KanbanState.shared.isOpen, !SwitcherState.searching, let w = self.window else { return }
                         let r = w.firstResponder
-                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || r is SidebarArea.AreaView || PaneContent.holds(r) { w.makeFirstResponder(self) }
+                        if r == nil || r === w || r is TerminalNSView || r is FocusSink.SinkView || PaneContent.holds(r) { w.makeFirstResponder(self) }
                     }
                 }
             }

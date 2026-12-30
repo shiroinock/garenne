@@ -76,7 +76,7 @@ final class OverviewState: ObservableObject {
     func open() {
         guard !isOpen else { return }
         SwitcherState.closeSearch()
-        SidebarState.shared.yield()
+        Overlays.yield()
         let ws = Workspace.shared
         PaneSnapshots.shared.take(ws.panes)
         (selected, here) = (ws.current, ws.current)
@@ -270,7 +270,6 @@ struct OverviewOverlay: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = OverviewState.shared
     @ObservedObject private var ws = Workspace.shared
-    @ObservedObject private var side = SidebarState.shared
     @AppStorage(StatusBarState.key) private var bar = true
 
     private static let gap: CGFloat = 20
@@ -289,7 +288,7 @@ struct OverviewOverlay: View {
                 let (columns, raw) = Self.fit(spaces.count + 1, in: geo.size, ratio: ratio)
                 let width = raw.rounded(.down)
                 let picture = CGSize(width: width, height: ((width - edge) * ratio + edge).rounded(.up))
-                let edges = PaneEdges(leading: true, trailing: side.reserved == 0, bottom: !bar)
+                let edges = PaneEdges(leading: true, trailing: true, bottom: !bar)
                 let margin = Self.margin(columns, width, in: geo.size.width)
                 ZStack {
                     // 動いているあいだ、下の本物と絵が二重に見えないように、ペインの場所をふさぐ
@@ -710,7 +709,7 @@ extension SelfTest {
         let normal = OverviewState.duration, frames = FrameWatch()
         var ids: [UUID] = [], sizes: [NSSize] = []
         log("SELFTEST start")
-        step(1.5) { SidebarState.shared.close(); main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 760), display: true) }
+        step(1.5) { main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 760), display: true) }
         step(2.5) { fill(2); ws.split(.horizontal) }
         step(3.5) { fill(3) }
         step(4) { ids.append(ws.current); ws.newSpace() }
@@ -812,7 +811,6 @@ extension SelfTest {
         }
         log("SELFTEST start")
         await rest(1.5)
-        SidebarState.shared.close()
         main()?.setFrame(NSRect(x: 80, y: 140, width: 1200, height: 760), display: true)
         await rest(1)
         fill(2); ws.split(.horizontal)
@@ -839,11 +837,6 @@ extension SelfTest {
         await record("busy") { st.close() }
         ws.switchTo(first)
         await rest(0.5)
-        SidebarState.shared.open(.board)
-        await rest(1)
-        await record("sidebar") { st.close() }
-        await record("sidebar-other") { st.pick(second) }
-        SidebarState.shared.close()
         // 上に知らせの出ているペイン(たたんだとき・開いたとき)。中身はペインに開いてから読まれるので、数で探す
         let model = SessionsModel.shared
         if let s = model.sessions.first(where: { $0.unread > 0 && !$0.isEnded }) {

@@ -66,13 +66,17 @@ struct KanbanRoutines: View {
             } else {
                 GeometryReader { geo in
                     HStack(spacing: 0) {
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(all) { r in
-                                    Button { state.routine = r.name } label: { RoutineLine(routine: r, picked: r.name == picked?.name) }.buttonStyle(.plain)
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(all) { r in
+                                        Button { state.routine = r.name } label: { RoutineLine(routine: r, picked: r.name == picked?.name) }.buttonStyle(.plain)
+                                    }
                                 }
+                                .padding(10)
                             }
-                            .padding(10)
+                            // ↑↓ で選んだものが、見えるところに来るように
+                            .onChange(of: picked?.name) { _, name in if let name { proxy.scrollTo(name) } }
                         }
                         .scrollBounceBehavior(.basedOnSize)
                         .frame(width: min(340, geo.size.width * 0.4))
@@ -121,28 +125,28 @@ private struct RoutineLine: View {
 private struct RoutineDetail: View {
     let routine: RoutineCard
     @ObservedObject private var board = BoardState.shared
-    /// 見せている中身。オンにするときは、読んだものをそのまま本体に渡す(読んでいるあいだに設定が変わっても、読んでいないものをオンにしない)
-    @State private var seen: RoutineConfig?
+    /// 見せているもの。オンにするときは、読んだ中身をそのまま本体に渡す(読んでいるあいだに設定が変わっても、読んでいないものをオンにしない)
+    @State private var seen: RoutineCard
 
     init(routine: RoutineCard) {
         self.routine = routine
-        _seen = State(initialValue: routine.config)
+        _seen = State(initialValue: routine)
     }
 
     var body: some View {
         let r = routine
         // オンのものは、いまの中身をそのまま見せる
-        let shown = r.on ? r.config : seen, changed = !r.on && r.config != seen
+        let shown = r.on ? r : seen, changed = !r.on && r.config != seen.config
         VStack(alignment: .leading, spacing: 14) {
-            Text(shown?.title ?? r.name).font(.title3.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            Text(shown.title).font(.title3.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if let e = r.error { Text(RoutineText.unread(e)).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
             VStack(alignment: .leading, spacing: 6) {
-                if let w = changed ? shown?.when : r.when ?? shown?.when { row(RoutineText.when, w) }
-                if let c = r.condition { row(RoutineText.condition, c) }
+                if let w = shown.when { row(RoutineText.when, w) }
+                if let c = shown.condition { row(RoutineText.condition, c) }
                 row(RoutineText.nextRun, r.nextMs.map(ShortTime.text) ?? RoutineText.idle)
                 if let l = r.last {
                     row(RoutineText.last, "\(ShortTime.text(l.atMs)) · \(l.state.label)" + (l.state == .done && l.merged?.isEmpty ?? false ? RoutineText.noPr : ""))
-                    ForEach(l.merged ?? [], id: \.title) { p in
+                    ForEach(Array((l.merged ?? []).enumerated()), id: \.offset) { _, p in
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.triangle.merge").foregroundStyle(.secondary)
                             if let u = p.url.flatMap(WebLink.url) { Button(p.title) { WebLink.open(u) }.buttonStyle(.link) } else { Text(p.title) }
@@ -154,15 +158,15 @@ private struct RoutineDetail: View {
                 }
                 if let s = r.skipped { row(RoutineText.skipped, "\(ShortTime.text(s.atMs)) · \(s.why)") }
                 if let w = r.offWhy, r.error == nil, !r.on { row(RoutineText.offWhy, w) }
-                if let c = shown { row(RoutineText.place, c.repo) }
+                if let c = shown.config { row(RoutineText.place, c.repo) }
             }
-            if let c = shown {
+            if let c = shown.config {
                 Text(RoutineText.goal).font(.headline)
                 Text(c.goal).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
             }
-            if !r.on, shown != nil { Text(changed ? RoutineText.changed : RoutineText.warning).foregroundStyle(changed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true) }
+            if !r.on, shown.config != nil { Text(changed ? RoutineText.changed : RoutineText.warning).foregroundStyle(changed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer(minLength: 0)
                 if board.busy.contains(r.name) {
@@ -170,15 +174,18 @@ private struct RoutineDetail: View {
                 } else if r.on {
                     Button(RoutineText.turnOff) { board.turnOff(r) }
                 } else if changed {
-                    Button(RoutineText.reread) { seen = r.config }
-                } else if let c = seen {
+                    Button(RoutineText.reread) {
+                        seen = r
+                        board.forget(r.name)
+                    }
+                } else if let c = seen.config {
                     Button(RoutineText.turnOn) { board.turnOn(r, c) }.buttonStyle(.borderedProminent)
                 }
             }
             FailText(key: r.name)
         }
-        // オフにしたあとは、いまの中身から読み直す
-        .onChange(of: r.on) { _, on in if !on { seen = r.config } }
+        // オンのあいだは、いまの中身を見せている。変わったのと一緒に本体がオフに戻したら、前に見せたものと比べる
+        .onChange(of: r) { _, now in if now.on { seen = now } }
     }
 
     private static let keys: CGFloat = 72
