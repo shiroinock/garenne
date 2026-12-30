@@ -289,9 +289,16 @@ async fn cut_off(cut: &mut Receiver<Cut>, id: &str) -> &'static str {
     }
 }
 
+/// わけを伝えて閉じる。読んでいないものを残したまま接続を捨てると、OS が接続を断ち、送ったわけも端末に届かないことがある。
+/// 端末が閉じ返すまで、届くものを読み捨てる(1秒まで)
 async fn close(mut ws: Ws, why: &str) {
     let frame = CloseFrame { code: CloseCode::Policy, reason: why.to_string().into() };
-    let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(Some(frame))).await;
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        if ws.close(Some(frame)).await.is_ok() {
+            while let Some(Ok(_)) = ws.next().await {}
+        }
+    })
+    .await;
 }
 
 async fn send(ws: &mut Ws, m: &OperateOut) -> Result<(), &'static str> {
