@@ -19,6 +19,8 @@ const MAGIC: &str = "garenne trial 1";
 const MAX_BYTES: u64 = 5 << 30;
 /// 記録と画面の写しを残す長さ
 const KEEP_MS: u64 = 14 * 86_400_000;
+/// 印の無い置き場の、組み立てたものを残す長さ。garenne が作ったと言い切れないので、ディスクが足りなくても短くしない
+const UNMARKED_MS: u64 = 6 * 3_600_000;
 const DAY_MS: u64 = 86_400_000;
 /// 試しの画面の写し(アプリの実行ファイル)
 const APP: &str = "app/Garenne";
@@ -204,7 +206,10 @@ fn tidy_in(root: &Path, now: u64, built_ms: u64, max: u64) -> Result<()> {
         built(&t.path, DEPTH, &mut dirs);
         !dirs.is_empty() || t.path.join(APP).exists()
     };
-    for t in list_in(root, false)?.iter().filter(|t| !t.alive && t.made_ms < now.saturating_sub(built_ms)) {
+    // 元の checkout は、印から読む。無ければ、印が無い
+    let keep = |t: &Trial| if t.root.as_os_str().is_empty() { built_ms.max(UNMARKED_MS) } else { built_ms };
+    let old = |t: &Trial| t.made_ms < now.saturating_sub(keep(t));
+    for t in list_in(root, false)?.iter().filter(|t| !t.alive && old(t)) {
         // 1つ消せなくても、残りは片付ける
         if left(t)
             && let Err(e) = trim_in(root, &t.path)
@@ -420,5 +425,20 @@ mod tests {
         drop(kid);
         tidy_in(&d, crate::store::now_ms(), BUILT_MS, u64::MAX).unwrap();
         assert!(!exe.exists());
+    }
+
+    /// 印の無い置き場は、ディスクが足りなくても、残す長さを短くしない
+    #[test]
+    fn a_trial_without_a_mark_keeps_its_old_time() {
+        let d = dir("nomark");
+        let (marked, bare) = (place(&d, "aaaaaa", "", 2), place(&d, "bbbbbb", "", 2));
+        std::fs::remove_file(bare.join(MADE)).unwrap();
+        let tidy = |hours: u64| tidy_in(&d, crate::store::now_ms() + hours * 3_600_000, 3_600_000, u64::MAX).unwrap();
+        tidy(2);
+        assert!(!marked.join("base/target").exists());
+        assert!(bare.join("base/target").exists(), "印の無いものを、早く消した");
+        tidy(7);
+        assert!(!bare.join("base/target").exists());
+        std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap()).unwrap();
     }
 }

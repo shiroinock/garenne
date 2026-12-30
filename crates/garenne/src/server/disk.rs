@@ -72,7 +72,7 @@ async fn run(core: &Arc<Core>, keep: Keep) -> Result<()> {
     let data = core.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         crate::trial::tidy(keep);
-        known.iter().for_each(|s| crate::target::tidy(s, &data, keep));
+        known.iter().filter(|s| crate::worktree::still_a_slot(s)).for_each(|s| crate::target::tidy(s, &data, keep));
     })
     .await?;
     steps::tidy_claude(core.clone(), keep, true).await;

@@ -97,12 +97,19 @@ pub fn level_now(data: &Path) -> Level {
     if every().is_none() {
         return Level::Fine;
     }
-    let limits = Limits::load().unwrap_or_else(|e| {
-        eprintln!("garenne: ディスクの線は、既定のものを使う: {e:#}");
-        Limits::default()
-    });
     let fresh = |l: &Look| crate::store::now_ms().saturating_sub(l.at_ms) < 2 * EVERY_MS;
-    Level::of(last(data).filter(fresh).map(|l| l.used()), least_free(data), &limits)
+    judge(Limits::load(), last(data).filter(fresh).map(|l| l.used()), least_free(data))
+}
+
+/// 設定が読めなければ、越えていないとみなす(人の決めた線が分からないのに、きつく消さない。設定が無いのは、既定の線)
+fn judge(limits: Result<Limits>, used: Option<u64>, free: Option<u64>) -> Level {
+    match limits {
+        Ok(l) => Level::of(used, free, &l),
+        Err(e) => {
+            eprintln!("garenne: ディスクの線が分からないので、片付けをきつくしない: {e:#}");
+            Level::Fine
+        }
+    }
 }
 
 /// きつく片付けた記録の1行(`<データの置き場>/tight.jsonl`)
@@ -479,6 +486,14 @@ mod tests {
         assert!(least_of([d.as_path(), &new].into_iter()).is_some());
         assert_eq!(least_of([d.as_path(), &bad].into_iter()), None, "分からない場所があるのに、空きを答えた");
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 設定があるのに読めなければ、きつくしない
+    #[test]
+    fn an_unreadable_config_does_not_tighten() {
+        let low = |l| judge(l, Some(500 * GB), Some(GB));
+        assert_eq!(low(Limits::parse("")), Level::Low);
+        assert_eq!(low(Limits::parse("free_gb = \"10\"")), Level::Fine, "読めない設定で、きつくした");
     }
 
     /// 線ちょうどは越えていない。空きが足りないほうが先。分からなければ、きつくしない。きついほど、残すものが少ない

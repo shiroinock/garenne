@@ -212,7 +212,7 @@ struct Running {
 impl Running {
     fn now() -> Result<Running> {
         let now = crate::process::Now::look()?;
-        let given = now.all.iter().filter_map(|(p, _)| p.env(ENV)).collect();
+        let given = now.all.iter().filter_map(|p| p.env(ENV)).collect();
         Ok(Running { now, given })
     }
 }

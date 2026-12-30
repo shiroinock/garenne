@@ -280,8 +280,10 @@ pub(crate) fn traces() -> Vec<String> {
 pub(crate) struct Now {
     /// コマンドの行と、作業フォルダ(環境を見せないものも含む)
     text: String,
-    /// それぞれと、実行ファイルの本当の場所
-    pub all: Vec<(Seen, Option<std::path::PathBuf>)>,
+    /// 引数の読めたもの
+    pub all: Vec<Seen>,
+    /// 実行ファイルの本当の場所(引数や環境が読めないものも含む)
+    exes: Vec<std::path::PathBuf>,
 }
 
 impl Now {
@@ -289,8 +291,8 @@ impl Now {
         let text = traces().join("\n");
         // 自分がいるはずなので、空なら読めていない
         anyhow::ensure!(!text.is_empty(), "動いているものを調べられない");
-        let all = seen().into_iter().map(|p| (crate::client::process_exe(p.pid), p)).map(|(e, p)| (p, e)).collect();
-        Ok(Now { text, all })
+        let exes = running().iter().filter_map(|r| crate::client::process_exe(r.pid)).collect();
+        Ok(Now { text, all: seen(), exes })
     }
 
     /// `dir` の中を使っているものがあるか:中のものを指すコマンド・中を作業フォルダにしたもの・中の実行ファイルを動かしているもの
@@ -300,12 +302,12 @@ impl Now {
         let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
         let named = [dir, &real].iter().any(|p| self.text.contains(&format!("{}/", p.display())));
         named
-            || self.all.iter().any(|(p, exe)| {
+            || self.exes.iter().any(|e| e.starts_with(&real))
+            || self.all.iter().any(|p| {
                 let to = |n: &&str| {
                     p.path(n).and_then(|d| std::fs::canonicalize(d).ok()).is_some_and(|d| d.starts_with(&real))
                 };
-                exe.as_ref().is_some_and(|e| e.starts_with(&real))
-                    || ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"].iter().any(to)
+                ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"].iter().any(to)
                     || p.argv.iter().filter_map(|a| p.place(a)).any(|a| a != real && a.starts_with(&real))
             })
     }

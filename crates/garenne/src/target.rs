@@ -113,7 +113,7 @@ fn building(slot: &Path) -> bool {
     let Ok(now) = crate::process::Now::look() else { return true };
     let real = std::fs::canonicalize(slot).unwrap_or_else(|_| slot.into());
     now.uses(&slot.join("target"))
-        || now.all.iter().any(|(p, _)| {
+        || now.all.iter().any(|p| {
             let tool = p.argv.first().and_then(|a| a.rsplit('/').next()).unwrap_or_default();
             let tool = ["cargo", "rustc", "rustdoc", "nix", "clippy"].iter().any(|t| tool.starts_with(t));
             let inside = p.cwd.as_ref().is_some_and(|d| d.starts_with(&real));
@@ -198,6 +198,9 @@ fn sweep_profile(slot: &Path, profile: &Path, now: SystemTime, keep: Keep, got: 
     let incremental = Some(profile.join("incremental")).filter(|p| real_dir(p));
     for p in incremental.iter().flat_map(|p| entries(p)) {
         let Some((name, _)) = file_name(&p).rsplit_once('-').map(|(a, b)| (a.to_string(), b)) else { continue };
+        if !is_cache(&p) {
+            continue;
+        }
         let at = entries(&p).iter().chain([&p]).map(|x| changed(x)).max().unwrap_or(now);
         kept.entry(name).or_default().push((at, p, Vec::new()));
     }
@@ -273,6 +276,13 @@ fn ours(slot: &Path, p: &Path) -> bool {
     let text = std::fs::read_to_string(p).unwrap_or_default();
     let first = text.lines().next().and_then(|l| l.split_once(": ")).and_then(|(_, s)| s.split(' ').next());
     first.is_some_and(|s| !s.is_empty() && (Path::new(s).is_relative() || Path::new(s).starts_with(slot)))
+}
+
+/// 差分の組み立ての控えか:中が、`s-…` のフォルダと、その鍵のファイルだけ
+fn is_cache(p: &Path) -> bool {
+    let all = entries(p);
+    let one = |p: &PathBuf| file_name(p).starts_with("s-") && (real_dir(p) || file_name(p).ends_with(".lock"));
+    !all.is_empty() && all.iter().all(one)
 }
 
 fn changed(p: &Path) -> SystemTime {
@@ -566,5 +576,29 @@ mod tests {
         drop(kid);
         std::fs::remove_file(&link).unwrap();
         assert!(running, "外からの cargo に気付かない");
+    }
+
+    /// 名前の形が控えと同じでも、中が cargo の作る形でなければ残す
+    #[test]
+    fn a_folder_named_like_cargos_is_kept() {
+        let s = Slot::new("named");
+        let age = |p: &str| {
+            let at = SystemTime::now() - Duration::from_secs(90 * 3600);
+            std::fs::File::open(s.at(p)).unwrap().set_modified(at).unwrap();
+        };
+        for n in ["1", "2", "3"] {
+            s.write(&format!("debug/incremental/a-06gdfbme9qus{n}/s-1/x.bin"), "x", 90);
+            age(&format!("debug/incremental/a-06gdfbme9qus{n}/s-1"));
+            age(&format!("debug/incremental/a-06gdfbme9qus{n}"));
+        }
+        for d in ["a-experiment1/notes.md", "a-experiment2/s-1/x.bin", "a-experiment2/notes.md"] {
+            s.write(&format!("debug/incremental/{d}"), "x", 90);
+        }
+        ["a-experiment1", "a-experiment2/s-1", "a-experiment2"]
+            .iter()
+            .for_each(|d| age(&format!("debug/incremental/{d}")));
+        assert_eq!(s.sweep_as(crate::disk::Level::Low).incremental, 2);
+        let kept = ["1", "2"].map(|n| s.at(&format!("debug/incremental/a-experiment{n}/notes.md")).exists());
+        assert_eq!(kept, [true; 2], "人のフォルダを、控えとして消した");
     }
 }

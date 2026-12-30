@@ -38,6 +38,25 @@ fn built(slot: &Path) {
     std::fs::write(slot.join(".gitignore"), "target\n").unwrap();
 }
 
+/// cargo が作ったのと同じ形の、部品 `a` の世代 `n`
+fn unit(slot: &Path, n: u64, hours: u64) {
+    let at = SystemTime::now() - Duration::from_secs(hours * 3600);
+    let f = format!("target/debug/.fingerprint/a-{n:016x}");
+    std::fs::create_dir_all(slot.join(&f)).unwrap();
+    let deps = |x: &str| format!("target/debug/deps/{x}");
+    for (p, text) in [
+        (format!("{f}/lib-a"), "h"),
+        (format!("{f}/lib-a.json"), "{}"),
+        (format!("{f}/dep-lib-a"), ""),
+        (format!("{f}/invoked.timestamp"), ""),
+        (deps(&format!("a-{n:016x}.d")), &*format!("/x/liba-{n:016x}.rlib: src/lib.rs\n")),
+        (deps(&format!("liba-{n:016x}.rlib")), "x"),
+    ] {
+        std::fs::write(slot.join(&p), text).unwrap();
+        std::fs::File::options().write(true).open(slot.join(&p)).unwrap().set_modified(at).unwrap();
+    }
+}
+
 /// 空きの線。大きくすれば、いつも足りない
 fn free_line(l: &Launcher, gb: u64) {
     let config = l.core.dir.join("config/garenne");
@@ -70,23 +89,7 @@ fn the_end_of_a_step_keeps_what_a_running_test_may_still_start() {
     built(&slot);
     git_in(&slot, &["add", "."]);
     git_in(&slot, &["commit", "--quiet", "-m", "無視するもの"]);
-    let unit = |n: u64, hours: u64| {
-        let at = SystemTime::now() - Duration::from_secs(hours * 3600);
-        let f = format!("target/debug/.fingerprint/a-{n:016x}");
-        std::fs::create_dir_all(slot.join(&f)).unwrap();
-        let deps = |x: &str| format!("target/debug/deps/{x}");
-        for (p, text) in [
-            (format!("{f}/lib-a"), "h"),
-            (format!("{f}/lib-a.json"), "{}"),
-            (format!("{f}/dep-lib-a"), ""),
-            (format!("{f}/invoked.timestamp"), ""),
-            (deps(&format!("a-{n:016x}.d")), &*format!("/x/liba-{n:016x}.rlib: src/lib.rs\n")),
-            (deps(&format!("liba-{n:016x}.rlib")), "x"),
-        ] {
-            std::fs::write(slot.join(&p), text).unwrap();
-            std::fs::File::options().write(true).open(slot.join(&p)).unwrap().set_modified(at).unwrap();
-        }
-    };
+    let unit = |n, hours| unit(&slot, n, hours);
     std::fs::write(slot.join("target/debug/.cargo-lock"), "").unwrap();
     unit(1, 10);
     unit(2, 2);
@@ -152,4 +155,31 @@ fn a_low_disk_tells_the_desk_once_and_empties_nothing() {
     assert!(told(idle), "{text}");
     assert_eq!([open, busy, edited].map(told), [false; 3], "使っている枠を、使っていないと知らせた: {text}");
     assert!(all.iter().all(|(s, _)| s.join("target/notes.md").exists()));
+}
+
+/// 終わった仕事の枠だった場所に、人が別のプロジェクトを置いていたら、そこは片付けない
+#[test]
+fn a_project_a_person_put_in_an_old_slot_is_kept() {
+    let l = Launcher::with_env(&[("GARENNE_DISK_POLL_MS", "200")]);
+    let all = tasks(&l, 2);
+    let (mine, slot) = (&all[0].0, &all[1].0);
+    all.iter().for_each(|(_, id)| finish(&l, id));
+    let away = mine.with_file_name("moved");
+    wait_until(&l, "枠が動かせない", || std::fs::rename(mine, &away).is_ok());
+    std::fs::create_dir(mine).unwrap();
+    git_in(mine, &["init", "--quiet"]);
+    for s in [mine, slot] {
+        built(s);
+        std::fs::write(s.join("target/debug/.cargo-lock"), "").unwrap();
+        unit(s, 1, 10);
+        unit(s, 2, 2);
+    }
+    free_line(&l, 1_000_000);
+    let old = |s: &Path| s.join("target/debug/deps/liba-0000000000000001.rlib").exists();
+    wait_until(&l, "片付かない", || !old(slot));
+    let log = l.core.data().join("tight.jsonl");
+    let lines = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
+    let seen = lines();
+    wait_until(&l, "次の回が来ない", || lines() > seen + 1);
+    assert!(old(mine), "人のプロジェクトの組み立てたものを消した");
 }
