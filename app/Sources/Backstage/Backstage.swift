@@ -9,6 +9,9 @@ import ObjectiveC
 /// - 窓は、作ったときから、壁紙より後ろの段に置く(段を上げても、前に出しても、そこから動かない)
 /// - アプリは、手前に来られず、Dock にもメニューバーにも出ない種類にする
 /// - キーの受け手・カーソル・音・クリップボードを人から取らず、ほかのアプリを開かない
+/// - ものを引く動きを始めない(始めると、macOS が、引く絵を出す窓を、画面いっぱいに、いちばん前へ出す)
+///
+/// 試しが動く Mac の違い(画面の大きさ・動きを減らす設定)で結果が変わらないように、それも、ここでそろえる。
 ///
 /// 窓は自分で撮る(WindowShot)ので、見えないところにあっても写る。ほんとうに裏にいるかは、別のプロセス(trialwatch)が見張る。
 @MainActor
@@ -37,7 +40,54 @@ public enum Backstage {
         app()
         windows()
         others()
+        machine()
+        holdDrags()
     }
+
+    /// 引き始めを受け取る、試しの側の口。無ければ、引き始めは止めるだけにする
+    public static var onDrag: (([NSDraggingItem], any NSDraggingSource) -> NSDraggingSession)?
+    /// 入り口を通らずに、macOS の引く動きに入ろうとしたもの。空でなければ、止める道が足りない(窓は出していない)
+    public private(set) static var escaped: [String] = []
+    private static var holding = false
+
+    /// 引く動きを、このあとずっと始めさせない(前に出して流すときも、試しで引くなら呼ぶ)。
+    /// 引くところだけを差し替えて戻すと、機械が遅いとき、戻したあとに引き始めが届いて、本物が始まる
+    public static func holdDrags() {
+        guard !holding else { return }
+        holding = true
+        typealias Begin = @convention(c) (AnyObject, Selector, NSArray, NSEvent, AnyObject) -> AnyObject
+        swap(NSView.self, "beginDraggingSessionWithItems:event:source:") { (_: Begin, _) in
+            { _, items, _, source in
+                guard let onDrag, let items = items as? [NSDraggingItem], let source = source as? any NSDraggingSource else {
+                    held("beginDraggingSession")
+                    return NSDraggingSession()
+                }
+                return onDrag(items, source)
+            } as @convention(block) (AnyObject, NSArray, NSEvent, AnyObject) -> AnyObject
+        }
+        // 上の入り口の先にある、窓を出すところ。macOS が変わって別の道から来ても、窓が出る前に止まる
+        typealias Image = @convention(c) (AnyObject, Selector, AnyObject?, NSPoint, NSSize, AnyObject?, AnyObject?, AnyObject?, Bool) -> Void
+        for name in ["dragImage:at:offset:event:pasteboard:source:slideBack:", "_asyncDragImage:at:offset:event:pasteboard:source:slideBack:"]
+        where class_getInstanceMethod(NSWindow.self, Selector((name))) != nil {
+            swap(NSWindow.self, name) { (_: Image, _) in
+                { _, _, _, _, _, _, _, _ in
+                    escaped.append(name)
+                    guard !probed else { return }
+                    FileHandle.standardError.write(Data("SELFTEST BAD 本物の引く動きが始まるところだった \(name)\n".utf8))
+                } as @convention(block) (AnyObject, AnyObject?, NSPoint, NSSize, AnyObject?, AnyObject?, AnyObject?, Bool) -> Void
+            }
+        }
+    }
+
+    private static var probed = false
+    /// 試しで、わざと奥の道を通す(止まったことを、BAD と書かない)
+    public static func probing(_ f: () -> Void) {
+        probed = true
+        f()
+        probed = false
+    }
+    /// わざと通したあとに、数えたものを戻す
+    public static func forgetEscaped() { escaped = [] }
 
     /// 止めたことを、道ごとに1度だけ記録に出す
     private static func held(_ what: String) {
@@ -107,6 +157,23 @@ public enum Backstage {
         drop(c, "makeKeyWindow")
         drop(c, "makeMainWindow")
         drop(c, "toggleFullScreen:")
+    }
+
+    /// 動かす Mac で違うもの
+    private static func machine() {
+        // 小さい画面でも、窓を頼まれた大きさにする(画面に収めようとすると、決まった大きさで見る試しが、別のものを見る)
+        typealias Fit = @convention(c) (AnyObject, Selector, NSRect, AnyObject?) -> NSRect
+        swap(NSWindow.self, "constrainFrameRect:toScreen:") { (_: Fit, _) in
+            { _, r, _ in r } as @convention(block) (AnyObject, NSRect, AnyObject?) -> NSRect
+        }
+        // 動きの途中を見る試しがあるので、動きは減らさない。もとの値は、記録に残す
+        typealias Still = @convention(c) (AnyObject, Selector) -> Bool
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let screen = NSScreen.main?.frame.size ?? .zero
+        FileHandle.standardError.write(Data("BACKSTAGE この Mac:視差効果を減らす=\(still) 画面=\(Int(screen.width))x\(Int(screen.height)) macOS=\(ProcessInfo.processInfo.operatingSystemVersionString)\n".utf8))
+        swap(NSWorkspace.self, "accessibilityDisplayShouldReduceMotion") { (_: Still, _) in
+            { _ in false } as @convention(block) (AnyObject) -> Bool
+        }
     }
 
     private static func others() {

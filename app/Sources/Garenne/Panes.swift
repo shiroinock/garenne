@@ -1715,7 +1715,11 @@ extension SelfTest {
             guard let w = window(), let scroll = shown()?.scrollForTest else { return false }
             // NSScrollView は、出来事の場所でなく、いまのマウスの場所を中心にする。人のマウスは動かさず、窓のほうを動かして合わせる
             let mouse = NSEvent.mouseLocation
-            w.setFrameOrigin(NSPoint(x: mouse.x - at.x, y: mouse.y - at.y))
+            let want = NSPoint(x: mouse.x - at.x, y: mouse.y - at.y)
+            w.setFrameOrigin(want)
+            await pause(0.1)
+            let off = hypot(w.frame.minX - want.x, w.frame.minY - want.y)
+            log("SELFTEST pinch マウス=\(mouse) 窓=\(w.frame) 頼んだ所からのずれ=\(Int(off)) マウスが動いた=\(NSEvent.mouseLocation != mouse)")
             for (phase, amount) in [(1, 0.0)] + amounts.map({ (2, $0) }) + [(4, 0.0)] {
                 guard let e = CGEvent(source: nil) else { return false }
                 e.type = CGEventType(rawValue: 29)!
