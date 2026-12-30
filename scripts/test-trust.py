@@ -1,0 +1,596 @@
+#!/usr/bin/env python3
+"""テストをどれだけ信頼できるかを、数で出す(測るだけで、何も止めない)
+
+    test-trust.py fetch  <フォルダ> [--repo o/r] [--last 100]     GitHub の CI の一覧とログを取る(gh を使う)
+    test-trust.py repeat <フォルダ> --times 20 [--at-once 1] [--label 空き] -- <コマンド>
+                                                                  同じ中身で、テストをくり返す
+    test-trust.py report [--runs <フォルダ>]... [--mutants <mutants.out>]... [--escapes <JSON>]
+                         [--lines <TOML>] [--json <書き先>]       表を出す。JSON にも書く
+
+渡すもの(どれも無くてよい。無いものの数は「分からない」になる)
+- --runs:fetch か repeat が作ったフォルダ。中の runs.json は
+  {"runs": [{"id", "kind": "main|pr|repeat", "label", "system", "tree", "conclusion": "success|failure", "log", "at"}]}
+  なので、よそで取ったログからも作れる(log は、フォルダからの場所。tree は、テストした commit の tree)
+- --mutants:cargo-mutants の出力のフォルダ(mutants.out)。同じ間違いを2度測ったら、気付いたほうを数える
+- --escapes:main に入ったあとで見つかった不具合を、人が拾った一覧。
+  {"prs_looked": 100, "found": [{"pr": 1, "what": "…", "why": "テストが無い"}]}
+- --lines:数ごとの線。書ける名前は、JSON の numbers と同じ
+  [flaky_tests]
+  max = 0
+  [repeats]
+  min = 20
+
+数え方
+- 揺れ:同じ中身(tree)・同じ種類の機械で、落ちも通りもしたテスト
+- 中身が変わってから落ちて、同じ中身で通ったことの無いもの(直す前の不具合かもしれないもの)は、揺れと言わず別に数える
+- 流さなかったテスト(ignored)は、通ったとも落ちたとも数えない
+- 読めないログが1つでもあれば、揺れの数は「分からない」。見えた分だけを、途中の数として添える
+- 線のどれか1つでも、分からないか、満たさなければ、全体も満たさない
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+UNKNOWN = "分からない"
+MET, NOT_MET = "満たす", "満たさない"
+
+# --- ログを読む ---
+
+# 色の印。GitHub の macOS のログでは、頭の ESC が落ちて「ok(B」になっている
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b?\(B(?=\W|$)")
+STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+# nix flake check は、流しているパッケージの名前を行の頭に付ける
+PACKAGE = re.compile(r"^([\w-]+)> ?")
+RUNNING = re.compile(r"^\s*Running (?:unittests )?(\S+) \(\S*?([^/\s]+)-[0-9a-f]+\)")
+DOC = re.compile(r"^\s*Doc-tests (\S+)")
+COUNT = re.compile(r"^running (\d+) tests?$")
+TEST = re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)\b[^<]*(?:<([\d.]+)s>)?")
+RESULT = re.compile(
+    r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?(?:finished in ([\d.]+)s)?$"
+)
+PANIC = re.compile(r"^thread '(.+?)' (?:\(\d+\) )?panicked at (\S+?):?$")
+OUTCOME = {"ok": "pass", "FAILED": "fail", "ignored": "ignored"}
+
+
+class Log:
+    """1つのログ。why があれば、読めなかった(通ったとは数えない)"""
+
+    def __init__(self):
+        self.tests = {}  # 名前 → pass / fail / ignored
+        self.seconds = {}  # 名前 → 秒(--report-time を付けて流したときだけ)
+        self.suites = {}  # テストの組 → 秒
+        self.panics = {}  # 名前 → (場所, 文)
+        self.why = None
+
+
+def read_log(text, conclusion):
+    log = Log()
+    target, suites = {}, {}  # どちらも、パッケージごと
+    cut = []
+    told = None  # 直前の行が panic の場所なら、そのテスト
+
+    def close(package):
+        s = suites.pop(package, None)
+        if s:
+            cut.append(f"{s['target']} の途中で切れている")
+
+    for raw in text.splitlines():
+        line = ANSI.sub("", STAMP.sub("", raw)).rstrip()
+        m = PACKAGE.match(line)
+        package = m.group(1) if m else ""
+        line = line[m.end() :] if m else line
+        if told:
+            log.panics[told] = (log.panics[told][0], line.strip()[:200])
+            told = None
+        if m := RUNNING.match(line):
+            close(package)
+            # 同じ src/lib.rs でも crate で分ける。tests/ は、どのパッケージから流しても同じ名前にする
+            target[package] = m.group(2) + ("" if m.group(1).startswith("src/lib") else f"({m.group(1)})")
+        elif m := DOC.match(line):
+            close(package)
+            target[package] = f"doc({m.group(1)})"
+        elif m := COUNT.match(line):
+            close(package)
+            suites[package] = {"target": target.get(package, "?"), "want": int(m.group(1)), "seen": Counter()}
+        elif m := TEST.match(line):
+            s = suites.get(package)
+            if not s:
+                continue
+            name = f"{s['target']}::{m.group(1).removesuffix(' - should panic')}"
+            log.tests[name] = OUTCOME[m.group(2)]
+            s["seen"][OUTCOME[m.group(2)]] += 1
+            if m.group(3):
+                log.seconds[name] = float(m.group(3))
+        elif m := RESULT.match(line):
+            s = suites.pop(package, None)
+            if not s:
+                continue
+            told_counts = dict(zip(("pass", "fail", "ignored"), map(int, m.group(1, 2, 3))))
+            if sum(told_counts.values()) != s["want"] or any(s["seen"][k] != n for k, n in told_counts.items()):
+                cut.append(f"{s['target']} の、テストごとの行と合計が合わない")
+            if m.group(4) and s["want"]:
+                log.suites[s["target"]] = float(m.group(4))
+        elif m := PANIC.match(line):
+            told = m.group(1)
+            log.panics[told] = (m.group(2), "")
+    for package in list(suites):
+        close(package)
+
+    failed = "fail" in log.tests.values()
+    # 1つ落ちるか組み立たないと、nix は並べて流していたほうを途中で止める。そのときだけは、切れていて正しい
+    stopped = conclusion == "failure" and (failed or "error: could not compile" in text)
+    if not text.strip():
+        log.why = "空"
+    elif not log.tests:
+        # 組み立てで落ちたのなら、テストの結果は無くて正しい。通ったのに1つも無いのは、読めていない
+        log.why = None if conclusion == "failure" else "テストの結果が1つも無い"
+    elif cut and not stopped:
+        log.why = "、".join(cut)
+    elif conclusion == "success" and failed:
+        log.why = "通ったはずなのに、落ちたテストがある"
+    return log
+
+
+def load_runs(folders):
+    """フォルダの中の runs.json とログを読む。(1回分の説明, Log) の並び"""
+    out = []
+    for folder in folders:
+        for run in json.loads((Path(folder) / "runs.json").read_text())["runs"]:
+            log = None
+            if run.get("log"):
+                try:
+                    log = read_log((Path(folder) / run["log"]).read_text(errors="replace"), run.get("conclusion"))
+                except OSError:
+                    pass
+            if log is None:
+                log = Log()
+                log.why = "ログが無い"
+            if not run.get("tree") and not log.why:
+                log.why = "どの中身をテストしたか分からない"
+            out.append((run, log))
+    return out
+
+
+# --- 数える ---
+
+
+def flakes(runs):
+    """揺れたテスト・変わってから落ちたテスト・比べられたテスト・流したことの無いテスト"""
+    seen = defaultdict(lambda: defaultdict(Counter))
+    skipped, ran = set(), set()
+    for run, log in runs:
+        # 読めなかったログの中に、通ったと書いてある行があっても、使わない。落ちた行だけは、落ちたことの跡なので使う
+        for name, how in log.tests.items():
+            if log.why and how != "fail":
+                continue
+            if how == "ignored":
+                skipped.add(name)
+                continue
+            ran.add(name)
+            seen[name][(run.get("tree"), run.get("system"))][how] += 1
+    flaky, changed, compared = {}, {}, set()
+    for name, places in seen.items():
+        for (tree, _), c in places.items():
+            if tree and c["pass"] + c["fail"] > 1:
+                compared.add(name)
+        mixed = [c for (tree, _), c in places.items() if tree and c["pass"] and c["fail"]]
+        only = [c for (tree, _), c in places.items() if c["fail"] and not (tree and c["pass"])]
+        if mixed:
+            flaky[name] = {"fail": sum(c["fail"] for c in mixed), "runs": sum(c.total() for c in mixed)}
+        if only:
+            changed[name] = {"fail": sum(c["fail"] for c in only)}
+    return flaky, changed, compared, skipped - ran
+
+
+def panics_of(runs, name):
+    short = name.split("::", 1)[1]
+    where = Counter()
+    for _, log in runs:
+        if log.tests.get(name) == "fail":
+            where[log.panics.get(short, (UNKNOWN, ""))] += 1
+    return [{"at": at, "said": said, "times": n} for (at, said), n in where.most_common()]
+
+
+MUTANT = {"CaughtMutant": "caught", "MissedMutant": "missed", "Timeout": "timeout", "Unviable": "unviable"}
+
+
+def load_mutants(folders):
+    """わざと入れた間違いの結果。読めなければ why
+
+    同じ間違いが2つのフォルダにあれば、気付いたほうを採る(軽いテストで見逃したものだけを、重いテストで見直せるように)"""
+    made, ended, why = {}, {}, None
+    better = ("missed", "timeout", "caught")
+    for folder in folders:
+        folder = Path(folder)
+        try:
+            listed = json.loads((folder / "mutants.json").read_text())
+            done = json.loads((folder / "outcomes.json").read_text())["outcomes"]
+        except (OSError, ValueError, KeyError) as e:
+            why = f"{folder} を読めない({type(e).__name__})"
+            continue
+        made |= {m["name"]: m["file"] for m in listed}
+        measured = 0
+        for o in done:
+            if o["scenario"] == "Baseline":
+                if o["summary"] != "Success":
+                    why = "間違いを入れる前から、テストが落ちる"
+                continue
+            m, how = o["scenario"]["Mutant"], MUTANT.get(o["summary"])
+            if not how:
+                why = f"知らない結果 {o['summary']}"
+                continue
+            measured += 1
+            made[m["name"]] = m["file"]
+            old = ended.get(m["name"])
+            if old not in better or how in better and better.index(how) > better.index(old):
+                ended[m["name"]] = how
+        if not measured:
+            why = "1つも測れていない"
+    if not folders:
+        why = "渡されていない"
+    files = defaultdict(Counter)
+    for name, file in made.items():
+        files[file]["made"] += 1
+        if name in ended:
+            files[file][ended[name]] += 1
+    return files, [n for n, how in ended.items() if how == "missed"], why
+
+
+def number(value, unit="", why=None, seen=None):
+    """why があれば、値は「分からない」。seen は、見えた分だけの途中の数"""
+    return {"value": None if why else value, "unit": unit} | ({"why": why} if why else {}) | (
+        {"seen": seen} if why and seen is not None else {}
+    )
+
+
+def rate(part, whole):
+    return round(part / whole, 4) if whole else None
+
+
+def measure(runs, mutants, escapes):
+    """全部の数と、その内訳"""
+    files, missed, mutants_why = mutants
+    flaky, changed, compared, never = flakes(runs)
+    unread = [{"id": r.get("id"), "why": log.why} for r, log in runs if log.why]
+    why = "渡されていない" if not runs else f"読めないログが {len(unread)} 件ある" if unread else None
+    alone = why or (None if compared else "同じ中身で2回流したテストが無い")
+    ci = [(r, log) for r, log in runs if r.get("kind") == "main"]
+    ci_ids = {r["id"].split("/")[0] for r, _ in ci}
+    ci_red = {r["id"].split("/")[0] for r, log in ci if "fail" in log.tests.values()}
+    ci_unread = [log for _, log in ci if log.why]
+    ci_why = "渡されていない" if not ci else f"読めないログが {len(ci_unread)} 件ある" if ci_unread else None
+    # くり返しは、いちばん少ない組(空いた機械・混ませた機械など)の回数で見る
+    groups = defaultdict(list)
+    for r, log in runs:
+        if r.get("kind") == "repeat":
+            groups[r.get("label", "")].append(log)
+    red = sum("fail" in log.tests.values() for g in groups.values() for log in g)
+    total = sum(map(len, groups.values()))
+    rep_why = "渡されていない" if not groups else (
+        "読めないログがある" if any(log.why for g in groups.values() for log in g) else None
+    )
+
+    sums = sum(files.values(), Counter())
+    judged = sums["caught"] + sums["missed"] + sums["timeout"]
+    left = sums["made"] - judged - sums["unviable"]
+
+    slow_tests, slow_suites = defaultdict(list), defaultdict(list)
+    for r, log in runs:
+        for name, s in log.seconds.items():
+            slow_tests[name].append(s)
+        for name, s in log.suites.items():
+            slow_suites[(name, r.get("system"), r.get("label") or r.get("kind"))].append(s)
+    middle = lambda v: sorted(v)[len(v) // 2]  # noqa: E731
+    slow = sorted(((middle(v), max(v), k) for k, v in slow_tests.items()), reverse=True)
+    suites = sorted(((middle(v), max(v), k) for k, v in slow_suites.items()), reverse=True, key=lambda x: x[0])
+
+    esc_why = None if escapes else "渡されていない"
+    found = escapes["found"] if escapes else []
+    looked = escapes.get("prs_looked") if escapes else None
+    numbers = {
+        "flaky_tests": number(len(flaky), "件", alone, len(flaky)),
+        "flaky_rate": number(rate(len(flaky), len(compared)), "割合", alone, rate(len(flaky), len(compared))),
+        "compared_tests": number(len(compared), "件", why, len(compared)),
+        "failed_after_change": number(len(changed), "件", why, len(changed)),
+        "unread_logs": number(len(unread), "件", None if runs else why),
+        "never_ran": number(len(never), "件", why, len(never)),
+        "main_red_rate": number(rate(len(ci_red), len(ci_ids)), "割合", ci_why, rate(len(ci_red), len(ci_ids))),
+        "repeats": number(min(map(len, groups.values()), default=0), "回", None if groups else rep_why),
+        "repeat_red_rate": number(rate(red, total), "割合", rep_why, rate(red, total)),
+        "mutants_caught_rate": number(
+            rate(sums["caught"], judged), "割合", mutants_why or (None if judged else "1つも測れていない")
+        ),
+        "mutants_missed": number(sums["missed"], "個", mutants_why, sums["missed"]),
+        "mutants_timeout": number(sums["timeout"], "個", mutants_why, sums["timeout"]),
+        "mutants_left": number(left, "個", mutants_why),
+        "escapes": number(len(found), "件", esc_why),
+        "escapes_rate": number(rate(len(found), looked), "割合", esc_why or (None if looked else "見た PR の数が無い")),
+        "slowest_test_s": number(slow[0][0] if slow else None, "秒", None if slow else "テストごとの秒が無い"),
+        "slowest_suite_s": number(suites[0][0] if suites else None, "秒", None if suites else "組ごとの秒が無い"),
+    }
+    return {
+        "numbers": numbers,
+        "flaky": [
+            {"test": k, **v, "where": panics_of(runs, k)} for k, v in sorted(flaky.items(), key=lambda x: -x[1]["fail"])
+        ],
+        "failed_after_change": [
+            {"test": k, **v, "where": panics_of(runs, k)}
+            for k, v in sorted(changed.items(), key=lambda x: -x[1]["fail"])
+        ],
+        "never_ran": sorted(never),
+        "unread": unread,
+        "repeats": [
+            {"label": k, "runs": len(g), "red": sum("fail" in log.tests.values() for log in g)}
+            for k, g in sorted(groups.items())
+        ],
+        "mutants": {"files": {k: dict(v) for k, v in files.items()}, "total": dict(sums), "missed": missed},
+        "escapes": {"by_why": dict(Counter(e.get("why") or UNKNOWN for e in found).most_common()), "found": found},
+        "slow_tests": [{"test": k, "s": s, "max_s": top} for s, top, k in slow],
+        "slow_suites": [{"suite": k[0], "system": k[1], "label": k[2], "s": s, "max_s": top} for s, top, k in suites],
+    }
+
+
+# --- 線 ---
+
+
+def judge(numbers, lines):
+    """線ごとに、満たすか。1つでも分からなければ、全体は満たさない"""
+    each = {}
+    for name, line in lines.items():
+        n = numbers.get(name)
+        value = n["value"] if n else None
+        if value is None or not line.keys() or line.keys() - {"min", "max"}:
+            # 名前や書き方の間違った線も、満たしたことにしない
+            how = UNKNOWN
+        elif value < line.get("min", value) or value > line.get("max", value):
+            how = NOT_MET
+        else:
+            how = MET
+        each[name] = {"value": value, "line": line, "verdict": how}
+    ok = bool(each) and all(e["verdict"] == MET for e in each.values())
+    return {"all": MET if ok else NOT_MET, "each": each}
+
+
+# --- 表 ---
+
+
+def show(n):
+    if n["value"] is None:
+        return f"{UNKNOWN}({n['why']}{f'。見えた分だけなら {n['seen']}' if n.get('seen') is not None else ''})"
+    return f"{n['value'] * 100:.1f}%" if n["unit"] == "割合" else f"{n['value']}{n['unit']}"
+
+
+TITLES = {
+    "flaky_tests": "揺れたテスト",
+    "flaky_rate": "揺れたテストの割合(同じ中身で2回以上流したもののうち)",
+    "compared_tests": "同じ中身で2回以上流し、比べられたテスト",
+    "failed_after_change": "落ちたが、同じ中身で通ったことは無いテスト(揺れとは言えない)",
+    "unread_logs": "読めないログ",
+    "never_ran": "いつも飛ばされ、1度も流れていないテスト",
+    "main_red_rate": "main の CI が、テストで落ちた割合",
+    "repeats": "同じ中身でくり返した回数(少ないほうの組)",
+    "repeat_red_rate": "くり返しのうち、1つでも落ちた回の割合",
+    "mutants_caught_rate": "わざと入れた間違いに気付いた割合(終わらなくなったものは、気付いたに入れない)",
+    "mutants_missed": "気付かなかった間違い",
+    "mutants_timeout": "終わらなくなった間違い",
+    "mutants_left": "まだ測っていない間違い",
+    "escapes": "main に入ったあとで見つかった不具合",
+    "escapes_rate": "同じ、見た PR の数に対する割合",
+    "slowest_test_s": "いちばん遅いテスト(真ん中の値)",
+    "slowest_suite_s": "いちばん遅いテストの組(真ん中の値)",
+}
+
+
+def table(head, rows):
+    cell = lambda x: str(x).replace("|", "\\|").replace("\n", " ")  # noqa: E731
+    if not rows:
+        return "(無し)\n"
+    return "\n".join(
+        ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+        + ["| " + " | ".join(map(cell, r)) + " |" for r in rows]
+    ) + "\n"
+
+
+def markdown(r, top):
+    where = lambda t: "<br>".join(f"`{w['at']}` {w['said'][:100]}(×{w['times']})" for w in t["where"])  # noqa: E731
+    out = ["## 数", table(["数", "いま"], [(TITLES[k], show(n)) for k, n in r["numbers"].items()])]
+    out += [
+        "## 揺れたテスト",
+        table(["テスト", "落ちた / 流した", "落ちた所"], [(t["test"], f"{t['fail']} / {t['runs']}", where(t)) for t in r["flaky"]]),
+        "## 落ちたが、同じ中身で通ったことは無いテスト",
+        table(["テスト", "落ちた", "落ちた所"], [(t["test"], t["fail"], where(t)) for t in r["failed_after_change"]]),
+        "## くり返し",
+        table(["組", "回数", "1つでも落ちた回"], [(g["label"], g["runs"], g["red"]) for g in r["repeats"]]),
+        "## わざと入れた間違い",
+        table(
+            ["ファイル", "入れられる", "気付いた", "気付かない", "終わらない", "組み立たない"],
+            [
+                (f, *(c.get(k, 0) for k in ("made", "caught", "missed", "timeout", "unviable")))
+                for f, c in [*r["mutants"]["files"].items(), ("計", r["mutants"]["total"])]
+                if c
+            ],
+        ),
+        "## main に入ったあとで見つかった不具合",
+        table(["なぜ見つからなかったか", "件数"], r["escapes"]["by_why"].items()),
+        f"## 遅いテスト(上から {top} 件)",
+        table(["テスト", "真ん中", "最大"], [(t["test"], f"{t['s']:.1f}秒", f"{t['max_s']:.1f}秒") for t in r["slow_tests"][:top]]),
+        "## 遅いテストの組",
+        table(
+            ["組", "どこで", "真ん中", "最大"],
+            [
+                (t["suite"], f"{t['system']} {t['label'] or ''}", f"{t['s']:.0f}秒", f"{t['max_s']:.0f}秒")
+                for t in r["slow_suites"][:top]
+            ],
+        ),
+    ]
+    if r["unread"]:
+        out += ["## 読めないログ", table(["どれ", "わけ"], [(u["id"], u["why"]) for u in r["unread"]])]
+    if v := r.get("verdict"):
+        limit = lambda e: "・".join(f"{'以上' if k == 'min' else '以下'} {x}" for k, x in e["line"].items())  # noqa: E731
+        out += [
+            f"## 線:{v['all']}",
+            table(
+                ["数", "線", "いま", ""],
+                [
+                    (TITLES.get(k, k), limit(e), e["value"] if e["value"] is not None else UNKNOWN, e["verdict"])
+                    for k, e in v["each"].items()
+                ],
+            ),
+        ]
+    return "\n".join(out)
+
+
+# --- 集める ---
+
+
+def gh(path):
+    return subprocess.run(["gh", "api", path], check=True, capture_output=True).stdout.decode(errors="replace")
+
+
+def pages(path, key):
+    n = 1
+    while True:
+        got = json.loads(gh(f"{path}{'&' if '?' in path else '?'}per_page=100&page={n}"))[key]
+        yield from got
+        if len(got) < 100:
+            return
+        n += 1
+
+
+TESTED = re.compile(r"git log -1 --format=%H\s*\n\S+ ([0-9a-f]{40})")
+SYSTEM = re.compile(r"^nix\((.+)\)$")
+
+
+def fetch(folder, repo, workflow, last):
+    """main の直近の回と、そのあいだの PR の回(同じ中身を何度か流しているので、揺れが分かる)のログを取る"""
+    (folder / "logs").mkdir(parents=True, exist_ok=True)
+    base = f"repos/{repo}/actions/workflows/{workflow}/runs"
+    picked, since = [], None
+    for r in pages(f"{base}?branch=main&event=push", "workflow_runs"):
+        if r["conclusion"] in ("success", "failure"):
+            picked.append(("main", r))
+            since = r["created_at"]
+        if len(picked) == last:
+            break
+    for r in pages(f"{base}?event=pull_request", "workflow_runs"):
+        if since is None or r["created_at"] < since:
+            break
+        # 止めた回と、まだ終わっていない回は、結果が無い
+        if r["conclusion"] in ("success", "failure"):
+            picked.append(("pr", r))
+
+    def jobs(item):
+        kind, r = item
+        return [(kind, r, j) for j in pages(f"repos/{repo}/actions/runs/{r['id']}/jobs", "jobs") if SYSTEM.match(j["name"])]
+
+    def take(item):
+        kind, r, j = item
+        path = f"logs/{j['id']}.log"
+        try:
+            text = gh(f"repos/{repo}/actions/jobs/{j['id']}/logs")
+        except subprocess.CalledProcessError:
+            text = ""
+        (folder / path).write_text(text)
+        m = TESTED.search(text)
+        return {
+            "id": f"{r['id']}/{j['id']}",
+            "kind": kind,
+            "system": SYSTEM.match(j["name"]).group(1),
+            "commit": m and m.group(1),
+            "conclusion": j["conclusion"],
+            "log": path,
+            "at": r["created_at"],
+        }
+
+    def tree(commit):
+        try:
+            return commit, json.loads(gh(f"repos/{repo}/git/commits/{commit}"))["tree"]["sha"]
+        except subprocess.CalledProcessError:
+            return commit, None
+
+    with ThreadPoolExecutor(12) as pool:
+        all_jobs = [j for js in pool.map(jobs, picked) for j in js]
+        runs = list(pool.map(take, all_jobs))
+        trees = dict(pool.map(tree, {r["commit"] for r in runs if r["commit"]}))
+    for r in runs:
+        r["tree"] = trees.get(r["commit"])
+    save(folder, runs)
+    print(f"{len(picked)} 回・{len(runs)} 個のログを取った", file=sys.stderr)
+
+
+def save(folder, runs):
+    (folder / "runs.json").write_text(json.dumps({"runs": runs}, ensure_ascii=False, indent=1))
+
+
+def repeat(folder, times, at_once, label, command):
+    """同じコマンドを、くり返し流してログに残す。前の分があれば、続きに足す"""
+    git = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    if git("status", "--porcelain", "--untracked-files=no"):
+        sys.exit("コミットしていない変更がある。同じ中身と言えないので、流さない")
+    tree = git("rev-parse", "HEAD^{tree}")
+    system = f"{os.uname().machine}-{sys.platform}"
+    (folder / "logs").mkdir(parents=True, exist_ok=True)
+    old = folder / "runs.json"
+    runs = json.loads(old.read_text())["runs"] if old.exists() else []
+
+    def one(n):
+        path = f"logs/{label or 'repeat'}-{n}.log"
+        with open(folder / path, "wb") as f:
+            code = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+        conclusion = "failure" if code else "success"
+        print(f"{label} {n}: {conclusion}", file=sys.stderr, flush=True)
+        run = {"id": f"{label or 'repeat'}-{n}", "kind": "repeat", "label": label, "system": system, "tree": tree}
+        return run | {"conclusion": conclusion, "log": path}
+
+    first = 1 + sum(r.get("label") == label for r in runs)
+    with ThreadPoolExecutor(at_once) as pool:
+        for r in pool.map(one, range(first, first + times)):
+            runs.append(r)
+            save(folder, runs)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="do", required=True)
+    f = sub.add_parser("fetch")
+    f.add_argument("folder", type=Path)
+    f.add_argument("--repo", default="shiroinock/garenne")
+    f.add_argument("--workflow", default="ci.yml")
+    f.add_argument("--last", type=int, default=100)
+    f = sub.add_parser("repeat")
+    f.add_argument("folder", type=Path)
+    f.add_argument("--times", type=int, default=20)
+    f.add_argument("--at-once", type=int, default=1)
+    f.add_argument("--label", default="")
+    f.add_argument("command", nargs="+")
+    f = sub.add_parser("report")
+    f.add_argument("--runs", type=Path, action="append", default=[])
+    f.add_argument("--mutants", type=Path, action="append", default=[])
+    f.add_argument("--escapes", type=Path)
+    f.add_argument("--lines", type=Path)
+    f.add_argument("--json", type=Path)
+    f.add_argument("--top", type=int, default=15)
+    a = p.parse_args()
+    if a.do == "fetch":
+        return fetch(a.folder, a.repo, a.workflow, a.last)
+    if a.do == "repeat":
+        return repeat(a.folder, a.times, a.at_once, a.label, a.command)
+    escapes = json.loads(a.escapes.read_text()) if a.escapes else None
+    r = measure(load_runs(a.runs), load_mutants(a.mutants), escapes)
+    if a.lines:
+        r["verdict"] = judge(r["numbers"], tomllib.loads(a.lines.read_text()))
+    if a.json:
+        a.json.write_text(json.dumps(r, ensure_ascii=False, indent=1) + "\n")
+    print(markdown(r, a.top))
+
+
+if __name__ == "__main__":
+    main()
