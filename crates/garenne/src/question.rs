@@ -339,6 +339,11 @@ impl Questions {
         self.push(by, task, ticket, one_line(question, "聞くこと")?, background, blocks, keyed, None, None)
     }
 
+    /// 同じ文で聞いたもののうち、いちばん新しいもの(答えたものも)
+    pub fn last_asked(&self, question: &str) -> Option<&Question> {
+        self.list.values().filter(|q| q.question == question).max_by_key(|q| q.at_ms)
+    }
+
     /// 人にレビューを頼む。同じタスクの同じブランチの、前の commit への依頼が答えを待っていれば、取り下げる(古いものを
     /// 見せないように)
     pub fn request(

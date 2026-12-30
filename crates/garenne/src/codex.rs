@@ -56,6 +56,22 @@ pub fn find_codex() -> Option<std::path::PathBuf> {
         .find(|p| runnable(p))
 }
 
+/// Codex が立ち上がりに「このフォルダを信用しますか」と聞いて止まるなら、聞かれるフォルダ。設定(`config.toml` の `projects`)を
+/// 読むだけで、書かない(信用するのは人)。見る順は Codex と同じで、作業フォルダ、元のリポジトリ `root` の、初めに見つかったもの
+/// (0.180.0 の `config/src/project_trust.rs`)。設定が無いか読めなければ、分からないので None
+pub fn untrusted(home: &Path, cwd: &Path, root: Option<&Path>) -> Option<std::path::PathBuf> {
+    let config: toml::Table = toml::from_str(&std::fs::read_to_string(home.join("config.toml")).ok()?).ok()?;
+    let projects = config.get("projects").and_then(|p| p.as_table());
+    let mut keys = Vec::new();
+    for p in std::iter::once(cwd).chain(root) {
+        keys.extend(std::fs::canonicalize(p).ok());
+        keys.push(p.to_path_buf());
+    }
+    let known = keys.iter().find_map(|k| projects?.get(k.to_str()?));
+    let trusted = known.and_then(|p| p.get("trust_level")?.as_str()) == Some("trusted");
+    (!trusted).then(|| root.unwrap_or(cwd).to_path_buf())
+}
+
 /// Codex への声かけの文面。本体が決めたセッションの ID と、この本体のソケットとデータの置き場を入れる
 /// (Codex がシェルの環境を `include_only` などで絞って、これらの変数が落ちても、声かけを出した本体の知らせを
 /// 読めるように)。garenne も絶対パスで書く(Codex のシェルはログインシェルで PATH を作り直すので、
@@ -304,6 +320,32 @@ mod tests {
         assert_eq!(reviewer(&input), p);
         assert_eq!(reviewer(&serde_json::Value::Null), p);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_folder_codex_would_ask_about() {
+        let d = std::env::temp_dir().join(format!("garenne-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (cwd, root) = (Path::new("/w/slot-1"), Path::new("/w/repo"));
+        let ask = |config: &str| {
+            std::fs::write(d.join("config.toml"), config).unwrap();
+            untrusted(&d, cwd, Some(root))
+        };
+        let table = |p: &str, level: &str| format!("[projects.\"{p}\"]\ntrust_level = \"{level}\"\n");
+        assert_eq!(ask("model = \"x\"\n").as_deref(), Some(root));
+        assert_eq!(ask(&table("/w/repo", "trusted")), None);
+        assert_eq!(ask(&table("/w/slot-1", "trusted")), None);
+        assert_eq!(ask(&table("/w/repo", "untrusted")).as_deref(), Some(root));
+        // 上のフォルダを信用していても、下までは広がらない。作業フォルダのものが先
+        assert_eq!(ask(&table("/w", "trusted")).as_deref(), Some(root));
+        let both = table("/w/slot-1", "untrusted") + &table("/w/repo", "trusted");
+        assert_eq!(ask(&both).as_deref(), Some(root));
+        std::fs::write(d.join("config.toml"), &both).unwrap();
+        assert_eq!(untrusted(&d, Path::new("/x"), None).as_deref(), Some(Path::new("/x")));
+        // 読めない・無いなら、分からない
+        assert_eq!(ask("[["), None);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(untrusted(&d, cwd, Some(root)), None);
     }
 
     #[test]
