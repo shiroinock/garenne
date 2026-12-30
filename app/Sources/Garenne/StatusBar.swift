@@ -431,7 +431,7 @@ extension SelfTest {
         }
         step(8.1) {
             shot("3b-long", main())
-            let w = SidebarState.shared.windowWidth
+            let w = WindowWidth.shared.value
             log("SELFTEST width \(w)")
             if w > 441 { log("SELFTEST BAD width") }
         }

@@ -263,6 +263,12 @@ kanban() {
 $G/window.png" > /dev/null
   unset GARENNE_SESSION_ID
   for n in $(seq 1 9); do "$GARENNE_BIN" ticket add "TODO $n:ペインを分けたときに、題が長いと右の印が隠れるのを直す" --cwd "$G/show" > /dev/null; done
+  # 定期の作業:読めないものと、オフのもの2つ(オンとオフは、画面の試しが切り替える。時刻は、試しのあいだに来ないように遠くする)
+  mkdir -p "$G/config/garenne/routines"
+  printf 'title = "読めないもの"\n' > "$G/config/garenne/routines/broken.toml"
+  for n in care tidy; do
+    printf 'title = "%s:使っていない部品の見回り"\ngoal = "使っていない部品を探し、消してよいかを、わけと一緒に書き出す。\\n小さいものは PR にする。"\nwhen = "FREQ=WEEKLY;BYDAY=SA;BYHOUR=4"\nrepo = "%s"\n' "$n" "$G/show" > "$G/config/garenne/routines/$n.toml"
+  done
   # 済みにするものと、2枚持つ担当
   k="$("$GARENNE_BIN" ticket add 'Docker の試し' --cwd "$G/show")"
   t="$("$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
