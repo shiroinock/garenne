@@ -1288,6 +1288,12 @@
                     "format": "uint32",
                     "minimum": 0,
                     "type": "integer"
+                  },
+                  "on_ci": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [
@@ -3942,6 +3948,12 @@
                     }
                   ],
                   "type": "array"
+                },
+                "type": "array"
+              },
+              "on_ci": {
+                "items": {
+                  "type": "string"
                 },
                 "type": "array"
               },
