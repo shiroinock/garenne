@@ -1856,16 +1856,21 @@ extension SelfTest {
         // 幅と高さを em で書いたアイコンは、字の大きさ(16)で出す
         await open("em.svg")
         check("em のアイコンは 16x16", shown()?.scrollForTest.documentView?.frame.size == NSSize(width: 16, height: 16))
-        // ↓ を押し続けたように、読み終わる前に続けて選ぶ。読むのは、始めのものと最後のもの(とその間に始まった1つ)まで
+        // ↓ を押し続けたように、読み終わる前に続けて選ぶ。読むのは、始めのものと最後のものだけ
         let reads = ImageFile.readsForTest, passed = ["huge.jpg", "photo.jpg", "shot.png", "edge.png", "alpha.png", "huge-alpha.png"]
-        for n in passed {
+        // 遅い Mac では、選んでいるあいだに読み終わって次が始まるので、選び終わるまで、始めのものを読み終わらせない
+        ImageFile.heldForTest = true
+        viewer()?.selectForTest("\(files)/\(passed[0])")
+        await until("始めの絵を読み始める") { ImageFile.readsForTest > reads }
+        for n in passed.dropFirst() + ["small.png"] {
             viewer()?.selectForTest("\(files)/\(n)")
             await pause(0.02)
         }
+        ImageFile.heldForTest = false
         await open("small.png")
         await pause(0.3)
         check("続けて \(passed.count + 1) 枚選んで、読んだのは \(ImageFile.readsForTest - reads) 枚",
-              ImageFile.readsForTest - reads <= 3 && viewer()?.place.file == "\(files)/small.png" && shown() != nil)
+              ImageFile.readsForTest - reads == 2 && viewer()?.place.file == "\(files)/small.png" && shown() != nil)
         let before = ImageFile.readsForTest
         await open("giant.png")
         log("SELFTEST \(viewer()?.display is QuickLookDisplay && ImageFile.readsForTest == before ? "ok" : "BAD") 500 MB を超える画像は、読まずに Quick Look で出す")

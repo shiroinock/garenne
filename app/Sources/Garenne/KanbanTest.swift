@@ -247,21 +247,9 @@ extension SelfTest {
         }
         // 札をマウスで引く(幅 1440 の窓での、TODO の1枚目から3枚目へ)
         if let w = window() {
-            // 引き始めない Mac があるので、わけを見分ける:押す所が画面の外にあるか、奥の口をわざと通したあとか
-            let card = CGPoint(x: 430, y: 180)
-            var began: [String] = []
-            func attempt(_ name: String) async {
-                began.append("\(name)=\(await DragTest.begins(w, card, name))")
-                await rest(0.5)
-                if st.item != nil { st.escape(); await rest(0.3) }
-            }
-            await attempt("いまの所")
             DragTest.onScreen(w)
             await rest(0.3)
-            await attempt("画面の中")
             check("drag-held", DragTest.holds(w))
-            await attempt("わざと通したあと")
-            log("SELFTEST drag-why \(began)")
             let d = await DragTest.drag(w, CGPoint(x: 430, y: 180), CGPoint(x: 430, y: 360))
             await rest(1)
             log("SELFTEST drag \(d) order=\(todo().prefix(4).map { before.firstIndex(of: $0) ?? -1 })")

@@ -48,54 +48,34 @@ enum DragTest {
         w.setFrameOrigin(NSPoint(x: s.frame.minX, y: s.frame.maxY - w.frame.height))
     }
 
-    /// 引き始めるかだけを見る(どこにも置かない)。始まらないわけを、条件を変えて見分けるため
-    static func begins(_ w: NSWindow, _ from: CGPoint, _ name: String) async -> Bool {
-        await pull(w, from, name)
-        guard let (items, session, source) = caught else { return false }
-        source.draggingSession?(session, endedAt: w.convertPoint(toScreen: NSPoint(x: from.x, y: w.frame.height - from.y)), operation: [])
-        return !items.isEmpty
-    }
-
     /// `from` を押して、下へ 24 引き、離す。引き始めは `caught` に入る。どこまで届いたかを、記録に出す
-    private static func pull(_ w: NSWindow, _ from: CGPoint, _ name: String) async {
+    private static func pull(_ w: NSWindow, _ from: CGPoint) async {
         // macOS には、試しが終わるまでずっと渡さない(ここだけ止めて戻すと、遅れて届いた引き始めが、本物になる)
         Backstage.holdDrags()
         Backstage.onDrag = took
         caught = nil
-        guard Backstage.dragsHeld else { return SelfTest.log("SELFTEST BAD pull \(name) 引く動きをふさげていないので、引かない") }
+        guard Backstage.dragsHeld else { return SelfTest.log("SELFTEST BAD pull 引く動きをふさげていないので、引かない") }
         let at = NSPoint(x: from.x, y: w.frame.height - from.y), place = w.convertPoint(toScreen: at)
         let hit = w.contentView?.superview?.hitTest(at)
-        var chain: [NSView] = []
-        var v = hit
-        while let x = v { chain.append(x); v = x.superview }
-        let hands = chain.flatMap(\.gestureRecognizers)
-        /// 引く動きを見分けるものの、いまの段(0 待ち・1 始まった・2 続いている・3 終わった・4 取りやめ・5 違った)
-        func states() -> String { hands.map { "\($0.state.rawValue)" }.joined() }
-        SelfTest.log("SELFTEST pull \(name) 押す所=\(place) 画面の中=\(NSScreen.screens.contains { $0.frame.contains(place) }) 画面=\(w.screen?.frame.debugDescription ?? "無し") 窓=\(w.frame) 当たる=\(hit.map { "\(type(of: $0))" } ?? "無し") 押しているボタン=\(NSEvent.pressedMouseButtons)")
-        SelfTest.log("SELFTEST pull \(name) 見分けるもの=\(hands.map { "\(type(of: $0))" })")
+        SelfTest.log("SELFTEST pull 押す所=\(place) 画面の中=\(NSScreen.screens.contains { $0.frame.contains(place) }) 画面=\(w.screen?.frame.debugDescription ?? "無し") 窓=\(w.frame) 当たる=\(hit.map { "\(type(of: $0))" } ?? "無し") 押しているボタン=\(NSEvent.pressedMouseButtons)")
         let seen = Seen(hit)
         let start = ProcessInfo.processInfo.systemUptime
-        var steps = [states()]
         send(w, .leftMouseDown, from)
-        steps.append(states())
         for i in 1...6 {
             try? await Task.sleep(for: .milliseconds(30))
             send(w, .leftMouseDragged, CGPoint(x: from.x, y: from.y + CGFloat(i) * 4))
-            steps.append(states())
         }
         // 引き始めは、画面の部品の都合で、あとから届く
         for _ in 0..<100 where caught == nil { try? await Task.sleep(for: .milliseconds(20)) }
         let waited = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-        steps.append(states())
         send(w, .leftMouseUp, CGPoint(x: from.x, y: from.y + 24))
-        steps.append(states())
-        SelfTest.log("SELFTEST pull \(name) 始まった=\(caught != nil) 入り口=\(caught != nil ? Backstage.entry ?? "-" : "-") \(waited)ms 段=\(steps.joined(separator: ">")) 届いた=\(seen.end())")
+        SelfTest.log("SELFTEST pull 始まった=\(caught != nil) 入り口=\(caught != nil ? Backstage.entry ?? "-" : "-") \(waited)ms 届いた=\(seen.end())")
     }
 
     /// 窓の左上から見た `from` を押して引き、`to` に置く。引き始めたか、受け取られたかを返す
     static func drag(_ w: NSWindow, _ from: CGPoint, _ to: CGPoint) async -> (began: Bool, dropped: Bool) {
         func at(_ p: CGPoint) -> NSPoint { NSPoint(x: p.x, y: w.frame.height - p.y) }
-        await pull(w, from, "drag")
+        await pull(w, from)
         guard let (items, session, source) = caught, !items.isEmpty else { return (false, false) }
         // 引き終わったことも伝える(伝えないと、次に引き始められない)
         defer { source.draggingSession?(session, endedAt: w.convertPoint(toScreen: at(to)), operation: .copy) }
