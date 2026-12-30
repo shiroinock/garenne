@@ -1,0 +1,1360 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1240" width="1800" height="1240" font-family="'Hiragino Sans','Noto Sans CJK JP','Noto Sans JP','Yu Gothic UI','IPAPGothic',sans-serif" role="img" aria-labelledby="t d"><title id="t">前後の比べ</title><desc id="d">同じ間取りに前と今を並べ、頼り合いの増減を見る図</desc><defs></defs><rect width="1800" height="1240" fill="#ffffff"/>
+<text x="40.0" y="54.0" font-size="28" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">前と今 ― 頼り合い(⇄)は、解けたか、増えたか</text>
+<text x="40.0" y="84.0" font-size="15" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">前 e215e1e(2026-12-30 06:36) → 今 b315e1d(2026-12-30 18:46)。部屋の場所は前と今で同じにしてある(広さは、前と今の大きいほうの行数)。</text>
+<text x="40.0" y="107.0" font-size="15" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">線は、互いに頼り合うファイルの組。</text>
+<path d="M300,102h40" fill="none" stroke="#c9c9c9" stroke-width="1.6" ></path>
+<text x="348.0" y="107.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">前も今もある</text>
+<path d="M454.0,102h40" fill="none" stroke="#f47230" stroke-width="4" ></path>
+<text x="502.0" y="107.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">新しく絡まった(今の側)</text>
+<path d="M676.12,102h40" fill="none" stroke="#00886d" stroke-width="4" stroke-dasharray="8 5"></path>
+<text x="724.1" y="107.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">解けた(前の側)</text>
+<rect x="846.2" y="93.0" width="30.0" height="18.0" rx="0" fill="#fbe3d6" stroke="#f47230" stroke-width="2.5" ></rect>
+<text x="884.2" y="107.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">新しい部屋</text>
+<text x="40.0" y="148.0" font-size="18" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">前 e215e1e</text>
+<text x="170.0" y="148.0" font-size="14" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">頼り合い 107 組・いちばん大きい循環 77 ファイル</text>
+<rect x="591.8" y="160.0" width="284.2" height="468.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>app/Sources/Garenne</title></rect>
+<text x="598.8" y="178.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">app の Garenne</text>
+<rect x="594.8" y="300.6" width="84.0" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Answer.swift
+817 行</title></rect>
+<rect x="836.6" y="493.0" width="36.4" height="35.0" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/AskPane.swift(まだ無い)</title></rect>
+<rect x="793.7" y="528.0" width="40.4" height="27.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Asks.swift
+133 行</title></rect>
+<rect x="594.8" y="547.7" width="61.2" height="77.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Board.swift
+572 行</title></rect>
+<rect x="796.4" y="493.0" width="40.2" height="35.0" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/Commands.swift(まだ無い)</title></rect>
+<rect x="711.2" y="493.0" width="43.7" height="46.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/DeskWatch.swift
+246 行</title></rect>
+<rect x="834.1" y="528.0" width="38.9" height="27.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/FileLink.swift
+128 行</title></rect>
+<rect x="755.0" y="528.0" width="38.7" height="32.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/FlowStrip.swift
+153 行</title></rect>
+<rect x="735.8" y="384.8" width="69.1" height="59.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/GarenneApp.swift
+491 行</title></rect>
+<rect x="711.2" y="539.5" width="43.7" height="46.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/GhosttyRuntime.swift
+245 行</title></rect>
+<rect x="822.2" y="607.9" width="31.9" height="17.1" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/IdleTerminal.swift(まだ無い)</title></rect>
+<rect x="805.0" y="384.8" width="68.0" height="59.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/ImageDisplay.swift
+485 行</title></rect>
+<rect x="594.8" y="384.8" width="61.2" height="83.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Kanban.swift
+555 行</title></rect>
+<rect x="656.0" y="569.9" width="55.2" height="55.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/KanbanDetail.swift
+367 行</title></rect>
+<rect x="822.2" y="555.2" width="26.1" height="34.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/LoginEnvironment.swift
+110 行</title></rect>
+<rect x="656.0" y="443.7" width="55.2" height="65.5" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/Monitor.swift(まだ無い)</title></rect>
+<rect x="755.0" y="560.7" width="38.7" height="32.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/NoticeText.swift
+147 行</title></rect>
+<rect x="830.0" y="443.7" width="43.0" height="49.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Notifier.swift
+256 行</title></rect>
+<rect x="678.8" y="300.6" width="68.2" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Overview.swift
+694 行</title></rect>
+<rect x="755.0" y="592.9" width="38.7" height="32.1" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/Palette.swift(まだ無い)</title></rect>
+<rect x="594.8" y="185.0" width="135.5" height="115.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Panes.swift
+1770 行</title></rect>
+<rect x="772.5" y="443.7" width="57.6" height="49.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Phone.swift
+202 行</title></rect>
+<rect x="793.7" y="591.1" width="28.5" height="33.9" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/Picker.swift(まだ無い)</title></rect>
+<rect x="848.3" y="555.2" width="24.7" height="34.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/PicturePick.swift
+104 行</title></rect>
+<rect x="711.2" y="585.9" width="43.7" height="39.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Pictures.swift
+207 行</title></rect>
+<rect x="711.2" y="443.7" width="61.3" height="49.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Quote.swift
+354 行</title></rect>
+<rect x="854.1" y="590.0" width="18.9" height="17.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/RunLog.swift
+41 行</title></rect>
+<rect x="755.0" y="493.0" width="41.4" height="35.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/ScreenClient.swift
+175 行</title></rect>
+<rect x="730.3" y="185.0" width="80.2" height="115.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/ScreenProtocol.swift
+910 行</title></rect>
+<rect x="656.0" y="384.8" width="79.8" height="59.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Sessions.swift
+554 行</title></rect>
+<rect x="747.0" y="300.6" width="64.6" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Sidebar.swift
+658 行</title></rect>
+<rect x="656.0" y="509.2" width="55.2" height="60.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/StatusBar.swift
+204 行</title></rect>
+<rect x="811.6" y="300.6" width="61.4" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Switcher.swift
+496 行</title></rect>
+<rect x="793.7" y="555.2" width="28.5" height="35.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/TaskPage.swift
+124 行</title></rect>
+<rect x="594.8" y="467.7" width="61.2" height="80.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/TerminalNSView.swift
+592 行</title></rect>
+<rect x="854.1" y="607.9" width="18.9" height="17.1" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>app/Sources/Garenne/Tucked.swift(まだ無い)</title></rect>
+<rect x="810.4" y="185.0" width="62.6" height="115.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Viewer.swift
+874 行</title></rect>
+<rect x="822.2" y="590.0" width="31.9" height="17.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/WindowRecorder.swift
+69 行</title></rect>
+<rect x="444.6" y="532.0" width="133.2" height="134.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne-pty/src</title></rect>
+<text x="451.6" y="550.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne-pty</text>
+<rect x="500.6" y="557.0" width="41.1" height="62.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/client.rs
+261 行</title></rect>
+<rect x="547.8" y="642.3" width="27.0" height="20.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/lib.rs
+88 行</title></rect>
+<rect x="500.6" y="619.4" width="24.7" height="43.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/main.rs
+169 行</title></rect>
+<rect x="525.3" y="619.4" width="22.5" height="43.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/proto.rs
+154 行</title></rect>
+<rect x="541.7" y="557.0" width="33.1" height="62.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/screen.rs
+325 行</title></rect>
+<rect x="447.6" y="557.0" width="53.0" height="106.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/server.rs
+876 行</title></rect>
+<rect x="547.8" y="619.4" width="27.0" height="22.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/viewers.rs
+96 行</title></rect>
+<rect x="40.0" y="160.0" width="537.8" height="366.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne/src</title></rect>
+<text x="47.0" y="178.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne</text>
+<rect x="451.1" y="305.7" width="43.5" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/access.rs
+278 行</title></rect>
+<rect x="553.7" y="507.9" width="21.1" height="15.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/adapter.rs
+39 行</title></rect>
+<rect x="294.6" y="252.5" width="61.8" height="57.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ask.rs
+351 行</title></rect>
+<rect x="294.6" y="366.6" width="61.8" height="54.9" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/ask_words.rs(まだ無い)</title></rect>
+<rect x="404.1" y="305.7" width="47.1" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/auth.rs
+285 行</title></rect>
+<rect x="449.1" y="430.3" width="33.8" height="31.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/blob.rs
+131 行</title></rect>
+<rect x="535.4" y="305.7" width="39.4" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/client.rs
+249 行</title></rect>
+<rect x="482.9" y="461.1" width="25.6" height="32.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/codex.rs
+101 行</title></rect>
+<rect x="545.1" y="430.3" width="29.7" height="30.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/codex_gate.rs
+98 行</title></rect>
+<rect x="222.9" y="461.6" width="71.7" height="61.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/doctor.rs
+537 行</title></rect>
+<rect x="43.0" y="450.0" width="103.8" height="73.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/flow.rs
+882 行</title></rect>
+<rect x="484.9" y="391.8" width="33.1" height="38.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/gate.rs
+156 行</title></rect>
+<rect x="404.1" y="401.6" width="45.0" height="43.2" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/git_gate.rs(まだ無い)</title></rect>
+<rect x="413.6" y="252.5" width="55.2" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/github.rs
+332 行</title></rect>
+<rect x="449.1" y="391.8" width="35.8" height="38.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/lib.rs
+160 行</title></rect>
+<rect x="294.6" y="473.3" width="61.8" height="49.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/load.rs
+360 行</title></rect>
+<rect x="43.0" y="185.0" width="103.8" height="159.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/main.rs
+1945 行</title></rect>
+<rect x="482.9" y="430.3" width="31.5" height="30.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/merge.rs
+119 行</title></rect>
+<rect x="404.1" y="487.8" width="45.0" height="35.2" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/monitor.rs(まだ無い)</title></rect>
+<rect x="518.0" y="391.8" width="28.4" height="38.5" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/naming.rs(まだ無い)</title></rect>
+<rect x="533.9" y="357.9" width="41.0" height="33.9" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/operate.rs(まだ無い)</title></rect>
+<rect x="449.1" y="357.9" width="43.1" height="33.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/pace.rs
+97 行</title></rect>
+<rect x="492.2" y="357.9" width="41.7" height="33.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/page.rs
+173 行</title></rect>
+<rect x="494.6" y="305.7" width="40.8" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/phone.rs
+245 行</title></rect>
+<rect x="537.6" y="461.1" width="18.9" height="29.9" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/pick.rs(まだ無い)</title></rect>
+<rect x="467.0" y="185.0" width="54.6" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/policy.rs
+452 行</title></rect>
+<rect x="468.8" y="252.5" width="53.9" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/process.rs
+303 行</title></rect>
+<rect x="404.1" y="444.8" width="45.0" height="43.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/profile.rs
+195 行</title></rect>
+<rect x="521.6" y="185.0" width="53.2" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/proto.rs
+420 行</title></rect>
+<rect x="294.6" y="185.0" width="59.5" height="67.5" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/push.rs(まだ無い)</title></rect>
+<rect x="356.3" y="417.1" width="47.7" height="53.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/question.rs
+311 行</title></rect>
+<rect x="146.8" y="279.8" width="76.1" height="86.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/queue.rs
+671 行</title></rect>
+<rect x="404.1" y="357.9" width="45.0" height="43.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/request.rs
+241 行</title></rect>
+<rect x="354.1" y="185.0" width="56.9" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/review.rs
+438 行</title></rect>
+<rect x="449.1" y="492.6" width="33.8" height="30.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/review_cmd.rs
+123 行</title></rect>
+<rect x="522.7" y="252.5" width="52.1" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/room.rs
+339 行</title></rect>
+<rect x="356.3" y="361.8" width="47.7" height="55.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/routine.rs
+323 行</title></rect>
+<rect x="508.5" y="503.4" width="29.2" height="19.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/routine_cmd.rs
+70 行</title></rect>
+<rect x="356.3" y="305.7" width="47.7" height="56.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/runner.rs
+317 行</title></rect>
+<rect x="356.3" y="252.5" width="57.3" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/scope.rs
+369 行</title></rect>
+<rect x="537.6" y="491.0" width="16.1" height="32.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/scope_cmd.rs
+63 行</title></rect>
+<rect x="222.9" y="262.9" width="71.7" height="71.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/session.rs
+626 行</title></rect>
+<rect x="556.5" y="461.1" width="18.3" height="29.9" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/shared.rs(まだ無い)</title></rect>
+<rect x="482.9" y="493.3" width="25.6" height="29.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/spare.rs
+93 行</title></rect>
+<rect x="449.1" y="461.9" width="33.8" height="30.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/spent.rs
+127 行</title></rect>
+<rect x="508.5" y="461.1" width="29.2" height="21.8" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/split.rs(まだ無い)</title></rect>
+<rect x="146.8" y="185.0" width="76.1" height="94.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/stats.rs
+876 行</title></rect>
+<rect x="553.7" y="491.0" width="21.1" height="17.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/status.rs
+44 行</title></rect>
+<rect x="294.6" y="421.5" width="61.8" height="51.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/store.rs
+387 行</title></rect>
+<rect x="546.4" y="391.8" width="28.4" height="38.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/subagents.rs
+134 行</title></rect>
+<rect x="514.4" y="430.3" width="30.7" height="30.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/tailscale.rs
+116 行</title></rect>
+<rect x="43.0" y="344.7" width="103.8" height="105.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/task.rs
+1155 行</title></rect>
+<rect x="146.8" y="446.8" width="76.1" height="76.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ticket.rs
+607 行</title></rect>
+<rect x="294.6" y="310.2" width="61.8" height="56.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ticket_cmd.rs
+393 行</title></rect>
+<rect x="356.3" y="470.3" width="47.7" height="52.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/usage.rs
+308 行</title></rect>
+<rect x="411.0" y="185.0" width="56.0" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/verify.rs
+411 行</title></rect>
+<rect x="508.5" y="483.0" width="29.2" height="20.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/waits.rs
+73 行</title></rect>
+<rect x="222.9" y="334.8" width="71.7" height="64.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/windows.rs
+439 行</title></rect>
+<rect x="222.9" y="399.3" width="71.7" height="62.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/workflow.rs
+547 行</title></rect>
+<rect x="146.8" y="366.2" width="76.1" height="80.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/worktree.rs
+751 行</title></rect>
+<rect x="222.9" y="185.0" width="71.7" height="77.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/wrap.rs
+684 行</title></rect>
+<rect x="444.6" y="672.0" width="133.2" height="114.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne/src/screen</title></rect>
+<text x="451.6" y="690.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne の sc…</text>
+<rect x="447.6" y="697.0" width="71.6" height="86.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/screen.rs
+417 行</title></rect>
+<rect x="519.2" y="697.0" width="55.6" height="86.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/screen/swift.rs
+341 行</title></rect>
+<rect x="40.0" y="532.0" width="398.6" height="254.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne/src/server</title></rect>
+<text x="47.0" y="550.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne の server</text>
+<rect x="138.0" y="649.0" width="67.3" height="68.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server.rs
+568 行</title></rect>
+<rect x="268.3" y="647.4" width="44.9" height="46.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/adopt.rs
+268 行</title></rect>
+<rect x="268.3" y="693.8" width="44.9" height="44.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/board.rs
+250 行</title></rect>
+<rect x="381.0" y="604.0" width="54.6" height="43.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/cleanup.rs
+306 行</title></rect>
+<rect x="409.4" y="686.8" width="26.3" height="36.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/codex_queue.rs
+125 行</title></rect>
+<rect x="268.3" y="738.5" width="44.9" height="44.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/deliver.rs
+258 行</title></rect>
+<rect x="205.3" y="557.0" width="62.9" height="68.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/flows.rs
+413 行</title></rect>
+<rect x="325.9" y="557.0" width="56.6" height="47.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/gate_steps.rs
+341 行</title></rect>
+<rect x="352.0" y="686.8" width="29.4" height="36.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/load.rs
+140 行</title></rect>
+<rect x="313.2" y="647.4" width="43.2" height="39.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/merge_steps.rs
+220 行</title></rect>
+<rect x="400.8" y="749.8" width="18.0" height="33.2" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/server/naming.rs(まだ無い)</title></rect>
+<rect x="138.0" y="717.0" width="67.3" height="66.0" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>crates/garenne/src/server/operate.rs(まだ無い)</title></rect>
+<rect x="382.1" y="723.7" width="29.4" height="26.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/page.rs
+99 行</title></rect>
+<rect x="43.0" y="557.0" width="95.0" height="81.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/phone.rs
+671 行</title></rect>
+<rect x="352.0" y="723.7" width="30.1" height="31.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/pty.rs
+123 行</title></rect>
+<rect x="313.2" y="720.6" width="38.9" height="31.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/questions.rs
+159 行</title></rect>
+<rect x="268.3" y="604.0" width="56.4" height="43.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/queue.rs
+243 行</title></rect>
+<rect x="411.5" y="723.7" width="24.1" height="26.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/requests.rs
+81 行</title></rect>
+<rect x="382.1" y="749.8" width="18.7" height="33.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/reverts.rs
+80 行</title></rect>
+<rect x="313.2" y="752.3" width="38.9" height="30.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/roles.rs
+154 行</title></rect>
+<rect x="313.2" y="686.8" width="38.9" height="33.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/room.rs
+169 行</title></rect>
+<rect x="268.3" y="557.0" width="57.6" height="47.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/routines.rs
+346 行</title></rect>
+<rect x="352.0" y="755.4" width="30.1" height="27.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/scope.rs
+107 行</title></rect>
+<rect x="205.3" y="738.8" width="62.9" height="44.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/screen_conn.rs
+318 行</title></rect>
+<rect x="356.4" y="647.4" width="40.7" height="39.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/sessions.rs
+207 行</title></rect>
+<rect x="382.5" y="557.0" width="53.1" height="47.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/start.rs
+291 行</title></rect>
+<rect x="138.0" y="557.0" width="67.3" height="92.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/steps.rs
+681 行</title></rect>
+<rect x="324.6" y="604.0" width="56.4" height="43.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/task_new.rs
+311 行</title></rect>
+<rect x="43.0" y="717.3" width="95.0" height="65.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/tasks.rs
+562 行</title></rect>
+<rect x="43.0" y="638.9" width="95.0" height="78.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/tickets.rs
+947 行</title></rect>
+<rect x="418.8" y="749.8" width="16.8" height="33.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/usage.rs
+47 行</title></rect>
+<rect x="205.3" y="625.9" width="62.9" height="56.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/waits.rs
+460 行</title></rect>
+<rect x="397.1" y="647.4" width="38.5" height="39.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/wake.rs
+196 行</title></rect>
+<rect x="205.3" y="682.5" width="62.9" height="56.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/watch.rs
+419 行</title></rect>
+<rect x="381.4" y="686.8" width="27.9" height="36.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/windows.rs
+129 行</title></rect>
+<rect x="591.8" y="642.0" width="145.2" height="144.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>ios/App</title></rect>
+<text x="598.8" y="660.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">ios の App</text>
+<rect x="692.5" y="667.0" width="41.6" height="43.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/AskText.swift
+109 行</title></rect>
+<rect x="650.6" y="667.0" width="41.9" height="43.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/AsksView.swift
+99 行</title></rect>
+<rect x="717.5" y="741.6" width="16.6" height="41.4" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/App/Bell.swift(まだ無い)</title></rect>
+<rect x="650.6" y="748.8" width="40.4" height="34.2" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/App/BoardView.swift(まだ無い)</title></rect>
+<rect x="691.0" y="710.2" width="43.0" height="31.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/GarenneApp.swift
+74 行</title></rect>
+<rect x="650.6" y="710.2" width="40.4" height="38.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/PairView.swift
+114 行</title></rect>
+<rect x="594.8" y="743.5" width="55.8" height="39.5" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/App/Passage.swift(まだ無い)</title></rect>
+<rect x="594.8" y="667.0" width="55.8" height="76.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/RunView.swift
+204 行</title></rect>
+<rect x="691.0" y="741.6" width="26.5" height="41.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/ScanView.swift
+80 行</title></rect>
+<rect x="743.1" y="642.0" width="132.9" height="144.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>ios/Kit/Sources/GarenneKit</title></rect>
+<text x="750.1" y="660.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">ios の Garenn…</text>
+<rect x="803.8" y="754.3" width="32.0" height="28.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Address.swift
+68 行</title></rect>
+<rect x="835.7" y="718.8" width="37.3" height="22.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Block.swift
+47 行</title></rect>
+<rect x="803.8" y="718.8" width="32.0" height="35.5" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/Kit/Sources/GarenneKit/Board.swift(まだ無い)</title></rect>
+<rect x="842.7" y="667.0" width="30.3" height="51.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Door.swift
+104 行</title></rect>
+<rect x="835.7" y="740.9" width="25.2" height="24.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Keep.swift
+44 行</title></rect>
+<rect x="803.8" y="667.0" width="38.9" height="51.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Mac.swift
+125 行</title></rect>
+<rect x="863.7" y="765.6" width="9.3" height="17.4" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/Kit/Sources/GarenneKit/Notice.swift(まだ無い)</title></rect>
+<rect x="746.1" y="667.0" width="57.7" height="63.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
+127 行</title></rect>
+<rect x="746.1" y="730.3" width="57.7" height="52.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Round.swift
+156 行</title></rect>
+<rect x="835.7" y="765.6" width="14.0" height="17.4" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/Kit/Sources/GarenneKit/Seal.swift(まだ無い)</title></rect>
+<rect x="860.9" y="740.9" width="12.1" height="24.7" rx="0" fill="none" stroke="#c9c9c9" stroke-width="1" stroke-dasharray="2 4"><title>ios/Kit/Sources/GarenneKit/Swipe.swift(まだ無い)</title></rect>
+<rect x="849.7" y="765.6" width="14.0" height="17.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Tailnet.swift
+18 行</title></rect>
+<path d="M636.8,342.7Q697.5,466.9 813.9,541.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Asks.swift</title></path>
+<path d="M636.8,342.7Q619.4,382.9 625.4,426.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Kanban.swift</title></path>
+<path d="M636.8,342.7Q663.7,296.3 662.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M636.8,342.7Q716.5,489.0 860.7,572.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/PicturePick.swift</title></path>
+<path d="M636.8,342.7Q656.3,386.7 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M636.8,342.7Q708.0,362.6 779.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M636.8,342.7Q739.6,371.4 842.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M813.9,541.6Q780.0,371.0 662.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Asks.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M813.9,541.6Q772.7,461.4 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Asks.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M625.4,586.4Q647.8,506.3 625.4,426.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Board.swift
+⇄ app/Sources/Garenne/Kanban.swift</title></path>
+<path d="M625.4,586.4Q684.8,510.2 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Board.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M625.4,586.4Q736.5,486.1 779.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Board.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M733.1,516.3Q728.8,460.1 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/DeskWatch.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M733.1,516.3Q705.1,521.0 683.6,539.5" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/DeskWatch.swift
+⇄ app/Sources/Garenne/StatusBar.swift</title></path>
+<path d="M774.3,544.3Q790.6,478.7 770.4,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/FlowStrip.swift
+⇄ app/Sources/Garenne/GarenneApp.swift</title></path>
+<path d="M774.3,544.3Q716.4,464.4 625.4,426.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/FlowStrip.swift
+⇄ app/Sources/Garenne/Kanban.swift</title></path>
+<path d="M770.4,414.2Q731.0,483.2 733.1,562.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/GhosttyRuntime.swift</title></path>
+<path d="M770.4,414.2Q803.4,452.7 851.5,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Notifier.swift</title></path>
+<path d="M770.4,414.2Q740.5,313.4 662.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M770.4,414.2Q778.3,445.6 801.3,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Phone.swift</title></path>
+<path d="M770.4,414.2Q748.5,437.3 741.8,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Quote.swift</title></path>
+<path d="M770.4,414.2Q791.1,519.7 863.5,599.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/RunLog.swift</title></path>
+<path d="M770.4,414.2Q733.2,403.8 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M770.4,414.2Q784.9,379.7 779.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M770.4,414.2Q816.4,388.5 842.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M733.1,562.7Q686.9,520.1 625.4,507.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GhosttyRuntime.swift
+⇄ app/Sources/Garenne/TerminalNSView.swift</title></path>
+<path d="M839.0,414.2Q864.4,328.9 841.7,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/ImageDisplay.swift
+⇄ app/Sources/Garenne/Viewer.swift</title></path>
+<path d="M625.4,426.2Q630.5,520.0 683.6,597.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/KanbanDetail.swift</title></path>
+<path d="M625.4,426.2Q722.5,532.4 860.7,572.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/PicturePick.swift</title></path>
+<path d="M625.4,426.2Q714.1,406.0 779.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M625.4,426.2Q745.6,414.8 842.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M774.3,576.8Q749.7,585.4 733.1,605.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/NoticeText.swift
+⇄ app/Sources/Garenne/Pictures.swift</title></path>
+<path d="M774.3,576.8Q809.6,460.4 779.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/NoticeText.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M851.5,468.4Q788.6,329.1 662.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Notifier.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M851.5,468.4Q781.3,419.5 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Notifier.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M712.9,342.7Q701.7,285.7 662.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M712.9,342.7Q694.4,376.1 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M712.9,342.7Q746.1,352.0 779.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M712.9,342.7Q777.6,360.8 842.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M662.6,242.8Q647.0,434.0 733.1,605.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Panes.swift
+⇄ app/Sources/Garenne/Pictures.swift</title></path>
+<path d="M662.6,242.8Q655.2,333.2 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Panes.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M662.6,242.8Q738.4,317.9 842.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Panes.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M860.7,572.6Q815.8,503.8 741.8,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/PicturePick.swift
+⇄ app/Sources/Garenne/Quote.swift</title></path>
+<path d="M741.8,468.4Q823.4,369.6 841.7,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Quote.swift
+⇄ app/Sources/Garenne/Viewer.swift</title></path>
+<path d="M775.7,510.5Q749.3,451.2 695.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/ScreenClient.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M695.9,414.2Q729.7,509.4 807.9,573.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Sessions.swift
+⇄ app/Sources/Garenne/TaskPage.swift</title></path>
+<path d="M779.3,342.7Q810.8,351.5 842.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Sidebar.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M842.3,342.7Q710.8,394.8 625.4,507.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Switcher.swift
+⇄ app/Sources/Garenne/TerminalNSView.swift</title></path>
+<path d="M558.3,588.2Q513.1,587.3 474.1,610.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne-pty/src/screen.rs
+⇄ crates/garenne-pty/src/server.rs</title></path>
+<path d="M564.2,515.5Q441.8,364.4 258.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/adapter.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M325.5,281.4Q193.9,307.1 94.9,397.3" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/ask.rs
+⇄ crates/garenne/src/task.rs</title></path>
+<path d="M555.1,331.8Q371.2,275.6 184.8,323.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/client.rs
+⇄ crates/garenne/src/queue.rs</title></path>
+<path d="M555.1,331.8Q422.0,236.4 258.7,224.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/client.rs
+⇄ crates/garenne/src/wrap.rs</title></path>
+<path d="M94.9,486.5Q276.2,392.9 382.5,218.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/flow.rs
+⇄ crates/garenne/src/review.rs</title></path>
+<path d="M94.9,264.8Q199.9,333.9 325.5,338.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/main.rs
+⇄ crates/garenne/src/ticket_cmd.rs</title></path>
+<path d="M513.0,374.8Q447.1,553.3 483.4,740.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/page.rs
+⇄ crates/garenne/src/screen.rs</title></path>
+<path d="M495.8,279.1Q374.5,255.8 258.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/process.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M548.2,218.8Q351.9,220.0 184.8,323.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/proto.rs
+⇄ crates/garenne/src/queue.rs</title></path>
+<path d="M548.2,218.8Q392.3,218.3 258.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/proto.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M380.2,443.7Q412.3,418.2 426.6,379.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/question.rs
+⇄ crates/garenne/src/request.rs</title></path>
+<path d="M184.8,323.0Q127.8,501.2 171.7,683.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/queue.rs
+⇄ crates/garenne/src/server.rs</title></path>
+<path d="M184.8,323.0Q225.2,321.3 258.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/queue.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M171.7,683.0Q232.9,693.5 290.7,670.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/adopt.rs</title></path>
+<path d="M171.7,683.0Q220.3,738.5 290.7,760.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/deliver.rs</title></path>
+<path d="M171.7,683.0Q217.0,646.3 236.8,591.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/flows.rs</title></path>
+<path d="M171.7,683.0Q266.1,721.5 366.7,705.3" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/load.rs</title></path>
+<path d="M171.7,683.0Q143.0,629.1 90.5,598.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/phone.rs</title></path>
+<path d="M171.7,683.0Q261.4,738.7 367.1,739.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/pty.rs</title></path>
+<path d="M171.7,683.0Q244.7,732.2 332.6,736.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/questions.rs</title></path>
+<path d="M171.7,683.0Q242.1,671.8 296.4,625.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/queue.rs</title></path>
+<path d="M171.7,683.0Q269.9,755.5 391.5,766.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/reverts.rs</title></path>
+<path d="M171.7,683.0Q249.2,715.9 332.6,703.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/room.rs</title></path>
+<path d="M171.7,683.0Q248.7,649.3 297.1,580.5" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/routines.rs</title></path>
+<path d="M171.7,683.0Q257.3,753.5 367.1,769.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/scope.rs</title></path>
+<path d="M171.7,683.0Q193.3,731.1 236.8,760.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/screen_conn.rs</title></path>
+<path d="M171.7,683.0Q276.4,703.8 376.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M171.7,683.0Q182.9,643.0 171.7,603.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/steps.rs</title></path>
+<path d="M171.7,683.0Q121.7,705.2 90.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M171.7,683.0Q131.8,669.2 90.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M171.7,683.0Q287.8,760.5 427.2,766.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/usage.rs</title></path>
+<path d="M171.7,683.0Q208.3,677.7 236.8,654.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/waits.rs</title></path>
+<path d="M171.7,683.0Q296.2,709.3 416.4,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/wake.rs</title></path>
+<path d="M171.7,683.0Q200.4,705.9 236.8,710.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<path d="M171.7,683.0Q280.4,725.5 395.4,705.3" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/windows.rs</title></path>
+<path d="M290.7,670.6Q298.1,725.0 332.6,767.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/adopt.rs
+⇄ crates/garenne/src/server/roles.rs</title></path>
+<path d="M290.7,670.6Q334.2,680.9 376.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/adopt.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M290.7,716.2Q195.9,669.1 90.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/board.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M408.3,625.7Q232.0,643.4 90.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/cleanup.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M408.3,625.7Q310.7,644.2 236.8,710.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/cleanup.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<path d="M290.7,760.7Q192.1,727.4 90.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/deliver.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M290.7,760.7Q202.2,691.4 90.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/deliver.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M236.8,591.4Q202.6,588.1 171.7,603.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/flows.rs
+⇄ crates/garenne/src/server/steps.rs</title></path>
+<path d="M236.8,591.4Q141.4,650.3 90.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/flows.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M354.2,580.5Q332.4,621.1 334.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/gate_steps.rs
+⇄ crates/garenne/src/server/merge_steps.rs</title></path>
+<path d="M334.8,667.1Q262.2,612.2 171.7,603.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/merge_steps.rs
+⇄ crates/garenne/src/server/steps.rs</title></path>
+<path d="M367.1,739.6Q382.1,704.7 376.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/pty.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M332.6,736.4Q378.0,749.3 423.6,736.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/questions.rs
+⇄ crates/garenne/src/server/requests.rs</title></path>
+<path d="M332.6,736.4Q209.6,709.4 90.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/questions.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M332.6,767.6Q368.8,723.6 376.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/roles.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M332.6,703.7Q215.1,657.0 90.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/room.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M367.1,769.2Q241.5,684.9 90.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/scope.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M376.8,667.1Q405.0,628.3 409.0,580.5" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/sessions.rs
+⇄ crates/garenne/src/server/start.rs</title></path>
+<path d="M352.8,625.7Q204.2,651.2 90.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/task_new.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M90.5,750.2Q100.6,714.1 90.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/tasks.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M90.5,678.1Q159.1,714.9 236.8,710.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/tickets.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<path d="M258.7,298.9Q269.2,261.4 258.7,224.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/session.rs
+⇄ crates/garenne/src/wrap.rs</title></path>
+<path d="M258.7,367.0Q278.8,295.5 258.7,224.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/windows.rs
+⇄ crates/garenne/src/wrap.rs</title></path>
+<text x="94.9" y="282.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">main</text>
+<text x="662.6" y="260.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Panes</text>
+<text x="94.9" y="415.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">task</text>
+<text x="770.4" y="260.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ScreenProtocol</text>
+<text x="90.5" y="616.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">phone</text>
+<text x="90.5" y="696.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tickets</text>
+<text x="94.9" y="504.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">flow</text>
+<text x="184.8" y="250.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">stats</text>
+<text x="474.8" y="628.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server</text>
+<text x="841.7" y="234.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Viewer</text>
+<text x="636.8" y="360.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Answer</text>
+<text x="184.8" y="341.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">queue</text>
+<text x="90.5" y="768.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tasks</text>
+<text x="171.7" y="621.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">steps</text>
+<text x="910.0" y="148.0" font-size="18" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">今 b315e1d</text>
+<text x="1040.0" y="148.0" font-size="14" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">頼り合い 128 組・いちばん大きい循環 88 ファイル</text>
+<rect x="1461.8" y="160.0" width="284.2" height="468.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>app/Sources/Garenne</title></rect>
+<text x="1468.8" y="178.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">app の Garenne</text>
+<rect x="1464.8" y="300.6" width="84.0" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Answer.swift
+855 行</title></rect>
+<rect x="1706.6" y="493.0" width="36.4" height="35.0" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/AskPane.swift
+154 行</title></rect>
+<rect x="1708.1" y="494.5" width="33.4" height="32.0" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1663.7" y="528.0" width="40.4" height="27.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Asks.swift
+131 行</title></rect>
+<rect x="1464.8" y="547.7" width="61.2" height="77.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Board.swift
+572 行</title></rect>
+<rect x="1666.4" y="493.0" width="40.2" height="35.0" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Commands.swift
+170 行</title></rect>
+<rect x="1667.9" y="494.5" width="37.2" height="32.0" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1581.2" y="493.0" width="43.7" height="46.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/DeskWatch.swift
+246 行</title></rect>
+<rect x="1704.1" y="528.0" width="38.9" height="27.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/FileLink.swift
+128 行</title></rect>
+<rect x="1625.0" y="528.0" width="38.7" height="32.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/FlowStrip.swift
+153 行</title></rect>
+<rect x="1605.8" y="384.8" width="69.1" height="59.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/GarenneApp.swift
+493 行</title></rect>
+<rect x="1581.2" y="539.5" width="43.7" height="46.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/GhosttyRuntime.swift
+245 行</title></rect>
+<rect x="1692.2" y="607.9" width="31.9" height="17.1" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/IdleTerminal.swift
+66 行</title></rect>
+<rect x="1693.7" y="609.4" width="28.9" height="14.1" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1675.0" y="384.8" width="68.0" height="59.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/ImageDisplay.swift
+485 行</title></rect>
+<rect x="1464.8" y="384.8" width="61.2" height="83.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Kanban.swift
+614 行</title></rect>
+<rect x="1526.0" y="569.9" width="55.2" height="55.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/KanbanDetail.swift
+368 行</title></rect>
+<rect x="1692.2" y="555.2" width="26.1" height="34.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/LoginEnvironment.swift
+110 行</title></rect>
+<rect x="1526.0" y="443.7" width="55.2" height="65.5" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Monitor.swift
+437 行</title></rect>
+<rect x="1527.5" y="445.2" width="52.2" height="62.5" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1625.0" y="560.7" width="38.7" height="32.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/NoticeText.swift
+151 行</title></rect>
+<rect x="1700.0" y="443.7" width="43.0" height="49.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Notifier.swift
+256 行</title></rect>
+<rect x="1548.8" y="300.6" width="68.2" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Overview.swift
+694 行</title></rect>
+<rect x="1625.0" y="592.9" width="38.7" height="32.1" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Palette.swift
+150 行</title></rect>
+<rect x="1626.5" y="594.4" width="35.7" height="29.1" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1464.8" y="185.0" width="135.5" height="115.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Panes.swift
+1893 行</title></rect>
+<rect x="1642.5" y="443.7" width="57.6" height="49.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Phone.swift
+343 行</title></rect>
+<rect x="1663.7" y="591.1" width="28.5" height="33.9" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Picker.swift
+117 行</title></rect>
+<rect x="1665.2" y="592.6" width="25.5" height="30.9" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1718.3" y="555.2" width="24.7" height="34.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/PicturePick.swift
+104 行</title></rect>
+<rect x="1581.2" y="585.9" width="43.7" height="39.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Pictures.swift
+207 行</title></rect>
+<rect x="1581.2" y="443.7" width="61.3" height="49.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Quote.swift
+365 行</title></rect>
+<rect x="1724.1" y="590.0" width="18.9" height="17.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/RunLog.swift
+41 行</title></rect>
+<rect x="1625.0" y="493.0" width="41.4" height="35.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/ScreenClient.swift
+175 行</title></rect>
+<rect x="1600.3" y="185.0" width="80.2" height="115.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/ScreenProtocol.swift
+1120 行</title></rect>
+<rect x="1526.0" y="384.8" width="79.8" height="59.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Sessions.swift
+569 行</title></rect>
+<rect x="1617.0" y="300.6" width="64.6" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Sidebar.swift
+658 行</title></rect>
+<rect x="1526.0" y="509.2" width="55.2" height="60.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/StatusBar.swift
+405 行</title></rect>
+<rect x="1681.6" y="300.6" width="61.4" height="84.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Switcher.swift
+625 行</title></rect>
+<rect x="1663.7" y="555.2" width="28.5" height="35.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/TaskPage.swift
+124 行</title></rect>
+<rect x="1464.8" y="467.7" width="61.2" height="80.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/TerminalNSView.swift
+592 行</title></rect>
+<rect x="1724.1" y="607.9" width="18.9" height="17.1" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Tucked.swift
+39 行</title></rect>
+<rect x="1725.6" y="609.4" width="15.9" height="14.1" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1680.4" y="185.0" width="62.6" height="115.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/Viewer.swift
+874 行</title></rect>
+<rect x="1692.2" y="590.0" width="31.9" height="17.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>app/Sources/Garenne/WindowRecorder.swift
+69 行</title></rect>
+<rect x="1314.6" y="532.0" width="133.2" height="134.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne-pty/src</title></rect>
+<text x="1321.6" y="550.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne-pty</text>
+<rect x="1370.6" y="557.0" width="41.1" height="62.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/client.rs
+404 行</title></rect>
+<rect x="1417.8" y="642.3" width="27.0" height="20.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/lib.rs
+88 行</title></rect>
+<rect x="1370.6" y="619.4" width="24.7" height="43.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/main.rs
+169 行</title></rect>
+<rect x="1395.3" y="619.4" width="22.5" height="43.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/proto.rs
+154 行</title></rect>
+<rect x="1411.7" y="557.0" width="33.1" height="62.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/screen.rs
+325 行</title></rect>
+<rect x="1317.6" y="557.0" width="53.0" height="106.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/server.rs
+883 行</title></rect>
+<rect x="1417.8" y="619.4" width="27.0" height="22.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne-pty/src/viewers.rs
+97 行</title></rect>
+<rect x="910.0" y="160.0" width="537.8" height="366.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne/src</title></rect>
+<text x="917.0" y="178.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne</text>
+<rect x="1321.1" y="305.7" width="43.5" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/access.rs
+278 行</title></rect>
+<rect x="1423.7" y="507.9" width="21.1" height="15.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/adapter.rs
+39 行</title></rect>
+<rect x="1164.6" y="252.5" width="61.8" height="57.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ask.rs
+436 行</title></rect>
+<rect x="1164.6" y="366.6" width="61.8" height="54.9" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ask_words.rs
+415 行</title></rect>
+<rect x="1166.1" y="368.1" width="58.8" height="51.9" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1274.1" y="305.7" width="47.1" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/auth.rs
+301 行</title></rect>
+<rect x="1319.1" y="430.3" width="33.8" height="31.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/blob.rs
+131 行</title></rect>
+<rect x="1405.4" y="305.7" width="39.4" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/client.rs
+252 行</title></rect>
+<rect x="1352.9" y="461.1" width="25.6" height="32.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/codex.rs
+101 行</title></rect>
+<rect x="1415.1" y="430.3" width="29.7" height="30.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/codex_gate.rs
+112 行</title></rect>
+<rect x="1092.9" y="461.6" width="71.7" height="61.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/doctor.rs
+539 行</title></rect>
+<rect x="913.0" y="450.0" width="103.8" height="73.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/flow.rs
+928 行</title></rect>
+<rect x="1354.9" y="391.8" width="33.1" height="38.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/gate.rs
+156 行</title></rect>
+<rect x="1274.1" y="401.6" width="45.0" height="43.2" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/git_gate.rs
+238 行</title></rect>
+<rect x="1275.6" y="403.1" width="42.0" height="40.2" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1283.6" y="252.5" width="55.2" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/github.rs
+359 行</title></rect>
+<rect x="1319.1" y="391.8" width="35.8" height="38.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/lib.rs
+169 行</title></rect>
+<rect x="1164.6" y="473.3" width="61.8" height="49.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/load.rs
+376 行</title></rect>
+<rect x="913.0" y="185.0" width="103.8" height="159.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/main.rs
+2029 行</title></rect>
+<rect x="1352.9" y="430.3" width="31.5" height="30.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/merge.rs
+119 行</title></rect>
+<rect x="1274.1" y="487.8" width="45.0" height="35.2" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/monitor.rs
+194 行</title></rect>
+<rect x="1275.6" y="489.3" width="42.0" height="32.2" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1388.0" y="391.8" width="28.4" height="38.5" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/naming.rs
+134 行</title></rect>
+<rect x="1389.5" y="393.3" width="25.4" height="35.5" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1403.9" y="357.9" width="41.0" height="33.9" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/operate.rs
+170 行</title></rect>
+<rect x="1405.4" y="359.4" width="38.0" height="30.9" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1319.1" y="357.9" width="43.1" height="33.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/pace.rs
+179 行</title></rect>
+<rect x="1362.2" y="357.9" width="41.7" height="33.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/page.rs
+173 行</title></rect>
+<rect x="1364.6" y="305.7" width="40.8" height="52.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/phone.rs
+261 行</title></rect>
+<rect x="1407.6" y="461.1" width="18.9" height="29.9" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/pick.rs
+69 行</title></rect>
+<rect x="1409.1" y="462.6" width="15.9" height="26.9" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1337.0" y="185.0" width="54.6" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/policy.rs
+452 行</title></rect>
+<rect x="1338.8" y="252.5" width="53.9" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/process.rs
+351 行</title></rect>
+<rect x="1274.1" y="444.8" width="45.0" height="43.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/profile.rs
+237 行</title></rect>
+<rect x="1391.6" y="185.0" width="53.2" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/proto.rs
+440 行</title></rect>
+<rect x="1164.6" y="185.0" width="59.5" height="67.5" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/push.rs
+492 行</title></rect>
+<rect x="1166.1" y="186.5" width="56.5" height="64.5" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1226.3" y="417.1" width="47.7" height="53.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/question.rs
+309 行</title></rect>
+<rect x="1016.8" y="279.8" width="76.1" height="86.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/queue.rs
+806 行</title></rect>
+<rect x="1274.1" y="357.9" width="45.0" height="43.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/request.rs
+241 行</title></rect>
+<rect x="1224.1" y="185.0" width="56.9" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/review.rs
+471 行</title></rect>
+<rect x="1319.1" y="492.6" width="33.8" height="30.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/review_cmd.rs
+126 行</title></rect>
+<rect x="1392.7" y="252.5" width="52.1" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/room.rs
+339 行</title></rect>
+<rect x="1226.3" y="361.8" width="47.7" height="55.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/routine.rs
+323 行</title></rect>
+<rect x="1378.5" y="503.4" width="29.2" height="19.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/routine_cmd.rs
+70 行</title></rect>
+<rect x="1226.3" y="305.7" width="47.7" height="56.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/runner.rs
+328 行</title></rect>
+<rect x="1226.3" y="252.5" width="57.3" height="53.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/scope.rs
+373 行</title></rect>
+<rect x="1407.6" y="491.0" width="16.1" height="32.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/scope_cmd.rs
+63 行</title></rect>
+<rect x="1092.9" y="262.9" width="71.7" height="71.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/session.rs
+631 行</title></rect>
+<rect x="1426.5" y="461.1" width="18.3" height="29.9" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/shared.rs
+67 行</title></rect>
+<rect x="1428.0" y="462.6" width="15.3" height="26.9" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1352.9" y="493.3" width="25.6" height="29.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/spare.rs
+93 行</title></rect>
+<rect x="1319.1" y="461.9" width="33.8" height="30.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/spent.rs
+127 行</title></rect>
+<rect x="1378.5" y="461.1" width="29.2" height="21.8" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/split.rs
+78 行</title></rect>
+<rect x="1380.0" y="462.6" width="26.2" height="18.8" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1016.8" y="185.0" width="76.1" height="94.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/stats.rs
+884 行</title></rect>
+<rect x="1423.7" y="491.0" width="21.1" height="17.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/status.rs
+44 行</title></rect>
+<rect x="1164.6" y="421.5" width="61.8" height="51.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/store.rs
+392 行</title></rect>
+<rect x="1416.4" y="391.8" width="28.4" height="38.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/subagents.rs
+134 行</title></rect>
+<rect x="1384.4" y="430.3" width="30.7" height="30.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/tailscale.rs
+116 行</title></rect>
+<rect x="913.0" y="344.7" width="103.8" height="105.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/task.rs
+1338 行</title></rect>
+<rect x="1016.8" y="446.8" width="76.1" height="76.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ticket.rs
+711 行</title></rect>
+<rect x="1164.6" y="310.2" width="61.8" height="56.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/ticket_cmd.rs
+427 行</title></rect>
+<rect x="1226.3" y="470.3" width="47.7" height="52.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/usage.rs
+308 行</title></rect>
+<rect x="1281.0" y="185.0" width="56.0" height="67.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/verify.rs
+463 行</title></rect>
+<rect x="1378.5" y="483.0" width="29.2" height="20.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/waits.rs
+73 行</title></rect>
+<rect x="1092.9" y="334.8" width="71.7" height="64.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/windows.rs
+566 行</title></rect>
+<rect x="1092.9" y="399.3" width="71.7" height="62.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/workflow.rs
+547 行</title></rect>
+<rect x="1016.8" y="366.2" width="76.1" height="80.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/worktree.rs
+751 行</title></rect>
+<rect x="1092.9" y="185.0" width="71.7" height="77.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/wrap.rs
+684 行</title></rect>
+<rect x="1314.6" y="672.0" width="133.2" height="114.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne/src/screen</title></rect>
+<text x="1321.6" y="690.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne の sc…</text>
+<rect x="1317.6" y="697.0" width="71.6" height="86.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/screen.rs
+440 行</title></rect>
+<rect x="1389.2" y="697.0" width="55.6" height="86.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/screen/swift.rs
+342 行</title></rect>
+<rect x="910.0" y="532.0" width="398.6" height="254.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>crates/garenne/src/server</title></rect>
+<text x="917.0" y="550.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">garenne の server</text>
+<rect x="1008.0" y="649.0" width="67.3" height="68.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server.rs
+591 行</title></rect>
+<rect x="1138.3" y="647.4" width="44.9" height="46.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/adopt.rs
+269 行</title></rect>
+<rect x="1138.3" y="693.8" width="44.9" height="44.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/board.rs
+259 行</title></rect>
+<rect x="1251.0" y="604.0" width="54.6" height="43.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/cleanup.rs
+306 行</title></rect>
+<rect x="1279.4" y="686.8" width="26.3" height="36.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/codex_queue.rs
+125 行</title></rect>
+<rect x="1138.3" y="738.5" width="44.9" height="44.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/deliver.rs
+258 行</title></rect>
+<rect x="1075.3" y="557.0" width="62.9" height="68.8" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/flows.rs
+559 行</title></rect>
+<rect x="1195.9" y="557.0" width="56.6" height="47.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/gate_steps.rs
+343 行</title></rect>
+<rect x="1222.0" y="686.8" width="29.4" height="36.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/load.rs
+140 行</title></rect>
+<rect x="1183.2" y="647.4" width="43.2" height="39.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/merge_steps.rs
+220 行</title></rect>
+<rect x="1270.8" y="749.8" width="18.0" height="33.2" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/naming.rs
+77 行</title></rect>
+<rect x="1272.3" y="751.3" width="15.0" height="30.2" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1008.0" y="717.0" width="67.3" height="66.0" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/operate.rs
+573 行</title></rect>
+<rect x="1009.5" y="718.5" width="64.3" height="63.0" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1252.1" y="723.7" width="29.4" height="26.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/page.rs
+99 行</title></rect>
+<rect x="913.0" y="557.0" width="95.0" height="81.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/phone.rs
+1004 行</title></rect>
+<rect x="1222.0" y="723.7" width="30.1" height="31.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/pty.rs
+123 行</title></rect>
+<rect x="1183.2" y="720.6" width="38.9" height="31.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/questions.rs
+159 行</title></rect>
+<rect x="1138.3" y="604.0" width="56.4" height="43.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/queue.rs
+316 行</title></rect>
+<rect x="1281.5" y="723.7" width="24.1" height="26.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/requests.rs
+81 行</title></rect>
+<rect x="1252.1" y="749.8" width="18.7" height="33.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/reverts.rs
+80 行</title></rect>
+<rect x="1183.2" y="752.3" width="38.9" height="30.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/roles.rs
+154 行</title></rect>
+<rect x="1183.2" y="686.8" width="38.9" height="33.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/room.rs
+169 行</title></rect>
+<rect x="1138.3" y="557.0" width="57.6" height="47.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/routines.rs
+349 行</title></rect>
+<rect x="1222.0" y="755.4" width="30.1" height="27.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/scope.rs
+107 行</title></rect>
+<rect x="1075.3" y="738.8" width="62.9" height="44.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/screen_conn.rs
+359 行</title></rect>
+<rect x="1226.4" y="647.4" width="40.7" height="39.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/sessions.rs
+207 行</title></rect>
+<rect x="1252.5" y="557.0" width="53.1" height="47.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/start.rs
+322 行</title></rect>
+<rect x="1008.0" y="557.0" width="67.3" height="92.0" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/steps.rs
+799 行</title></rect>
+<rect x="1194.6" y="604.0" width="56.4" height="43.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/task_new.rs
+316 行</title></rect>
+<rect x="913.0" y="717.3" width="95.0" height="65.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/tasks.rs
+805 行</title></rect>
+<rect x="913.0" y="638.9" width="95.0" height="78.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/tickets.rs
+961 行</title></rect>
+<rect x="1288.8" y="749.8" width="16.8" height="33.2" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/usage.rs
+72 行</title></rect>
+<rect x="1075.3" y="625.9" width="62.9" height="56.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/waits.rs
+460 行</title></rect>
+<rect x="1267.1" y="647.4" width="38.5" height="39.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/wake.rs
+196 行</title></rect>
+<rect x="1075.3" y="682.5" width="62.9" height="56.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/watch.rs
+457 行</title></rect>
+<rect x="1251.4" y="686.8" width="27.9" height="36.9" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>crates/garenne/src/server/windows.rs
+133 行</title></rect>
+<rect x="1461.8" y="642.0" width="145.2" height="144.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>ios/App</title></rect>
+<text x="1468.8" y="660.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">ios の App</text>
+<rect x="1562.5" y="667.0" width="41.6" height="43.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/AskText.swift
+131 行</title></rect>
+<rect x="1520.6" y="667.0" width="41.9" height="43.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/AsksView.swift
+132 行</title></rect>
+<rect x="1587.5" y="741.6" width="16.6" height="41.4" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/Bell.swift
+50 行</title></rect>
+<rect x="1589.0" y="743.1" width="13.6" height="38.4" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1520.6" y="748.8" width="40.4" height="34.2" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/BoardView.swift
+101 行</title></rect>
+<rect x="1522.1" y="750.3" width="37.4" height="31.2" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1561.0" y="710.2" width="43.0" height="31.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/GarenneApp.swift
+99 行</title></rect>
+<rect x="1520.6" y="710.2" width="40.4" height="38.6" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/PairView.swift
+114 行</title></rect>
+<rect x="1464.8" y="743.5" width="55.8" height="39.5" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/Passage.swift
+161 行</title></rect>
+<rect x="1466.3" y="745.0" width="52.8" height="36.5" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1464.8" y="667.0" width="55.8" height="76.5" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/RunView.swift
+312 行</title></rect>
+<rect x="1561.0" y="741.6" width="26.5" height="41.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/App/ScanView.swift
+80 行</title></rect>
+<rect x="1613.1" y="642.0" width="132.9" height="144.0" rx="0" fill="#ffffff" stroke="#3a3a3a" stroke-width="3" ><title>ios/Kit/Sources/GarenneKit</title></rect>
+<text x="1620.1" y="660.0" font-size="14" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">ios の Garenn…</text>
+<rect x="1673.8" y="754.3" width="32.0" height="28.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Address.swift
+68 行</title></rect>
+<rect x="1705.7" y="718.8" width="37.3" height="22.1" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Block.swift
+61 行</title></rect>
+<rect x="1673.8" y="718.8" width="32.0" height="35.5" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Board.swift
+84 行</title></rect>
+<rect x="1675.3" y="720.3" width="29.0" height="32.5" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1712.7" y="667.0" width="30.3" height="51.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Door.swift
+116 行</title></rect>
+<rect x="1705.7" y="740.9" width="25.2" height="24.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Keep.swift
+46 行</title></rect>
+<rect x="1673.8" y="667.0" width="38.9" height="51.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Mac.swift
+149 行</title></rect>
+<rect x="1733.7" y="765.6" width="9.3" height="17.4" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Notice.swift
+7 行</title></rect>
+<rect x="1735.2" y="767.1" width="6.3" height="14.4" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1616.1" y="667.0" width="57.7" height="63.3" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
+270 行</title></rect>
+<rect x="1616.1" y="730.3" width="57.7" height="52.7" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Round.swift
+225 行</title></rect>
+<rect x="1705.7" y="765.6" width="14.0" height="17.4" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Seal.swift
+18 行</title></rect>
+<rect x="1707.2" y="767.1" width="11.0" height="14.4" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1730.9" y="740.9" width="12.1" height="24.7" rx="0" fill="#fbe3d6" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Swipe.swift
+22 行</title></rect>
+<rect x="1732.4" y="742.4" width="9.1" height="21.7" rx="0" fill="none" stroke="#f47230" stroke-width="2.5" ></rect>
+<rect x="1719.7" y="765.6" width="14.0" height="17.4" rx="0" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1" ><title>ios/Kit/Sources/GarenneKit/Tailnet.swift
+18 行</title></rect>
+<path d="M1506.8,342.7Q1567.5,466.9 1683.9,541.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Asks.swift</title></path>
+<path d="M1506.8,342.7Q1489.4,382.9 1495.4,426.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Kanban.swift</title></path>
+<path d="M1506.8,342.7Q1533.7,296.3 1532.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M1506.8,342.7Q1586.5,489.0 1730.7,572.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/PicturePick.swift</title></path>
+<path d="M1506.8,342.7Q1526.3,386.7 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1506.8,342.7Q1578.0,362.6 1649.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M1506.8,342.7Q1609.6,371.4 1712.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M1683.9,541.6Q1650.0,371.0 1532.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Asks.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M1683.9,541.6Q1642.7,461.4 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Asks.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1495.4,586.4Q1517.8,506.3 1495.4,426.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Board.swift
+⇄ app/Sources/Garenne/Kanban.swift</title></path>
+<path d="M1495.4,586.4Q1554.8,510.2 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Board.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1495.4,586.4Q1606.5,486.1 1649.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Board.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M1603.1,516.3Q1598.8,460.1 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/DeskWatch.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1603.1,516.3Q1575.1,521.0 1553.6,539.5" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/DeskWatch.swift
+⇄ app/Sources/Garenne/StatusBar.swift</title></path>
+<path d="M1644.3,544.3Q1660.6,478.7 1640.4,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/FlowStrip.swift
+⇄ app/Sources/Garenne/GarenneApp.swift</title></path>
+<path d="M1644.3,544.3Q1586.4,464.4 1495.4,426.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/FlowStrip.swift
+⇄ app/Sources/Garenne/Kanban.swift</title></path>
+<path d="M1640.4,414.2Q1601.0,483.2 1603.1,562.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/GhosttyRuntime.swift</title></path>
+<path d="M1640.4,414.2Q1673.4,452.7 1721.5,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Notifier.swift</title></path>
+<path d="M1640.4,414.2Q1610.5,313.4 1532.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M1640.4,414.2Q1648.3,445.6 1671.3,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Phone.swift</title></path>
+<path d="M1640.4,414.2Q1618.5,437.3 1611.8,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Quote.swift</title></path>
+<path d="M1640.4,414.2Q1661.1,519.7 1733.5,599.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/RunLog.swift</title></path>
+<path d="M1640.4,414.2Q1603.2,403.8 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1640.4,414.2Q1654.9,379.7 1649.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M1640.4,414.2Q1686.4,388.5 1712.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M1603.1,562.7Q1556.9,520.1 1495.4,507.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/GhosttyRuntime.swift
+⇄ app/Sources/Garenne/TerminalNSView.swift</title></path>
+<path d="M1709.0,414.2Q1734.4,328.9 1711.7,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/ImageDisplay.swift
+⇄ app/Sources/Garenne/Viewer.swift</title></path>
+<path d="M1495.4,426.2Q1500.5,520.0 1553.6,597.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/KanbanDetail.swift</title></path>
+<path d="M1495.4,426.2Q1592.5,532.4 1730.7,572.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/PicturePick.swift</title></path>
+<path d="M1495.4,426.2Q1584.1,406.0 1649.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M1495.4,426.2Q1615.6,414.8 1712.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Kanban.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M1644.3,576.8Q1619.7,585.4 1603.1,605.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/NoticeText.swift
+⇄ app/Sources/Garenne/Pictures.swift</title></path>
+<path d="M1644.3,576.8Q1679.6,460.4 1649.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/NoticeText.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M1721.5,468.4Q1658.6,329.1 1532.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Notifier.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M1721.5,468.4Q1651.3,419.5 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Notifier.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1582.9,342.7Q1571.7,285.7 1532.6,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<path d="M1582.9,342.7Q1564.4,376.1 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1582.9,342.7Q1616.1,352.0 1649.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Sidebar.swift</title></path>
+<path d="M1582.9,342.7Q1647.6,360.8 1712.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Overview.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M1532.6,242.8Q1517.0,434.0 1603.1,605.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Panes.swift
+⇄ app/Sources/Garenne/Pictures.swift</title></path>
+<path d="M1532.6,242.8Q1525.2,333.2 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Panes.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1532.6,242.8Q1608.4,317.9 1712.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Panes.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M1730.7,572.6Q1685.8,503.8 1611.8,468.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/PicturePick.swift
+⇄ app/Sources/Garenne/Quote.swift</title></path>
+<path d="M1611.8,468.4Q1693.4,369.6 1711.7,242.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Quote.swift
+⇄ app/Sources/Garenne/Viewer.swift</title></path>
+<path d="M1645.7,510.5Q1619.3,451.2 1565.9,414.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/ScreenClient.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<path d="M1565.9,414.2Q1599.7,509.4 1677.9,573.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Sessions.swift
+⇄ app/Sources/Garenne/TaskPage.swift</title></path>
+<path d="M1649.3,342.7Q1680.8,351.5 1712.3,342.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Sidebar.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<path d="M1712.3,342.7Q1580.8,394.8 1495.4,507.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>app/Sources/Garenne/Switcher.swift
+⇄ app/Sources/Garenne/TerminalNSView.swift</title></path>
+<path d="M1428.3,588.2Q1383.1,587.3 1344.1,610.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne-pty/src/screen.rs
+⇄ crates/garenne-pty/src/server.rs</title></path>
+<path d="M1434.2,515.5Q1311.8,364.4 1128.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/adapter.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M1195.5,281.4Q1063.9,307.1 964.9,397.3" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/ask.rs
+⇄ crates/garenne/src/task.rs</title></path>
+<path d="M1425.1,331.8Q1241.2,275.6 1054.8,323.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/client.rs
+⇄ crates/garenne/src/queue.rs</title></path>
+<path d="M1425.1,331.8Q1292.0,236.4 1128.7,224.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/client.rs
+⇄ crates/garenne/src/wrap.rs</title></path>
+<path d="M964.9,486.5Q1146.2,392.9 1252.5,218.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/flow.rs
+⇄ crates/garenne/src/review.rs</title></path>
+<path d="M964.9,264.8Q1069.9,333.9 1195.5,338.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/main.rs
+⇄ crates/garenne/src/ticket_cmd.rs</title></path>
+<path d="M1383.0,374.8Q1317.1,553.3 1353.4,740.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/page.rs
+⇄ crates/garenne/src/screen.rs</title></path>
+<path d="M1365.8,279.1Q1244.5,255.8 1128.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/process.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M1418.2,218.8Q1221.9,220.0 1054.8,323.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/proto.rs
+⇄ crates/garenne/src/queue.rs</title></path>
+<path d="M1418.2,218.8Q1262.3,218.3 1128.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/proto.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M1250.2,443.7Q1282.3,418.2 1296.6,379.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/question.rs
+⇄ crates/garenne/src/request.rs</title></path>
+<path d="M1054.8,323.0Q997.8,501.2 1041.7,683.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/queue.rs
+⇄ crates/garenne/src/server.rs</title></path>
+<path d="M1054.8,323.0Q1095.2,321.3 1128.7,298.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/queue.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<path d="M1041.7,683.0Q1102.9,693.5 1160.7,670.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/adopt.rs</title></path>
+<path d="M1041.7,683.0Q1090.3,738.5 1160.7,760.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/deliver.rs</title></path>
+<path d="M1041.7,683.0Q1087.0,646.3 1106.8,591.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/flows.rs</title></path>
+<path d="M1041.7,683.0Q1136.1,721.5 1236.7,705.3" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/load.rs</title></path>
+<path d="M1041.7,683.0Q1013.0,629.1 960.5,598.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/phone.rs</title></path>
+<path d="M1041.7,683.0Q1131.4,738.7 1237.1,739.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/pty.rs</title></path>
+<path d="M1041.7,683.0Q1114.7,732.2 1202.6,736.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/questions.rs</title></path>
+<path d="M1041.7,683.0Q1112.1,671.8 1166.4,625.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/queue.rs</title></path>
+<path d="M1041.7,683.0Q1139.9,755.5 1261.5,766.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/reverts.rs</title></path>
+<path d="M1041.7,683.0Q1119.2,715.9 1202.6,703.7" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/room.rs</title></path>
+<path d="M1041.7,683.0Q1118.7,649.3 1167.1,580.5" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/routines.rs</title></path>
+<path d="M1041.7,683.0Q1127.3,753.5 1237.1,769.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/scope.rs</title></path>
+<path d="M1041.7,683.0Q1063.3,731.1 1106.8,760.9" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/screen_conn.rs</title></path>
+<path d="M1041.7,683.0Q1146.4,703.8 1246.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M1041.7,683.0Q1052.9,643.0 1041.7,603.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/steps.rs</title></path>
+<path d="M1041.7,683.0Q991.7,705.2 960.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M1041.7,683.0Q1001.8,669.2 960.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M1041.7,683.0Q1157.8,760.5 1297.2,766.4" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/usage.rs</title></path>
+<path d="M1041.7,683.0Q1078.3,677.7 1106.8,654.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/waits.rs</title></path>
+<path d="M1041.7,683.0Q1166.2,709.3 1286.4,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/wake.rs</title></path>
+<path d="M1041.7,683.0Q1070.4,705.9 1106.8,710.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<path d="M1041.7,683.0Q1150.4,725.5 1265.4,705.3" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/windows.rs</title></path>
+<path d="M1160.7,670.6Q1168.1,725.0 1202.6,767.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/adopt.rs
+⇄ crates/garenne/src/server/roles.rs</title></path>
+<path d="M1160.7,670.6Q1204.2,680.9 1246.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/adopt.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M1160.7,716.2Q1065.9,669.1 960.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/board.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M1278.3,625.7Q1102.0,643.4 960.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/cleanup.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M1278.3,625.7Q1180.7,644.2 1106.8,710.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/cleanup.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<path d="M1160.7,760.7Q1062.1,727.4 960.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/deliver.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M1160.7,760.7Q1072.2,691.4 960.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/deliver.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M1106.8,591.4Q1072.6,588.1 1041.7,603.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/flows.rs
+⇄ crates/garenne/src/server/steps.rs</title></path>
+<path d="M1106.8,591.4Q1011.4,650.3 960.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/flows.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M1224.2,580.5Q1202.4,621.1 1204.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/gate_steps.rs
+⇄ crates/garenne/src/server/merge_steps.rs</title></path>
+<path d="M1204.8,667.1Q1132.2,612.2 1041.7,603.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/merge_steps.rs
+⇄ crates/garenne/src/server/steps.rs</title></path>
+<path d="M1237.1,739.6Q1252.1,704.7 1246.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/pty.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M1202.6,736.4Q1248.0,749.3 1293.6,736.8" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/questions.rs
+⇄ crates/garenne/src/server/requests.rs</title></path>
+<path d="M1202.6,736.4Q1079.6,709.4 960.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/questions.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M1202.6,767.6Q1238.8,723.6 1246.8,667.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/roles.rs
+⇄ crates/garenne/src/server/sessions.rs</title></path>
+<path d="M1202.6,703.7Q1085.1,657.0 960.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/room.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M1237.1,769.2Q1111.5,684.9 960.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/scope.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M1246.8,667.1Q1275.0,628.3 1279.0,580.5" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/sessions.rs
+⇄ crates/garenne/src/server/start.rs</title></path>
+<path d="M1222.8,625.7Q1074.2,651.2 960.5,750.2" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/task_new.rs
+⇄ crates/garenne/src/server/tasks.rs</title></path>
+<path d="M960.5,750.2Q970.6,714.1 960.5,678.1" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/tasks.rs
+⇄ crates/garenne/src/server/tickets.rs</title></path>
+<path d="M960.5,678.1Q1029.1,714.9 1106.8,710.6" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/server/tickets.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<path d="M1128.7,298.9Q1139.2,261.4 1128.7,224.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/session.rs
+⇄ crates/garenne/src/wrap.rs</title></path>
+<path d="M1128.7,367.0Q1148.8,295.5 1128.7,224.0" fill="none" stroke="#c9c9c9" stroke-width="1.6" ><title>crates/garenne/src/windows.rs
+⇄ crates/garenne/src/wrap.rs</title></path>
+<path d="M1506.8,342.7Q1563.6,397.2 1640.4,414.2" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Answer.swift
+⇄ app/Sources/Garenne/GarenneApp.swift</title></path>
+<circle cx="1506.8" cy="342.7" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1640.4" cy="414.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1724.8,510.5Q1700.0,520.3 1683.9,541.6" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/AskPane.swift
+⇄ app/Sources/Garenne/Asks.swift</title></path>
+<circle cx="1724.8" cy="510.5" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1683.9" cy="541.6" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1724.8,510.5Q1666.1,349.7 1532.6,242.8" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/AskPane.swift
+⇄ app/Sources/Garenne/Panes.swift</title></path>
+<circle cx="1724.8" cy="510.5" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1532.6" cy="242.8" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1686.5,510.5Q1651.6,553.8 1644.3,609.0" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Commands.swift
+⇄ app/Sources/Garenne/Palette.swift</title></path>
+<circle cx="1686.5" cy="510.5" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1644.3" cy="609.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1640.4,414.2Q1615.1,512.2 1644.3,609.0" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/GarenneApp.swift
+⇄ app/Sources/Garenne/Palette.swift</title></path>
+<circle cx="1640.4" cy="414.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1644.3" cy="609.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1553.6,476.5Q1568.5,447.1 1565.9,414.2" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Monitor.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<circle cx="1553.6" cy="476.5" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1565.9" cy="414.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1644.3,609.0Q1715.6,485.3 1712.3,342.7" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Palette.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<circle cx="1644.3" cy="609.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1712.3" cy="342.7" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1671.3,468.4Q1626.2,426.6 1565.9,414.2" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Phone.swift
+⇄ app/Sources/Garenne/Sessions.swift</title></path>
+<circle cx="1671.3" cy="468.4" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1565.9" cy="414.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1677.9,608.1Q1732.3,480.2 1712.3,342.7" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Picker.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<circle cx="1677.9" cy="608.1" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1712.3" cy="342.7" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1565.9,414.2Q1649.1,398.9 1712.3,342.7" fill="none" stroke="#f47230" stroke-width="3.2" ><title>app/Sources/Garenne/Sessions.swift
+⇄ app/Sources/Garenne/Switcher.swift</title></path>
+<circle cx="1565.9" cy="414.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1712.3" cy="342.7" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1195.5,394.1Q1079.7,363.4 964.9,397.3" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/ask_words.rs
+⇄ crates/garenne/src/task.rs</title></path>
+<circle cx="1195.5" cy="394.1" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="964.9" cy="397.3" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1296.6,423.2Q1220.5,371.6 1128.7,367.0" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/git_gate.rs
+⇄ crates/garenne/src/windows.rs</title></path>
+<circle cx="1296.6" cy="423.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1128.7" cy="367.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1195.5,498.2Q1245.0,515.9 1296.6,505.4" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/load.rs
+⇄ crates/garenne/src/monitor.rs</title></path>
+<circle cx="1195.5" cy="498.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1296.6" cy="505.4" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1296.6,505.4Q1201.2,380.4 1054.8,323.0" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/monitor.rs
+⇄ crates/garenne/src/queue.rs</title></path>
+<circle cx="1296.6" cy="505.4" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1054.8" cy="323.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1402.2,411.0Q1218.2,399.3 1054.8,484.9" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/naming.rs
+⇄ crates/garenne/src/ticket.rs</title></path>
+<circle cx="1402.2" cy="411.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1054.8" cy="484.9" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1417.0,476.0Q1297.7,347.1 1128.7,298.9" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/pick.rs
+⇄ crates/garenne/src/session.rs</title></path>
+<circle cx="1417.0" cy="476.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1128.7" cy="298.9" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1250.2,443.7Q1114.0,380.6 964.9,397.3" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/question.rs
+⇄ crates/garenne/src/task.rs</title></path>
+<circle cx="1250.2" cy="443.7" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="964.9" cy="397.3" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1041.7,683.0Q1149.1,758.1 1279.8,766.4" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/server.rs
+⇄ crates/garenne/src/server/naming.rs</title></path>
+<circle cx="1041.7" cy="683.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1279.8" cy="766.4" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1041.7,750.0Q1022.4,662.6 960.5,598.0" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/server/operate.rs
+⇄ crates/garenne/src/server/phone.rs</title></path>
+<circle cx="1041.7" cy="750.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="960.5" cy="598.0" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M960.5,750.2Q1039.2,750.9 1106.8,710.6" fill="none" stroke="#f47230" stroke-width="3.2" ><title>crates/garenne/src/server/tasks.rs
+⇄ crates/garenne/src/server/watch.rs</title></path>
+<circle cx="960.5" cy="750.2" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1106.8" cy="710.6" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<path d="M1541.6,688.6Q1530.4,727.1 1540.8,765.9" fill="none" stroke="#f47230" stroke-width="3.2" ><title>ios/App/AsksView.swift
+⇄ ios/App/BoardView.swift</title></path>
+<circle cx="1541.6" cy="688.6" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<circle cx="1540.8" cy="765.9" r="4.0" fill="#f47230" stroke="#ffffff" stroke-width="1" ></circle>
+<text x="1532.6" y="260.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Panes</text>
+<text x="964.9" y="415.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">task</text>
+<text x="960.5" y="616.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">phone</text>
+<text x="1506.8" y="360.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Answer</text>
+<text x="1054.8" y="341.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">queue</text>
+<text x="960.5" y="768.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tasks</text>
+<text x="1054.8" y="502.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ticket</text>
+<text x="1128.7" y="316.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">session</text>
+<text x="1707.8" y="360.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Switcher</text>
+<text x="1041.7" y="701.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server</text>
+<text x="1041.7" y="768.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">operate</text>
+<text x="1565.9" y="432.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Sessions</text>
+<text x="1128.7" y="385.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">windows</text>
+<text x="1640.4" y="432.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">GarenneApp</text>
+<text x="1106.8" y="728.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">watch</text>
+<text x="1553.6" y="494.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Monitor</text>
+<text x="1195.5" y="412.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ask_words</text>
+<text x="1195.5" y="516.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">load</text>
+<text x="1671.3" y="486.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Phone</text>
+<text x="1250.2" y="461.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">question</text>
+<text x="1296.6" y="441.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">git_gate</text>
+<text x="1296.6" y="497.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">monitor</text>
+<text x="1686.5" y="528.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Commands</text>
+<text x="1711.8" y="502.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">AskPane</text>
+<text x="1644.3" y="601.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Palette</text>
+<text x="1402.2" y="429.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">naming</text>
+<text x="1683.9" y="559.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Asks</text>
+<text x="1541.6" y="706.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">AsksView</text>
+<text x="1540.8" y="757.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">BoardView</text>
+<text x="1278.4" y="758.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">naming</text>
+<text x="1417.0" y="494.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">pick</text>
+<text x="964.9" y="282.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">main</text>
+<text x="1640.4" y="260.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ScreenProtocol</text>
+<text x="960.5" y="696.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tickets</text>
+<text x="964.9" y="504.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">flow</text>
+<text x="1054.8" y="250.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">stats</text>
+<text x="1344.8" y="628.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server</text>
+<text x="1711.7" y="234.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Viewer</text>
+<text x="1041.7" y="621.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">steps</text>
+<text x="1194.3" y="236.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">push</text>
+<text x="40.0" y="844.0" font-size="18" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">数で見ると</text>
+<text x="420.0" y="844.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">前</text>
+<text x="520.0" y="844.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">今</text>
+<text x="590.0" y="844.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">差</text>
+<path d="M40,886H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="876.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">製品のコード(行)</text>
+<text x="420.0" y="876.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">45,933</text>
+<text x="520.0" y="876.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">53,896</text>
+<text x="590.0" y="876.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+17%</text>
+<circle cx="608.0" cy="871.0" r="5.0" fill="#5c5c5c" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="876.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">― 大きさ</text>
+<path d="M40,919H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="909.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">製品のファイル</text>
+<text x="420.0" y="909.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">144</text>
+<text x="520.0" y="909.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">169</text>
+<text x="590.0" y="909.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+17%</text>
+<circle cx="608.0" cy="904.0" r="5.0" fill="#5c5c5c" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="909.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">― 大きさ</text>
+<path d="M40,952H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="942.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">1ファイルが頼る数(平均)</text>
+<text x="420.0" y="942.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">7.1</text>
+<text x="520.0" y="942.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">7.1</text>
+<text x="590.0" y="942.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+0%</text>
+<circle cx="608.0" cy="937.0" r="5.0" fill="#5c5c5c" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="942.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">― 変わらない</text>
+<path d="M40,985H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="975.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">いちばん大きいファイル(行)</text>
+<text x="420.0" y="975.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">1,945</text>
+<text x="520.0" y="975.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">2,029</text>
+<text x="590.0" y="975.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+4%</text>
+<circle cx="608.0" cy="970.0" r="5.0" fill="#f47230" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="975.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">× 大きくなった</text>
+<path d="M40,1018H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="1008.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">互いに頼り合う組 ⇄</text>
+<text x="420.0" y="1008.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">107</text>
+<text x="520.0" y="1008.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">128</text>
+<text x="590.0" y="1008.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+20%</text>
+<circle cx="608.0" cy="1003.0" r="5.0" fill="#f47230" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="1008.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">× 絡まった</text>
+<path d="M40,1051H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="1041.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">いちばん大きい循環(ファイル)</text>
+<text x="420.0" y="1041.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">77</text>
+<text x="520.0" y="1041.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">88</text>
+<text x="590.0" y="1041.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+14%</text>
+<circle cx="608.0" cy="1036.0" r="5.0" fill="#f47230" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="1041.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">× 絡まった</text>
+<path d="M40,1084H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="1074.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">循環の中の割合(%)</text>
+<text x="420.0" y="1074.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">75</text>
+<text x="520.0" y="1074.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">75</text>
+<text x="590.0" y="1074.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+0</text>
+<circle cx="608.0" cy="1069.0" r="5.0" fill="#5c5c5c" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="1074.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">― 変わらない</text>
+<path d="M40,1117H715" fill="none" stroke="#c9c9c9" stroke-width="1" ></path>
+<text x="40.0" y="1107.0" font-size="15" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">逆向きの依存(本)</text>
+<text x="420.0" y="1107.0" font-size="15" fill="#191919" text-anchor="end" font-weight="400" pointer-events="none">140</text>
+<text x="520.0" y="1107.0" font-size="15" fill="#191919" text-anchor="end" font-weight="700" pointer-events="none">158</text>
+<text x="590.0" y="1107.0" font-size="14" fill="#5c5c5c" text-anchor="end" font-weight="400" pointer-events="none">+13%</text>
+<circle cx="608.0" cy="1102.0" r="5.0" fill="#f47230" stroke="none" stroke-width="1" ></circle>
+<text x="620.0" y="1107.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">× 絡まった</text>
+<text x="770.0" y="844.0" font-size="18" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">新しく絡まった組 21(うち新しい部屋がらみ 16)</text>
+<text x="770.0" y="876.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">AskPane ⇄ Asks</text>
+<text x="770.0" y="901.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">AskPane ⇄ Panes</text>
+<text x="770.0" y="926.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Commands ⇄ Palette</text>
+<text x="770.0" y="951.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">app/GarenneApp ⇄ Palette</text>
+<text x="770.0" y="976.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Monitor ⇄ Sessions</text>
+<text x="770.0" y="1001.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Palette ⇄ Switcher</text>
+<text x="770.0" y="1026.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Picker ⇄ Switcher</text>
+<text x="770.0" y="1051.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">ask_words ⇄ task</text>
+<text x="770.0" y="1076.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">git_gate ⇄ garenne/windows</text>
+<text x="770.0" y="1101.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">garenne/load ⇄ monitor</text>
+<text x="770.0" y="1126.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">monitor ⇄ garenne/queue</text>
+<text x="1065.0" y="876.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">garenne/naming ⇄ ticket</text>
+<text x="1065.0" y="901.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">pick ⇄ session</text>
+<text x="1065.0" y="926.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">garenne/server ⇄ server/naming</text>
+<text x="1065.0" y="951.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">server/operate ⇄ server/phone</text>
+<text x="1065.0" y="976.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">AsksView ⇄ BoardView</text>
+<text x="1065.0" y="1001.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Answer ⇄ app/GarenneApp</text>
+<text x="1065.0" y="1026.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Phone ⇄ Sessions</text>
+<text x="1065.0" y="1051.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Sessions ⇄ Switcher</text>
+<text x="1065.0" y="1076.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">question ⇄ task</text>
+<text x="1065.0" y="1101.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">tasks ⇄ watch</text>
+<text x="1400.0" y="844.0" font-size="18" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">解けた組 0</text>
+<text x="1400.0" y="876.0" font-size="15" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">この間に解けた組は無い。</text>
+<text x="1400.0" y="920.0" font-size="16" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">循環の外に作れた新しい部屋 7 / 25</text>
+<text x="1400.0" y="948.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Tucked</text>
+<text x="1400.0" y="972.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Bell</text>
+<text x="1400.0" y="996.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Passage</text>
+<text x="1400.0" y="1020.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Board</text>
+<text x="1400.0" y="1044.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Notice</text>
+<text x="1400.0" y="1068.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Seal</text>
+<text x="1400.0" y="1092.0" font-size="14" fill="#191919" text-anchor="start" font-weight="400" pointer-events="none">Swipe</text>
+<text x="40.0" y="1216.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">名前が変わったファイルは、消えたものと新しいものとして数える。頼り合いは、ファイルどうしが直接に互いを使っている組。</text>
+</svg>

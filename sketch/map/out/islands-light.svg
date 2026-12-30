@@ -1,0 +1,738 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1075" width="1800" height="1075" font-family="'Hiragino Sans','Noto Sans CJK JP','Noto Sans JP','Yu Gothic UI','IPAPGothic',sans-serif" role="img" aria-labelledby="t d"><title id="t">群島</title><desc id="d">一緒に変わるファイルを同じ島に集めた図</desc><defs></defs><rect width="1800" height="1075" fill="#ffffff"/>
+<text x="40.0" y="54.0" font-size="28" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">群島 ― いつも一緒に変わるもの</text>
+<text x="40.0" y="84.0" font-size="15" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">b315e1d(2026-12-30 18:46)までの 300 コミット(マージを除く)。同じ島=同じコミットでよく一緒に変わる。フォルダの分け方は見ていない。</text>
+<text x="40.0" y="107.0" font-size="15" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">円の大きさ=変わった回数。道の太さ=一緒に変わった割合。赤い破線は、コードに依存が見えないのに一緒に変わる、製品のコードの組。</text>
+<circle cx="51.0" cy="141.0" r="11.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ></circle>
+<text x="51.0" y="146.0" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">R</text>
+<text x="68.0" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">Rust</text>
+<circle cx="129.2" cy="141.0" r="11.0" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ></circle>
+<text x="129.2" y="146.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">M</text>
+<text x="146.2" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">macOS</text>
+<circle cx="215.5" cy="141.0" r="11.0" fill="#ffffff" stroke="#257de0" stroke-width="2" ></circle>
+<text x="215.5" y="146.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">P</text>
+<text x="232.5" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">iPhone</text>
+<circle cx="309.9" cy="141.0" r="11.0" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ></circle>
+<text x="309.9" y="146.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">T</text>
+<text x="326.9" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">試験</text>
+<circle cx="381.9" cy="141.0" r="11.0" fill="#dfe3e8" stroke="#3a3a3a" stroke-width="2" ></circle>
+<text x="381.9" y="146.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">S</text>
+<text x="398.9" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">道具・ほか</text>
+<path d="M491.90000000000003,141h40" fill="none" stroke="#3a3a3a" stroke-width="4" ></path>
+<text x="539.9" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">コードに依存がある</text>
+<path d="M680.9000000000001,141h40" fill="none" stroke="#ec4647" stroke-width="4" stroke-dasharray="7 5"></path>
+<text x="728.9" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">依存が見えない(製品どうし)</text>
+<path d="M925.0200000000001,141h40" fill="none" stroke="#5c5c5c" stroke-width="4" stroke-dasharray="2 4"></path>
+<text x="973.0" y="146.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">試験や道具との組</text>
+<rect x="40.0" y="196.0" width="248.2" height="276.4" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="44.0" y="187.0" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島1</text>
+<text x="84.0" y="187.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">5 ファイル</text>
+<path d="M93.2,272.1L205.4,235.5" fill="none" stroke="#3a3a3a" stroke-width="1.6" opacity="0.55"><title>app/Sources/Garenne/Sessions.swift
+app/Sources/Garenne/Sidebar.swift
+一緒に 3 回 / どちらかが 33 回</title></path>
+<path d="M210.8,410.1L205.4,235.5" fill="none" stroke="#3a3a3a" stroke-width="1.9" opacity="0.55"><title>app/Sources/Garenne/GarenneApp.swift
+app/Sources/Garenne/Sidebar.swift
+一緒に 4 回 / どちらかが 31 回</title></path>
+<path d="M177.0,320.4L210.8,410.1" fill="none" stroke="#3a3a3a" stroke-width="2.2" opacity="0.55"><title>app/Sources/Garenne/Asks.swift
+app/Sources/Garenne/GarenneApp.swift
+一緒に 5 回 / どちらかが 30 回</title></path>
+<path d="M177.0,320.4L93.2,272.1" fill="none" stroke="#3a3a3a" stroke-width="2.4" opacity="0.55"><title>app/Sources/Garenne/Asks.swift
+app/Sources/Garenne/Sessions.swift
+一緒に 6 回 / どちらかが 30 回</title></path>
+<path d="M177.0,320.4L205.4,235.5" fill="none" stroke="#ec4647" stroke-width="2.4" stroke-dasharray="7 5"><title>app/Sources/Garenne/Asks.swift
+app/Sources/Garenne/Sidebar.swift
+一緒に 4 回 / どちらかが 20 回</title></path>
+<path d="M210.8,410.1L93.2,272.1" fill="none" stroke="#3a3a3a" stroke-width="2.9" opacity="0.55"><title>app/Sources/Garenne/GarenneApp.swift
+app/Sources/Garenne/Sessions.swift
+一緒に 10 回 / どちらかが 37 回</title></path>
+<path d="M95.8,366.2L93.2,272.1" fill="none" stroke="#3a3a3a" stroke-width="3.0" opacity="0.55"><title>app/Sources/Garenne/Panes.swift
+app/Sources/Garenne/Sessions.swift
+一緒に 10 回 / どちらかが 35 回</title></path>
+<path d="M95.8,366.2L205.4,235.5" fill="none" stroke="#3a3a3a" stroke-width="3.2" opacity="0.55"><title>app/Sources/Garenne/Panes.swift
+app/Sources/Garenne/Sidebar.swift
+一緒に 8 回 / どちらかが 25 回</title></path>
+<path d="M210.8,410.1L95.8,366.2" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>app/Sources/Garenne/GarenneApp.swift
+app/Sources/Garenne/Panes.swift
+一緒に 11 回 / どちらかが 33 回</title></path>
+<path d="M177.0,320.4L95.8,366.2" fill="none" stroke="#3a3a3a" stroke-width="4.0" opacity="0.55"><title>app/Sources/Garenne/Asks.swift
+app/Sources/Garenne/Panes.swift
+一緒に 10 回 / どちらかが 23 回</title></path>
+<circle cx="177.0" cy="320.4" r="25.5" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Asks.swift
+131 行(コメントと空行を除く)
+8 ファイルから頼られ、6 ファイルに頼る
+変わった回数 12(+77 −120)</title></circle>
+<text x="177.0" y="325.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">12</text>
+<circle cx="210.8" cy="410.1" r="30.3" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/GarenneApp.swift
+493 行(コメントと空行を除く)
+16 ファイルから頼られ、21 ファイルに頼る
+変わった回数 23(+139 −106)</title></circle>
+<text x="210.8" y="415.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">23</text>
+<circle cx="95.8" cy="366.2" r="29.5" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Panes.swift
+1893 行(コメントと空行を除く)
+23 ファイルから頼られ、15 ファイルに頼る
+変わった回数 21(+283 −141)</title></circle>
+<text x="95.8" y="371.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">21</text>
+<circle cx="93.2" cy="272.1" r="30.6" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Sessions.swift
+569 行(コメントと空行を除く)
+23 ファイルから頼られ、14 ファイルに頼る
+変わった回数 24(+97 −28)</title></circle>
+<text x="93.2" y="277.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">24</text>
+<circle cx="205.4" cy="235.5" r="25.5" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Sidebar.swift
+658 行(コメントと空行を除く)
+15 ファイルから頼られ、11 ファイルに頼る
+変わった回数 12(+156 −125)</title></circle>
+<text x="205.4" y="240.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">12</text>
+<text x="177.0" y="360.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Asks</text>
+<text x="210.8" y="455.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">app/GarenneApp</text>
+<text x="95.8" y="410.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Panes</text>
+<text x="93.2" y="317.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Sessions</text>
+<text x="205.4" y="275.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Sidebar</text>
+<rect x="314.2" y="196.0" width="336.1" height="270.8" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="318.2" y="187.0" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島2</text>
+<text x="358.2" y="187.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">6 ファイル</text>
+<path d="M575.2,410.4L585.0,240.3" fill="none" stroke="#5c5c5c" stroke-width="1.7" stroke-dasharray="2 4"><title>crates/garenne/src/ask_words.rs
+crates/garenne/tests/core/flows.rs
+一緒に 3 回 / どちらかが 30 回</title></path>
+<path d="M575.2,410.4L383.5,294.3" fill="none" stroke="#ec4647" stroke-width="2.0" stroke-dasharray="7 5"><title>crates/garenne/src/ask_words.rs
+crates/garenne/src/server/tasks.rs
+一緒に 3 回 / どちらかが 20 回</title></path>
+<path d="M575.2,410.4L458.0,380.8" fill="none" stroke="#ec4647" stroke-width="2.4" stroke-dasharray="7 5"><title>crates/garenne/src/ask_words.rs
+crates/garenne/src/server/flows.rs
+一緒に 4 回 / どちらかが 20 回</title></path>
+<path d="M483.9,288.8L585.0,240.3" fill="none" stroke="#5c5c5c" stroke-width="2.7" stroke-dasharray="2 4"><title>crates/garenne/src/task.rs
+crates/garenne/tests/core/flows.rs
+一緒に 7 回 / どちらかが 29 回</title></path>
+<path d="M559.1,328.3L585.0,240.3" fill="none" stroke="#5c5c5c" stroke-width="3.0" stroke-dasharray="2 4"><title>crates/garenne/src/ask.rs
+crates/garenne/tests/core/flows.rs
+一緒に 7 回 / どちらかが 25 回</title></path>
+<path d="M458.0,380.8L483.9,288.8" fill="none" stroke="#3a3a3a" stroke-width="3.0" opacity="0.55"><title>crates/garenne/src/server/flows.rs
+crates/garenne/src/task.rs
+一緒に 6 回 / どちらかが 21 回</title></path>
+<path d="M383.5,294.3L483.9,288.8" fill="none" stroke="#3a3a3a" stroke-width="3.1" opacity="0.55"><title>crates/garenne/src/server/tasks.rs
+crates/garenne/src/task.rs
+一緒に 6 回 / どちらかが 20 回</title></path>
+<path d="M559.1,328.3L575.2,410.4" fill="none" stroke="#3a3a3a" stroke-width="3.5" opacity="0.55"><title>crates/garenne/src/ask.rs
+crates/garenne/src/ask_words.rs
+一緒に 5 回 / どちらかが 14 回</title></path>
+<path d="M559.1,328.3L383.5,294.3" fill="none" stroke="#3a3a3a" stroke-width="3.6" opacity="0.55"><title>crates/garenne/src/ask.rs
+crates/garenne/src/server/tasks.rs
+一緒に 6 回 / どちらかが 16 回</title></path>
+<path d="M383.5,294.3L585.0,240.3" fill="none" stroke="#5c5c5c" stroke-width="3.7" stroke-dasharray="2 4"><title>crates/garenne/src/server/tasks.rs
+crates/garenne/tests/core/flows.rs
+一緒に 10 回 / どちらかが 26 回</title></path>
+<path d="M559.1,328.3L483.9,288.8" fill="none" stroke="#3a3a3a" stroke-width="4.3" opacity="0.55"><title>crates/garenne/src/ask.rs
+crates/garenne/src/task.rs
+一緒に 7 回 / どちらかが 15 回</title></path>
+<path d="M458.0,380.8L383.5,294.3" fill="none" stroke="#3a3a3a" stroke-width="4.5" opacity="0.55"><title>crates/garenne/src/server/flows.rs
+crates/garenne/src/server/tasks.rs
+一緒に 9 回 / どちらかが 18 回</title></path>
+<path d="M559.1,328.3L458.0,380.8" fill="none" stroke="#3a3a3a" stroke-width="4.7" opacity="0.55"><title>crates/garenne/src/ask.rs
+crates/garenne/src/server/flows.rs
+一緒に 8 回 / どちらかが 15 回</title></path>
+<path d="M575.2,410.4L483.9,288.8" fill="none" stroke="#3a3a3a" stroke-width="4.7" opacity="0.55"><title>crates/garenne/src/ask_words.rs
+crates/garenne/src/task.rs
+一緒に 8 回 / どちらかが 15 回</title></path>
+<path d="M458.0,380.8L585.0,240.3" fill="none" stroke="#5c5c5c" stroke-width="4.8" stroke-dasharray="2 4"><title>crates/garenne/src/server/flows.rs
+crates/garenne/tests/core/flows.rs
+一緒に 13 回 / どちらかが 24 回</title></path>
+<circle cx="559.1" cy="328.3" r="23.8" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/ask.rs
+436 行(コメントと空行を除く)
+16 ファイルから頼られ、3 ファイルに頼る
+変わった回数 9(+179 −67)</title></circle>
+<text x="559.1" y="333.3" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">9</text>
+<circle cx="575.2" cy="410.4" r="24.4" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/ask_words.rs
+415 行(コメントと空行を除く)
+2 ファイルから頼られ、5 ファイルに頼る
+変わった回数 10(+912 −111)</title></circle>
+<text x="575.2" y="415.4" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">10</text>
+<circle cx="458.0" cy="380.8" r="26.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/flows.rs
+559 行(コメントと空行を除く)
+5 ファイルから頼られ、23 ファイルに頼る
+変わった回数 14(+211 −48)</title></circle>
+<text x="458.0" y="385.8" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">14</text>
+<circle cx="383.5" cy="294.3" r="26.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/tasks.rs
+805 行(コメントと空行を除く)
+22 ファイルから頼られ、21 ファイルに頼る
+変わった回数 13(+493 −165)</title></circle>
+<text x="383.5" y="299.3" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">13</text>
+<circle cx="483.9" cy="288.8" r="26.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/task.rs
+1338 行(コメントと空行を除く)
+37 ファイルから頼られ、8 ファイルに頼る
+変わった回数 13(+438 −89)</title></circle>
+<text x="483.9" y="293.8" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">13</text>
+<circle cx="585.0" cy="240.3" r="30.3" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne/tests/core/flows.rs
+2192 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 23(+569 −46)</title></circle>
+<text x="585.0" y="245.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">23</text>
+<text x="559.1" y="367.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ask</text>
+<text x="575.2" y="449.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ask_words</text>
+<text x="458.0" y="422.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/flows</text>
+<text x="383.5" y="335.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/tasks</text>
+<text x="483.9" y="329.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">task</text>
+<text x="585.0" y="285.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tests/flows</text>
+<rect x="676.3" y="196.0" width="278.5" height="262.3" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="680.3" y="187.0" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島3</text>
+<text x="720.3" y="187.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">6 ファイル</text>
+<path d="M896.5,333.7L846.9,255.7" fill="none" stroke="#3a3a3a" stroke-width="3.1" opacity="0.55"><title>app/Sources/Garenne/Commands.swift
+app/Sources/Garenne/Switcher.swift
+一緒に 3 回 / どちらかが 10 回</title></path>
+<path d="M885.4,407.1L846.9,255.7" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>app/Sources/Garenne/IdleTerminal.swift
+app/Sources/Garenne/Switcher.swift
+一緒に 3 回 / どちらかが 9 回</title></path>
+<path d="M764.5,229.2L846.9,255.7" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>app/Sources/Garenne/Picker.swift
+app/Sources/Garenne/Switcher.swift
+一緒に 3 回 / どちらかが 9 回</title></path>
+<path d="M885.4,407.1L741.6,305.7" fill="none" stroke="#3a3a3a" stroke-width="3.6" opacity="0.55"><title>app/Sources/Garenne/IdleTerminal.swift
+app/Sources/Garenne/PaletteTest.swift
+一緒に 3 回 / どちらかが 8 回</title></path>
+<path d="M741.6,305.7L764.5,229.2" fill="none" stroke="#3a3a3a" stroke-width="3.6" opacity="0.55"><title>app/Sources/Garenne/PaletteTest.swift
+app/Sources/Garenne/Picker.swift
+一緒に 3 回 / どちらかが 8 回</title></path>
+<path d="M782.9,383.0L846.9,255.7" fill="none" stroke="#3a3a3a" stroke-width="4.1" opacity="0.55"><title>app/Sources/Garenne/Palette.swift
+app/Sources/Garenne/Switcher.swift
+一緒に 4 回 / どちらかが 9 回</title></path>
+<path d="M896.5,333.7L741.6,305.7" fill="none" stroke="#3a3a3a" stroke-width="4.5" opacity="0.55"><title>app/Sources/Garenne/Commands.swift
+app/Sources/Garenne/PaletteTest.swift
+一緒に 4 回 / どちらかが 8 回</title></path>
+<path d="M782.9,383.0L741.6,305.7" fill="none" stroke="#3a3a3a" stroke-width="4.5" opacity="0.55"><title>app/Sources/Garenne/Palette.swift
+app/Sources/Garenne/PaletteTest.swift
+一緒に 4 回 / どちらかが 8 回</title></path>
+<path d="M741.6,305.7L846.9,255.7" fill="none" stroke="#3a3a3a" stroke-width="4.8" opacity="0.55"><title>app/Sources/Garenne/PaletteTest.swift
+app/Sources/Garenne/Switcher.swift
+一緒に 6 回 / どちらかが 11 回</title></path>
+<path d="M896.5,333.7L782.9,383.0" fill="none" stroke="#3a3a3a" stroke-width="5.2" opacity="0.55"><title>app/Sources/Garenne/Commands.swift
+app/Sources/Garenne/Palette.swift
+一緒に 3 回 / どちらかが 5 回</title></path>
+<path d="M885.4,407.1L782.9,383.0" fill="none" stroke="#ec4647" stroke-width="6.2" stroke-dasharray="7 5"><title>app/Sources/Garenne/IdleTerminal.swift
+app/Sources/Garenne/Palette.swift
+一緒に 3 回 / どちらかが 4 回</title></path>
+<path d="M782.9,383.0L764.5,229.2" fill="none" stroke="#3a3a3a" stroke-width="6.2" opacity="0.55"><title>app/Sources/Garenne/Palette.swift
+app/Sources/Garenne/Picker.swift
+一緒に 3 回 / どちらかが 4 回</title></path>
+<circle cx="896.5" cy="333.7" r="20.2" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Commands.swift
+170 行(コメントと空行を除く)
+2 ファイルから頼られ、12 ファイルに頼る
+変わった回数 4(+220 −10)</title></circle>
+<text x="896.5" y="338.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<circle cx="885.4" cy="407.1" r="19.2" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/IdleTerminal.swift
+66 行(コメントと空行を除く)
+1 ファイルから頼られ、1 ファイルに頼る
+変わった回数 3(+91 −5)</title></circle>
+<text x="885.4" y="412.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">3</text>
+<circle cx="782.9" cy="383.0" r="20.2" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Palette.swift
+150 行(コメントと空行を除く)
+3 ファイルから頼られ、8 ファイルに頼る
+変わった回数 4(+191 −4)</title></circle>
+<text x="782.9" y="388.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<circle cx="741.6" cy="305.7" r="23.2" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>app/Sources/Garenne/PaletteTest.swift
+518 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 8(+565 −14)</title></circle>
+<text x="741.6" y="310.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">8</text>
+<circle cx="764.5" cy="229.2" r="19.2" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Picker.swift
+117 行(コメントと空行を除く)
+2 ファイルから頼られ、1 ファイルに頼る
+変わった回数 3(+163 −17)</title></circle>
+<text x="764.5" y="234.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">3</text>
+<circle cx="846.9" cy="255.7" r="23.8" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Switcher.swift
+625 行(コメントと空行を除く)
+14 ファイルから頼られ、14 ファイルに頼る
+変わった回数 9(+350 −164)</title></circle>
+<text x="846.9" y="260.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">9</text>
+<text x="896.5" y="368.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Commands</text>
+<text x="885.4" y="441.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">IdleTerminal</text>
+<text x="782.9" y="418.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Palette</text>
+<text x="741.6" y="343.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">PaletteTest</text>
+<text x="764.5" y="263.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Picker</text>
+<text x="846.9" y="294.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Switcher</text>
+<rect x="980.8" y="196.0" width="405.7" height="260.0" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="984.8" y="187.0" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島4</text>
+<text x="1024.8" y="187.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">5 ファイル</text>
+<path d="M1292.9,286.9L1091.9,253.7" fill="none" stroke="#ec4647" stroke-width="3.3" stroke-dasharray="7 5"><title>crates/garenne-pty/src/client.rs
+crates/garenne-pty/src/viewers.rs
+一緒に 3 回 / どちらかが 9 回</title></path>
+<path d="M1116.8,404.8L1170.2,233.8" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>crates/garenne-pty/src/proto.rs
+crates/garenne-pty/tests/holder.rs
+一緒に 3 回 / どちらかが 9 回</title></path>
+<path d="M1292.9,286.9L1170.2,233.8" fill="none" stroke="#5c5c5c" stroke-width="4.5" stroke-dasharray="2 4"><title>crates/garenne-pty/src/client.rs
+crates/garenne-pty/tests/holder.rs
+一緒に 5 回 / どちらかが 10 回</title></path>
+<path d="M1116.8,404.8L1091.9,253.7" fill="none" stroke="#ec4647" stroke-width="4.5" stroke-dasharray="7 5"><title>crates/garenne-pty/src/proto.rs
+crates/garenne-pty/src/viewers.rs
+一緒に 3 回 / どちらかが 6 回</title></path>
+<path d="M1074.3,330.6L1170.2,233.8" fill="none" stroke="#5c5c5c" stroke-width="4.9" stroke-dasharray="2 4"><title>crates/garenne-pty/src/server.rs
+crates/garenne-pty/tests/holder.rs
+一緒に 5 回 / どちらかが 9 回</title></path>
+<path d="M1116.8,404.8L1074.3,330.6" fill="none" stroke="#3a3a3a" stroke-width="5.2" opacity="0.55"><title>crates/garenne-pty/src/proto.rs
+crates/garenne-pty/src/server.rs
+一緒に 3 回 / どちらかが 5 回</title></path>
+<path d="M1091.9,253.7L1170.2,233.8" fill="none" stroke="#5c5c5c" stroke-width="5.7" stroke-dasharray="2 4"><title>crates/garenne-pty/src/viewers.rs
+crates/garenne-pty/tests/holder.rs
+一緒に 6 回 / どちらかが 9 回</title></path>
+<path d="M1074.3,330.6L1091.9,253.7" fill="none" stroke="#3a3a3a" stroke-width="6.8" opacity="0.55"><title>crates/garenne-pty/src/server.rs
+crates/garenne-pty/src/viewers.rs
+一緒に 5 回 / どちらかが 6 回</title></path>
+<circle cx="1292.9" cy="286.9" r="21.8" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne-pty/src/client.rs
+404 行(コメントと空行を除く)
+10 ファイルから頼られ、2 ファイルに頼る
+変わった回数 6(+378 −163)</title></circle>
+<text x="1292.9" y="291.9" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">6</text>
+<circle cx="1116.8" cy="404.8" r="19.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne-pty/src/proto.rs
+154 行(コメントと空行を除く)
+16 ファイルから頼られ、0 ファイルに頼る
+変わった回数 3(+32 −7)</title></circle>
+<text x="1116.8" y="409.8" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">3</text>
+<circle cx="1074.3" cy="330.6" r="21.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne-pty/src/server.rs
+883 行(コメントと空行を除く)
+3 ファイルから頼られ、4 ファイルに頼る
+変わった回数 5(+188 −101)</title></circle>
+<text x="1074.3" y="335.6" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">5</text>
+<circle cx="1091.9" cy="253.7" r="21.8" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne-pty/src/viewers.rs
+97 行(コメントと空行を除く)
+1 ファイルから頼られ、0 ファイルに頼る
+変わった回数 6(+328 −60)</title></circle>
+<text x="1091.9" y="258.7" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">6</text>
+<circle cx="1170.2" cy="233.8" r="23.8" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne-pty/tests/holder.rs
+846 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 9(+231 −30)</title></circle>
+<text x="1170.2" y="238.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">9</text>
+<text x="1292.9" y="323.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne-pty/client</text>
+<text x="1116.8" y="439.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne-pty/proto</text>
+<text x="1074.3" y="366.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne-pty/server</text>
+<text x="1091.9" y="290.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">viewers</text>
+<text x="1170.2" y="272.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">holder</text>
+<rect x="1412.5" y="196.0" width="313.5" height="258.9" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="1416.5" y="187.0" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島5</text>
+<text x="1456.5" y="187.0" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">6 ファイル</text>
+<path d="M1635.4,375.4L1501.9,241.5" fill="none" stroke="#3a3a3a" stroke-width="2.3" opacity="0.55"><title>crates/garenne/src/main.rs
+crates/garenne/src/review_cmd.rs
+一緒に 4 回 / どちらかが 22 回</title></path>
+<path d="M1635.4,375.4L1540.8,402.7" fill="none" stroke="#3a3a3a" stroke-width="2.3" opacity="0.55"><title>crates/garenne/src/main.rs
+crates/garenne/src/pick.rs
+一緒に 4 回 / どちらかが 21 回</title></path>
+<path d="M1485.9,322.6L1501.9,241.5" fill="none" stroke="#ec4647" stroke-width="2.4" stroke-dasharray="7 5"><title>crates/garenne/src/proto.rs
+crates/garenne/src/review_cmd.rs
+一緒に 3 回 / どちらかが 15 回</title></path>
+<path d="M1681.8,288.6L1635.4,375.4" fill="none" stroke="#3a3a3a" stroke-width="2.5" opacity="0.55"><title>crates/garenne/src/flow.rs
+crates/garenne/src/main.rs
+一緒に 5 回 / どちらかが 24 回</title></path>
+<path d="M1635.4,375.4L1600.4,233.8" fill="none" stroke="#ec4647" stroke-width="2.8" stroke-dasharray="7 5"><title>crates/garenne/src/main.rs
+crates/garenne/src/server/task_new.rs
+一緒に 6 回 / どちらかが 24 回</title></path>
+<path d="M1485.9,322.6L1600.4,233.8" fill="none" stroke="#3a3a3a" stroke-width="3.1" opacity="0.55"><title>crates/garenne/src/proto.rs
+crates/garenne/src/server/task_new.rs
+一緒に 5 回 / どちらかが 17 回</title></path>
+<path d="M1681.8,288.6L1501.9,241.5" fill="none" stroke="#3a3a3a" stroke-width="3.1" opacity="0.55"><title>crates/garenne/src/flow.rs
+crates/garenne/src/review_cmd.rs
+一緒に 3 回 / どちらかが 10 回</title></path>
+<path d="M1681.8,288.6L1600.4,233.8" fill="none" stroke="#ec4647" stroke-width="3.2" stroke-dasharray="7 5"><title>crates/garenne/src/flow.rs
+crates/garenne/src/server/task_new.rs
+一緒に 4 回 / どちらかが 13 回</title></path>
+<path d="M1540.8,402.7L1485.9,322.6" fill="none" stroke="#3a3a3a" stroke-width="3.2" opacity="0.55"><title>crates/garenne/src/pick.rs
+crates/garenne/src/proto.rs
+一緒に 4 回 / どちらかが 13 回</title></path>
+<path d="M1681.8,288.6L1485.9,322.6" fill="none" stroke="#3a3a3a" stroke-width="3.2" opacity="0.55"><title>crates/garenne/src/flow.rs
+crates/garenne/src/proto.rs
+一緒に 5 回 / どちらかが 16 回</title></path>
+<path d="M1681.8,288.6L1540.8,402.7" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>crates/garenne/src/flow.rs
+crates/garenne/src/pick.rs
+一緒に 3 回 / どちらかが 9 回</title></path>
+<path d="M1635.4,375.4L1485.9,322.6" fill="none" stroke="#3a3a3a" stroke-width="3.5" opacity="0.55"><title>crates/garenne/src/main.rs
+crates/garenne/src/proto.rs
+一緒に 9 回 / どちらかが 25 回</title></path>
+<path d="M1501.9,241.5L1600.4,233.8" fill="none" stroke="#ec4647" stroke-width="3.8" stroke-dasharray="7 5"><title>crates/garenne/src/review_cmd.rs
+crates/garenne/src/server/task_new.rs
+一緒に 4 回 / どちらかが 10 回</title></path>
+<path d="M1540.8,402.7L1600.4,233.8" fill="none" stroke="#3a3a3a" stroke-width="4.1" opacity="0.55"><title>crates/garenne/src/pick.rs
+crates/garenne/src/server/task_new.rs
+一緒に 4 回 / どちらかが 9 回</title></path>
+<path d="M1540.8,402.7L1501.9,241.5" fill="none" stroke="#3a3a3a" stroke-width="4.5" opacity="0.55"><title>crates/garenne/src/pick.rs
+crates/garenne/src/review_cmd.rs
+一緒に 3 回 / どちらかが 6 回</title></path>
+<circle cx="1681.8" cy="288.6" r="23.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/flow.rs
+928 行(コメントと空行を除く)
+21 ファイルから頼られ、6 ファイルに頼る
+変わった回数 8(+96 −11)</title></circle>
+<text x="1681.8" y="293.6" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">8</text>
+<circle cx="1635.4" cy="375.4" r="29.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/main.rs
+2029 行(コメントと空行を除く)
+1 ファイルから頼られ、40 ファイルに頼る
+変わった回数 21(+253 −48)</title></circle>
+<text x="1635.4" y="380.4" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">21</text>
+<circle cx="1540.8" cy="402.7" r="20.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/pick.rs
+69 行(コメントと空行を除く)
+12 ファイルから頼られ、3 ファイルに頼る
+変わった回数 4(+128 −6)</title></circle>
+<text x="1540.8" y="407.7" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<circle cx="1485.9" cy="322.6" r="26.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/proto.rs
+440 行(コメントと空行を除く)
+37 ファイルから頼られ、14 ファイルに頼る
+変わった回数 13(+68 −20)</title></circle>
+<text x="1485.9" y="327.6" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">13</text>
+<circle cx="1501.9" cy="241.5" r="21.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/review_cmd.rs
+126 行(コメントと空行を除く)
+1 ファイルから頼られ、12 ファイルに頼る
+変わった回数 5(+183 −12)</title></circle>
+<text x="1501.9" y="246.5" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">5</text>
+<circle cx="1600.4" cy="233.8" r="23.8" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/task_new.rs
+316 行(コメントと空行を除く)
+2 ファイルから頼られ、16 ファイルに頼る
+変わった回数 9(+20 −6)</title></circle>
+<text x="1600.4" y="238.8" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">9</text>
+<text x="1681.8" y="326.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">flow</text>
+<text x="1635.4" y="419.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne/main</text>
+<text x="1540.8" y="437.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">pick</text>
+<text x="1485.9" y="363.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne/proto</text>
+<text x="1501.9" y="277.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">review_cmd</text>
+<text x="1600.4" y="272.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">task_new</text>
+<rect x="40.0" y="530.4" width="285.6" height="239.8" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="44.0" y="521.4" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島6</text>
+<text x="84.0" y="521.4" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">4 ファイル</text>
+<path d="M248.2,620.6L168.9,715.7" fill="none" stroke="#ec4647" stroke-width="3.6" stroke-dasharray="7 5"><title>crates/garenne/src/naming.rs
+crates/garenne/src/server/board.rs
+一緒に 3 回 / どちらかが 8 回</title></path>
+<path d="M168.9,715.7L113.4,639.0" fill="none" stroke="#ec4647" stroke-width="3.6" stroke-dasharray="7 5"><title>crates/garenne/src/server/board.rs
+crates/garenne/src/server/naming.rs
+一緒に 3 回 / どちらかが 8 回</title></path>
+<path d="M168.9,715.7L145.6,564.6" fill="none" stroke="#5c5c5c" stroke-width="3.6" stroke-dasharray="2 4"><title>crates/garenne/src/server/board.rs
+crates/garenne/tests/core/names.rs
+一緒に 3 回 / どちらかが 8 回</title></path>
+<path d="M248.2,620.6L113.4,639.0" fill="none" stroke="#3a3a3a" stroke-width="8.0" opacity="0.55"><title>crates/garenne/src/naming.rs
+crates/garenne/src/server/naming.rs
+一緒に 4 回 / どちらかが 4 回</title></path>
+<path d="M248.2,620.6L145.6,564.6" fill="none" stroke="#5c5c5c" stroke-width="8.0" stroke-dasharray="2 4"><title>crates/garenne/src/naming.rs
+crates/garenne/tests/core/names.rs
+一緒に 4 回 / どちらかが 4 回</title></path>
+<path d="M113.4,639.0L145.6,564.6" fill="none" stroke="#5c5c5c" stroke-width="8.0" stroke-dasharray="2 4"><title>crates/garenne/src/server/naming.rs
+crates/garenne/tests/core/names.rs
+一緒に 4 回 / どちらかが 4 回</title></path>
+<circle cx="248.2" cy="620.6" r="20.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/naming.rs
+134 行(コメントと空行を除く)
+3 ファイルから頼られ、6 ファイルに頼る
+変わった回数 4(+222 −30)</title></circle>
+<text x="248.2" y="625.6" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<circle cx="168.9" cy="715.7" r="22.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/board.rs
+259 行(コメントと空行を除く)
+5 ファイルから頼られ、11 ファイルに頼る
+変わった回数 7(+47 −16)</title></circle>
+<text x="168.9" y="720.7" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">7</text>
+<circle cx="113.4" cy="639.0" r="20.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/naming.rs
+77 行(コメントと空行を除く)
+1 ファイルから頼られ、6 ファイルに頼る
+変わった回数 4(+152 −58)</title></circle>
+<text x="113.4" y="644.0" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<circle cx="145.6" cy="564.6" r="20.2" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne/tests/core/names.rs
+119 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 4(+225 −83)</title></circle>
+<text x="145.6" y="569.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<text x="248.2" y="655.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne/naming</text>
+<text x="168.9" y="753.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/board</text>
+<text x="113.4" y="674.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/naming</text>
+<text x="145.6" y="599.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">names</text>
+<rect x="351.6" y="530.4" width="261.2" height="218.5" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="355.6" y="521.4" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島7</text>
+<text x="395.6" y="521.4" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">5 ファイル</text>
+<path d="M563.7,618.2L477.2,572.7" fill="none" stroke="#5c5c5c" stroke-width="3.1" stroke-dasharray="2 4"><title>ios/App/AskText.swift
+ios/Kit/Tests/GarenneKitTests/KitTests.swift
+一緒に 5 回 / どちらかが 17 回</title></path>
+<path d="M524.8,695.0L477.2,572.7" fill="none" stroke="#5c5c5c" stroke-width="3.1" stroke-dasharray="2 4"><title>ios/App/AsksView.swift
+ios/Kit/Tests/GarenneKitTests/KitTests.swift
+一緒に 5 回 / どちらかが 17 回</title></path>
+<path d="M524.8,695.0L395.8,601.9" fill="none" stroke="#3a3a3a" stroke-width="3.1" opacity="0.55"><title>ios/App/AsksView.swift
+ios/Kit/Sources/GarenneKit/Round.swift
+一緒に 3 回 / どちらかが 10 回</title></path>
+<path d="M524.8,695.0L438.3,682.9" fill="none" stroke="#3a3a3a" stroke-width="3.8" opacity="0.55"><title>ios/App/AsksView.swift
+ios/App/RunView.swift
+一緒に 4 回 / どちらかが 10 回</title></path>
+<path d="M563.7,618.2L395.8,601.9" fill="none" stroke="#ec4647" stroke-width="4.1" stroke-dasharray="7 5"><title>ios/App/AskText.swift
+ios/Kit/Sources/GarenneKit/Round.swift
+一緒に 4 回 / どちらかが 9 回</title></path>
+<path d="M438.3,682.9L477.2,572.7" fill="none" stroke="#5c5c5c" stroke-width="4.1" stroke-dasharray="2 4"><title>ios/App/RunView.swift
+ios/Kit/Tests/GarenneKitTests/KitTests.swift
+一緒に 8 回 / どちらかが 18 回</title></path>
+<path d="M395.8,601.9L477.2,572.7" fill="none" stroke="#3a3a3a" stroke-width="4.3" opacity="0.55"><title>ios/Kit/Sources/GarenneKit/Round.swift
+ios/Kit/Tests/GarenneKitTests/KitTests.swift
+一緒に 8 回 / どちらかが 17 回</title></path>
+<path d="M563.7,618.2L438.3,682.9" fill="none" stroke="#3a3a3a" stroke-width="4.9" opacity="0.55"><title>ios/App/AskText.swift
+ios/App/RunView.swift
+一緒に 5 回 / どちらかが 9 回</title></path>
+<path d="M438.3,682.9L395.8,601.9" fill="none" stroke="#3a3a3a" stroke-width="5.9" opacity="0.55"><title>ios/App/RunView.swift
+ios/Kit/Sources/GarenneKit/Round.swift
+一緒に 7 回 / どちらかが 10 回</title></path>
+<circle cx="563.7" cy="618.2" r="21.0" fill="#ffffff" stroke="#257de0" stroke-width="2" ><title>ios/App/AskText.swift
+131 行(コメントと空行を除く)
+2 ファイルから頼られ、5 ファイルに頼る
+変わった回数 5(+172 −20)</title></circle>
+<text x="563.7" y="623.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">5</text>
+<circle cx="524.8" cy="695.0" r="21.8" fill="#ffffff" stroke="#257de0" stroke-width="2" ><title>ios/App/AsksView.swift
+132 行(コメントと空行を除く)
+2 ファイルから頼られ、7 ファイルに頼る
+変わった回数 6(+187 −43)</title></circle>
+<text x="524.8" y="700.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">6</text>
+<circle cx="438.3" cy="682.9" r="23.8" fill="#ffffff" stroke="#257de0" stroke-width="2" ><title>ios/App/RunView.swift
+312 行(コメントと空行を除く)
+1 ファイルから頼られ、6 ファイルに頼る
+変わった回数 9(+472 −99)</title></circle>
+<text x="438.3" y="687.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">9</text>
+<circle cx="395.8" cy="601.9" r="23.2" fill="#ffffff" stroke="#257de0" stroke-width="2" ><title>ios/Kit/Sources/GarenneKit/Round.swift
+225 行(コメントと空行を除く)
+3 ファイルから頼られ、3 ファイルに頼る
+変わった回数 8(+319 −21)</title></circle>
+<text x="395.8" y="606.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">8</text>
+<circle cx="477.2" cy="572.7" r="28.3" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>ios/Kit/Tests/GarenneKitTests/KitTests.swift
+496 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 18(+602 −25)</title></circle>
+<text x="477.2" y="577.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">18</text>
+<text x="563.7" y="654.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">AskText</text>
+<text x="524.8" y="731.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">AsksView</text>
+<text x="438.3" y="721.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">RunView</text>
+<text x="395.8" y="640.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Round</text>
+<text x="477.2" y="615.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">KitTests</text>
+<rect x="638.9" y="530.4" width="275.0" height="218.1" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="642.9" y="521.4" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島8</text>
+<text x="682.9" y="521.4" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">4 ファイル・土地をまたぐ</text>
+<path d="M794.6,685.9L794.7,564.6" fill="none" stroke="#ec4647" stroke-width="1.9" stroke-dasharray="7 5"><title>crates/garenne/src/server/phone.rs
+ios/App/Bell.swift
+一緒に 3 回 / どちらかが 24 回</title></path>
+<path d="M704.2,591.7L794.7,564.6" fill="none" stroke="#5c5c5c" stroke-width="2.3" stroke-dasharray="2 4"><title>crates/garenne/tests/core/phone.rs
+ios/App/Bell.swift
+一緒に 4 回 / どちらかが 21 回</title></path>
+<path d="M794.6,685.9L704.2,591.7" fill="none" stroke="#5c5c5c" stroke-width="2.8" stroke-dasharray="2 4"><title>crates/garenne/src/server/phone.rs
+crates/garenne/tests/core/phone.rs
+一緒に 9 回 / どちらかが 35 回</title></path>
+<path d="M866.9,595.3L794.7,564.6" fill="none" stroke="#ec4647" stroke-width="3.2" stroke-dasharray="7 5"><title>crates/garenne/src/push.rs
+ios/App/Bell.swift
+一緒に 4 回 / どちらかが 13 回</title></path>
+<path d="M866.9,595.3L794.6,685.9" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>crates/garenne/src/push.rs
+crates/garenne/src/server/phone.rs
+一緒に 9 回 / どちらかが 27 回</title></path>
+<path d="M866.9,595.3L704.2,591.7" fill="none" stroke="#5c5c5c" stroke-width="4.3" stroke-dasharray="2 4"><title>crates/garenne/src/push.rs
+crates/garenne/tests/core/phone.rs
+一緒に 11 回 / どちらかが 23 回</title></path>
+<circle cx="866.9" cy="595.3" r="26.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/push.rs
+492 行(コメントと空行を除く)
+3 ファイルから頼られ、2 ファイルに頼る
+変わった回数 13(+1039 −210)</title></circle>
+<text x="866.9" y="600.3" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">13</text>
+<circle cx="794.6" cy="685.9" r="30.6" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/phone.rs
+1004 行(コメントと空行を除く)
+3 ファイルから頼られ、18 ファイルに頼る
+変わった回数 24(+629 −164)</title></circle>
+<text x="794.6" y="690.9" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">24</text>
+<circle cx="704.2" cy="591.7" r="29.5" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne/tests/core/phone.rs
+609 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 21(+418 −87)</title></circle>
+<text x="704.2" y="596.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">21</text>
+<circle cx="794.7" cy="564.6" r="20.2" fill="#ffffff" stroke="#257de0" stroke-width="2" ><title>ios/App/Bell.swift
+50 行(コメントと空行を除く)
+1 ファイルから頼られ、1 ファイルに頼る
+変わった回数 4(+77 −6)</title></circle>
+<text x="794.7" y="569.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<text x="866.9" y="636.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">push</text>
+<text x="794.6" y="731.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/phone</text>
+<text x="704.2" y="636.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tests/phone</text>
+<text x="794.7" y="599.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Bell</text>
+<rect x="939.8" y="530.4" width="343.8" height="191.5" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="943.8" y="521.4" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島9</text>
+<text x="983.8" y="521.4" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">4 ファイル</text>
+<path d="M1214.3,622.7L1089.2,574.6" fill="none" stroke="#ec4647" stroke-width="2.1" stroke-dasharray="7 5"><title>app/Sources/Garenne/KanbanDetail.swift
+app/Sources/Garenne/Quote.swift
+一緒に 4 回 / どちらかが 25 回</title></path>
+<path d="M1214.3,622.7L1095.7,664.4" fill="none" stroke="#3a3a3a" stroke-width="2.4" opacity="0.55"><title>app/Sources/Garenne/KanbanDetail.swift
+app/Sources/Garenne/PicturePick.swift
+一緒に 3 回 / どちらかが 15 回</title></path>
+<path d="M993.1,621.1L1089.2,574.6" fill="none" stroke="#3a3a3a" stroke-width="2.7" opacity="0.55"><title>app/Sources/Garenne/Pictures.swift
+app/Sources/Garenne/Quote.swift
+一緒に 6 回 / どちらかが 25 回</title></path>
+<path d="M1095.7,664.4L993.1,621.1" fill="none" stroke="#3a3a3a" stroke-width="2.8" opacity="0.55"><title>app/Sources/Garenne/PicturePick.swift
+app/Sources/Garenne/Pictures.swift
+一緒に 4 回 / どちらかが 16 回</title></path>
+<path d="M1214.3,622.7L993.1,621.1" fill="none" stroke="#3a3a3a" stroke-width="2.9" opacity="0.55"><title>app/Sources/Garenne/KanbanDetail.swift
+app/Sources/Garenne/Pictures.swift
+一緒に 3 回 / どちらかが 11 回</title></path>
+<path d="M1095.7,664.4L1089.2,574.6" fill="none" stroke="#3a3a3a" stroke-width="3.4" opacity="0.55"><title>app/Sources/Garenne/PicturePick.swift
+app/Sources/Garenne/Quote.swift
+一緒に 9 回 / どちらかが 26 回</title></path>
+<circle cx="1214.3" cy="622.7" r="21.8" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/KanbanDetail.swift
+368 行(コメントと空行を除く)
+1 ファイルから頼られ、14 ファイルに頼る
+変わった回数 6(+33 −23)</title></circle>
+<text x="1214.3" y="627.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">6</text>
+<circle cx="1095.7" cy="664.4" r="25.5" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/PicturePick.swift
+104 行(コメントと空行を除く)
+6 ファイルから頼られ、5 ファイルに頼る
+変わった回数 12(+169 −46)</title></circle>
+<text x="1095.7" y="669.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">12</text>
+<circle cx="993.1" cy="621.1" r="23.2" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Pictures.swift
+207 行(コメントと空行を除く)
+3 ファイルから頼られ、8 ファイルに頼る
+変わった回数 8(+40 −20)</title></circle>
+<text x="993.1" y="626.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">8</text>
+<circle cx="1089.2" cy="574.6" r="30.3" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Quote.swift
+365 行(コメントと空行を除く)
+6 ファイルから頼られ、14 ファイルに頼る
+変わった回数 23(+269 −119)</title></circle>
+<text x="1089.2" y="579.6" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">23</text>
+<text x="1214.3" y="659.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">KanbanDetail</text>
+<text x="1095.7" y="704.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">PicturePick</text>
+<text x="993.1" y="659.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Pictures</text>
+<text x="1089.2" y="619.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Quote</text>
+<rect x="1309.7" y="530.4" width="301.8" height="183.7" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="1313.7" y="521.4" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島10</text>
+<text x="1353.7" y="521.4" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">3 ファイル</text>
+<path d="M1387.1,658.9L1391.1,573.1" fill="none" stroke="#5c5c5c" stroke-width="3.4" stroke-dasharray="2 4"><title>crates/garenne/tests/core/sessions.rs
+crates/garenne/tests/core/windows.rs
+一緒に 7 回 / どちらかが 20 回</title></path>
+<path d="M1530.0,621.3L1391.1,573.1" fill="none" stroke="#5c5c5c" stroke-width="3.7" stroke-dasharray="2 4"><title>crates/garenne/src/windows.rs
+crates/garenne/tests/core/windows.rs
+一緒に 8 回 / どちらかが 21 回</title></path>
+<path d="M1530.0,621.3L1387.1,658.9" fill="none" stroke="#5c5c5c" stroke-width="4.5" stroke-dasharray="2 4"><title>crates/garenne/src/windows.rs
+crates/garenne/tests/core/sessions.rs
+一緒に 6 回 / どちらかが 12 回</title></path>
+<circle cx="1530.0" cy="621.3" r="24.4" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/windows.rs
+566 行(コメントと空行を除く)
+10 ファイルから頼られ、8 ファイルに頼る
+変わった回数 10(+1114 −76)</title></circle>
+<text x="1530.0" y="626.3" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">10</text>
+<circle cx="1387.1" cy="658.9" r="23.2" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne/tests/core/sessions.rs
+374 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 8(+31 −12)</title></circle>
+<text x="1387.1" y="663.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">8</text>
+<circle cx="1391.1" cy="573.1" r="28.7" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne/tests/core/windows.rs
+284 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 19(+337 −17)</title></circle>
+<text x="1391.1" y="578.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">19</text>
+<text x="1530.0" y="660.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne/windows</text>
+<text x="1387.1" y="697.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tests/sessions</text>
+<text x="1391.1" y="616.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tests/windows</text>
+<rect x="40.0" y="828.2" width="293.7" height="182.9" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="44.0" y="819.2" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島11</text>
+<text x="84.0" y="819.2" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">3 ファイル・土地をまたぐ</text>
+<path d="M256.3,919.9L129.5,867.6" fill="none" stroke="#ec4647" stroke-width="3.7" stroke-dasharray="7 5"><title>app/Sources/Garenne/ScreenProtocol.swift
+crates/garenne/src/server/screen_conn.rs
+一緒に 8 回 / どちらかが 21 回</title></path>
+<path d="M117.4,953.1L129.5,867.6" fill="none" stroke="#3a3a3a" stroke-width="5.2" opacity="0.55"><title>crates/garenne/src/screen.rs
+crates/garenne/src/server/screen_conn.rs
+一緒に 9 回 / どちらかが 15 回</title></path>
+<path d="M256.3,919.9L117.4,953.1" fill="none" stroke="#ec4647" stroke-width="5.3" stroke-dasharray="7 5"><title>app/Sources/Garenne/ScreenProtocol.swift
+crates/garenne/src/screen.rs
+一緒に 11 回 / どちらかが 18 回</title></path>
+<circle cx="256.3" cy="919.9" r="27.8" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/ScreenProtocol.swift
+1120 行(コメントと空行を除く)
+18 ファイルから頼られ、0 ファイルに頼る
+変わった回数 17(+330 −28)</title></circle>
+<text x="256.3" y="924.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">17</text>
+<circle cx="117.4" cy="953.1" r="26.0" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/screen.rs
+440 行(コメントと空行を除く)
+8 ファイルから頼られ、13 ファイルに頼る
+変わった回数 13(+78 −30)</title></circle>
+<text x="117.4" y="958.1" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">13</text>
+<circle cx="129.5" cy="867.6" r="25.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/screen_conn.rs
+359 行(コメントと空行を除く)
+1 ファイルから頼られ、17 ファイルに頼る
+変わった回数 12(+52 −11)</title></circle>
+<text x="129.5" y="872.6" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">12</text>
+<text x="256.3" y="962.7" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ScreenProtocol</text>
+<text x="117.4" y="994.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne/screen</text>
+<text x="129.5" y="908.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">screen_conn</text>
+<rect x="359.7" y="828.2" width="269.5" height="180.8" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="363.7" y="819.2" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島12</text>
+<text x="403.7" y="819.2" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">3 ファイル</text>
+<path d="M429.1,951.5L433.1,867.1" fill="none" stroke="#5c5c5c" stroke-width="4.7" stroke-dasharray="2 4"><title>crates/garenne/src/server/queue.rs
+crates/garenne/tests/core/queue.rs
+一緒に 8 回 / どちらかが 15 回</title></path>
+<path d="M555.8,911.1L433.1,867.1" fill="none" stroke="#5c5c5c" stroke-width="5.7" stroke-dasharray="2 4"><title>crates/garenne/src/queue.rs
+crates/garenne/tests/core/queue.rs
+一緒に 10 回 / どちらかが 15 回</title></path>
+<path d="M555.8,911.1L429.1,951.5" fill="none" stroke="#3a3a3a" stroke-width="6.1" opacity="0.55"><title>crates/garenne/src/queue.rs
+crates/garenne/src/server/queue.rs
+一緒に 11 回 / どちらかが 15 回</title></path>
+<circle cx="555.8" cy="911.1" r="26.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/queue.rs
+806 行(コメントと空行を除く)
+13 ファイルから頼られ、13 ファイルに頼る
+変わった回数 14(+401 −112)</title></circle>
+<text x="555.8" y="916.1" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">14</text>
+<circle cx="429.1" cy="951.5" r="25.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/queue.rs
+316 行(コメントと空行を除く)
+6 ファイルから頼られ、15 ファイルに頼る
+変わった回数 12(+134 −49)</title></circle>
+<text x="429.1" y="956.5" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">12</text>
+<circle cx="433.1" cy="867.1" r="24.9" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>crates/garenne/tests/core/queue.rs
+250 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 11(+175 −70)</title></circle>
+<text x="433.1" y="872.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">11</text>
+<text x="555.8" y="952.5" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">garenne/queue</text>
+<text x="429.1" y="992.0" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/queue</text>
+<text x="433.1" y="907.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tests/queue</text>
+<rect x="655.2" y="828.2" width="308.1" height="174.0" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="659.2" y="819.2" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島13</text>
+<text x="699.2" y="819.2" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">4 ファイル</text>
+<path d="M918.1,908.2L702.7,907.7" fill="none" stroke="#3a3a3a" stroke-width="2.4" opacity="0.55"><title>crates/garenne/src/access.rs
+crates/garenne/src/ticket.rs
+一緒に 3 回 / どちらかが 15 回</title></path>
+<path d="M918.1,908.2L806.0,866.0" fill="none" stroke="#ec4647" stroke-width="3.1" stroke-dasharray="7 5"><title>crates/garenne/src/access.rs
+crates/garenne/src/ticket_cmd.rs
+一緒に 3 回 / どちらかが 10 回</title></path>
+<path d="M918.1,908.2L811.6,947.0" fill="none" stroke="#3a3a3a" stroke-width="3.3" opacity="0.55"><title>crates/garenne/src/access.rs
+crates/garenne/src/server/tickets.rs
+一緒に 3 回 / どちらかが 9 回</title></path>
+<path d="M702.7,907.7L806.0,866.0" fill="none" stroke="#3a3a3a" stroke-width="3.5" opacity="0.55"><title>crates/garenne/src/ticket.rs
+crates/garenne/src/ticket_cmd.rs
+一緒に 6 回 / どちらかが 17 回</title></path>
+<path d="M811.6,947.0L702.7,907.7" fill="none" stroke="#3a3a3a" stroke-width="3.6" opacity="0.55"><title>crates/garenne/src/server/tickets.rs
+crates/garenne/src/ticket.rs
+一緒に 6 回 / どちらかが 16 回</title></path>
+<path d="M811.6,947.0L806.0,866.0" fill="none" stroke="#ec4647" stroke-width="3.9" stroke-dasharray="7 5"><title>crates/garenne/src/server/tickets.rs
+crates/garenne/src/ticket_cmd.rs
+一緒に 5 回 / どちらかが 12 回</title></path>
+<circle cx="918.1" cy="908.2" r="20.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/access.rs
+278 行(コメントと空行を除く)
+14 ファイルから頼られ、6 ファイルに頼る
+変わった回数 4(+8 −1)</title></circle>
+<text x="918.1" y="913.2" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">4</text>
+<circle cx="811.6" cy="947.0" r="23.2" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/server/tickets.rs
+961 行(コメントと空行を除く)
+22 ファイルから頼られ、19 ファイルに頼る
+変わった回数 8(+255 −31)</title></circle>
+<text x="811.6" y="952.0" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">8</text>
+<circle cx="702.7" cy="907.7" r="26.5" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/ticket.rs
+711 行(コメントと空行を除く)
+20 ファイルから頼られ、6 ファイルに頼る
+変わった回数 14(+303 −49)</title></circle>
+<text x="702.7" y="912.7" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">14</text>
+<circle cx="806.0" cy="866.0" r="23.8" fill="#257de0" stroke="#ffffff" stroke-width="2" ><title>crates/garenne/src/ticket_cmd.rs
+427 行(コメントと空行を除く)
+1 ファイルから頼られ、10 ファイルに頼る
+変わった回数 9(+76 −23)</title></circle>
+<text x="806.0" y="871.0" font-size="13" fill="#ffffff" text-anchor="middle" font-weight="700" pointer-events="none">9</text>
+<text x="918.1" y="943.4" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">access</text>
+<text x="811.6" y="985.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">server/tickets</text>
+<text x="702.7" y="949.1" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ticket</text>
+<text x="806.0" y="904.8" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">ticket_cmd</text>
+<rect x="989.3" y="828.2" width="214.7" height="112.1" rx="26" fill="#f3f3f1" stroke="#c9c9c9" stroke-width="1.5" ></rect>
+<text x="993.3" y="819.2" font-size="15" fill="#191919" text-anchor="start" font-weight="700" pointer-events="none">島14</text>
+<text x="1033.3" y="819.2" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">2 ファイル</text>
+<path d="M1150.0,875.2L1050.6,875.2" fill="none" stroke="#3a3a3a" stroke-width="4.4" opacity="0.55"><title>app/Sources/Garenne/Answer.swift
+app/Sources/Garenne/AnswerTest.swift
+一緒に 18 回 / どちらかが 37 回</title></path>
+<circle cx="1150.0" cy="875.2" r="33.0" fill="#9dc8f7" stroke="#ffffff" stroke-width="2" ><title>app/Sources/Garenne/Answer.swift
+855 行(コメントと空行を除く)
+15 ファイルから頼られ、14 ファイルに頼る
+変わった回数 31(+1275 −174)</title></circle>
+<text x="1150.0" y="880.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">31</text>
+<circle cx="1050.6" cy="875.2" r="30.6" fill="#ffffff" stroke="#5c5c5c" stroke-width="2" ><title>app/Sources/Garenne/AnswerTest.swift
+553 行(コメントと空行を除く)
+0 ファイルから頼られ、0 ファイルに頼る
+変わった回数 24(+656 −34)</title></circle>
+<text x="1050.6" y="880.2" font-size="13" fill="#191919" text-anchor="middle" font-weight="700" pointer-events="none">24</text>
+<text x="1150.0" y="923.3" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">Answer</text>
+<text x="1050.6" y="920.9" font-size="13" fill="#191919" text-anchor="middle" font-weight="600" pointer-events="none" stroke="#ffffff" stroke-width="4" stroke-linejoin="round" paint-order="stroke">AnswerTest</text>
+<text x="40.0" y="1051.1" font-size="13" fill="#5c5c5c" text-anchor="start" font-weight="400" pointer-events="none">円の中の数字=変わった回数。島に入らなかったもの:変わらなかった 48 ファイル、変わったが決まった相手のいない 121 ファイル(小さい島 15 つの分を含む)。3回以上一緒に変わった組だけを見た。</text>
+</svg>
