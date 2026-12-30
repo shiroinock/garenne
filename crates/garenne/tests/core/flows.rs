@@ -2660,6 +2660,7 @@ fn the_gate_does_not_pass_a_pr_stacked_on_an_open_one() {
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     run(&["task", "pr", "plan", "上", "--body-file", body.to_str().unwrap(), "--task", &id]);
     run(&["task", "flow", "start", "mini", "--task", &id]);
+    wait_flow(&l, &id, |f| f["status"]["run"] == 1);
     run(&["task", "flow", "done", "1", "--task", &id]);
     wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "running" && f["pr"].is_string());
     run(&["task", "pr", "plan", "下", "--task", &id]);
