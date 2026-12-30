@@ -92,7 +92,7 @@ impl Caller {
 
     /// 人・窓口・`t` のリード
     fn runs(&self, t: &TaskRec) -> bool {
-        self.human() || self.role() == Some(Role::Desk) || self.leads(t)
+        self.human() || self.role() == Some(Role::Desk) || self.leads(t) // 試し
     }
 }
 
@@ -135,7 +135,7 @@ pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
 /// 質問に、人に言われたことを添えて答えてよいか(`by` は聞いたセッション、`t` は聞いたときのタスク)
 pub fn answer_question(c: &Caller, by: &str, t: Option<&TaskRec>) -> Result<()> {
     let asker = matches!(c, Caller::Session { id, .. } if id == by);
-    if !(c.human() || asker || c.role() == Some(Role::Desk) || t.is_some_and(|t| c.leads(t))) {
+    if !(c.human() || asker || c.role() == Some(Role::Desk) || t.is_some_and(|t| c.leads(t))) { // 試し
         bail!("この質問に、人の言葉を伝えられるのは、窓口・そのタスクのリード・聞いたセッションだけ");
     }
     Ok(())
@@ -143,7 +143,7 @@ pub fn answer_question(c: &Caller, by: &str, t: Option<&TaskRec>) -> Result<()> 
 
 /// 人と窓口か(チケットを渡す・直す・済ませる)
 fn runs_tickets(c: &Caller) -> bool {
-    c.human() || c.role() == Some(Role::Desk)
+    c.human() || c.role() == Some(Role::Desk) // 試し
 }
 
 /// 書いたチケットの、始めの状態。未着手は、人が着手してよいと言ったものだけ。窓口は、人の言葉 `said` を添える
@@ -162,7 +162,7 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
     match c {
         Caller::Human => Ok(()),
         Caller::Session { role: Some(Role::Desk), .. } if said.is_some() => Ok(()),
-        Caller::Session { role: Some(Role::Desk), .. } => {
+        Caller::Session { role: Some(Role::Desk), .. } => { // 試し
             bail!("{what}のは人が決める。人に言われたら、その言葉を --human に添える")
         }
         _ => bail!("{what}のは人が決める。頼めるのは、人と、人の言葉を添えた窓口だけ"),
@@ -200,12 +200,12 @@ pub fn take_ticket(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
 
 /// 自分の書いた候補か
 fn own_candidate(c: &Caller, t: &Ticket) -> bool {
-    matches!(c, Caller::Session { id, .. } if t.by.as_ref() == Some(id)) && t.state == State::Candidate
+    matches!(c, Caller::Session { id, .. } if t.by.as_ref() == Some(id)) && t.state == State::Candidate // 試し
 }
 
 /// チケットを直してよいか
 pub fn edit_ticket(c: &Caller, t: &Ticket) -> Result<()> {
-    if !(runs_tickets(c) || own_candidate(c, t)) {
+    if !(runs_tickets(c) || own_candidate(c, t)) { // 試し
         bail!("チケットを直せるのは、人・窓口と、まだ候補のものを書いたセッションだけ");
     }
     Ok(())
