@@ -319,12 +319,11 @@ struct KanbanOverlay: View {
     @ObservedObject private var state = KanbanState.shared
 
     var body: some View {
-        KanbanView(model: model).environment(\.pictureLayer, .kanban)
+        Tucked(shown: state.isOpen, linger: KanbanState.duration + 0.05) { KanbanView(model: model).environment(\.pictureLayer, .kanban) }
             .opacity(state.isOpen ? 1 : 0)
             .animation(KanbanState.motion, value: state.isOpen)
-            // 閉じていくあいだと、隠れているあいだは、下のペインを押せる
+            // 閉じていくあいだは、下のペインを押せる
             .allowsHitTesting(state.isOpen)
-            .accessibilityHidden(!state.isOpen)
     }
 }
 
@@ -354,25 +353,25 @@ struct KanbanView: View {
         let item = items.first { $0.id == state.item }
         ZStack {
             // 詳細を見ているあいだも、捨てずに隠しておく(戻るときに、組み立て直さない)
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Text(KanbanText.title).font(.title3.bold())
-                    if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
-                    if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
-                    Spacer(minLength: 0)
-                    KanbanCloseButton()
+            Tucked(shown: item == nil) {
+                VStack(spacing: 0) {
+                    HStack(spacing: 10) {
+                        Text(KanbanText.title).font(.title3.bold())
+                        if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
+                        if let e = board.loadError { Text(KanbanText.unread(e)).foregroundStyle(.red).lineLimit(1).help(e) }
+                        Spacer(minLength: 0)
+                        KanbanCloseButton()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    Divider()
+                    if board.board == nil, board.loadError == nil {
+                        ProgressView(KanbanText.reading).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        KanbanColumns(items: items, unfolded: state.unfolded).equatable()
+                    }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                Divider()
-                if board.board == nil, board.loadError == nil {
-                    ProgressView(KanbanText.reading).frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    KanbanColumns(items: items, unfolded: state.unfolded).equatable()
-                }
+                .environment(\.pictureLayer, .kanban)
             }
-            .opacity(item == nil ? 1 : 0)
-            .allowsHitTesting(item == nil)
-            .accessibilityHidden(item != nil)
             if let item { KanbanDetail(model: model, item: item).id(item.id) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
