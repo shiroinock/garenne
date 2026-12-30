@@ -64,7 +64,7 @@ impl Drop for Made {
 pub fn built(root: &Path, top: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<bool> {
     inside(root, top)?;
     inside(top, p)?;
-    if !rebuildable(p) || busy(p)? || !only_built(top, p)? {
+    if !rebuildable(p) || busy(p)? || !only_built(p)? {
         return Ok(false);
     }
     take(root, p, busy)
@@ -78,6 +78,9 @@ pub fn work(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Resu
     if busy(p)? {
         return Ok(false);
     }
+    // 上のリポジトリの作業の一部なら、中だけを見ても分からない
+    let ours = known_above(p, &["ls-files", "--cached", "--others", "--exclude-standard"])?;
+    ensure!(!ours, "上の git のリポジトリの作業が入っている: {}", p.display());
     saved(p)?;
     take(root, p, busy)
 }
@@ -163,8 +166,8 @@ pub fn rebuildable(p: &Path) -> bool {
         }
 }
 
-/// `dir` の中の `b` に、人やエージェントが置いたもの(git のリポジトリや作業場所、git で管理しているファイル)が無いか
-fn only_built(dir: &Path, b: &Path) -> Result<bool> {
+/// `b` の中に、人やエージェントが置いたもの(git のリポジトリや作業場所、git で管理しているファイル)が無いか
+fn only_built(b: &Path) -> Result<bool> {
     fn has_git(p: &Path) -> Result<bool> {
         for e in std::fs::read_dir(p)? {
             let e = e?;
@@ -182,11 +185,17 @@ fn only_built(dir: &Path, b: &Path) -> Result<bool> {
     if has_git(b)? {
         return Ok(false);
     }
-    let mut up = b.ancestors().skip(1).take_while(|a| a.starts_with(dir));
-    let Some(repo) = up.find(|a| a.join(".git").exists()) else { return Ok(true) };
-    let path = b.strip_prefix(repo)?.to_str().context("名前が UTF-8 でない")?;
-    let mine = ask_git(repo, false, &["ls-files", "--", &format!(":(top,literal){path}")])?;
-    Ok(mine.trim().is_empty())
+    // 組み立てたものは、ふつう git が無視しているので、管理しているファイルだけを見る
+    Ok(!known_above(b, &["ls-files", "--cached"])?)
+}
+
+/// `p` を入れているいちばん近いリポジトリに、`list` で、`p` の中のファイルを聞く。呼ぶ側が渡した範囲によらず、いちばん上まで探す
+fn known_above(p: &Path, list: &[&str]) -> Result<bool> {
+    let real = std::fs::canonicalize(p)?;
+    let Some(repo) = real.ancestors().skip(1).find(|a| a.join(".git").exists()) else { return Ok(false) };
+    let path = real.strip_prefix(repo)?.to_str().context("名前が UTF-8 でない")?;
+    let found = ask_git(repo, false, &[list, &["--", &format!(":(top,literal){path}")]].concat())?;
+    Ok(!found.trim().is_empty())
 }
 
 /// `p` の中に、ほかに無い git の変更が無いことを確かめる。見分けられないものは、あるとみなす
@@ -347,7 +356,7 @@ mod tests {
         ["target/CACHEDIR.TAG", "target/debug/a", ".build/tool.ts"].iter().for_each(|p| put(p));
         // Package.swift が隣に無い .build は、組み立てたものと言い切れない
         assert!(rebuildable(&r.join("target")) && !rebuildable(&r.join(".build")));
-        let ok = || only_built(&d, &r.join("target")).unwrap();
+        let ok = || only_built(&r.join("target")).unwrap();
         assert!(ok());
         crate::worktree::git(&r, &["init", "-q"]).unwrap();
         assert!(ok());
@@ -413,6 +422,37 @@ mod tests {
         );
         assert!(built(&root, &a, &a.join("target"), free).unwrap() && a.exists());
         assert!(work(&root, &a, free).unwrap() && !a.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 渡した範囲の外(上)にあるリポジトリの作業も、消さない
+    #[test]
+    fn work_of_a_repository_above_is_kept() {
+        let d = dir("above");
+        let r = d.join("repo");
+        let git = |args: &[&str]| crate::worktree::git(&r, args).unwrap();
+        for p in ["crates/x/target/CACHEDIR.TAG", "crates/x/target/mine", "src/a.rs", "new/b.rs", "old/c"] {
+            std::fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
+            std::fs::write(r.join(p), "x").unwrap();
+        }
+        std::fs::write(r.join(".gitignore"), "target\nold\n").unwrap();
+        git(&["init", "-q"]);
+        git(&["add", "src", ".gitignore"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"]);
+        let free = |_: &Path| Ok(false);
+        assert!(work(&r, &r.join("src"), free).is_err(), "管理している");
+        assert!(work(&r, &r.join("new"), free).is_err(), "足しただけ");
+        let (top, target) = (r.join("crates"), r.join("crates/x/target"));
+        git(&["add", "-f", "crates/x/target/mine"]);
+        assert!(!built(&d, &top, &target, free).unwrap() && target.exists());
+        git(&["rm", "-q", "--cached", "crates/x/target/mine"]);
+        // 作業場所(.git がファイル)でも、同じに聞ける
+        let w = d.join("wt");
+        git(&["worktree", "add", "-q", "--detach", w.to_str().unwrap()]);
+        assert!(work(&w, &w.join("src"), free).is_err());
+        assert!(built(&d, &top, &target, free).unwrap() && !target.exists());
+        // 無視しているものは、作業でない
+        assert!(work(&r, &r.join("old"), free).unwrap());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

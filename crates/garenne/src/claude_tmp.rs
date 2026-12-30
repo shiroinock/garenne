@@ -136,10 +136,13 @@ fn tidy_in(root: &Path, known: &Known, now: u64) -> Result<()> {
     };
     for dir in names.iter().filter(|p| known.ended.contains(&name(p))) {
         // 1つ片付けられなくても、残りは片付ける
+        // 消すたびに上のフォルダの時刻が進むので、新しさを見るのは、消し始める前の1回だけにする
         let mut all = Vec::new();
-        built(dir, DEPTH, &mut all);
+        if used_ms(dir, false).is_some_and(|at| at < now.saturating_sub(BUILT_MS)) {
+            built(dir, DEPTH, &mut all);
+        }
         for b in all {
-            match drop_built(root, dir, &b, now) {
+            match drop_built(root, dir, &b) {
                 Ok(0) => {}
                 Ok(bytes) => note(&b, true, bytes, None),
                 Err(e) => eprintln!("garenne: {} を片付けられない: {e:#}", b.display()),
@@ -159,14 +162,10 @@ fn tidy_in(root: &Path, known: &Known, now: u64) -> Result<()> {
     Ok(())
 }
 
-/// 会話のフォルダ `dir` の中の、組み立てたもの `b` を、しばらく使っていなければ消し、減った量を返す(消さなければ 0)
-fn drop_built(root: &Path, dir: &Path, b: &Path, now: u64) -> Result<u64> {
-    let fresh = || used_ms(dir, false).is_none_or(|at| at >= now.saturating_sub(BUILT_MS));
-    if fresh() {
-        return Ok(0);
-    }
+/// 会話のフォルダ `dir` の中の、組み立てたもの `b` を、使っていなければ消し、減った量を返す(消さなければ 0)
+fn drop_built(root: &Path, dir: &Path, b: &Path) -> Result<u64> {
     let bytes = trial::bytes(b);
-    let busy = |at: &Path| Running::now().map(|now| fresh() || alive(dir, &now) || alive(at, &now));
+    let busy = |at: &Path| Running::now().map(|now| alive(dir, &now) || alive(at, &now));
     Ok(if discard::built(root, dir, b, busy)? { bytes } else { 0 })
 }
 
@@ -284,6 +283,9 @@ mod tests {
             std::fs::write(pad.join(dir).join(tag), "x").unwrap();
         }
         std::fs::write(pad.join("web/package.json"), "{}").unwrap();
+        // 浅いところのもの(消すと、上のほうのフォルダの時刻が進む)
+        std::fs::create_dir_all(d.join("target")).unwrap();
+        std::fs::write(d.join("target/CACHEDIR.TAG"), "x").unwrap();
         std::fs::write(pad.join("memo.md"), "x").unwrap();
         d
     }
@@ -324,13 +326,17 @@ mod tests {
             done: set(&["done", "live", "given", "tree", "local"]),
         };
         let now = crate::store::now_ms();
-        let built = |n: &str| pad(n).join("wt/target").exists() || pad(n).join("web/node_modules").exists();
+        let built = |n: &str| {
+            pad(n).join("wt/target").exists()
+                || pad(n).join("web/node_modules").exists()
+                || all[n].join("target").exists()
+        };
         let left = |f: &dyn Fn(&str) -> bool| names.into_iter().filter(|n| f(n)).collect::<Vec<_>>();
         // 止まってすぐは、何も消さない
         tidy_in(&root, &known, now).unwrap();
         assert_eq!(left(&built), names);
         // 6時間で、止まったものの組み立てたものだけ。作り直せると言い切れないものは残す
-        tidy_in(&root, &known, now + BUILT_MS + 5000).unwrap();
+        tidy_in(&root, &known, now + BUILT_MS + 60_000).unwrap();
         // git に聞けないところ(指す先の無い作業場所)のものも残す
         assert_eq!(left(&built), ["run", "live", "given", "tree", "other"]);
         assert!(names.iter().all(|n| pad(n).join("memo.md").exists() && pad(n).join("notes/node_modules").exists()));
@@ -346,8 +352,8 @@ mod tests {
         assert_eq!(left(&|n| all[n].exists()), ["run", "open", "live", "given", "tree", "local", "other"]);
         let log = std::fs::read_to_string(root.join("cleaned.jsonl")).unwrap();
         let count = |w: &str| log.matches(w).count();
-        assert_eq!((count("\"built_only\":true"), count("\"kept\":")), (7, 2), "{log}");
-        assert_eq!(log.lines().count(), 10, "{log}");
+        assert_eq!((count("\"built_only\":true"), count("\"kept\":")), (11, 2), "{log}");
+        assert_eq!(log.lines().count(), 14, "{log}");
         // 残したものは、1日のあいだ確かめ直さない
         tidy_in(&root, &known, now + KEEP_MS + 120_000).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("cleaned.jsonl")).unwrap(), log);
