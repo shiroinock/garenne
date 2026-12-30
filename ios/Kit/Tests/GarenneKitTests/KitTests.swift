@@ -467,6 +467,20 @@ extension MacTests {
         try? await Task.sleep(for: .milliseconds(80))
         #expect(s.answer(s.current!.choices[0], to: s.current!))
         #expect(Round.line(" 一\n\n 二 ") == "一 二")
+        // 選んだ文は、書きかけを残したまま足し、送るときは、まとまりごとにくくる
+        let ask = m.asks[0]
+        r.drafts[ask.id] = "これは \n"
+        r.quote("•\tあ\n\n い ", for: ask)
+        #expect(r.drafts[ask.id] == "これは\n\n> • あ\n> い\n")
+        r.quote(" \n", for: ask)
+        r.quote("う", for: ask)
+        let draft = (r.drafts[ask.id] ?? "") + "続き"
+        #expect(draft == "これは\n\n> • あ\n> い\n\n> う\n続き")
+        #expect(Round.line(draft) == "これは 「• あ い」 「う」 続き")
+        #expect(Round.line("> あ\n>\n> い") == "「あ い」")
+        #expect(Round.line("> \u{1B}[31m赤\u{7}\tい\n続\u{0}き") == "「[31m赤 い」 続き")
+        // 自分で書いた記号は、消さない
+        #expect(Round.line("5 > 3\n>") == "5 > 3 >" && Round.line(">") == ">")
         r.again()
         #expect(r.current?.id == "a" && r.todo.count == 2)
     }
@@ -515,6 +529,37 @@ extension MacTests {
     }
 }
 
+struct SwipeTests {
+    let left = CGSize(width: -80, height: 5)
+
+    @Test func movesOnlyWhenNothingElseIsGoingOn() {
+        var s = Swipe()
+        let up = CGSize(width: -40, height: 60)
+        #expect(!s.moved(from: .zero, by: up, .init()) && s.pull == 0)
+        #expect(s.moved(from: .zero, by: left, .init()) && s.pull == -80)
+        // 払い始めたら、斜めになっても付いてくる。右には行かない
+        #expect(s.moved(from: .zero, by: up, .init()) && s.pull == -40)
+        #expect(s.moved(from: .zero, by: CGSize(width: 30, height: 0), .init()) && s.pull == 0)
+    }
+
+    @Test(arguments: [Swipe.Now(picking: true), .init(writing: true), .init(sideways: true), .init(moving: true)])
+    func stays(_ now: Swipe.Now) {
+        var s = Swipe()
+        #expect(!s.moved(from: .zero, by: left, now) && s.pull == 0)
+    }
+
+    @Test func theFingerThatPickedNeverSwipes() {
+        var s = Swipe()
+        let at = CGPoint(x: 9, y: 9)
+        #expect(s.moved(from: at, by: left, .init()) && s.pull == -80)
+        #expect(!s.moved(from: at, by: left, .init(picking: true)) && s.pull == 0)
+        // 選んだところが途中で外れても、離すまでは動かない
+        #expect(!s.moved(from: at, by: left, .init()) && s.pull == 0)
+        s.lifted()
+        #expect(s.moved(from: at, by: left, .init()) && s.pull == -80)
+    }
+}
+
 @Suite struct BlockTests {
     @Test func splits() {
         let i = ImageShown(key: "k", name: "1.png", text: "/t/1.png"), j = ImageShown(key: "l", name: "2.png", text: "/t/2.png")
@@ -524,5 +569,9 @@ extension MacTests {
             .code("|a|b|"), .code("# 字のまま"), .line("終わり"),
         ])
         #expect(Block.split("", images: []).isEmpty)
+        // 続いている文は、題から1つにまとめ、コードと画像で区切る
+        let all: [Block] = [.title("t"), .heading("h"), .item("•", "x"), .code("c"), .code("d"), .line("l"), .image(i), .image(j)]
+        #expect(Block.parts(all).map(\.count) == [3, 1, 1, 1, 1, 1])
+        #expect(Block.parts([]).isEmpty)
     }
 }

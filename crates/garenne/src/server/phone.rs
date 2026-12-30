@@ -88,6 +88,8 @@ impl Operating {
     pub(super) fn set(&self, n: u64, session: Option<&str>) {
         if let Some(v) = self.lock().1.get_mut(&n) {
             v.session = session.map(String::from);
+            // 開いているものの隣に出すので、いま開いているものを開いた時刻にする
+            v.since_ms = crate::store::now_ms();
         }
     }
 
