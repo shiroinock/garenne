@@ -67,6 +67,7 @@ mod tests {
                     worktree: format!("/w/{n}"),
                     parent: None,
                     by: None,
+                    origin: None,
                 };
                 t.create(&id, c).unwrap();
                 t.join(&id, &format!("lead-{n}"), true).unwrap();
