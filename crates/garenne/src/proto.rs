@@ -553,6 +553,9 @@ pub struct SessionView {
     /// 中で動いている副エージェント(立った順。終わったものは入らない)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<crate::subagents::Subagent>,
+    /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
 }
 
 /// 届いた知らせ

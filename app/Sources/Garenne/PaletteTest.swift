@@ -350,6 +350,11 @@ enum PaletteTest {
         check("detached", ws.detached.count == 2)
         await open()
         check("agents-first", st.view == .agents && field() != nil)
+        // 行にポインタを置いたときの説明(窓は裏では出せないので、文で見る)
+        let hints = SessionsModel.shared.sessions.filter { $0.picked != nil }.map { ($0.picked ?? "-", SessionRow(session: $0, name: $0.name).hint) }
+        let launched = SessionsModel.shared.sessions.filter { !$0.isPane }
+        check("picked", !hints.isEmpty && hints.count == launched.count && hints.allSatisfy { $1.contains($0) })
+        for h in hints { SelfTest.log("SELFTEST picked-text \(h.1.replacingOccurrences(of: "\n", with: " / "))") }
         shot("1-agents")
         // ← → では移らない
         key(left, 123)
