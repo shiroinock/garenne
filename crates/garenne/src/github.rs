@@ -225,15 +225,17 @@ pub fn create(
     let (title, head, base) = (format!("--title={title}"), format!("--head={branch}"), format!("--base={base}"));
     let args = ["pr", "create", "-R", &repo, &title, &head, &base, "--body-file", body];
     let out = match draft {
-        true => gh(dir, &[&args[..2], &["--draft"], &args[2..]].concat()).or_else(|e| {
-            // 無料の組織の非公開リポジトリなど
-            let unsupported = format!("{e:#}").to_lowercase().contains("draft pull requests are not supported");
-            if unsupported { gh(dir, &args) } else { Err(e) }
-        }),
+        true => gh(dir, &[&args[..2], &["--draft"], &args[2..]].concat())
+            .or_else(|e| if no_drafts(&e) { gh(dir, &args) } else { Err(e) }),
         false => gh(dir, &args),
     }?;
     let url = out.lines().rev().map(str::trim).find(|l| l.starts_with("https://") && l.contains("/pull/"));
     url.map(Into::into).with_context(|| format!("gh pr create が、PR の URL を返さなかった: {out}"))
+}
+
+/// 下書きを使えないリポジトリなので断られたか(無料の組織の非公開リポジトリなど)
+pub fn no_drafts(e: &anyhow::Error) -> bool {
+    format!("{e:#}").to_lowercase().contains("draft pull requests are not supported")
 }
 
 /// PR の下書きを外す(`draft` なら、下書きに戻す)

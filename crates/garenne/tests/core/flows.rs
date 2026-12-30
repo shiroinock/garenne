@@ -1302,7 +1302,7 @@ case "$1 $2" in
 'api user') cat owner;;
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":$([ -e draft ] && echo true || echo false)}]" || echo '[]';;
 'pr create') [ -p making ] && cat making; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
-'pr ready') case "$*" in *--undo*) touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
+'pr ready') case "$*" in *--undo*) [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
 'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; [ -p hold ] && cat hold; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
@@ -1466,6 +1466,16 @@ fn a_draft_is_lifted_only_after_its_ci() {
     done(&f);
     waiting("draft-ci");
     assert!(draft());
+    // 下書きを使えないリポジトリなら、ふつうの PR のまま出し直す
+    std::fs::remove_file(dir.join("draft")).unwrap();
+    std::fs::write(dir.join("nodraft"), "").unwrap();
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = implement();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    commit(&slot, "c.txt");
+    done(&f);
+    waiting("draft-ci");
+    assert!(!draft());
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     assert!(!draft());

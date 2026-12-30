@@ -215,6 +215,11 @@ pub fn on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
                 "方針が GitHub で見るとした検査「{shown}」が、PR に無い(方針の ci の名前が違うか、検査が流れていない)"
             ));
         }
+        // 取り消されたものは、新しい回が付くまで、しばらく待つ
+        if !waited.ci && same.iter().any(|c| c.cancelled) {
+            wait.push(shown);
+            continue;
+        }
         if same.iter().any(|c| c.ok == Some(false)) {
             return Verdict::Fail(format!("GitHub で見るとした検査「{shown}」が落ちた"));
         }
@@ -467,6 +472,10 @@ mod tests {
         let early = Waited { push: true, ci: false };
         assert!(matches!(of(vec![check("test", Some(true), true), lint()], 0, early), Verdict::Wait(_)));
         assert!(matches!(of(vec![check("test", Some(true), true), lint()], 1, DONE), Verdict::Wait(_)));
+        // 取り消されたものは、新しい回が付くまで待ち、付かなければ落ちたと見る
+        let cut = || vec![Check { cancelled: true, ..check("test", Some(false), false) }, lint()];
+        assert!(matches!(of(cut(), 0, early), Verdict::Wait(_)));
+        assert!(matches!(of(cut(), 0, DONE), Verdict::Fail(_)));
         // 名前の違うものは、待ってから止める。まだ付くかもしれないうちは待つ
         let typo = || vec![check("tset", Some(true), false), lint()];
         assert!(matches!(of(typo(), 0, DONE), Verdict::Stuck(w) if w.contains("「test」")));

@@ -279,7 +279,18 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                 use crate::flow::Action::*;
                 matches!(
                     action,
-                    Script(_) | Checks | OpenPr | Gate(_) | Merge | Nits | Review(_) | Verify(_) | Skip | Ask { .. }
+                    Script(_)
+                        | Checks
+                        | OpenPr
+                        | DraftCi
+                        | Ready
+                        | Gate(_)
+                        | Merge
+                        | Nits
+                        | Review(_)
+                        | Verify(_)
+                        | Skip
+                        | Ask { .. }
                 )
             };
             let ready = tell_answers(&core, &id).await || alone;

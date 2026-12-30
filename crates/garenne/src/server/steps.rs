@@ -248,7 +248,7 @@ impl<'a> StepCtx<'a> {
     }
 
     /// worktree が `head` から変わっていれば、`when`(変わったかもしれない間)を付けて、そのわけ(記録した commit で通ったとは言えない)
-    async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
+    pub(super) async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
         let d = self.dir();
         Ok(match tokio::task::spawn_blocking(move || clean_head(&d)).await? {
             Ok(Ok(now)) if now == head => None,
