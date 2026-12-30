@@ -48,6 +48,10 @@ pub(super) async fn flow_act(
                 anyhow::anyhow!("今の worktree では、段を終えられない。直してから、もう一度頼む。{why}")
             })?;
             recheck_caller(core, from, &id).await?;
+            // だれが進めたかも残す(書けなくても、段は終える)
+            if let Err(e) = keep_made(core, &t, run).await {
+                eprintln!("garenne: タスク {id} の {run} 番の段を、だれが進めたかを書けない: {e:#}");
+            }
             with_tasks(core, move |t| {
                 t.flow(&id, |t| {
                     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
@@ -408,6 +412,24 @@ pub(super) fn flow_notice(
             (Kind::Info, format!("タスク {id} のワークフロー {name} が、最後まで済んだ。{noticed}"))
         }
     }
+}
+
+/// 動いているエージェントの段 `run` を、だれが進めたかを記録に残す
+async fn keep_made(core: &Arc<Core>, t: &crate::task::TaskRec, run: u32) -> Result<()> {
+    use crate::flow::{FlowEvent, FlowStatus};
+    let Some(f) = t.flow.as_ref().filter(|f| f.agent().is_some()) else { return Ok(()) };
+    let Some(since) = f.runs.iter().find(|r| r.n == run).map(|r| r.started_ms) else { return Ok(()) };
+    let Some(by) = super::steps::made_by(core, t, since).await? else { return Ok(()) };
+    let made = crate::pick::Made { session: Some(by.id), agent: by.agent, pick: by.pick };
+    let id = t.id.clone();
+    with_tasks(core, move |t| {
+        t.flow(&id, |t| {
+            let now = t.flow.as_ref().is_some_and(|f| matches!(f.status, FlowStatus::Running { run: r } if r == run));
+            Ok(now.then_some(FlowEvent::Made { n: run, made }))
+        })
+    })
+    .await
+    .map(|_| ())
 }
 
 /// 段に当たるエージェントとモデルと、それをタスクの worktree `dir` に立てるコマンド。`dir` が無ければ(タスクのリード宛てで

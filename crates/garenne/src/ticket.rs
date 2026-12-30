@@ -356,6 +356,9 @@ pub enum TicketAct {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         agent: crate::session::Agent,
+        /// エージェントかモデルを、頼んだ側が指したか(記録に残すわけ)。前の版の CLI からの頼みでは、分からない
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
