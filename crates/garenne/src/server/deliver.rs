@@ -286,6 +286,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::NotifyUp { .. }
         | Op::Conversation { .. }
         | Op::Begun
+        | Op::Since { .. }
         | Op::Subagents { .. }
         | Op::ScreenSocket
         | Op::TaskNew { .. }

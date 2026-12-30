@@ -595,6 +595,36 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
+/// 記録から、チケットの出来事を読み出す([`crate::since`])
+pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut titles: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+        let (id, did, note) = match l.ev {
+            Event::Created { ticket: t } => {
+                titles.insert(t.id.clone(), t.title);
+                (t.id, Did::TicketWritten, Some(t.state.label().to_string()))
+            }
+            Event::Edited { id, edit } => {
+                if let Some(title) = edit.title {
+                    titles.insert(id.clone(), title);
+                }
+                (id, Did::TicketEdited, None)
+            }
+            Event::Moved { id, moved } => {
+                let why = moved.said.or(moved.why).map(|w| format!("({w})")).unwrap_or_default();
+                (id, Did::TicketMoved, Some(format!("{}{why}", moved.to.label())))
+            }
+            // 並べ替え・短い名前・起こした数は、仕事の様子を変えない。候補への1回だけの移し替えは、そのときに知らせてある
+            Event::Named { .. } | Event::Ordered { .. } | Event::Swept { .. } | Event::Woke { .. } => continue,
+        };
+        let title = titles.get(&id).cloned().unwrap_or_default();
+        out.push(Fact { line, at_ms: l.at_ms, thing: Thing::Ticket(id), did, title, note });
+    }
+    out
+}
+
 /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
 pub fn task_names<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> BTreeMap<String, String> {
     let tickets: Vec<&Ticket> = tickets.into_iter().collect();

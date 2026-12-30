@@ -1034,3 +1034,36 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(task_json(&l, &task)["lead_stage"].is_null());
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }
+
+#[test]
+fn the_mark_survives_a_restart_of_the_server() {
+    let mut l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let since = |l: &Launcher| -> Value { serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap() };
+    let dids = |v: &Value| v["unread"].as_array().unwrap().iter().map(|e| e["did"].clone()).collect::<Vec<_>>();
+    assert_eq!(dids(&since(&l)), Vec::<Value>::new());
+    let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
+    ok(&l.cli(&["ticket", "cancel", &a]));
+    let q = ["ask", "どちら", "--choice", "あ", "--choice", "い"];
+    let asked = ok(&l.cli_as(Some(&desk), &q)).trim().to_string();
+    ok(&l.cli(&["answer", &asked, "1", "--human", "あで"]));
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "--kind", "report", "済んだ"]));
+    // 人の答えの写しは、質問の出来事と同じことなので、2度出さない
+    let all = since(&l);
+    assert_eq!(dids(&all), ["ticket_written", "ticket_moved", "asked", "answered", "noticed"], "{all:#}");
+    // エージェントは、見られるが、印は動かせない
+    let key = |v: &Value, i: usize| v["unread"][i]["key"].as_str().unwrap().to_string();
+    refused(l.cli_as(Some(&desk), &["since", "--read-to", &key(&all, 4)]), "人だけ");
+    assert_eq!(ok(&l.cli_as(Some(&desk), &["since", "--count"])).trim(), "5");
+    ok(&l.cli(&["since", "--read-to", &key(&all, 1)]));
+    ok(&l.cli(&["since", "--read", &key(&all, 3)]));
+    let left = since(&l);
+    assert_eq!(dids(&left), ["asked", "noticed"]);
+    l.crash_and_restart();
+    assert_eq!(since(&l), left);
+    ok(&l.cli(&["since", "--unread-from", &key(&all, 3)]));
+    assert_eq!(dids(&since(&l)), ["asked", "answered", "noticed"]);
+}

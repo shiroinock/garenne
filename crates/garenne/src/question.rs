@@ -98,7 +98,7 @@ impl Question {
 
     /// 答えを、聞いたセッションに送る知らせの文
     pub fn notice(&self, a: &Answer) -> String {
-        let mut s = format!("聞いたこと({})に、人が答えた。\n聞いたこと:{}\n答え:{}", self.id, self.question, a.label);
+        let mut s = format!("{NOTICE}{}{ANSWERED}\n聞いたこと:{}\n答え:{}", self.id, self.question, a.label);
         if let Some(t) = &a.text {
             s.push_str(&format!(":{t}"));
         }
@@ -180,6 +180,42 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 /// 1行の形([`crate::records`])
 pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
+}
+
+/// 答えを知らせる文の頭([`Question::notice`])
+const NOTICE: &str = "聞いたこと(";
+const ANSWERED: &str = ")に、人が答えた。";
+
+/// 知らせの文が、質問への答えの写しなら、その質問の ID
+pub(crate) fn answered_in(body: &str) -> Option<&str> {
+    body.lines().next()?.strip_prefix(NOTICE)?.strip_suffix(ANSWERED)
+}
+
+/// 記録から、質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(聞き直しで取り下げたものは、行に
+/// 書かれないので)
+pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut q = Questions { path: PathBuf::new(), list: BTreeMap::new() };
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+        let open = |q: &Questions| -> std::collections::BTreeSet<String> {
+            q.list.values().filter(|q| q.open()).map(|q| q.id.clone()).collect()
+        };
+        let was = open(&q);
+        q.apply(l.at_ms, l.ev);
+        let now = open(&q);
+        for id in was.symmetric_difference(&now) {
+            let one = &q.list[id];
+            let (did, note) = match &one.answer {
+                _ if now.contains(id) => (Did::Asked, None),
+                Some(a) => (Did::Answered, Some(a.text.clone().unwrap_or(a.label.clone()))),
+                None => (Did::AskGone, one.lapsed.clone()),
+            };
+            let (thing, title) = (Thing::Ask(id.clone()), one.question.clone());
+            out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note });
+        }
+    }
+    out
 }
 
 pub struct Questions {

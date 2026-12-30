@@ -119,6 +119,8 @@ struct Core {
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
     questions: Mutex<crate::question::Questions>,
+    /// 人が読んだ印のファイルを、1つずつ読み書きする鍵
+    reading: Arc<Mutex<()>>,
     /// 重い処理の列
     heavy_queue: Mutex<crate::queue::Queue>,
     /// 実行先に聞いたこと
@@ -314,6 +316,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         relaunch: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
+        reading: Default::default(),
         heavy_queue: Mutex::new(heavy_queue),
         sites: Default::default(),
         tickets: Mutex::new(tickets),
@@ -684,6 +687,11 @@ async fn handle_op(
         | Op::Asks => {
             let from = req.from.clone();
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            return reply(&mut wr, res).await;
+        }
+        Op::Since { act } => {
+            let from = req.from.clone();
+            let res = since_op(&core, act, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
         }
         Op::Ticket { act } => {

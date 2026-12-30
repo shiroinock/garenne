@@ -169,6 +169,14 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
     }
 }
 
+/// 読んだ印を動かしてよいか。人が読んだかは人にしか分からないので、言葉を添えても代わりにはできない
+pub fn mark_read(c: &Caller) -> Result<()> {
+    if !c.human() {
+        bail!("読んだ印を動かせるのは、人だけ(画面か、セッションの外のターミナルから)");
+    }
+    Ok(())
+}
+
 /// チケットを渡してよいか
 pub fn give_ticket(c: &Caller) -> Result<()> {
     if !runs_tickets(c) {

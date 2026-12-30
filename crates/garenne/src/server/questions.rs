@@ -55,6 +55,27 @@ pub(super) async fn asker(core: &Arc<Core>, from: &Option<String>, ticket: Optio
     Ok(Asker { me, role: rec.role, task, ticket, hint: super::tickets::both(which, hint) })
 }
 
+/// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす
+pub(super) async fn since_op(
+    core: &Arc<Core>,
+    act: Option<crate::since::MarkAct>,
+    from: Option<String>,
+) -> Result<Response> {
+    if act.is_some() {
+        access::mark_read(&caller(core, &from).await?)?;
+    }
+    let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
+    let look = move || {
+        let _one = reading.lock().unwrap_or_else(|e| e.into_inner());
+        match &act {
+            Some(act) => crate::since::mark(&dir, act),
+            None => crate::since::look(&dir),
+        }
+    };
+    let since = tokio::task::spawn_blocking(look).await??;
+    Ok(Response { ok: true, since: Some(since), ..Default::default() })
+}
+
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     let ok = || Response { ok: true, ..Default::default() };
     match op {

@@ -707,6 +707,8 @@ impl Records {
                         *e = (head, l.at_ms);
                     }
                 }
+                // 人が読む出来事のためのもの
+                Event::CiEnded { .. } => {}
             }
         }
         open.into_values().for_each(|was| add(was, u64::MAX));

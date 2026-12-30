@@ -1858,6 +1858,61 @@ pub(crate) fn decision_shape() -> crate::records::Form {
     crate::records::of::<IndexedDecision>(LINE_VERSION)
 }
 
+/// 記録から、PR と質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(どの種類の行で変わっても、
+/// 答えと一緒に書いた続きで変わっても、漏らさないように)
+pub(crate) fn facts(id: &str, raw: &[u8]) -> Result<Vec<crate::since::Fact>> {
+    use crate::since::{Did, Fact, Thing};
+    let mut out = Vec::new();
+    let mut rec: Option<TaskRec> = None;
+    for (line, l) in crate::since::rows::<Line<Event>>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+        let at_ms = l.at_ms;
+        let Some(t) = rec.as_mut() else {
+            if let Event::Created(c) = l.ev {
+                rec = Some(from_created(id, at_ms, c));
+                continue;
+            }
+            bail!("{line} 行目が、作る前にある");
+        };
+        if matches!(l.ev, Event::Created(_)) {
+            bail!("{line} 行目で、作り直している");
+        }
+        let prs: BTreeMap<u32, PrState> = t.prs.iter().map(|p| (p.n, p.state)).collect();
+        let (asks, answered) = (t.asks(), t.answers.len());
+        apply(t, at_ms, l.ev);
+        let mut add = |thing, did, title: &str, note| {
+            out.push(Fact { line, at_ms, thing, did, title: title.to_string(), note });
+        };
+        for p in &t.prs {
+            let was = prs.get(&p.n).copied().unwrap_or(PrState::NotCreated);
+            let did = match p.state {
+                _ if was == p.state => continue,
+                // 予定に戻すことは無い
+                PrState::NotCreated => continue,
+                PrState::Open => Did::PrOpened,
+                PrState::Merged => Did::PrMerged,
+                PrState::Closed => Did::PrClosed,
+                PrState::Superseded | PrState::Cancelled => Did::PrDropped,
+            };
+            let pr = p.url.clone().unwrap_or_else(|| format!("{id}#{}", p.n));
+            add(Thing::Pr(pr), did, &p.title, None);
+        }
+        for a in &t.answers[answered.min(t.answers.len())..] {
+            let said = a.text.as_ref().unwrap_or(&a.label);
+            add(Thing::Ask(a.ask.clone()), Did::Answered, &a.question, Some(said.clone()));
+        }
+        let now = t.asks();
+        let same = |list: &[crate::ask::Ask], a: &crate::ask::Ask| list.iter().any(|b| b.id == a.id);
+        let done = &t.answers[answered.min(t.answers.len())..];
+        for a in asks.iter().filter(|a| !same(&now, a) && !done.iter().any(|d| d.ask == a.id)) {
+            add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
+        }
+        for a in now.iter().filter(|a| !same(&asks, a)) {
+            add(Thing::Ask(a.id.clone()), Did::Asked, &a.question, None);
+        }
+    }
+    Ok(out)
+}
+
 fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
     let Some(buf) = read_repaired(path)? else { return Ok(None) };
     parse(id, path, &buf, |what| eprintln!("garenne: {what}"))

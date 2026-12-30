@@ -95,6 +95,15 @@ impl End {
         }
     }
 
+    /// commit `head` の、どの回の終わりか
+    fn mark(&self, head: &str) -> Result<String> {
+        Ok(match self {
+            End::Passed => format!("{head} ok"),
+            End::Blocked => format!("{head} blocked"),
+            End::Failed(ran) => format!("{head} ng {}", serde_json::to_string(ran)?),
+        })
+    }
+
     /// PR の題に続ける文
     fn text(&self) -> &'static str {
         match self {
@@ -200,14 +209,7 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<(
                     ("merged".into(), "がマージされた")
                 }
                 (PrState::Open, Some(Err(_))) => ("closed".into(), "が、マージされずに閉じられた"),
-                (PrState::Open, Some(Ok((head, Some(e))))) => {
-                    let mark = match e {
-                        End::Passed => "ok".into(),
-                        End::Blocked => "blocked".into(),
-                        End::Failed(ran) => format!("ng {}", serde_json::to_string(ran)?),
-                    };
-                    (format!("{head} {mark}"), e.text())
-                }
+                (PrState::Open, Some(Ok((head, Some(e))))) => (e.mark(head)?, e.text()),
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
@@ -353,8 +355,33 @@ async fn take_in_lower(
     Ok(())
 }
 
+/// CI が終わったのを見た PR を、同じ回は1度だけ記録する(落ちたことも。タスクリードに知らせられたかには寄らない)
+async fn keep_ends(core: &Arc<Core>, ends: &Ends, kept: &mut HashMap<String, String>) -> Result<()> {
+    for (url, end) in ends {
+        let Ok((head, Some(end))) = end else { continue };
+        let mark = end.mark(head)?;
+        if kept.get(url).is_some_and(|m| same_mark(m, &mark)) {
+            continue;
+        }
+        let how = match end {
+            End::Passed => crate::waits::CiEnd::Passed,
+            End::Blocked => crate::waits::CiEnd::Blocked,
+            End::Failed(_) => crate::waits::CiEnd::Failed,
+        };
+        // 書けなければ、次の回に書き直す
+        if save(core, Event::CiEnded { url: url.clone(), end: how, mark: mark.clone() }).await {
+            kept.insert(url.clone(), mark);
+        }
+    }
+    Ok(())
+}
+
 async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
     let (mut ends, mut failed) = (Ends::new(), HashMap::new());
+    let dir = core.data_dir.clone();
+    // 読めなければ、もう1度書くことがあるだけ
+    let kept = tokio::task::spawn_blocking(move || crate::waits::last_ends(&dir)).await;
+    let mut kept = kept.map_err(Into::into).flatten().unwrap_or_default();
     // 読めなければ、知らせていないとみなす(知らせ損ねるより、もう1度知らせるほうがよい)
     let mut told: HashMap<String, String> =
         std::fs::read(told_file(&core)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -373,6 +400,9 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
         // 看板の「マージ待ち」が変わる
         if was != *core.stuck_prs.lock().unwrap_or_else(|e| e.into_inner()) {
             core.touch();
+        }
+        if let Err(e) = keep_ends(&core, &ends, &mut kept).await {
+            eprintln!("garenne: CI が終わったことを記録できない: {e:#}");
         }
         if let Err(e) = tell_ends(&core, &ends, &mut told).await {
             eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");

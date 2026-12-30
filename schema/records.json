@@ -6006,6 +6006,21 @@
       "on_unknown": "skip",
       "reads": {
         "$defs": {
+          "CiEnd": {
+            "oneOf": [
+              {
+                "enum": [
+                  "passed",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "blocked",
+                "type": "string"
+              }
+            ]
+          },
           "Next": {
             "oneOf": [
               {
@@ -6111,6 +6126,30 @@
               "task",
               "n",
               "head"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "end": {
+                "$ref": "#/$defs/CiEnd"
+              },
+              "mark": {
+                "type": "string"
+              },
+              "t": {
+                "const": "ci_ended",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "url",
+              "end",
+              "mark"
             ],
             "type": "object"
           }
@@ -7537,6 +7576,64 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "人が読んだ所",
+      "light": [],
+      "line": 0,
+      "name": "read.json",
+      "on_unknown": "halt",
+      "reads": {
+        "$defs": {
+          "File": {
+            "properties": {
+              "more": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "format": "uint32",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "upto": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "upto"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "$ref": "#/$defs/File"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "files"
+        ],
         "type": "object"
       },
       "rewritten": true

@@ -48,6 +48,30 @@ enum Event {
     },
 }
 
+/// メインエージェント `to` の箱から、届いた知らせを読み出す([`crate::since`])。`answered` は、答えた出来事のある質問
+pub(crate) fn facts(to: &str, raw: &[u8], answered: &BTreeSet<String>) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>(raw).filter(|(_, l)| l.v == LINE_VERSION) {
+        let Event::Notice(n) = l.ev else { continue };
+        // 人の答えの写しは、質問の記録にもとがある。エージェントを起こすだけのもの(`wake`)は、もとのチケットの出来事がある。
+        // 2度数えない
+        let copy =
+            n.from == crate::HUMAN && crate::question::answered_in(&n.body).is_some_and(|q| answered.contains(q));
+        if copy || n.echo || n.wake {
+            continue;
+        }
+        let thing = match n.ticket {
+            Some(t) => Thing::Ticket(t),
+            None => Thing::Notice(format!("{to}/{}", n.seq)),
+        };
+        // 1行めだけを見せる(全文は、知らせの一覧で読める)
+        let note = Some(format!("{}: {}", n.from, n.body.lines().next().unwrap_or_default()));
+        out.push(Fact { line, at_ms: n.at_ms, thing, did: Did::Noticed, title: String::new(), note });
+    }
+    out
+}
+
 /// 宛て先ごとの状態。ファイルは開いたままにしない(宛て先が増えても、ファイル記述子が尽きないように)
 struct Inbox {
     path: PathBuf,

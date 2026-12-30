@@ -216,6 +216,16 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
+/// メインエージェントの役を持ったことのあるセッション
+pub(crate) fn desks(raw: &[u8]) -> std::collections::BTreeSet<String> {
+    let desk = |l: Line| match l.ev {
+        Event::Started(r) => (r.role == Some(Role::Desk)).then_some(r.id),
+        Event::Role { id, role } => (role == Some(Role::Desk)).then_some(id),
+        _ => None,
+    };
+    crate::since::rows::<Line>(raw).filter_map(|(_, l)| desk(l)).collect()
+}
+
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
 pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeMap<String, SessionRec> {
     let mut list = BTreeMap::new();
