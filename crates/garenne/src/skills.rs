@@ -19,15 +19,16 @@ fn sets(role: Role) -> &'static [&'static str] {
     }
 }
 
-/// 役の組のフォルダ。`claude_mod` は配達の mod のフォルダで、組はその隣にある
-pub fn dirs(claude_mod: &Path, role: Role) -> Vec<PathBuf> {
-    let dirs = sets(role).iter().map(|s| claude_mod.with_file_name(format!("garenne-{s}")));
+/// 役の組のフォルダ。garenne(`exe`)と一緒に入っているもの(配達の mod だけを別のものに替えていても、手順は渡す)
+pub fn dirs(exe: &Path, role: Role) -> Vec<PathBuf> {
+    let Some(with) = crate::session::bundled_mod(exe) else { return Vec::new() };
+    let dirs = sets(role).iter().map(|s| with.with_file_name(format!("garenne-{s}")));
     dirs.filter(|d| d.join(".claude-plugin/plugin.json").is_file()).collect()
 }
 
 /// Claude Code に渡す引数
-pub fn claude_args(claude_mod: Option<&Path>, role: Option<Role>) -> Vec<String> {
-    let dirs = claude_mod.zip(role).map(|(m, r)| dirs(m, r)).unwrap_or_default();
+pub fn claude_args(exe: &Path, role: Option<Role>) -> Vec<String> {
+    let dirs = role.map(|r| dirs(exe, r)).unwrap_or_default();
     dirs.iter().flat_map(|d| ["--plugin-dir".into(), d.to_string_lossy().into_owned()]).collect()
 }
 
@@ -56,8 +57,8 @@ fn parse(path: PathBuf) -> Option<Skill> {
 }
 
 /// Codex の文脈に足す一覧。無ければ `None`
-pub fn listing(claude_mod: &Path, role: Role) -> Option<String> {
-    let all: Vec<Skill> = dirs(claude_mod, role).iter().flat_map(|d| read(d)).collect();
+pub fn listing(exe: &Path, role: Role) -> Option<String> {
+    let all: Vec<Skill> = dirs(exe, role).iter().flat_map(|d| read(d)).collect();
     let lines: Vec<String> =
         all.iter().map(|s| format!("- {}:{}(ファイル:{})", s.name, s.description, s.path.display())).collect();
     (!lines.is_empty()).then(|| {

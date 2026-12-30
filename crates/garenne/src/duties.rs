@@ -93,8 +93,8 @@ pub const DESK: [Duty; 4] = [
         short: "人に聞くことは、その1通だけで決められるように書く。",
     },
     Duty {
-        long: "チケットをリードに渡すのは、`garenne ticket give` か `garenne ticket start`(選び方は skill の hand-out-work)。",
-        short: "チケットをリードに渡すのは、`garenne ticket give` か `garenne ticket start`(選び方は skill の hand-out-work)。",
+        long: "チケットをリードに渡すのは、`garenne ticket give` か `garenne ticket start`(選び方は skill の hand-out-work。無ければ `garenne ticket leads --help`)。",
+        short: "チケットをリードに渡すのは、`garenne ticket give` か `garenne ticket start`(選び方は skill の hand-out-work。無ければ `garenne ticket leads --help`)。",
     },
     Duty {
         long: "ほかのセッションからの報告と質問は `garenne inbox` で読み、返事は `garenne notify --to <ID>` で送る。",

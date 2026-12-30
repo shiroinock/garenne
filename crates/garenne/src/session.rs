@@ -505,7 +505,7 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
     let mut v = adapter.command.clone();
     v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
     if l.agent == Agent::Claude {
-        v.extend(crate::skills::claude_args(l.claude_mod, l.role));
+        v.extend(crate::skills::claude_args(l.exe, l.role));
     }
     match l.agent {
         Agent::Claude if l.read_only => v.extend(read_only_args()),
@@ -813,6 +813,12 @@ pub fn find_claude_mod(exe: &Path) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("GARENNE_CLAUDE_MOD").map(PathBuf::from) {
         return (p.is_absolute() && ok(&p)).then_some(p);
     }
+    bundled_mod(exe)
+}
+
+/// 本体と一緒に入っている mod のフォルダ(`GARENNE_CLAUDE_MOD` を見ない)
+pub fn bundled_mod(exe: &Path) -> Option<PathBuf> {
+    let ok = |p: &Path| p.join(".claude-plugin/plugin.json").is_file();
     let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
     let bin = exe.parent()?;
     let share = bin.join("../share/garenne/mods/garenne-claude");

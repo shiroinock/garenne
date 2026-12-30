@@ -105,6 +105,8 @@ fn missing(text: &str) -> Vec<String> {
     let tools: serde_json::Value = serde_json::from_str(include_str!("../../../../schema/mcp.json")).unwrap();
     let tools: BTreeSet<&str> = tools.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
     let mut bad = Vec::new();
+    // 単独で書いた `--…` は、同じ本文に出てくるコマンドのどれかにあるか
+    let (mut alone, mut usages) = (Vec::new(), Vec::new());
     let mut fenced = false;
     let mut code: Vec<&str> = Vec::new();
     for line in text.lines() {
@@ -116,7 +118,10 @@ fn missing(text: &str) -> Vec<String> {
             code.extend(line.split('`').skip(1).step_by(2));
         }
     }
+    let has =
+        |usage: &str, flag: &str| usage.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|u| u == flag);
     for c in code {
+        alone.extend(c.split_whitespace().next().filter(|w| w.starts_with("--")));
         let snake = |w: &&str| w.contains('_') && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
         bad.extend(c.split_whitespace().filter(snake).filter(|w| !tools.contains(w)).map(str::to_string));
         let Some((_, rest)) = c.split_once("garenne ").filter(|(b, _)| b.is_empty() || b.ends_with(' ')) else {
@@ -128,8 +133,7 @@ fn missing(text: &str) -> Vec<String> {
             if let Some(flag) = w.strip_prefix("--") {
                 deeper = false;
                 let flag = format!("--{}", flag.split('=').next().unwrap());
-                let known = usage.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').any(|u| u == flag);
-                if !known {
+                if !has(&usage, &flag) {
                     bad.push(format!("garenne {} {flag}", path.join(" ")));
                 }
             } else if deeper && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') && !below(&usage).is_empty() {
@@ -145,7 +149,9 @@ fn missing(text: &str) -> Vec<String> {
                 deeper = false;
             }
         }
+        usages.push(usage);
     }
+    bad.extend(alone.into_iter().filter(|f| !usages.iter().any(|u| has(u, f))).map(str::to_string));
     bad
 }
 
@@ -169,6 +175,7 @@ fn a_skill_naming_a_missing_command_fails_the_check() {
         ("`garenne ask <文> --no-such`", "garenne ask --no-such"),
         ("```sh\ngarenne queue run --no-such -- x\n```", "garenne queue run --no-such"),
         ("`ask_nobody` を呼ぶ", "ask_nobody"),
+        ("`garenne queue run -- x` に `--priorty trial` を付ける", "--priorty"),
     ] {
         assert_eq!(missing(text), [want], "{text}");
     }

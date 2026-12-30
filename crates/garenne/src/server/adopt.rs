@@ -88,13 +88,17 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     let sock_path = PathBuf::from(&pty_sock);
     let got = async {
-        let args = session::agent_args(
+        let mut args = session::agent_args(
             agent,
             &id,
             &exe,
             session::find_claude_mod(&exe).as_deref(),
             Some((&pty_sock, &token)),
         )?;
+        // 前の会話の役を引き継ぐなら、その役の手順も渡す
+        if agent == session::Agent::Claude {
+            args.extend(crate::skills::claude_args(&exe, carried_role));
+        }
         // 印の無いセッションにだけ付ける(同じペインで動いているエージェントや、本体が立てたセッションの印を奪わない)
         let set = || {
             pty_request(core, &sock_path, PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None })
@@ -249,7 +253,7 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         Some((&rec.pty_sock, &token)),
     )?;
     if rec.agent == session::Agent::Claude {
-        args.extend(crate::skills::claude_args(session::find_claude_mod(&exe).as_deref(), p.role));
+        args.extend(crate::skills::claude_args(&exe, p.role));
     }
     args.extend(["--resume".into(), conv]);
     if p.role == Some(session::Role::Review) {

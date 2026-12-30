@@ -19,7 +19,8 @@ description: 見た目・仕様・名前・進め方など、人が選ぶこと�
 
 ## 答えが来たら
 
-- `read_inbox` で読み、決まったことを `garenne decision add <要約> --body <わけ>` に残す。
+- 人が会話で答えたら、`garenne answer <ID> <選んだ案> --human "<言われた言葉>"` で残す(案の書き方は `garenne asks` に出る)。画面とスマホの答えは `read_inbox` に届く。
+- 決まったことを `garenne decision add <要約> --body <わけ>` に残す。
 - 選ばれた案で、止めていた作業を始める。
 - 聞く必要が無くなったら、`garenne ask --withdraw <ID>` で取り下げる。
 
