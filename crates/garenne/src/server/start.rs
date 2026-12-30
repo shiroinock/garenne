@@ -185,6 +185,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         prompt: prompt.as_deref(),
         exe: &exe,
         claude_mod: claude_mod.as_deref(),
+        role,
         status: Some((&pty_sock_s, &token)),
         read_only,
     };
@@ -195,6 +196,9 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         if agent == session::Agent::Claude {
             crate::claude_tmp::give(&mut env, &id);
         }
+        // 立てたセッションの役を、そこから立てる別のセッションに引き継がない
+        env.remove(crate::skills::ROLE_ENV);
+        env.extend(role.map(|r| (crate::skills::ROLE_ENV.to_string(), r.name().to_string())));
         garenne_pty::client::ensure_server_with(&pty_sock, &pty_bin).await?;
         pty_request(
             core,

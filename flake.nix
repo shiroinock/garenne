@@ -176,6 +176,9 @@
                 ./mods/garenne-claude/.claude-plugin
                 ./mods/garenne-claude/.mcp.json
                 ./mods/garenne-claude/hooks
+                ./mods/garenne-all
+                ./mods/garenne-desk
+                ./mods/garenne-lead
               ];
             };
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
@@ -188,7 +191,7 @@
             '';
             postInstall = ''
               mkdir -p $out/share/garenne/mods
-              cp -r mods/garenne-claude $out/share/garenne/mods/
+              cp -r mods/garenne-* $out/share/garenne/mods/
               rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
             '';
             meta = {

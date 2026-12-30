@@ -248,6 +248,9 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         session::find_claude_mod(&exe).as_deref(),
         Some((&rec.pty_sock, &token)),
     )?;
+    if rec.agent == session::Agent::Claude {
+        args.extend(crate::skills::claude_args(session::find_claude_mod(&exe).as_deref(), p.role));
+    }
     args.extend(["--resume".into(), conv]);
     if p.role == Some(session::Role::Review) {
         args.extend(session::read_only_args());

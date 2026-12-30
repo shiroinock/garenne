@@ -2159,6 +2159,13 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     }
     let mut raw = String::new();
     std::io::stdin().take(1 << 20).read_to_string(&mut raw)?;
+    // 本体とつながらなくても、手順は渡す
+    let role = std::env::var(garenne::skills::ROLE_ENV).ok();
+    let role = role.and_then(|r| <garenne::session::Role as clap::ValueEnum>::from_str(&r, false).ok());
+    let found = std::env::current_exe().ok().and_then(|e| garenne::session::find_claude_mod(&e));
+    if let Some(text) = found.zip(role).and_then(|(m, r)| garenne::skills::listing(&m, r)) {
+        println!("{}", visible(&text));
+    }
     let input: serde_json::Value = serde_json::from_str(&raw).context("hook の入力が読めない")?;
     let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
     client::ensure_server(sock, data).await?;

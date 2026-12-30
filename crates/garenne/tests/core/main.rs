@@ -28,6 +28,7 @@ mod routines;
 mod scope;
 mod sessions;
 mod setup;
+mod skills;
 mod tasks;
 mod tickets;
 mod usage;
