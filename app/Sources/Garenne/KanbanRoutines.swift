@@ -44,6 +44,8 @@ struct KanbanRoutineButton: View {
 struct KanbanRoutines: View {
     @ObservedObject private var state = KanbanState.shared
     @ObservedObject private var board = BoardState.shared
+    /// 変わった中身を読み直した回数
+    @State private var reads = 0
 
     var body: some View {
         let all = board.board?.routines ?? [], on = all.count(where: \.on)
@@ -83,12 +85,13 @@ struct KanbanRoutines: View {
                         Divider()
                         ScrollView {
                             if let picked {
-                                RoutineDetail(routine: picked).padding(20).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
+                                RoutineDetail(routine: picked) { reads += 1 }.padding(20).frame(maxWidth: 860, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
                         .scrollBounceBehavior(.basedOnSize)
-                        // 別のものを選んだら、先頭から見せる(見せた中身も、取り直す)
-                        .id(picked?.name)
+                        // 別のものを選ぶか、変わった中身を読み直したら、先頭から見せる(末尾まで送ったままだと、変わった所を見ずにオンにできる)。
+                        // 見せた中身も、取り直す
+                        .id([picked?.name ?? "", "\(reads)"])
                     }
                 }
                 // はじめに見せたものを、選んだことにする(オンにして困りごとが無くなったあとなどに、別のものに替わらないように)
@@ -124,12 +127,14 @@ private struct RoutineLine: View {
 /// 選んだものの中身と、オン・オフ
 private struct RoutineDetail: View {
     let routine: RoutineCard
+    /// 変わった中身を、先頭から見せ直す
+    let reread: () -> Void
     @ObservedObject private var board = BoardState.shared
     /// 見せているもの。オンにするときは、読んだ中身をそのまま本体に渡す(読んでいるあいだに設定が変わっても、読んでいないものをオンにしない)
     @State private var seen: RoutineCard
 
-    init(routine: RoutineCard) {
-        self.routine = routine
+    init(routine: RoutineCard, reread: @escaping () -> Void) {
+        (self.routine, self.reread) = (routine, reread)
         _seen = State(initialValue: routine)
     }
 
@@ -175,8 +180,8 @@ private struct RoutineDetail: View {
                     Button(RoutineText.turnOff) { board.turnOff(r) }
                 } else if changed {
                     Button(RoutineText.reread) {
-                        seen = r
                         board.forget(r.name)
+                        reread()
                     }
                 } else if let c = seen.config {
                     Button(RoutineText.turnOn) { board.turnOn(r, c) }.buttonStyle(.borderedProminent)
