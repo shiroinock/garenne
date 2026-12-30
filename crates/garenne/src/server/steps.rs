@@ -399,14 +399,11 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         Err(e) => return s.unreviewed(n, format!("{e:#}"), None).await,
     };
     let (data, t, f, h) = (s.core.data_dir.clone(), s.t.clone(), s.f.clone(), head.clone());
-    // 実装した側を見るのは、別のエージェントに見せる段だけ
-    let made = match step.other_than {
-        Some(_) => made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent),
-        None => None,
-    };
+    let made = made_by(s.core, s.t, s.f.started_ms).await?.map(|s| s.agent);
+    let paces = paces(s.core).await;
     let prepared = tokio::task::spawn_blocking(move || {
         let at = data.join(STEP_TMP).join(format!("{}-{n}-review", t.id));
-        let got = prepare_review(&data, &t, &f, &purpose, step, made, &h, &at);
+        let got = prepare_review(&data, &t, &f, &purpose, step, made, &paces, &h, &at);
         if got.is_err() {
             let _ = std::fs::remove_dir_all(&at);
         }
@@ -499,6 +496,7 @@ fn prepare_review(
     purpose: &crate::review::Purpose,
     step: crate::flow::ReviewStep,
     made: Option<crate::session::Agent>,
+    paces: &impl Fn(crate::session::Agent) -> Result<crate::pace::Pace, String>,
     head: &str,
     at: &Path,
 ) -> Result<Prepared> {
@@ -509,10 +507,15 @@ fn prepare_review(
     let m =
         review::gather(&dir, head, review::Since::Start(&t.start), step.tier, crate::policy::user_file().as_deref())?;
     // 実装したセッションの記録が無ければ、プロファイルで実装の段に当たるもの(プロファイルも無ければ Claude)とみなす
-    let made = step.other_than.map(|(role, tier)| {
-        made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude)
-    });
-    let reviewer = review::reviewer(profile, m.tier, &m.allowed, made);
+    let known =
+        |role, tier| made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude);
+    let reviewer = match step.other_than {
+        Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
+        None => {
+            let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
+            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made), paces)
+        }
+    };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;
     m.write(at)?;
     let verified = f.verified_at(head);

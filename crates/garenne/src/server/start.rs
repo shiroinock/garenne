@@ -6,10 +6,13 @@ use super::*;
 pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
     use crate::session::{self, Launch, SessionRec};
     use garenne_pty::proto::Op as PtyOp;
-    let Op::Start { agent, model, effort, tier, why, prompt, cwd, env, cols, rows, role, no_role, for_task } = op
+    let Op::Start { agent, model, effort, tier, why, choices, prompt, cwd, env, cols, rows, role, no_role, for_task } =
+        op
     else {
         unreachable!()
     };
+    let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
+    let ((agent, model, effort, why), rooms) = by_room(core, first, &choices).await?;
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         bail!("作業フォルダが無い: {cwd}");
     }
@@ -219,6 +222,10 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         .await?;
         bail!("持ち手が ID を返さなかった");
     };
+    let pick = crate::pick::Pick { model, effort, tier, why, rooms };
+    // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
+    let hint =
+        matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
     let rec = SessionRec {
         id: id.clone(),
         agent,
@@ -236,7 +243,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         last_role: None,
         relaunchable: false,
         read_only,
-        pick: Some(crate::pick::Pick { model, effort, tier, why: why.unwrap_or(crate::pick::Why::Other) }),
+        pick: Some(pick),
     };
     // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
     // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)
@@ -302,7 +309,29 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     }
     watch_pty(core, &pty_sock_s);
     requeue_left_desk(core, unassigned.clone().into_iter().collect()).await;
-    Ok(Response { ok: true, session: Some(id), role, unassigned, ..Default::default() })
+    Ok(Response { ok: true, session: Some(id), role, unassigned, hint, ..Default::default() })
+}
+
+type First = (crate::session::Agent, Option<String>, Option<String>, crate::pick::Why);
+
+/// 候補の並び `choices` があれば、週の枠を見て選び直す。返すのは、立てるものと、見た枠
+async fn by_room(
+    core: &Arc<Core>,
+    first: First,
+    choices: &[crate::profile::Assignment],
+) -> Result<(First, Vec<crate::split::Room>)> {
+    use crate::pick::Why;
+    // 先頭のまま決まったものだけ(役に合わせて選んだものと、名指しは、替えない)
+    let Why::First { profile } = &first.3 else { return Ok((first, Vec::new())) };
+    if choices.first().is_none_or(|a| a.agent != first.0 || Some(&a.model) != first.1.as_ref()) {
+        return Ok((first, Vec::new()));
+    }
+    let c = crate::split::choose(choices, paces(core).await);
+    if !c.moved {
+        return Ok((first, c.rooms));
+    }
+    let why = Why::Room { profile: profile.clone() };
+    Ok(((c.to.agent, Some(c.to.model.clone()), c.to.effort.clone(), why), c.rooms))
 }
 
 /// 立てる前に、認証がサブスクリプションかを確かめる。違えば窓口に理由を知らせて断る。ID を決める前・タスクに入れる前に

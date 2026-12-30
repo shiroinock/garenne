@@ -73,6 +73,19 @@ pub fn choose(all: &[Assignment], pace: impl Fn(Agent) -> Result<Pace, String>) 
     Choice { to, moved: to.agent != first.agent, rooms }
 }
 
+/// 見た枠を、人に見せる文(例:claude は 12 ポイント遅れ・1日 9%)
+pub fn text(rooms: &[Room]) -> String {
+    let one = |r: &Room| {
+        let of = match (r.behind, r.per_day) {
+            (Some(b), Some(d)) if b < 0 => format!("{} ポイント使いすぎ・残りは1日 {d}%", -b),
+            (Some(b), Some(d)) => format!("{b} ポイント遅れ・残りは1日 {d}%"),
+            _ => r.why.clone().unwrap_or_else(|| "分からない".into()),
+        };
+        format!("{} は {of}", r.agent.name())
+    };
+    rooms.iter().map(one).collect::<Vec<_>>().join("、")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
