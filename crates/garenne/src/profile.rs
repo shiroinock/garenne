@@ -4,8 +4,9 @@
 //! 同じ)。間違いは読み込みのときに、見つかったものを全部まとめて断る。基本の割り当ては3つの段階を全部書かせる(抜けると、
 //! 上書きの無い役でその段階が決まらないので)。役ごとの上書きは段階ごとに置き換え、無い段階は基本に当たる。
 //!
-//! 1つの段階に、候補を並べて書ける。先頭が、いつも使う割り当て。ほかの候補は、先頭では役に合わないとき(実装と別の
-//! エージェントに見せるレビュー、Claude Code でしか立てられないレビューの役、実機チェック)に、並びの順に探す。
+//! 1つの段階に、候補を並べて書ける。先頭が、初めの割り当て。ほかのエージェントの週の枠がはっきり余っていれば、そちらに替える
+//! ([`crate::split`])。先頭では役に合わないとき(実装と別のエージェントに見せるレビュー、Claude Code でしか立てられない
+//! レビューの役、実機チェック)は、並びの順に探す。
 
 use crate::adapter::usable_value;
 use crate::session::{Agent, Role};
@@ -17,10 +18,11 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// 段階に当てるもの
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Assignment {
     pub agent: Agent,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
 }
 
@@ -65,6 +67,10 @@ impl Profile {
             Some(Role::Review) => self.prefer(role, tier, Agent::Claude),
             _ => self.get(role, tier),
         }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// 引いたもの `a` を選んだわけ
