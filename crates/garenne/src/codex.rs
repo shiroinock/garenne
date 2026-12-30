@@ -57,19 +57,22 @@ pub fn find_codex() -> Option<std::path::PathBuf> {
 }
 
 /// Codex が立ち上がりに「このフォルダを信用しますか」と聞いて止まるなら、聞かれるフォルダ。設定(`config.toml` の `projects`)を
-/// 読むだけで、書かない(信用するのは人)。見る順は Codex と同じで、作業フォルダ、元のリポジトリ `root` の、初めに見つかったもの
-/// (0.180.0 の `config/src/project_trust.rs`)。設定が無いか読めなければ、分からないので None
-pub fn untrusted(home: &Path, cwd: &Path, root: Option<&Path>) -> Option<std::path::PathBuf> {
+/// 読むだけで、書かない(信用するのは人)。`dirs` は、作業フォルダ・ワークツリーの頭・元のリポジトリの順で、Codex と同じく、
+/// 初めに見つかったもので決める(0.180.0 の `tui/src/config_update.rs` の `read_remote_project_trust`。`untrusted` と
+/// 書いてあっても、手元では聞く)。設定が無いか読めなければ、分からないので None
+pub fn untrusted<'a>(home: &Path, dirs: &[&'a Path]) -> Option<&'a Path> {
     let config: toml::Table = toml::from_str(&std::fs::read_to_string(home.join("config.toml")).ok()?).ok()?;
     let projects = config.get("projects").and_then(|p| p.as_table());
-    let mut keys = Vec::new();
-    for p in std::iter::once(cwd).chain(root) {
-        keys.extend(std::fs::canonicalize(p).ok());
-        keys.push(p.to_path_buf());
+    let level = |p: &Path| projects?.get(p.to_str()?)?.get("trust_level")?.as_str();
+    let known = dirs.iter().find_map(|d| {
+        let real = std::fs::canonicalize(d).ok();
+        Some((*d, real.as_deref().and_then(level).or_else(|| level(d))?))
+    });
+    match known {
+        Some((_, "trusted")) => None,
+        Some((d, _)) => Some(d),
+        None => dirs.last().copied(),
     }
-    let known = keys.iter().find_map(|k| projects?.get(k.to_str()?));
-    let trusted = known.and_then(|p| p.get("trust_level")?.as_str()) == Some("trusted");
-    (!trusted).then(|| root.unwrap_or(cwd).to_path_buf())
 }
 
 /// Codex への声かけの文面。本体が決めたセッションの ID と、この本体のソケットとデータの置き場を入れる
@@ -326,26 +329,25 @@ mod tests {
     fn the_folder_codex_would_ask_about() {
         let d = std::env::temp_dir().join(format!("garenne-trust-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
-        let (cwd, root) = (Path::new("/w/slot-1"), Path::new("/w/repo"));
+        let (cwd, top, root) = (Path::new("/w/slot-1/sub"), Path::new("/w/slot-1"), Path::new("/w/repo"));
         let ask = |config: &str| {
             std::fs::write(d.join("config.toml"), config).unwrap();
-            untrusted(&d, cwd, Some(root))
+            untrusted(&d, &[cwd, top, root])
         };
         let table = |p: &str, level: &str| format!("[projects.\"{p}\"]\ntrust_level = \"{level}\"\n");
-        assert_eq!(ask("model = \"x\"\n").as_deref(), Some(root));
-        assert_eq!(ask(&table("/w/repo", "trusted")), None);
-        assert_eq!(ask(&table("/w/slot-1", "trusted")), None);
-        assert_eq!(ask(&table("/w/repo", "untrusted")).as_deref(), Some(root));
-        // 上のフォルダを信用していても、下までは広がらない。作業フォルダのものが先
-        assert_eq!(ask(&table("/w", "trusted")).as_deref(), Some(root));
-        let both = table("/w/slot-1", "untrusted") + &table("/w/repo", "trusted");
-        assert_eq!(ask(&both).as_deref(), Some(root));
-        std::fs::write(d.join("config.toml"), &both).unwrap();
-        assert_eq!(untrusted(&d, Path::new("/x"), None).as_deref(), Some(Path::new("/x")));
+        assert_eq!(ask("model = \"x\"\n"), Some(root));
+        for p in ["/w/repo", "/w/slot-1", "/w/slot-1/sub"] {
+            assert_eq!(ask(&table(p, "trusted")), None, "{p}");
+        }
+        assert_eq!(ask(&table("/w/repo", "untrusted")), Some(root));
+        // 上のフォルダを信用していても、下までは広がらない
+        assert_eq!(ask(&table("/w", "trusted")), Some(root));
+        // 近いほうで決まり、聞かれるのも、そのフォルダ
+        assert_eq!(ask(&(table("/w/slot-1", "untrusted") + &table("/w/repo", "trusted"))), Some(top));
         // 読めない・無いなら、分からない
         assert_eq!(ask("[["), None);
         std::fs::remove_dir_all(&d).unwrap();
-        assert_eq!(untrusted(&d, cwd, Some(root)), None);
+        assert_eq!(untrusted(&d, &[cwd, top, root]), None);
     }
 
     #[test]

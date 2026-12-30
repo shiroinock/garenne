@@ -47,7 +47,17 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // 役(自動で窓口になるときも)が決まってから、枠を見て選び直す
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
-    let ((agent, model, effort, why), rooms) = by_room(core, first, role, &choices).await?;
+    let ((agent, model, effort, why), rooms) = by_room(core, first.clone(), role, &choices).await?;
+    let mut trust = None;
+    if agent == session::Agent::Codex {
+        trust = Some(look_trust(&env, &cwd).await?);
+    }
+    // 枠を見て Codex に替えたのに、信用していないフォルダなら、頼まれたほうで立てる
+    let back = first.0 != agent && trust.as_ref().is_some_and(|t| t.asks.is_some());
+    let (agent, model, effort, why) = if back { first } else { (agent, model, effort, why) };
+    if back {
+        trust = None;
+    }
     for v in [&model, &effort].into_iter().flatten() {
         if !crate::adapter::usable_value(v) {
             bail!("モデルや effort に使えない: {v:?}");
@@ -71,7 +81,6 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     env.insert("PWD".into(), cwd.clone());
     env.remove("OLDPWD");
     check_auth(core, agent, &env, &cwd, &from).await?;
-    let trust = if agent == session::Agent::Codex { check_trust(core, &env, &cwd, &from).await? } else { None };
     // タスクに入れるか:タスクのリードとして立てるならそのタスク(入れるのは TaskNew)、タスクのリードが
     // 立てるならリードのタスクに入れる。どちらでもなければ、呼んだ人のタスクの ID を持ち込まない
     let join = match &for_task {
@@ -101,6 +110,11 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     if join.is_some() && for_task.is_none() {
         access::start_in_task(role)?;
     }
+    let trust = match trust {
+        // 立てるために作ったばかりのタスクには、質問を結び付けない(断ると、終わりにするので)
+        Some(t) => check_trust(core, t, &from, join.clone().filter(|_| for_task.is_none())).await?,
+        None => None,
+    };
     let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
     let claude_mod = session::find_claude_mod(&exe);
     // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)
@@ -376,64 +390,96 @@ async fn check_auth(
     bail!("{why}")
 }
 
-/// Codex が、作業フォルダを信用するかの確かめで止まるなら、立てる前に人に聞く(エージェントが立てたものは、だれもその画面を
-/// 見ていないので)。人が立てたものは止めず、そうなることだけを返す。信用するのは人で、本体は Codex の設定を書き換えない
+/// Codex が見る、信用しているかのフォルダと、まだ信用していないならどれを聞かれるか
+pub(super) struct Trust {
+    dirs: Vec<String>,
+    asks: Option<String>,
+}
+
+/// フォルダ `cwd` で Codex を立てると、信用するかの確かめで止まるかを見る。git の外では聞かれない
+pub(super) async fn look_trust(env: &std::collections::BTreeMap<String, String>, cwd: &str) -> Result<Trust> {
+    let home = crate::session::codex_home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
+    let dir = PathBuf::from(cwd);
+    let look = move || -> Option<Trust> {
+        let home = PathBuf::from(home?);
+        let git = |what: &str| crate::worktree::git(&dir, &["rev-parse", "--path-format=absolute", what]).ok();
+        let (top, common) = (PathBuf::from(git("--show-toplevel")?), PathBuf::from(git("--git-common-dir")?));
+        // 元のリポジトリは、共有の git の置き場所(.git)の親
+        let root = if common.ends_with(".git") { common.parent()? } else { &top };
+        let dirs = [dir.as_path(), &top, root];
+        let asks = crate::codex::untrusted(&home, &dirs).map(|d| d.display().to_string());
+        Some(Trust { dirs: dirs.iter().map(|d| d.display().to_string()).collect(), asks })
+    };
+    Ok(tokio::task::spawn_blocking(look).await?.unwrap_or(Trust { dirs: Vec::new(), asks: None }))
+}
+
+fn trust_question(folder: &str) -> String {
+    format!("Codex に、{folder} の中で作業させてよいですか?")
+}
+
+/// Codex が信用するかの確かめで止まるなら、立てる前に人に聞いて断る(エージェントが立てたものは、だれもその画面を見ていない
+/// ので)。人が立てたものは止めず、そうなることだけを返す。信用するのは人で、本体は Codex の設定を書き換えない。`task` は、
+/// 質問を結び付けるタスクの ID
 pub(super) async fn check_trust(
     core: &Arc<Core>,
-    env: &std::collections::BTreeMap<String, String>,
-    cwd: &str,
+    t: Trust,
     from: &Option<String>,
+    task: Option<String>,
 ) -> Result<Option<String>> {
-    let home = crate::session::codex_home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
-    let Some(home) = home.map(PathBuf::from) else { return Ok(None) };
-    let dir = PathBuf::from(cwd);
-    let folder = tokio::task::spawn_blocking(move || {
-        // 元のリポジトリは、共有の git の置き場所(.git)の親。git の中でなければ無い
-        let common = crate::worktree::git(&dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok();
-        let common = common.map(PathBuf::from).filter(|c| c.file_name().is_some_and(|n| n == ".git"));
-        crate::codex::untrusted(&home, &dir, common.as_deref().and_then(Path::parent))
+    let Some(me) = from.clone() else {
+        return Ok(t.asks.map(|f| {
+            format!("Codex が {f} を信用するかを聞いて止まるので、立てた画面を開いて答える(それまで始まらない)")
+        }));
+    };
+    let Some(folder) = t.asks else {
+        // もう信用しているなら、前に聞いたものは要らない
+        return with_questions(core, move |q| {
+            for d in &t.dirs {
+                if let Some(id) = q.last_asked(&me, &trust_question(d)).filter(|q| q.open()).map(|q| q.id.clone()) {
+                    q.lapse(&id, "人がこのフォルダを信用したので、もう聞かなくてよい")?;
+                }
+            }
+            Ok(None)
+        })
+        .await;
+    };
+    let task = match task {
+        Some(id) => with_tasks(core, move |t| Ok(t.get(&id).map(|r| (r.id.clone(), r.title.clone())))).await?,
+        None => None,
+    };
+    let (question, name) = (trust_question(&folder), folder.clone());
+    let q = with_questions(core, move |q| {
+        // 答えをもらったものと、答えを待っているものは、聞き直さない(人やほかのものが取り下げたものは、聞き直す)
+        if let Some(old) = q.last_asked(&me, &question).filter(|q| q.answer.is_some() || q.open()) {
+            return Ok(old.clone());
+        }
+        let background = format!(
+            "Codex は、初めてのフォルダでは「このフォルダを信用しますか」という画面で止まります。いま始めても、その画面を見ている\
+             人がいないので、Codex に頼もうとした仕事は、まだ始めていません。\n\n\
+             信用すると、次からは聞かれずに始まり、Codex はそのフォルダに置いてある Codex 用の設定も読んで、それに従います。\
+             知らない人が書いたコードのフォルダなら、信用しないでください。\n\n\
+             信用するときは、ターミナルで `codex -C '{name}'` を流し、出た画面で信用するほうを選んで Codex を閉じてから、\
+             「信用した」を選んでください。garenne が代わりに信用することはありません。\n\n\
+             答えるまで、この仕事は始まりません。ほかの仕事は進みます。"
+        );
+        let choices = ["信用した。始めてよい".to_string(), "Codex では始めない".to_string()];
+        q.add(&me, task, None, &question, Some(background), Some("Codex に頼もうとした仕事".into()), &choices)
     })
     .await?;
-    let Some(folder) = folder.map(|f| f.display().to_string()) else { return Ok(None) };
-    if from.is_none() {
-        return Ok(Some(format!(
-            "Codex が {folder} を信用するかを聞いて止まるので、立てた画面を開いて答える(それまで始まらない)"
-        )));
+    match &q.answer {
+        None => bail!(
+            "codex を立てなかった。{folder} を、Codex がまだ信用していない(立てると、人が答えるまで確かめの画面で止まる)。\
+             人に聞いた({})。答えが届いたら、もう一度立てる",
+            q.id
+        ),
+        // 人の言葉を信じて立てる(設定は、本体の読まない所にもありうる)
+        Some(a) if a.choice == "1" => Ok(Some(format!(
+            "人は {folder} を信用したと答えたが、Codex の設定では見つからない。始まらなければ、確かめの画面で止まっている"
+        ))),
+        Some(a) => bail!(
+            "codex を立てなかった。{folder} で Codex を使うことへの人の答え({}):{}",
+            q.id,
+            a.text.as_deref().unwrap_or(&a.label)
+        ),
     }
-    let question = format!("Codex に、{folder} の中で作業させてよいですか?");
-    let same = question.clone();
-    let last = with_questions(core, move |q| Ok(q.last_asked(&same).cloned())).await?;
-    let ask = match last {
-        // 人が、出た画面に自分で答えると言った
-        Some(q) if q.answer.as_ref().is_some_and(|a| a.choice == "2") => return Ok(None),
-        Some(q) if q.open() => q.id,
-        _ => {
-            let background = format!(
-                "Codex は、初めてのフォルダでは「このフォルダを信用しますか」という画面で止まります。いま始めても、その画面を見ている\
-                 人がいないので、Codex に頼もうとした仕事は、まだ始めていません。\n\n\
-                 信用すると、次からは聞かれずに始まり、Codex はそのフォルダに置いてある Codex 用の設定も読んで、それに従います。\
-                 知らない人が書いたコードのフォルダなら、信用しないでください。\n\n\
-                 信用するときは、ターミナルで `codex -C '{folder}'` を流し、出た画面で信用するほうを選んで Codex を閉じてから、\
-                 1つめを選んでください。garenne が代わりに信用することはありません。\n\n\
-                 答えるまで、この仕事は始まりません。ほかの仕事は進みます。"
-            );
-            let op = Op::Ask {
-                question,
-                background: Some(background),
-                blocks: Some("Codex に頼もうとした仕事".into()),
-                choices: vec![
-                    "信用した。始めてよい".into(),
-                    "そのまま始めてよい(出た画面には、自分で答える)".into(),
-                    "Codex では始めない".into(),
-                ],
-                ticket: None,
-            };
-            let res = super::questions::question_op(core, op, from.clone()).await?;
-            res.asks.and_then(|v| v.into_iter().next()).context("聞いたことが返らなかった")?.id
-        }
-    };
-    bail!(
-        "codex を立てなかった。{folder} を、Codex がまだ信用していない(立てると、人が答えるまで確かめの画面で止まる)。\
-         人に聞いた({ask})。答えが届いたら、もう一度立てる"
-    )
 }

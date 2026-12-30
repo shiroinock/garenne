@@ -348,7 +348,7 @@ fn an_untrusted_folder_is_asked_before_starting_codex() {
     let trusted = format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", t.repo.display());
     std::fs::write(t.home.join("config.toml"), trusted).unwrap();
     ok(&t.start(desk_));
-    assert_eq!(t.codexes(), 2);
+    assert_eq!((t.codexes(), t.asks().len()), (2, 0));
 }
 
 #[test]
@@ -361,15 +361,20 @@ fn the_core_never_writes_the_codex_trust() {
         let id = t.asks()[0]["id"].as_str().unwrap().to_string();
         ok(&t.l.cli_as(desk_, &["answer", &id, choice, "--human", "いいよ"]));
     };
-    // 「信用した」と答えても、設定が変わっていなければ、代わりに書かずに、もう一度聞く
+    // 「信用した」と答えたら、人の言葉どおりに立てる。設定が変わっていなくても、代わりには書かない
     assert!(!t.start(desk_).status.success());
     answer("1");
-    assert!(!t.start(desk_).status.success());
-    assert_eq!((t.asks().len(), t.codexes()), (1, 0));
-    // 出た画面には自分で答えると言われたら、そのまま立てる
+    let o = t.start(desk_);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Codex の設定では見つからない"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (0, 1));
+    // ほかのセッションには、その答えは届いていないので、別に聞く。断られたら、聞き直さない
+    let other = ok(&t.l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    assert!(!t.start(Some(&other)).status.success());
     answer("2");
-    ok(&t.start(desk_));
-    assert_eq!(t.codexes(), 1);
+    let o = t.start(Some(&other));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Codex では始めない"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (0, 1));
     assert_eq!(std::fs::read_to_string(t.home.join("config.toml")).unwrap(), config);
     let files: Vec<_> = std::fs::read_dir(&t.home).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["config.toml"]);
