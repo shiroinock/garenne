@@ -10,6 +10,8 @@ struct Tucked<Content: View>: NSViewRepresentable {
     let shown: Bool
     /// 隠すまでの間(消えていく動きを見せきる)
     var linger = 0.0
+    /// 中身を入れ替えない(同じ中身でも、入れると組み直しになるので)
+    var frozen = false
     @ViewBuilder let content: Content
 
     func makeNSView(context: Context) -> Host {
@@ -23,7 +25,7 @@ struct Tucked<Content: View>: NSViewRepresentable {
 
     func updateNSView(_ v: Host, context: Context) {
         v.show(shown, linger)
-        v.rootView = content
+        if !frozen { v.rootView = content }
     }
 
     final class Host: NSHostingView<Content>, TuckedHost {

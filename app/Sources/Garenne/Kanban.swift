@@ -341,19 +341,21 @@ struct KanbanView: View {
     /// 隠れているあいだは、最後に見せたもののままにする(見えない札を、変わるたびに描き直さないように)。開いたときに、変わった札だけを描き直す
     @MainActor private final class Last {
         private var items: [KanbanItem] = [], ready = false
-        func take(_ open: Bool, _ board: Board?, _ model: SessionsModel) -> [KanbanItem] {
+        /// 見せるものと、最後のままか
+        func take(_ open: Bool, _ board: Board?, _ model: SessionsModel) -> (items: [KanbanItem], frozen: Bool) {
             // はじめの1回は、開く前に組み立てておく
-            if open || !ready { (items, ready) = (KanbanItem.all(board, model), board != nil) }
-            return items
+            guard open || !ready else { return (items, true) }
+            (items, ready) = (KanbanItem.all(board, model), board != nil)
+            return (items, false)
         }
     }
 
     var body: some View {
-        let items = last.take(state.isOpen, board.board, model)
+        let (items, frozen) = last.take(state.isOpen, board.board, model)
         let item = items.first { $0.id == state.item }
         ZStack {
             // 詳細を見ているあいだも、捨てずに隠しておく(戻るときに、組み立て直さない)
-            Tucked(shown: item == nil) {
+            Tucked(shown: item == nil, frozen: frozen) {
                 VStack(spacing: 0) {
                     HStack(spacing: 10) {
                         Text(KanbanText.title).font(.title3.bold())
