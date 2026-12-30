@@ -207,6 +207,8 @@ final class KanbanState: ObservableObject {
     @Published var unfolded = false
     /// TODO を書き足す窓を出しているか(サイドバーの書く欄とは別。書きかけの中身は同じ)
     @Published var writing = false { didSet { if writing { BoardState.shared.keepRepo() } } }
+    /// 閉じて、姿を戻した回数(変わったら、列を頭まで送り直す)
+    @Published private(set) var closes = 0
     /// 詳細の流れの並び(↑↓ で動く先。描くたびに決まる)
     var entries: [String] = []
     /// いま選ばれて見えているもの
@@ -243,6 +245,11 @@ final class KanbanState: ObservableObject {
         TaskPageState.shared.watch(nil)
         ViewerLog.write("close", to: "kanban.jsonl", began: opened, [:])
         Workspace.shared.refocus()
+        // 消えきってから、次に開くときの姿(看板の頭)に戻しておく
+        Task {
+            try? await Task.sleep(for: .seconds(Self.duration + 0.1))
+            if !isOpen { (item, entry, unfolded, closes) = (nil, nil, false, closes + 1) }
+        }
     }
 
     func select(_ id: String) {
@@ -300,18 +307,18 @@ final class KanbanState: ObservableObject {
     }
 }
 
-/// 窓に重ねる看板
+/// 窓に重ねる看板。開くたびに組み立てると、札の多い Mac で 0.1 秒を超えるので、捨てずに隠しておく
 struct KanbanOverlay: View {
     @ObservedObject var model: SessionsModel
     @ObservedObject private var state = KanbanState.shared
 
     var body: some View {
-        ZStack {
-            if state.isOpen { KanbanView(model: model).environment(\.pictureLayer, .kanban).transition(.opacity) }
-        }
-        .animation(KanbanState.motion, value: state.isOpen)
-        // 閉じていくあいだは、下のペインを押せる
-        .allowsHitTesting(state.isOpen)
+        KanbanView(model: model).environment(\.pictureLayer, .kanban)
+            .opacity(state.isOpen ? 1 : 0)
+            .animation(KanbanState.motion, value: state.isOpen)
+            // 閉じていくあいだと、隠れているあいだは、下のペインを押せる
+            .allowsHitTesting(state.isOpen)
+            .accessibilityHidden(!state.isOpen)
     }
 }
 
@@ -323,10 +330,9 @@ struct KanbanView: View {
     var body: some View {
         let items = KanbanItem.all(board.board, model)
         let item = items.first { $0.id == state.item }
-        VStack(spacing: 0) {
-            if let item {
-                KanbanDetail(model: model, item: item).id(item.id)
-            } else {
+        ZStack {
+            // 詳細を見ているあいだも、捨てずに隠しておく(戻るときに、組み立て直さない)
+            VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Text(KanbanText.title).font(.title3.bold())
                     if let e = board.errors[BoardState.ordering] ?? items.lazy.compactMap({ board.errors[$0.id] }).first { Text(e).foregroundStyle(.red).lineLimit(1).help(e) }
@@ -342,10 +348,15 @@ struct KanbanView: View {
                     KanbanColumns(items: items)
                 }
             }
+            .opacity(item == nil ? 1 : 0)
+            .allowsHitTesting(item == nil)
+            .accessibilityHidden(item != nil)
+            if let item { KanbanDetail(model: model, item: item).id(item.id) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
-        .background(KanbanKeys().frame(width: 0, height: 0))
+        // 隠れているあいだは、キーを受けない
+        .background { if state.isOpen { KanbanKeys().frame(width: 0, height: 0) } }
         // 見ていた札が無くなったら(質問だけの札に答えた、など)、看板に戻る
         .onChange(of: state.item != nil && item == nil && board.board != nil) { _, gone in if gone { state.escape() } }
         // すき間を押しても、後ろのペインに届かないように
@@ -372,6 +383,8 @@ private struct KanbanColumns: View {
     private static let gap: CGFloat = 14, narrow: CGFloat = 180
     /// 書き直す時刻の起点。描くたびに `.now` から数え直すと、時刻も毎回変わり、全部の札が描き直される
     private static let start = Date()
+    @ObservedObject private var state = KanbanState.shared
+    @State private var at = ScrollPosition(edge: .leading)
 
     var body: some View {
         GeometryReader { geo in
@@ -389,6 +402,8 @@ private struct KanbanColumns: View {
                     .frame(height: geo.size.height, alignment: .top)
                 }
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .scrollPosition($at)
+                .onChange(of: state.closes) { at.scrollTo(edge: .leading) }
             }
         }
     }
@@ -402,6 +417,7 @@ private struct KanbanColumnView: View {
     @ObservedObject private var board = BoardState.shared
     /// 引いている札が上に来ている札(列の余白なら空の文字)
     @State private var over: String?
+    @State private var at = ScrollPosition(edge: .top)
 
     var body: some View {
         let hot = column.lane == .mine && !items.isEmpty
@@ -437,6 +453,8 @@ private struct KanbanColumnView: View {
                 // いつも出るスクロールバーの分だけ、送れる列の札が細くならないように
                 .scrollIndicators(.never)
                 .scrollBounceBehavior(.basedOnSize)
+                .scrollPosition($at)
+                .onChange(of: state.closes) { at.scrollTo(edge: .top) }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
