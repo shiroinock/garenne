@@ -42,7 +42,10 @@ private final class FakeLine: Line {
 /// 署名の代わりに、署名する文をそのまま返す
 private struct FakeHand: Hand {
     var yes = true
-    func unlock(_ seal: Data) async throws -> (@Sendable (Data) throws -> Data)? { yes ? { $0 } : nil }
+    func unlock(_ seal: Data) async throws -> (@Sendable (Data) throws -> Data)? {
+        let echo: @Sendable (Data) throws -> Data = { $0 }
+        return yes ? echo : nil
+    }
 }
 
 @Suite @MainActor struct RemoteTests {

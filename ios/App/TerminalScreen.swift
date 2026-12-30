@@ -30,7 +30,7 @@ struct TerminalScreen: UIViewRepresentable {
     static func dismantleUIView(_ s: Stage, coordinator: Mouth) {
         coordinator.remote.output = nil
         s.terminal.terminalDelegate = nil
-        s.terminal.resignFirstResponder()
+        _ = s.terminal.resignFirstResponder()
     }
 
     /// 部品が知らせてくること
@@ -46,7 +46,10 @@ struct TerminalScreen: UIViewRepresentable {
 
         /// 大きさが決まったら開く。開いたあとは、変わるたびに伝える
         func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-            guard (source as? Glass)?.follows == true else { return }
+            guard let g = source as? Glass, newCols > 0, newRows > 0 else { return }
+            let all = g.getOptimalFrameSize().size
+            g.cell = CGSize(width: all.width / CGFloat(newCols), height: all.height / CGFloat(newRows))
+            guard g.follows else { return }
             if remote.screen?.session == session || remote.opening == session {
                 remote.resize(cols: newCols, rows: newRows)
             } else {
@@ -109,15 +112,9 @@ final class Stage: UIView {
         frameView.frame = bounds
         terminal.follows = fixed == nil
         var size = bounds.size
-        if let fixed {
-            // 1字の大きさは、いま出ている行と桁から求める
-            let now = terminal.getTerminal(), all = terminal.getOptimalFrameSize().size
-            if now.cols > 0, now.rows > 0 {
-                // 端数で1桁減らないように、少し広げる
-                size = CGSize(
-                    width: all.width / CGFloat(now.cols) * CGFloat(fixed.cols) + 1,
-                    height: all.height / CGFloat(now.rows) * CGFloat(fixed.rows) + 1)
-            }
+        if let fixed, let cell = terminal.cell {
+            // 端数で1桁減らないように、少し広げる
+            size = CGSize(width: cell.width * CGFloat(fixed.cols) + 1, height: cell.height * CGFloat(fixed.rows) + 1)
         }
         if terminal.frame.size != size { terminal.frame = CGRect(origin: .zero, size: size) }
         frameView.contentSize = size
@@ -125,7 +122,7 @@ final class Stage: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil { terminal.becomeFirstResponder() }
+        if window != nil { _ = terminal.becomeFirstResponder() }
     }
 }
 
@@ -133,15 +130,18 @@ final class Glass: TerminalView {
     private weak var remote: Remote?
     /// 画面の大きさに合わせている(Mac の大きさで見せているあいだの変わりめは、伝えない)
     var follows = true
+    /// 1字の大きさ(大きさが決まるまでは無い)
+    var cell: CGSize?
 
     init(remote: Remote) {
         self.remote = remote
         // リンクの印・クリップボードの口・埋め込みの画像は使わない。画像の口は、もともと端末の中のファイルを読まない
         super.init(
             frame: .zero, font: UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular)),
+            // はじめの大きさは、本物とは重ならないものにする(同じだと、大きさが決まった知らせが来ない)
             options: TerminalOptions(
-                scrollback: 5000, enableSixelReported: false, inlineImages: InlineImageConfiguration(maximumPixelDimension: 0),
-                enableOsc8Hyperlinks: false, kittyClipboardPolicy: []))
+                cols: 2, rows: 1, scrollback: 5000, enableSixelReported: false, inlineImages: InlineImageConfiguration(maximumPixelDimension: 0),
+                kittyClipboardPolicy: [], enableOsc8Hyperlinks: false))
         linkReporting = .none
         copyOnSelect = .off
         accessibilityLabel = "Mac のターミナル"
