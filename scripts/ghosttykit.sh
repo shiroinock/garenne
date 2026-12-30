@@ -130,6 +130,8 @@ esac
 # build.zig.zon に書いてあるハッシュのどちらかと合わなければ、ここで落ちる。zig に取らせると、置いてあるサイトの不調で止まる
 deps="$(fetch nix build "$root#ghostty-deps" --no-link --print-out-paths)"
 mkdir -p "$src/zig-pkg"
+# 前の写しが途中で止まっていると、Nix の置き場の、書けない権限のまま残っている
+chmod -R u+w "$src/zig-pkg"
 # 前に取ったものが残っていても、確かめたもので上書きする
 cp -Rf "$deps/." "$src/zig-pkg/"
 chmod -R u+w "$src/zig-pkg"
