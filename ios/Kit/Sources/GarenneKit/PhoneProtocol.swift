@@ -87,12 +87,84 @@ struct LeadShown: Codable, Equatable, Sendable {
     var waiting: String?
 }
 
+/// 端末から本体へ
+enum OperateIn: Codable, Equatable, Sendable {
+    /// `garenne-operate-v1`・つなぐ先(`アドレス:ポート`)・端末の ID・乱数を、改行でつないだ文への署名(ECDSA P-256、SHA-256。
+    /// r と s を並べた 64 バイトを base64 に)
+    case proof(OperateInProof)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        let tag = try c.decode(String.self, forKey: TagKey("t"))
+        switch tag {
+        case "proof": self = .proof(try OperateInProof(from: decoder))
+        default:
+            throw DecodingError.dataCorruptedError(forKey: TagKey("t"), in: c, debugDescription: "知らない t: \(tag)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .proof(let v):
+            try c.encode("proof", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        }
+    }
+}
+
+/// `garenne-operate-v1`・つなぐ先(`アドレス:ポート`)・端末の ID・乱数を、改行でつないだ文への署名(ECDSA P-256、SHA-256。
+/// r と s を並べた 64 バイトを base64 に)
+struct OperateInProof: Codable, Equatable, Sendable {
+    var signature: String
+}
+
+/// 本体から端末へ
+enum OperateOut: Codable, Equatable, Sendable {
+    /// つないだらすぐ送る。乱数(32 バイトの16進)を入れた文に、端末の鍵で署名して返す
+    case prove(OperateOutProve)
+    /// 確かめが通った
+    case ready
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: TagKey.self)
+        let tag = try c.decode(String.self, forKey: TagKey("t"))
+        switch tag {
+        case "prove": self = .prove(try OperateOutProve(from: decoder))
+        case "ready": self = .ready
+        default:
+            throw DecodingError.dataCorruptedError(forKey: TagKey("t"), in: c, debugDescription: "知らない t: \(tag)")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: TagKey.self)
+        switch self {
+        case .prove(let v):
+            try c.encode("prove", forKey: TagKey("t"))
+            try v.encode(to: encoder)
+        case .ready:
+            try c.encode("ready", forKey: TagKey("t"))
+        }
+    }
+}
+
+/// つないだらすぐ送る。乱数(32 バイトの16進)を入れた文に、端末の鍵で署名して返す
+struct OperateOutProve: Codable, Equatable, Sendable {
+    var nonce: String
+}
+
 struct PairReq: Codable, Equatable, Sendable {
     var code: String
+    /// 端末の中の鍵の、公開鍵(P-256。X9.63 の圧縮しない形を base64 に)。付けると、Mac の画面で「操作もできる」に上げられる。あとからは
+    /// 足せない
+    var key: String?
 }
 
 /// 登録できた答え
 struct Paired: Codable, Equatable, Sendable {
+    /// 端末の ID(操作の確かめで署名する文に入れる。前の版の本体は付けない)
+    var id: String?
     var token: String
 }
 
@@ -200,4 +272,13 @@ enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
     case done
     /// 取りやめた
     case cancelled
+}
+
+/// タグ付きの union のタグを読み書きする鍵
+private struct TagKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init(_ s: String) { stringValue = s }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
 }
