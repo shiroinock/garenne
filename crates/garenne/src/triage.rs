@@ -446,7 +446,8 @@ mod tests {
         w.runs[1] = ("verify", head, result, more);
     }
 
-    type Case = (&'static str, fn(&mut World), &'static str);
+    type Change = fn(&mut World);
+    type Case = (&'static str, Change, &'static str);
 
     /// 1つだけ欠けた・分からない場合(名前・変え方・わけに入る言葉)。どれも聞く
     const LACKS: &[Case] = &[
@@ -659,7 +660,7 @@ mod tests {
     /// 直した重い指摘・残した小さい指摘・前からある力・足した試験では、聞かない
     #[test]
     fn what_is_settled_is_not_asked() {
-        let cases: [(&str, fn(&mut World)); 4] = [
+        let cases: [(&str, Change); 4] = [
             ("直した", |w| w.runs.insert(0, ("review", "old", "failed", found("important", Some(true))))),
             ("小さい", |w| w.runs[2].3 = found("nit", Some(false))),
             ("前からある", |w| only(w, VIEW, text("import A\nProcess()"), text("import A\nProcess()\nProcess()"))),
