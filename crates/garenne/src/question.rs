@@ -4,6 +4,7 @@
 //! 見せ方と答え方は、ほかの答えを待っていること([`crate::ask`])と同じ。答えは、聞いたセッションに知らせる。
 
 use crate::ask::{Answer, AnswerTold, Ask, Choice};
+use crate::permission::Form;
 use crate::request::Request;
 use crate::store::{append_json, now_ms, read_repaired};
 use anyhow::{Context, Result, bail};
@@ -48,6 +49,9 @@ pub struct Question {
     /// 人へのレビュー依頼なら、その中身
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Request>,
+    /// 許しを聞くものなら、その項目
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permit: Option<Form>,
     #[serde(skip)]
     pub at_ms: u64,
     #[serde(skip)]
@@ -65,7 +69,8 @@ impl Question {
     pub fn ask(&self) -> Ask {
         // 止まるものは、急いで答えるかを決める材料なので、背景の頭に出す
         let stops = self.blocks.as_ref().map(|b| format!("{STOPS}{b}(ほかは、答えを待たずに進める)"));
-        let background = self.review.as_ref().map(Request::text).or(self.background.clone());
+        let filled = self.review.as_ref().map(Request::text).or(self.permit.as_ref().map(Form::text));
+        let background = filled.or(self.background.clone());
         let background = [stops, background].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
         Ask {
             id: self.id.clone(),
@@ -96,6 +101,12 @@ impl Question {
         if let Some(n) = &a.said {
             s.push_str(&format!("\n人の言葉({} が伝えた):{n}", a.by.as_deref().unwrap_or("CLI")));
         }
+        if let Some(p) = self.permit.as_ref().and_then(Form::pr) {
+            s.push_str(&format!(
+                "\nこの答えは、PR の commit {} だけのもの。進める直前に head を確かめ、動いていたら聞き直す(マージなら `--match-head-commit` を付ける)。",
+                p.head
+            ));
+        }
         if let Some(r) = &self.review {
             s.push_str(&format!("\n人に見せたのは commit {} まで。そのあとの変更は見せていない。", r.head));
             if !r.approvals.is_empty() {
@@ -124,6 +135,11 @@ enum Event {
     },
     Withdrawn {
         id: String,
+    },
+    /// 許しの質問の、PR の様子を読み直した
+    Refreshed {
+        id: String,
+        permit: Box<Form>,
     },
     Told {
         id: String,
@@ -187,6 +203,11 @@ impl Questions {
             Event::Withdrawn { id } => {
                 if let Some(q) = self.list.get_mut(&id) {
                     q.withdrawn = true;
+                }
+            }
+            Event::Refreshed { id, permit } => {
+                if let Some(q) = self.list.get_mut(&id) {
+                    q.permit = Some(*permit);
                 }
             }
             Event::Told { id, told } => {
@@ -276,7 +297,7 @@ impl Questions {
         for (i, c) in choices.iter().enumerate() {
             keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, text: None });
         }
-        self.push(by, task, ticket, one_line(question, "聞くこと")?, background, blocks, keyed, None)
+        self.push(by, task, ticket, one_line(question, "聞くこと")?, background, blocks, keyed, None, None)
     }
 
     /// 人にレビューを頼む。同じタスクの同じブランチの、前の commit への依頼が答えを待っていれば、取り下げる(古いものを
@@ -295,11 +316,55 @@ impl Questions {
         };
         let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
         let question = one_line(&r.draft.question, "聞くこと")?;
-        let q = self.push(by, Some(task), ticket, question, None, None, crate::request::choices(), Some(r))?;
+        let q = self.push(by, Some(task), ticket, question, None, None, crate::request::choices(), Some(r), None)?;
         for id in old {
             self.record(Event::Withdrawn { id })?;
         }
         Ok(q)
+    }
+
+    /// 許しを聞く。同じセッションが、同じ対象に同じことを聞いて答えを待っているものは、取り下げる
+    pub fn permit(
+        &mut self,
+        by: &str,
+        task: Option<(String, String)>,
+        ticket: Option<String>,
+        f: Form,
+    ) -> Result<Question> {
+        let same = |o: &Form| {
+            let at = match (o.pr(), f.pr()) {
+                (Some(a), Some(b)) => a.url == b.url,
+                _ => o.target == f.target,
+            };
+            at && o.what == f.what
+        };
+        let old = |q: &&Question| q.open() && q.by == by && q.permit.as_ref().is_some_and(same);
+        let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
+        let choice = |key: &str, label: &str| Choice { key: key.into(), label: label.into(), text: None };
+        let choices = vec![choice(crate::permission::YES, "いいよ"), choice(crate::permission::NO, "だめ")];
+        let q = self.push(by, task, ticket, f.question(), None, None, choices, None, Some(f))?;
+        for id in old {
+            self.record(Event::Withdrawn { id })?;
+        }
+        Ok(q)
+    }
+
+    /// 許しの質問の、PR の様子を読み直したものにする(もう答えたか、取り下げていれば、何もしない)
+    pub fn refresh(&mut self, id: &str, f: Form) -> Result<()> {
+        match self.list.get(id).filter(|q| q.open()) {
+            Some(q) if q.permit.as_ref() != Some(&f) => {
+                self.record(Event::Refreshed { id: id.into(), permit: Box::new(f) })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// 本体が取り下げる(古くなった、時刻が来た)。まだ答えを待っていたら true
+    pub fn lapse(&mut self, id: &str) -> Result<bool> {
+        if self.get_open(id).is_err() {
+            return Ok(false);
+        }
+        self.record(Event::Withdrawn { id: id.into() }).map(|()| true)
     }
 
     /// 欠けのあるレビュー依頼を断ったことを残す
@@ -319,8 +384,13 @@ impl Questions {
         blocks: Option<String>,
         mut choices: Vec<Choice>,
         review: Option<Request>,
+        permit: Option<Form>,
     ) -> Result<Question> {
-        choices.push(crate::ask::other());
+        let mut other = crate::ask::other();
+        if permit.is_some() {
+            other.label = "文で答える".into();
+        }
+        choices.push(other);
         let id = loop {
             let id = format!("{PREFIX}{}", crate::session::random_base36(6)?);
             if !self.list.contains_key(&id) {
@@ -339,6 +409,7 @@ impl Questions {
             blocks,
             choices,
             review,
+            permit,
             at_ms: 0,
             answer: None,
             withdrawn: false,

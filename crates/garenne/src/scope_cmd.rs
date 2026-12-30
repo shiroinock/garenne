@@ -40,7 +40,7 @@ fn print(v: &ScopeView) {
         for r in RULES.iter().filter(|r| v.table.level(r.kind, None) == l) {
             let kept = if r.kept { "本体が守る" } else { "役が守る" };
             let fixed = if r.fixed { "・変えられない" } else { "" };
-            println!("  {:<12}\t{}({kept}{fixed})", r.kind.name(), r.what);
+            println!("  {:<12}\t{}:{}({kept}{fixed})", r.kind.name(), r.name, r.what);
         }
         println!();
     }

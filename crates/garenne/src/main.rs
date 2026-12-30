@@ -252,7 +252,10 @@ enum Cmd {
     },
     /// 人に聞く(エージェントのセッションから)。ID を出してすぐ終わり、答えは知らせで届く。人は、garenne の画面で答えるか、
     /// 口で言う(言われたセッションが `garenne answer <ID> <選ぶもの> --human "<言われたこと>"` で記録する)
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Ask {
+        #[command(subcommand)]
+        cmd: Option<AskCmd>,
         /// 聞くこと(1行)
         #[arg(required_unless_present = "withdraw")]
         question: Option<String>,
@@ -489,6 +492,60 @@ enum AuthCmd {
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum AskCmd {
+    /// 人に許しを聞く。項目は決まっていて、欠けていれば送らない。出た文を、そのまま返事に貼る
+    ///
+    /// PR の題・head・検査・変えたファイルは、本体が GitHub から取って書く。PR への許しは、聞いたときの中身だけのもので、動いたら
+    /// 本体が取り下げる。答えは「いいよ」「だめ」「文で答える」の3つ。
+    Permit {
+        #[command(flatten)]
+        draft: PermitArgs,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
+        /// 答えを待っている許しの質問を、いまの検査の結果で出し直す(ID を書かなければ、自分の聞いたもの全部)
+        #[arg(long, value_name = "ID", num_args = 0..=1, exclusive = true)]
+        show: Option<Option<String>>,
+    },
+}
+
+/// 欠けは本体が見る(足りない項目を、一度に全部言うため)
+#[derive(clap::Args)]
+struct PermitArgs {
+    /// 対象:PR の URL・チケットの ID・文(コマンドやファイルなど)
+    #[arg(long, value_name = "対象", default_value = "", hide_default_value = true)]
+    target: String,
+    /// すること(1行。対象に何をするか)
+    #[arg(long = "do", value_name = "すること", default_value = "", hide_default_value = true)]
+    what: String,
+    /// 聞く理由:任せる範囲の表の「必ず人に聞く」の決まりの名前(`garenne scope`。2つ以上なら並べる)
+    #[arg(long = "reason", value_name = "決まり")]
+    reasons: Vec<String>,
+    /// 「いいよ」なら起きること(1行)
+    #[arg(long = "if-yes", value_name = "起きること", default_value = "", hide_default_value = true)]
+    yes: String,
+    /// 「だめ」なら起きること(1行)
+    #[arg(long = "if-no", value_name = "起きること", default_value = "", hide_default_value = true)]
+    no: String,
+    /// 答えが無いまま:`wait`(待ち続ける)か、取り下げる時刻(18:00 か "2027-01-02 09:00")。「いいよ」とみなすことはできない
+    #[arg(long, value_name = "wait か時刻", default_value = "", hide_default_value = true)]
+    silence: String,
+    /// 変わること(1行)
+    #[arg(long, value_name = "変わること", default_value = "", hide_default_value = true)]
+    change: String,
+    /// 悪くなること(1行。無ければ「無い」と書く)
+    #[arg(long, value_name = "悪くなること", default_value = "", hide_default_value = true)]
+    harm: String,
+}
+
+impl From<PermitArgs> for garenne::permission::Draft {
+    fn from(a: PermitArgs) -> Self {
+        let PermitArgs { target, what, reasons, yes, no, silence, change, harm } = a;
+        Self { target, what, reasons, yes, no, silence, change, harm }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1839,6 +1896,22 @@ async fn run() -> Result<()> {
                     println!("「{}」を待っている", visible(&q.why));
                     print_asks(std::slice::from_ref(&q.ask));
                 }
+            }
+            Ok(())
+        }
+        Cmd::Ask { cmd: Some(AskCmd::Permit { draft, ticket, show }), .. } => {
+            let op = match show {
+                Some(ask) => Op::ShowPermits { ask },
+                None => Op::AskPermit { draft: draft.into(), ticket: ticket.clone() },
+            };
+            let (res, _) = client::request(&sock, op).await?;
+            print_link(&res, ticket.as_deref());
+            println!("{}", visible(&res.text.context("本体が、質問の文を返さなかった")?));
+            for a in res.asks.unwrap_or_default() {
+                eprintln!(
+                    "garenne: 許しの質問 {id}。上の文を、そのまま返事に貼る。画面で答えれば知らせで届く。口で答えをもらったら `garenne answer {id} <yes か no。文なら other \"…\"> --human \"<言われたこと>\"`、出し直すなら `garenne ask permit --show {id}`、要らなくなったら `garenne ask --withdraw {id}`",
+                    id = a.id
+                );
             }
             Ok(())
         }
