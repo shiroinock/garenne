@@ -476,6 +476,11 @@ impl Diff<'_> {
         if takes.is_empty() && o.values.is_empty() && o.props.is_empty() {
             return;
         }
+        // 決まった形だったものが、何でもよくなった
+        if n.types.is_empty() && n.values.is_empty() && n.props.is_empty() && n.kinds.is_empty() {
+            self.unread.push(here("決まっていない形"));
+            return;
+        }
         if o.other {
             // 読めるが、「分からない」になる
             self.lost.extend(n.values.difference(&o.values).map(|v| here(v)));
@@ -495,8 +500,11 @@ impl Diff<'_> {
         {
             self.unread.push(here("幅の広い数"));
         }
-        for w in n.words.difference(&o.words) {
-            self.unread.push(here(w));
+        if !o.words.is_empty() {
+            if n.words.is_empty() && n.values.is_empty() && n.types.contains("string") {
+                self.unread.push(here("決まっていない値"));
+            }
+            self.unread.extend(n.words.difference(&o.words).map(|w| here(w)));
         }
         for (k, p) in &n.props {
             match (o.props.get(k), &o.map) {
@@ -817,6 +825,12 @@ mod tests {
         assert_eq!(unread(diff::<One<Option<One<u32>>>, One<Option<String>>>()), ["x の string"]);
         assert_eq!(unread(diff::<One<String>, One<Option<String>>>()), ["x の 空の値"]);
         assert_eq!(unread(diff::<One<v1::Ev>, One<String>>()), ["x の string"]);
+        // 何でもよい形
+        assert_eq!(unread(diff::<One<String>, One<Value>>()), ["x の 決まっていない形"]);
+        assert_eq!(unread(diff::<One<Value>, One<String>>()), none);
+        // 文字の中の言葉
+        assert_eq!(unread(diff::<One<crate::places::Need>, One<String>>()), ["x の 決まっていない値"]);
+        assert_eq!(unread(diff::<One<String>, One<crate::places::Need>>()), none);
     }
 
     /// 形の作りそのものが変わったとき
