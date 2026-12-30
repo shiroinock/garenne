@@ -90,6 +90,8 @@ const COUNTED: &[&str] = &[
     "disk.jsonl",
     // きつく片付けた前後の量
     "tight.jsonl",
+    // 許しの答えと並べた、計算で決める基準の答え(下調べ。どの決めごとにも使わない)
+    "would-say.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える
     "acted.json",
 ];

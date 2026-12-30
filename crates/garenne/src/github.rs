@@ -406,6 +406,43 @@ pub fn card(dir: &Path, url: &str) -> Result<PrCard> {
     Ok(PrCard { url: format!("https://{at}/pull/{n}"), title, seen, files, before })
 }
 
+/// PR `url` で変えた `files` の、変える前(分かれたところ)と、`head` での中身。無ければ None
+pub fn before_after(
+    dir: &Path,
+    url: &str,
+    head: &str,
+    files: &[String],
+) -> Result<Vec<(String, Option<String>, Option<String>)>> {
+    let at =
+        url.trim_end_matches('/').rsplit_once("/pull/").and_then(|(repo, _)| slug(repo)).context("PR の URL でない")?;
+    let repo = format!("repos/{}/{}", at.owner, at.repo);
+    let get = |path: &str, jq: &str| gh(dir, &["api", path, "--hostname", &at.host, "--jq", jq]);
+    let base = get(&format!("{repo}/pulls/{}", number(&at, url)?), ".base.sha")?;
+    let from = get(&format!("{repo}/compare/{}...{head}?per_page=1", base.trim()), ".merge_base_commit.sha")?;
+    let read = |f: &str, at_commit: &str| {
+        // 名前をそのまま URL に入れるので、変わった字のあるものは読まない
+        if !f.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b)) {
+            bail!("名前に、扱えない字がある: {f}");
+        }
+        let path = format!("{repo}/contents/{f}?ref={}", at_commit.trim());
+        let raw = ["api", &path, "--hostname", &at.host, "-H", "Accept: application/vnd.github.raw+json"];
+        match gh(dir, &raw) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if format!("{e:#}").contains("HTTP 404") => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    files.iter().map(|f| Ok((f.clone(), read(f, &from)?, read(f, head)?))).collect()
+}
+
+/// 既定ブランチの最後の commit で、落ちた検査の名前
+pub fn failed_on_default(at: &Slug, dir: &Path) -> Result<Vec<String>> {
+    let path = format!("repos/{}/{}/commits/HEAD/check-runs?per_page=100", at.owner, at.repo);
+    let bad = ".check_runs[] | select(.conclusion | IN(\"failure\", \"timed_out\", \"cancelled\")) | .name";
+    let out = gh(dir, &["api", &path, "--hostname", &at.host, "--jq", bad])?;
+    Ok(out.lines().filter(|l| !l.is_empty()).map(one_line).collect())
+}
+
 /// PR `url` の今の head(閉じたか、マージされていれば None)
 pub fn open_head(dir: &Path, url: &str) -> Result<Option<String>> {
     let g = crate::worktree::gh_pr(dir, url)?;
