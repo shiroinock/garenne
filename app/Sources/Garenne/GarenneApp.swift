@@ -444,19 +444,32 @@ enum Launch {
         return path.isEmpty ? nil : path
     }
 
+    /// 立てたことのあるシェルのキー(ID のファイルがあるもの)
+    static func shellKeys() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? []).compactMap { name in
+            if name == "terminal.id" { return mainShell }
+            guard name.hasPrefix("terminal-"), name.hasSuffix(".id") else { return nil }
+            return String(name.dropFirst("terminal-".count).dropLast(".id".count))
+        }.sorted()
+    }
+
+    /// 答えが通っていないので、終わるのを一度やめたか(次に頼まれると終わる)。アプリを外から閉じる `scripts/app-swap.sh` が、頼む前に見る
+    static func noteQuitStopped(_ on: Bool) {
+        let file = stateDir() + "/quit-stopped"
+        guard on else { return _ = try? FileManager.default.removeItem(atPath: file) }
+        try? privateDir(stateDir())
+        try? Data("\(ProcessInfo.processInfo.processIdentifier)\n".utf8).write(to: URL(fileURLWithPath: file), options: .atomic)
+    }
+
     /// 前に立ち上げていたときに片付け終わらなかったシェルを、片付け直す
     @MainActor
     static func finishClosing() {
-        // 並べ方にもデタッチの一覧にも無いシェルの ID のファイル(並べ方を書き出す前に落ちた、並べ方が読めなかった、など)も片付けに回す
+        // 並べ方にもデタッチの一覧にも無いシェルの ID のファイル(並べ方を書き出す前に落ちた、など)も片付けに回す
+        // (並べ方が読めなかったときは、全部デタッチの一覧に入っている)
         let used = Set(Workspace.shared.spaces.flatMap { $0.root.panes }.compactMap {
             if case .shell(let k) = $0.content { k } else { nil }
         } + Workspace.shared.detached)
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: stateDir())) ?? [] {
-            let key: String? = name == "terminal.id" ? mainShell
-                : (name.hasPrefix("terminal-") && name.hasSuffix(".id")
-                    ? String(name.dropFirst("terminal-".count).dropLast(".id".count)) : nil)
-            if let key, !used.contains(key) { Closing.add(key) }
-        }
+        for key in shellKeys() where !used.contains(key) { Closing.add(key) }
         let keys = Closing.all()
         guard !keys.isEmpty else { return }
         DispatchQueue.global().async { keys.forEach(cleanUp) }
