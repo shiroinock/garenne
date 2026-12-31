@@ -553,9 +553,10 @@ pub(crate) mod tests {
             use std::process::Stdio;
             c.env_remove("CARGO_TARGET_DIR").current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null());
             let kid = Kid(c.spawn().unwrap());
-            // Linux では、立てた直後の引数が、空に見えることがある(混んだ機械で、10 回に1回ほど)
+            // Linux では、立てた直後の引数が、空か、別のものに見えることがある(混んだ機械で、10 回に1回ほど)。渡したものが見えるまで待つ
+            let last = c.get_args().last().unwrap().to_str().unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(60);
-            while !argv(kid.0.id()).is_some_and(|a| a.iter().any(|a| !a.is_empty())) {
+            while !argv(kid.0.id()).is_some_and(|a| a.iter().any(|a| a == last)) {
                 assert!(std::time::Instant::now() < until, "引数が見えない");
                 std::thread::sleep(Duration::from_millis(1));
             }
