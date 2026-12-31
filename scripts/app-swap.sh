@@ -42,10 +42,15 @@ key_of() {
   echo "$build-$sum"
 }
 
-# そのアプリの本体。Info.plist に無ければ(リリースで配るもの)、自分の版のフォルダの core
+# そのアプリの本体。Info.plist に無ければ(リリースで配るもの)、アプリと同じ順に、隣の core(版が同じときだけ)か、自分の版のフォルダの core
 core_of() {
-  local key
+  local key beside
   plist "$1" GarenneGARENNE_BIN && return
+  beside="$(dirname "$1")/core"
+  if [ -d "$1" ] && [ -f "$beside/share/garenne/build" ] && [ "$(cat "$beside/share/garenne/build")" = "$(plist "$1" CFBundleVersion)" ]; then
+    echo "$beside/bin/garenne"
+    return
+  fi
   [ -d "$1" ] && key="$(key_of "$1")" && echo "$apps/$key/core/bin/garenne"
 }
 
@@ -63,8 +68,10 @@ note() {
 }
 
 # 終わるとき:作りかけを片付け、アプリを閉じたまま途中で止まったなら、開き直す
-closed="" env_file=""
+closed="" env_file="" fresh=""
 finish() {
+  # 入れるのをやめた版を、残してある版に数えさせない
+  if [ -n "$fresh" ] && [ "$(key_of "$app" || true)" != "$(basename "$fresh")" ]; then rm -rf "${fresh:?}"; fi
   # 環境には鍵が入っていることがあるので、残さない
   [ -z "$env_file" ] || rm -f "$env_file"
   if [ -n "$app" ]; then
@@ -184,6 +191,15 @@ save() {
         # 本体の無い写しを残すと、戻せる版を押し出す
         [ -z "$new" ] || rm -rf "$dir"
         return 1
+      fi
+      ;;
+    # 展開したまま、隣の core で使っていたリリース。隣は次の版で替わりうるので、本体も版のフォルダに残す
+    "$(dirname "$app")/core/bin/garenne")
+      if [ ! -e "$dir/core" ]; then
+        rm -rf "$tmp"
+        mkdir -p "$tmp"
+        cp -R "$(dirname "$app")/core" "$tmp/core" && mv "$tmp/core" "$dir/core" || return 1
+        rm -rf "$tmp"
       fi
       ;;
   esac
@@ -374,7 +390,7 @@ place_for_app() {
 # 使っているかもしれない)
 released=""
 keep_release() {
-  local from="$1/Garenne.app" key dir tmp="$apps/.new.$$" f
+  local from="$1/Garenne.app" key dir tmp="$apps/.new.$$" f a b got finder
   if [ ! -d "$from/Contents" ] || [ ! -d "$1/core" ]; then die "リリースを展開したフォルダでない(Garenne.app と core が要る): $1"; fi
   ! plist "$from" GarenneGARENNE_BIN > /dev/null || die "リリースのアプリでない(本体の場所が書いてある): $from"
   key="$(key_of "$from")" || die "アプリの版が読めない: $from"
@@ -383,7 +399,16 @@ keep_release() {
   for f in garenne garenne-pty garenne-vt; do
     codesign --verify "$1/core/bin/$f" 2>/dev/null || die "本体の署名が合わない: $1/core/bin/$f"
   done
+  # いまのアプリより古い版は、新しい版の書いた記録を読めないことがある。向きの違う確かめが要るので、ここでは入れない
+  if [ -e "$app" ] && [ -z "${GARENNE_NO_WAY_BACK:-}" ]; then
+    a="$(plist "$from" CFBundleVersion)" b="$(plist "$app" CFBundleVersion || true)"
+    if [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -t. -k1,1n -k2,2n | tail -1)" = "$b" ]; then
+      die "いまのアプリ($b)より古い版($a)なので、入れない。前に使っていた版に戻すなら $apps/back"
+    fi
+    check "$1/core/bin/garenne" "$app" >&2 || die "置かない。分かったうえで替えるなら GARENNE_NO_WAY_BACK=1"
+  fi
   dir="$apps/$key"
+  [ -e "$dir" ] || fresh="$dir"
   rm -rf "$tmp"
   (umask 077; mkdir -p "$tmp" "$dir")
   for f in core Garenne.app; do
@@ -394,9 +419,22 @@ keep_release() {
     cp -Rc "$1/$f" "$tmp/$f" 2>/dev/null || { rm -rf "${tmp:?}/$f"; cp -R "$1/$f" "$tmp/$f"; } || { rm -rf "$tmp"; die "写せない: $dir"; }
     mv "$tmp/$f" "$dir/$f" || { rm -rf "$tmp"; die "置けない: $dir/$f"; }
   done
-  rm -rf "$tmp"
-  # この版の本体が、ほんとうに動くか(替える前に見る)
+  # 替える前に、この Mac で本体が動くかと、入れた形(隣に core が無い)で Finder から開いたアプリが、この本体を見つけるかを見る。
+  # この口の無い版を動かすと、ふつうに画面が立つので、先に中身で確かめる
   "$dir/core/bin/garenne" --version > /dev/null || die "この Mac で、その版の本体が動かない。まだ何も替えていない"
+  finder=("HOME=$HOME" PATH=/usr/bin:/bin)
+  [ -z "${XDG_DATA_HOME:-}" ] || finder+=("XDG_DATA_HOME=$XDG_DATA_HOME")
+  [ -z "${GARENNE_SWAP_TEST:-}" ] || finder+=("GARENNE_DATA_DIR=$data")
+  mkdir "$tmp/probe"
+  cp -Rc "$dir/Garenne.app" "$tmp/probe/Garenne.app" 2>/dev/null || cp -R "$dir/Garenne.app" "$tmp/probe/Garenne.app"
+  got=""
+  if grep -aqF -- '--print-program-path' "$tmp/probe/Garenne.app/Contents/MacOS/Garenne"; then
+    got="$(env -i "${finder[@]}" "$tmp/probe/Garenne.app/Contents/MacOS/Garenne" --print-program-path garenne 2>/dev/null || true)"
+  fi
+  rm -rf "$tmp"
+  if [ -z "$got" ] || ! [ "$got" -ef "$dir/core/bin/garenne" ]; then
+    die "この版のアプリは、入れた形では自分の本体を見つけられない(20261231.81122 までの版か、データの置き場を GARENNE_DATA_DIR で変えている)。まだ何も替えていない"
+  fi
   released="$dir/Garenne.app"
 }
 
@@ -584,6 +622,7 @@ case "${1:-}" in
     lock
     keep_release "$(absolute "$2")"
     install_app "$released" "$app"
+    fresh=""
     exit
     ;;
 esac

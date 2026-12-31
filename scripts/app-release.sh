@@ -28,8 +28,10 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/garenne-release.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+# タグから引くと、下書きは見つからない
+gh api "repos/$repo/releases/tags/build-$build" --jq .tag_name > /dev/null || die "公開されていない版: $build"
 echo "落とす: $build"
-gh release download "build-$build" --repo "$repo" --dir "$work" --pattern "garenne-$build-*-arm64.tar.gz" || die "落とせない(公開されている版か): $build"
+gh release download "build-$build" --repo "$repo" --dir "$work" --pattern "garenne-$build-*-arm64.tar.gz" || die "落とせない: $build"
 file="$(find "$work" -mindepth 1)"
 [[ "$(basename "$file")" =~ ^garenne-$build-([0-9a-f]{8})-arm64\.tar\.gz$ ]] || die "思った名前のファイルでない: $file"
 short="${BASH_REMATCH[1]}"
@@ -45,5 +47,6 @@ echo "確かめた: main の ${commit:0:7} から、GitHub で作られた"
 mkdir "$work/x"
 tar -C "$work/x" -xzf "$file"
 [ "$(find "$work/x" -mindepth 1 -maxdepth 1)" = "$work/x/garenne-$build" ] || die "思った中身でない"
+mkdir -p "$(dirname "$dest")"
 "$root/scripts/app-swap.sh" install-release "$work/x/garenne-$build" "$dest"
 echo "入れた: $dest(${build})。アプリを終えて(cmd+Q)開き直すと、この版になる"
