@@ -24,9 +24,12 @@ let package = Package(
         // 画面と組になっている本体を探す部品。ウィンドウには触らない
         .target(name: "Packaging"),
         .testTarget(name: "PackagingTests", dependencies: ["Packaging"]),
+        // 下のバーに、どの利用枠を並べるかを決める部品。ウィンドウには触らない
+        .target(name: "UsageBar"),
+        .testTarget(name: "UsageBarTests", dependencies: ["UsageBar"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit", "WindowShot", "Backstage", "Packaging"],
+            dependencies: ["GhosttyKit", "WindowShot", "Backstage", "Packaging", "UsageBar"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
