@@ -65,7 +65,9 @@ final class AnswerState: ObservableObject {
     @Published private(set) var pending: Pending?
     /// 質問の右に、ターミナルを出しているか。答えるときは質問に集中できるように、聞き直すときだけ出す。
     /// 3列は入らない幅では、一覧の代わりに出す
-    @Published private(set) var talking = false
+    @Published private(set) var talking = false { didSet { if !talking { itself = false } } }
+    /// ターミナルで待っているものを選んだので、自分で出したか(質問に移ったら、閉じる)
+    private var itself = false
     /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
     var narrow = false
     /// どの列にいるか(いつも1つだけ。枠で見せる)
@@ -75,13 +77,17 @@ final class AnswerState: ObservableObject {
     @Published private(set) var column = Column.question
     @Published private(set) var spot = Spot.choice(0)
     /// 一覧と質問とターミナルを、3列とも出せる幅か
-    var wide = false
+    var wide = false { didSet { if isOpen, wide != oldValue { follow() } } }
     /// 質問の左の端(ターミナルを出しても動かないことを、画面テストで見る)
     var left: CGFloat = 0
     /// 一覧が見えているか
     var listShown: Bool { wide || (!narrow && !talking) }
-    /// 選んでいるのが、質問でなく、ターミナルで承認などを待っているものか。見るものがターミナルなので、広ければ右に出しておく
-    var waitsInTerminal: Bool { shown == nil && model.waiting.contains { $0.id == picked } }
+    /// ターミナルで承認などを待っているものを選んだら、見るものがターミナルなので、広ければ右に出す(聞き直した回数には数えない)。
+    /// 承認が済んでも、ほかのものを選ぶまでは出しておく
+    private func follow() {
+        let wants = wide && shown == nil && model.waiting.contains { $0.id == picked }
+        if wants, !talking { (talking, itself) = (true, true) } else if !wants, itself, column != .terminal { talking = false }
+    }
     /// ターミナルを出す。閉じていたのを出したときだけ、聞き直した回数に数える。いつも出しておくほうがよいかを、答えた回数(answer)と
     /// 比べて決める。打った中身は残さない
     private func openTalk() {
@@ -219,6 +225,7 @@ final class AnswerState: ObservableObject {
         if let id { skipped.remove(id) }
         spot = home
         toQuestion(keepTalking: true)
+        follow()
         if column == .list, listShown { self.column = .list }
     }
 
@@ -598,7 +605,6 @@ struct AnswerView: View {
         GeometryReader { geo in
             let w = geo.size.width
             let wide = w >= Self.three, list = wide || (w >= Self.two && !state.talking)
-            let terminal = state.talking || (wide && state.waitsInTerminal)
             VStack(spacing: 0) {
                 header
                 Divider()
@@ -610,11 +616,11 @@ struct AnswerView: View {
                     if w >= Self.two || !state.talking {
                         AnswerQuestion(narrow: w < Self.two, model: model)
                             .modifier(ColumnFrame(on: state.column == .question))
-                            .frame(width: !terminal ? nil : wide ? max(400, (w - 280) * 0.42) : w * 0.42)
-                            .frame(maxWidth: terminal ? nil : .infinity)
+                            .frame(width: !state.talking ? nil : wide ? max(400, (w - 280) * 0.42) : w * 0.42)
+                            .frame(maxWidth: state.talking ? nil : .infinity)
                             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minX }) { state.left = $0 }
                     }
-                    if terminal {
+                    if state.talking {
                         AnswerTerminal(model: model).frame(maxWidth: .infinity).modifier(ColumnFrame(on: state.column == .terminal))
                     }
                 }

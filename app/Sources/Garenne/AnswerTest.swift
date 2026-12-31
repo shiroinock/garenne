@@ -253,8 +253,25 @@ extension SelfTest {
                 return v.selectedText ?? ""
             }
             model.sessions[i].activity = AgentStatus(state: "blocked")
+            let asked = talks().count
             st.pick(id)
             await rest(0.3)
+            // 承認などを待っているものは、選ぶと右に出る。⌘[ で閉じられ、質問に移ると閉じる。聞き直した回数には数えない
+            let shown = st.talking
+            key("[", 33, .command)
+            await rest(0.3)
+            let closed = !st.talking
+            st.pick(id)
+            await rest(0.3)
+            model.sessions[i].activity = before
+            await rest(0.3)
+            let stays = st.talking
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            st.pick(asks[0].id)
+            await rest(0.3)
+            check("waiting-opens \(shown) \(closed) \(stays)", shown && closed && stays && !st.talking)
+            st.pick(id)
+            await rest(0.6)
             post(.keyDown, " ", 49)
             for _ in 0..<5 { await rest(0.1); post(.keyDown, "w", 49, again: true) }
             await rest(0.3)
@@ -263,6 +280,7 @@ extension SelfTest {
             post(.keyDown, "v", 9); post(.keyUp, "v", 9)
             await rest(0.4)
             let after = text()
+            check("waiting-not-counted", talks().count == asked)
             check("held keys=\(keys != nil) went=\(went) kept=\(!held.contains("w")) typed=\(after.contains("v"))", went && !held.contains("w") && after.contains("v"))
             // 選択肢の無いものを見ているときの ↑↓ は、前後のものへ
             st.pick(id)
