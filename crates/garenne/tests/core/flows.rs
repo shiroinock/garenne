@@ -187,7 +187,7 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
     assert!(!ok(&l.cli(&["asks"])).contains(&ask(2)));
     // リードが自分で決めたものは、窓口に知らせない
-    assert!(ok(&l.cli_as(Some(&desk), &["inbox"])).contains("済んでいない知らせは無い"));
+    assert!(ok(&l.cli_as(Some(&desk), &["inbox"])).contains("済んでいない通知は無い"));
     let t = task_json(&l, &id);
     let asked: Vec<_> = t["answers"].as_array().unwrap().iter().map(|a| a["ask"].as_str().unwrap()).collect();
     assert_eq!(asked, [ask(1), ask(2)]);
@@ -292,7 +292,7 @@ fn an_answer_on_the_screen_waits_for_someone_to_tell() {
             assert!(got.contains("人が決める") && !got.contains("flow stop"), "{got}");
             break;
         }
-        assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
+        assert!(Instant::now() < until, "通知が来ない: {}", l.log());
         std::thread::sleep(Duration::from_millis(100));
     }
     // リードも窓口もいないときに答えても、あとから立った窓口に、次の段の番より先に届く(届くのは1度だけ)
@@ -409,7 +409,7 @@ fn a_step_that_changes_the_worktree_or_never_ends_does_not_pass() {
     let to = f["told_to"].as_str().unwrap();
     let until = Instant::now() + Duration::from_secs(60);
     while !ok(&l.cli_as(Some(to), &["inbox"])).contains("待っているので、片付けない") {
-        assert!(Instant::now() < until, "知らせが来ない: {}", l.log());
+        assert!(Instant::now() < until, "通知が来ない: {}", l.log());
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -437,9 +437,24 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     for pid in [&f["proc"]["pid"], &f["proc"]["cmd"][0]] {
         wait_dead_within(pid.as_i64().unwrap(), Duration::from_secs(30));
     }
+    // 終わったものを回収する親がいない所(コンテナなど)では、頭の番号が残る。ふつうは、すぐに回収されて消える。
+    // 時間で決めるわけ:回収されるかを、親(PID 1 など)に聞く方法が無い
+    let head = f["proc"]["cmd"][0].as_i64().unwrap() as i32;
+    let until = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(head, 0) } == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let held = unsafe { libc::kill(head, 0) } == 0;
     // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
     l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
-    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    let again = |f: &serde_json::Value| f["status"]["state"] == "running" && f["status"]["run"] == 3;
+    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" || again(f));
+    if again(&g) {
+        // 番号が残っているあいだは使い回されないので、同じグループの子も、流したものだと確かめられる。止めて、聞かずにやり直す
+        assert!(held && !alive(child) && !alive(marked), "{g}");
+        ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+        return;
+    }
     let reason = g["status"]["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
     wait_dead(marked);
@@ -996,7 +1011,7 @@ fn the_screen_shows_what_a_task_was_asked_and_did() {
     // 決めたことだけが増えても、画面が読み直せるように、印が変わる
     while stamp(s.line()["tasks"].as_array().unwrap()) == before {}
     run(&["notify", "--up", "--kind", "report", "撮った: /tmp/x.png"]);
-    run(&["notify", "--up", "--kind", "info", "ただの知らせ"]);
+    run(&["notify", "--up", "--kind", "info", "ただの通知"]);
     ok(&l.cli_as(Some(&desk), &["notify", "--to", &lead, "--kind", "report", "ほかからの報告"]));
 
     let r = s.ask(json!({"op": "task", "task": id}));
@@ -1350,9 +1365,7 @@ fn ci(status: &str, conclusion: &str) -> String {
 
 /// CI の結果とマージできるかを、1度に替える。動いている途中の `gh` は、替える前か後のどちらかだけを読む
 fn swap_ci(dir: impl AsRef<Path>, text: impl AsRef<str>) {
-    let dir = dir.as_ref();
-    std::fs::write(dir.join("ci.new"), text.as_ref()).unwrap();
-    std::fs::rename(dir.join("ci.new"), dir.join("ci")).unwrap();
+    swap(&dir, dir.as_ref().join("ci"), text);
 }
 
 const PR_STEPS: &str = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
@@ -3012,13 +3025,13 @@ fn a_stacked_pr_is_updated_when_everything_below_is_merged() {
         };
         let until = Instant::now() + Duration::from_secs(30);
         while told(&l).is_empty() {
-            assert!(Instant::now() < until, "{id}: 知らせが来ない\n{}", l.log());
+            assert!(Instant::now() < until, "{id}: 通知が来ない\n{}", l.log());
             std::thread::sleep(Duration::from_millis(50));
         }
         assert!(told(&l)[0].contains("向き先が lower"), "{:?}", told(&l));
         std::fs::remove_file(dir.join("base")).unwrap();
         while told(&l).len() < 2 {
-            assert!(Instant::now() < until, "{id}: 取り込みの知らせが来ない\n{}", l.log());
+            assert!(Instant::now() < until, "{id}: 取り込みの通知が来ない\n{}", l.log());
             std::thread::sleep(Duration::from_millis(50));
         }
         let want = if clash { "向き先とぶつかる" } else { "GitHub に頼んだ" };

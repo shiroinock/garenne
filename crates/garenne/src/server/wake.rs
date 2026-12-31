@@ -258,7 +258,7 @@ pub(super) async fn wake_for_reports(core: Arc<Core>) {
         core.wake.reported.notified().await;
         tokio::time::sleep(gather).await;
         if let Err(e) = tell_reported(&core, &mut told).await {
-            eprintln!("garenne: 知らせが届いたことをメインエージェントに知らせられない: {e:#}");
+            eprintln!("garenne: 通知が届いたことをメインエージェントに知らせられない: {e:#}");
         }
     }
 }

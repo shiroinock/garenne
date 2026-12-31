@@ -173,7 +173,7 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
 
     // CLI から届いた知らせの数も、同じ一覧で届く。peek で中身を見ても、済んだことにならない
     ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "見て"]));
-    s.snapshot_until("届いた知らせ", |l| l[0]["status"]["arrived"] == 1);
+    s.snapshot_until("届いた通知", |l| l[0]["status"]["arrived"] == 1);
     let p = s.ask(serde_json::json!({"op": "peek", "session": id}));
     assert_eq!(p["notices"][0]["body"], "見て", "{p}");
     assert_eq!(l.sessions()[0]["status"]["read"], 0);

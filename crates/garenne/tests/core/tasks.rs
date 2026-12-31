@@ -139,13 +139,13 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     // origin(<dir>/origin.git)と同じ owner/repo の URL にする
     let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
     let write_pr = |n: u32, repo: &str, state: &str| {
-        std::fs::write(
+        swap(
+            &dir,
             dir.join(format!("gh-prs/{n}")),
             format!(
                 "{{\"url\":\"https://github.com/{repo}/pull/{n}\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"
             ),
         )
-        .unwrap()
     };
     let pr = |state: &str| write_pr(7, &format!("{owner}/origin"), state);
     pr("OPEN");
@@ -165,7 +165,7 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     git_in(&slot, &["push", "--quiet", "origin", "--delete", &branch]);
     git_in(&slot, &["fetch", "--quiet", "--prune", "origin"]);
     // ただし、新しいファイルが残っていれば、捨ててよいと答えるまで片付けない
-    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    swap(&l.core.dir, slot.join("junk.txt"), "j\n");
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("マージされていない変更") && err(&o).contains("junk.txt"), "{o:?}");
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "merged");
@@ -178,12 +178,12 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     assert!(slot.join("junk.txt").exists());
     let discard = |n: u32| l.cli(&["answer", &format!("{id}/left-{n}"), "discard", "--human", "捨てて"]);
     // 聞いたあとに増えたものは、同じ答えでは捨てない(今の様子で聞き直し、それに答えてもらう)
-    std::fs::write(slot.join("more.txt"), "m\n").unwrap();
+    swap(&l.core.dir, slot.join("more.txt"), "m\n");
     assert!(err(&discard(1)).contains("聞いて"), "聞いたときから変わった");
     assert_eq!(task_json(&l, &id)["discarded"], serde_json::Value::Null);
     ok(&discard(2));
     // 答えたあとに様子が変われば、答えは効かない
-    std::fs::write(slot.join("junk2.txt"), "j\n").unwrap();
+    swap(&l.core.dir, slot.join("junk2.txt"), "j\n");
     let o = l.cli(&["task", "clean", &id]);
     assert!(err(&o).contains("junk2.txt"), "{o:?}");
     ok(&discard(3));
@@ -241,13 +241,13 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
     let owner = dir.file_name().unwrap().to_str().unwrap().to_string();
     let pr = |n: u32, state: &str| {
-        std::fs::write(
+        swap(
+            &dir,
             dir.join(format!("gh-prs/{n}")),
             format!(
                 "{{\"url\":\"https://github.com/{owner}/origin/pull/{n}\",\"state\":\"{state}\",\"headRefOid\":\"{head}\"}}"
             ),
         )
-        .unwrap()
     };
     pr(7, "OPEN");
     ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
@@ -263,7 +263,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
             if let Some(n) = from_core(to, has).into_iter().next() {
                 return n;
             }
-            assert!(Instant::now() < deadline, "{to} に「{has}」の知らせが届かない: {}", l.log());
+            assert!(Instant::now() < deadline, "{to} に「{has}」の通知が届かない: {}", l.log());
             std::thread::sleep(Duration::from_millis(50));
         }
     };
@@ -310,7 +310,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     assert_eq!((&t["answers"][1]["choice"], &t["answers"][1]["by"]), (&"replace".into(), &desk.as_str().into()));
     pr(8, "OPEN");
     ok(&l.cli(&["task", "pr", "link", "--task", &id, "2", "8"]));
-    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    swap(&l.core.dir, slot.join("junk.txt"), "j\n");
     pr(8, "MERGED");
     let q = wait_for(&desk, "junk.txt");
     let body = q["body"].as_str().unwrap();
@@ -332,7 +332,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     assert_eq!((left(), from_core(&desk, "junk.txt").len()), (None, 1));
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
     // 同じ名前のまま中身が変わっても、新しい ID で聞き直して知らせる
-    std::fs::write(slot.join("junk.txt"), "changed\n").unwrap();
+    swap(&l.core.dir, slot.join("junk.txt"), "changed\n");
     wait_for(&desk, &format!("garenne answer {id}/left-2 discard"));
     let second = left().unwrap();
     refused(l.cli(&["answer", &first, "discard", "--human", "捨てて"]), "聞いていない");
@@ -350,7 +350,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     assert!(asks[0]["id"] == second.as_str() && background.contains("試し書き"), "{asks}");
     assert!(slot.join("junk.txt").exists());
     // 上げようとしたときに変わっていれば、古い一覧を人に見せず、聞き直す
-    std::fs::write(slot.join("junk.txt"), "again\n").unwrap();
+    swap(&l.core.dir, slot.join("junk.txt"), "again\n");
     refused(l.cli_as(Some(&desk), &["task", "raise", &second, "要らない"]), "聞いていない");
     let third = left().unwrap();
     assert_eq!(third, format!("{id}/left-3"));
@@ -517,16 +517,16 @@ fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
     let slot = PathBuf::from(t["worktree"].as_str().unwrap());
     let owner = dir.file_name().unwrap().to_str().unwrap();
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
-    std::fs::write(
+    swap(
+        &dir,
         dir.join("gh-prs/7"),
         format!(
             "{{\"url\":\"https://github.com/{owner}/origin/pull/7\",\"state\":\"OPEN\",\"headRefOid\":\"{head}\"}}"
         ),
-    )
-    .unwrap();
+    );
     ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "--task", &id, "本体"]));
     ok(&l.cli_as(Some(&lead), &["task", "pr", "link", "--task", &id, "1", "7"]));
-    std::fs::write(slot.join("junk.txt"), "x\n").unwrap();
+    swap(&l.core.dir, slot.join("junk.txt"), "x\n");
 
     let wait = dir.join("gh-prs/7.wait");
     let c = std::ffi::CString::new(wait.to_str().unwrap()).unwrap();
@@ -572,7 +572,7 @@ fn a_task_with_only_dropped_plans_is_cleaned_only_after_agreeing() {
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
 
     // 片付けを頼んで聞かれ、捨ててよいと答えたら、答えたあとに変更が消えていても片付ける
-    std::fs::write(slot.join("junk.txt"), "j\n").unwrap();
+    swap(&l.core.dir, slot.join("junk.txt"), "j\n");
     assert!(!l.cli(&["task", "clean", &id]).status.success());
     // 画面で答えると、知らせる先(リードと窓口)がいなくても片付け、あとから立った窓口に知らせる
     let mut s = Screen::subscribed(&l.core.dir);

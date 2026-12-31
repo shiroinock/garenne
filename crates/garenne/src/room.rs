@@ -284,7 +284,7 @@ fn judge_mac(l: &Limits, m: &Mac) -> Vec<Lack> {
             out.push(Lack { kind, text });
         }
     };
-    lack(m.pressure != NORMAL, Kind::Memory, format!("メモリの圧力が{}", pressure(m.pressure)));
+    lack(m.pressure != NORMAL, Kind::Memory, format!("メモリプレッシャーが{}", pressure(m.pressure)));
     lack(m.free < l.free, Kind::Memory, format!("空きメモリが {}%({}% 以上で始める)", m.free, l.free));
     let swap = m.swap_mb * 100 / m.memory_mb.max(1);
     let text = format!("スワップがメモリの {swap}%({}% までで始める)", l.swap);
@@ -332,7 +332,7 @@ fn memory(m: Mac) -> Result<Mac> {
     let swap: [u64; 4] = get(c"vm.swapusage")?;
     Ok(Mac {
         free: get::<i32>(c"kern.memorystatus_level")?.try_into().context("空きメモリの割合が負")?,
-        pressure: get::<i32>(c"kern.memorystatus_vm_pressure_level")?.try_into().context("メモリの圧力が負")?,
+        pressure: get::<i32>(c"kern.memorystatus_vm_pressure_level")?.try_into().context("メモリプレッシャーが負")?,
         memory_mb: get::<u64>(c"hw.memsize")? >> 20,
         swap_mb: swap[2] >> 20,
         ..m
