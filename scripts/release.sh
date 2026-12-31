@@ -59,7 +59,19 @@ own_core() {
     got="$(env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin "$app" --print-program-path "$name")"
     [ -n "$got" ] && [ "$got" -ef "$1/core/bin/$name" ] || die "アプリが隣の $name を選ばない: ${got:-見つからない}"
   done
-  echo "アプリは、隣の core の本体を選ぶ"
+  # ~/Applications などに入れた形:隣に core が無く、版のフォルダにある(scripts/app-swap.sh の install-release と同じ置き方)
+  local home key
+  home="$(mktemp -d)"
+  key="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$1/Garenne.app/Contents/Info.plist")-$(cat "$1/Garenne.app/Contents/Info.plist" "$app" | shasum -a 256 | cut -c1-6)"
+  mkdir -p "$home/Applications" "$home/.local/share/garenne/apps/$key"
+  cp -R "$1/Garenne.app" "$home/Applications/Garenne.app"
+  cp -R "$1/core" "$home/.local/share/garenne/apps/$key/core"
+  for name in garenne garenne-pty; do
+    got="$(env -i HOME="$home" PATH=/usr/bin:/bin "$home/Applications/Garenne.app/Contents/MacOS/Garenne" --print-program-path "$name")"
+    [ -n "$got" ] && [ "$got" -ef "$home/.local/share/garenne/apps/$key/core/bin/$name" ] || die "入れた形のアプリが、版のフォルダの $name を選ばない: ${got:-見つからない}"
+  done
+  rm -rf "$home"
+  echo "アプリは、隣の core の本体を選ぶ。入れた形では、版のフォルダの本体を選ぶ"
 }
 
 inspect() {
