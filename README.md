@@ -46,7 +46,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
 garenne start --tier standard --role implement -- "最初のプロンプト"   # エージェントとモデルを、プロファイル(下の「プロファイル」)から引く
-garenne sessions                                          # ID・エージェント・役・様子(running・exited・gone)・作業フォルダ
+garenne sessions                                          # ID・エージェント・役・様子(not-begun・running・exited・gone)・作業フォルダ
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
 ```
@@ -587,9 +587,10 @@ garenne doctor --json
   - `garenne trials` で、残っているものと大きさを出す。消した量は、そのフォルダの `trials.jsonl` に時刻つきで残す。
 - **ディスクの量:** `garenne disk` で、garenne の作業が使っている量(枠・試しの置き場・Claude の一時フォルダ)と、この Mac の空きを出す。Claude と Codex の設定と会話の記録も量るが、予算には数えない。
   - 全部のファイルを見るので時間がかかる。段が終わったときに、前から3時間経っていれば量り、`<データの置き場>/disk.jsonl` に時刻つきで残す。ふだんは最後に量ったものを出し、`--now` で量り直す。空きは、いつもその場で見る。
-  - 線は `$XDG_CONFIG_HOME/garenne/disk.toml` で変える(書かなければ `budget_gb = 100`・`free_gb = 30`)。越えても、仕事は止めない。
+  - 線は `$XDG_CONFIG_HOME/garenne/disk.toml` で変える(書かなければ `budget_gb = 100`・`free_gb = 30`)。越えても、動いている仕事は止めない。
   - 作業が割り当てを越えたら、片付けをきつくする:枠では、組み立ててから3時間(ふだんは6)より古いもののうち、種類ごとに新しい2世代(ふだんは4)と、差分の組み立ての控えの新しい3つ(ふだんは8)を残して消す。試しの置き場と Claude の一時フォルダでは、世代は見ず、組み立てたもののうち3時間より古いものを全部消す(記録と画面の写しは、ディスクが足りなくても早くは消さない)。
   - 空きが足りなければ、もっときつくする(枠は1世代・控え1つ、どこも1時間)。それでも足りなければ、使っていない枠の `target` の量を、大きい順に窓口へ知らせる(7日に1回まで)。`target` を丸ごとは、自動では消さない。空きが分からなければ、きつくしない。
+  - 空きが足りないあいだは、この Mac で重い処理を新しく始めず、列で待たせる(軽いものと、ほかの実行先で流すものは始める)。わけと、あと何 GB 要るかは、`garenne queue` とリソースモニターに出る。空けば、自動で始める。動いているものは止めない。`disk.toml` が読めなければ待たせず、そのことを同じところに出す。待たせたもの・わけ・長さは `disk-wait.jsonl` に残し、`garenne disk` に、この14日の回数を出す。
   - 段が終わるたびに、その仕事の枠と試しの置き場を、そのときの具合に合わせて片付ける。全部の枠をまとめて片付けるのは、段が終わったときと5分ごとに見て、越えていれば(30分に1回まで)。
   - 消すのは、cargo などが作った古いものだけ。組み立てているか、組み立てたものを動かしている枠は、次の回にする。前後の量と空きは、`tight.jsonl` に時刻つきで残す。
   - 枠などが別のディスクにあれば、いちばん少ない空きを出す。読めないフォルダがあれば、その数を添える(その分は、量に入っていない)。
@@ -810,6 +811,7 @@ garenne status idle | done | error | clear
 ```
 
 - 状態の形は、ターミナルの Program Status(OSC 7501)にそろえる。`msg`・`title` は1行に詰め、200 文字で切る。
+- 立てたセッションは、最初の頼みを受け取るまで「まだ始まっていない」と出す(`sessions` では `not-begun`、`task show`・`ticket leads`・`ticket start` の答え・`notify` の答えにも)。ログインやフォルダを信用するかの確かめで止まっているものが、動いているように見えないように。時間では決めず、エージェントの hook が届いたことで進める:プロセスを立てた(`stage` が `spawned`)→ エージェントが始まった(`ready`)→ 最初の頼みを受け取った(`stage` が無くなる)。始まったら、チケットを渡したセッションに知らせる。記録に残すので、本体が起動し直しても戻らない。段の無い、前の版が書いた記録は、始まっているとみなす。シェルのペインで人が立てたものは、人がその画面を見ているので、段を付けない。
 - 本体がセッションを立てるとき、`garenne-pty` が子に `GARENNE_PTY_SOCK`(`garenne-pty` のソケット)と `GARENNE_STATUS_TOKEN`(セッションごとの印)を渡す。`garenne status` は印を添えてソケットに送り、`garenne-pty` は印からセッションを引く。PTY には書かない(エージェントの TUI の出力と入り混じらないように)。
 - garenne のセッションの外や、送れないときは、何もせずに 0 で終わる。引数が違っても 0 で終わる(hook の失敗でエージェントを止めないように)。
 - 子が終わったら、終了コードで `done` か `error` にする(`garenne stop` で止めたものは `done`)。
@@ -1134,9 +1136,11 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**(作りかけ。入れる側はまだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
+- **GitHub で組み立てるリリース**([リリースの一覧](https://github.com/shiroinock/garenne/releases)。入れ方は、それぞれの版に書いてある。新しい版に入れ替える仕組みは、まだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。画面は、`Info.plist` に本体の場所が書いていなければ、隣の `core` の本体を使う(版が同じときだけ)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
+  - 変更点は、前に公開した版からの PR の題で書く(`scripts/release-notes.sh`)。配るものを変えた PR を先に並べ、ほかは畳む。人が公開する前に、画面で書き直してよい。
+  - 下書きは、書ける人にしか見えない。できた印に、その回の成果物 `ready-<版>`(中は `release.json`)を30日置く。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
-  - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマ・シェルの統合・terminfo は、アプリの中に入れる。
+  - GitHub のキャッシュは使わない。外の部品は、決めたハッシュの元のソースか、署名の付いた Nix の公式の置き場から取る。Ghostty のテーマと terminfo は、アプリの中に入れる。シェルの統合は、使わない(`shell-integration = none`)うえに GPL のファイルがあるので、入れない。
   - 置く前に、人の Mac のパスとシークレットの形が無いかを調べる(`scripts/release.sh inspect`)。下書きにする前のファイルも、公開リポジトリなので、GitHub にログインした人なら1日のあいだ取れる。
   - タグの付いた commit のワークフローが動くので、**入れる側で必ず確かめる**:`gh attestation verify <ファイル> --repo shiroinock/garenne --signer-workflow shiroinock/garenne/.github/workflows/release.yml --source-digest <commit> --deny-self-hosted-runners` が通り、その commit が main に入っていること。
 - 本体と持ち手は、`scripts/app.sh` が包むときに `nix build .#garenne` で作ったものを使う(その store の場所を `Info.plist` の独自のキーに書き、画面だけが読む。環境変数にしないので、ペインのシェルには受け継がれない。リポジトリの `result` は、ただの `nix build` で別のものを指すので使わない)。store から消されないように、置き場ごとの GC root を `app/build/roots/` に置く(`app/build` を消すと、`nix store gc` で本体が消えうる。そのときは包み直す)。新しい本体を使うには、包み直す。そこに無くなっていれば、PATH から探す(リポジトリの `result` は探さない)。環境変数 `GARENNE_BIN`・`GARENNE_PTY` があれば、そちらが先。
@@ -1146,6 +1150,11 @@ open app/build/Garenne.app
 - 署名はアドホック(この Mac で動かすだけ)。
 - アイコンは `app/Icon/AppIcon.png`(角を丸めて影を付けた 1024px)から、macOS の `sips`・`iconutil` で `.icns` を作って入れる。元の絵は `app/Icon/artwork.png`(Codex の画像生成で作った。うさぎの巣穴が集まった丘)。
 
+- **前の版に戻す:** `~/.local/share/garenne/apps/back` を流すと、直前まで使っていた版に戻る(もう一度流すと、元の版に戻る)。アプリが壊れて開かなくても、ターミナルから流せる。
+  - `~/Applications` か `/Applications` に置くと、それまでのアプリが `<データの置き場>/apps/<版>/` に、使ったのが新しいものから3つまで残る(本体も、Nix の GC root で一緒に残る。そのときの画面の並びの写しも)。`back --list` で一覧、`back <版>` でその版に。
+  - 戻すと、画面を閉じて開き直し、本体をその版で立て直す。動いているエージェントは、持ち手の中で動き続ける(持ち手は替えない)。アプリが閉じなければ(送れていない答えを見せているときなど)、何も替えずに終わる。そのときは、画面で片付けてから自分でアプリを終えて、もう一度流す。固まっているだけなら `--kill` を付ける。
+  - 置く前と戻す前に、下の「前の版に戻せるか」を出す。失うものがあるか、分からなければ、置くほうは `GARENNE_NO_WAY_BACK=1`、戻すほうは答えるか `--yes` を付けるまで、替えない(新しい版に進むときも、向きに合わせて同じことを見る)。
+  - 試しは `scripts/app-swap-test.sh`(偽のアプリと、一時の置き場で流す。画面は出ない)。
 - **前の版に戻せるか:** `garenne records --compare <前の版の garenne>` が、いまの版の書く記録を前の版が読めるかを言う(戻せる・見えなくなるものがある・失うものがある・分からない)。比べるのは記録の形だけで、記録そのものは読まない。形が同じで意味だけが変わったものは、分からない。形はコードから作り、`schema/records.json` にも書き出す(形を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。PR の差分に出る)。
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。
 - テーマ・シェルの統合・terminfo は、libghostty と同じ固定した版のビルドのリソースを使う(`scripts/ghosttykit.sh` が `$XDG_DATA_HOME/garenne/ghostty/v1.4.0/share` に置く。`GHOSTTY_RESOURCES_DIR` で変えられる)。Ghostty の設定の `initial-command` は効かない(いつも持ち手につなぐ)。

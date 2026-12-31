@@ -92,6 +92,15 @@ impl Level {
     }
 }
 
+/// 設定(`disk.toml`)が読めないわけ
+pub fn bad_config() -> Option<String> {
+    let e = Limits::load().err()?;
+    Some(format!(
+        "ディスクの線が分からないので、空きが足りなくても待たせず、片付けもきつくしない: {}",
+        crate::visible_line(&format!("{e:#}"))
+    ))
+}
+
 /// いまの具合。使っている量は、最後に量ったもの(古すぎれば使わない)、空きは、いまのもの
 pub fn level_now(data: &Path) -> Level {
     if every().is_none() {
@@ -106,10 +115,126 @@ fn judge(limits: Result<Limits>, used: Option<u64>, free: Option<u64>) -> Level 
     match limits {
         Ok(l) => Level::of(used, free, &l),
         Err(e) => {
-            eprintln!("garenne: ディスクの線が分からないので、片付けをきつくしない: {e:#}");
+            // 列が待つあいだ何度も見るので、同じわけは1度だけ書く
+            static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            let why = format!("{e:#}");
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if *said != why {
+                eprintln!("garenne: ディスクの線が分からないので、片付けをきつくしない: {why}");
+                *said = why;
+            }
             Level::Fine
         }
     }
+}
+
+/// 空きが足りなければ、新しい重い仕事を待たせるわけ(あと何 GB 要るかを添える)
+pub fn short(data: &Path) -> Option<String> {
+    if level_now(data) != Level::Low {
+        return None;
+    }
+    Some(short_text(least_free(data)?, Limits::load().ok()?.free_gb))
+}
+
+fn short_text(free: u64, free_gb: u64) -> String {
+    let gb = |b: u64| b as f64 / GB as f64;
+    let need = (free_gb * GB).saturating_sub(free);
+    format!(
+        "ディスクの空きが足りないので、重いものを新しく始めずに待たせている(空き {:.1} GB。あと {:.1} GB 空けば始める)。動いているものは\
+         止めない。作り直せるものは、garenne が片付けている。使っている量は `garenne disk`、線は disk.toml の free_gb",
+        gb(free),
+        gb(need).max(0.1)
+    )
+}
+
+/// 重い処理を待たせた記録の1行(`<データの置き場>/disk-wait.jsonl`)。待たせ始めと、待たせ終わりに1行ずつ
+#[derive(Serialize, Deserialize, Debug)]
+struct Wait {
+    v: u32,
+    at_ms: u64,
+    /// 列での番号(本体を立て直すと、同じものでも変わる)
+    id: u64,
+    /// 頼んだプロセス(本体を立て直して並び直しても、同じ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proc: Option<(u32, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
+    /// 待たせ始めたわけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    /// 待たせ終わったとき、どうなったかと、待たせた長さ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<WaitEnd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_ms: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitEnd {
+    Started,
+    /// 空きは戻ったが、枠が空くのを待っている
+    Freed,
+    /// 待つのをやめた
+    Left,
+}
+
+fn note_wait(data: &Path, line: &Wait) {
+    if let Err(e) = crate::store::append_json(&data.join("disk-wait.jsonl"), line) {
+        eprintln!("garenne: 待たせた記録を書けない: {e:#}");
+    }
+}
+
+pub fn wait_begun(data: &Path, job: &crate::queue::Job, why: &str) {
+    let (cmd, why, task) = (Some(job.cmd.clone()), Some(why.into()), job.task.clone());
+    let at_ms = crate::store::now_ms();
+    note_wait(data, &Wait { v: 1, at_ms, id: job.id, proc: job.proc, cmd, task, why, end: None, held_ms: None });
+}
+
+pub fn wait_ended(data: &Path, id: u64, since: u64, end: WaitEnd) {
+    let at_ms = crate::store::now_ms();
+    let held_ms = Some(at_ms.saturating_sub(since));
+    note_wait(data, &Wait { v: 1, at_ms, id, proc: None, cmd: None, task: None, why: None, end: Some(end), held_ms });
+}
+
+/// `from` からあとに、重い処理を待たせた回数と、合わせた長さ(まだ待っている分の長さは入らない)
+pub fn waits_since(data: &Path, from: u64) -> (usize, u64) {
+    let text = std::fs::read_to_string(data.join("disk-wait.jsonl")).unwrap_or_default();
+    waits_in(&text, from)
+}
+
+fn waits_in(text: &str, from: u64) -> (usize, u64) {
+    /// 並び直しても同じもの。本体が流す段には、プロセスが無いので、タスクとコマンドで見分ける
+    #[derive(PartialEq)]
+    enum Who {
+        Proc((u32, u64)),
+        Step(Option<String>, Option<String>),
+    }
+    struct Held {
+        id: u64,
+        who: Who,
+        from: u64,
+        to: Option<u64>,
+    }
+    let mut all: Vec<Held> = Vec::new();
+    for w in text.lines().filter_map(|l| serde_json::from_str::<Wait>(l).ok()) {
+        let mut open = all.iter_mut().rev().filter(|h| h.to.is_none());
+        let who = w.proc.map_or_else(|| Who::Step(w.task.clone(), w.cmd.clone()), Who::Proc);
+        if w.end.is_some() {
+            if let Some(h) = open.find(|h| h.id == w.id) {
+                h.to = Some(w.at_ms);
+            }
+        } else if let Some(h) = open.find(|h| h.who == who) {
+            // 待っているあいだに本体が替わり、並び直した
+            h.id = w.id;
+        } else {
+            all.push(Held { id: w.id, who, from: w.at_ms, to: None });
+        }
+    }
+    let all: Vec<_> = all.iter().filter(|h| h.to.unwrap_or(h.from) >= from).collect();
+    (all.len(), all.iter().filter_map(|h| Some(h.to?.saturating_sub(h.from.max(from)))).sum())
 }
 
 /// きつく片付けた記録の1行(`<データの置き場>/tight.jsonl`)
@@ -517,6 +642,29 @@ mod tests {
             assert!(more.built > less.built);
         }
         assert!(c.units >= 1 && c.incremental >= 1);
+        let t = short_text(29 * GB, 30);
+        assert!(t.contains("空き 29.0 GB。あと 1.0 GB 空けば"), "{t}");
+    }
+
+    /// 本体が替わっても1回と数え、長さは、見ている期間に入る分だけ
+    #[test]
+    fn waits_are_counted_once() {
+        let begin = |at: u64, id: u64, pid: u32| {
+            format!("{{\"v\":1,\"at_ms\":{at},\"id\":{id},\"proc\":[{pid},1],\"cmd\":\"c\"}}\n")
+        };
+        let end =
+            |at: u64, id: u64| format!("{{\"v\":1,\"at_ms\":{at},\"id\":{id},\"end\":\"started\",\"held_ms\":1}}\n");
+        let text = [begin(100, 1, 7), begin(200, 5, 7), begin(210, 6, 8), end(250, 5), end(260, 6)].concat();
+        assert_eq!(waits_in(&text, 0), (2, 150 + 50));
+        assert_eq!(waits_in(&text, 240), (2, 10 + 20));
+        assert_eq!(waits_in(&text, 255), (1, 5));
+        // 段は、プロセスが無くても、同じタスクの同じコマンドなら続き
+        let step = |at: u64, id: u64, cmd: &str| {
+            format!("{{\"v\":1,\"at_ms\":{at},\"id\":{id},\"task\":\"t\",\"cmd\":\"{cmd}\"}}\n")
+        };
+        let text = [step(100, 1, "a"), step(200, 5, "a"), end(250, 5), step(300, 6, "b"), end(310, 6)].concat();
+        assert_eq!(waits_in(&text, 0), (2, 150 + 10));
+        assert_eq!((waits_in(&begin(100, 1, 7), 0), waits_in(&begin(100, 1, 7), 101)), ((1, 0), (0, 0)));
     }
 
     #[test]
