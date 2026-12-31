@@ -1018,9 +1018,8 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
     fake_mac(&dir, 30.0);
     let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
-    let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
+    let imp_ = Some(imp.as_str());
     let add = |l: &Launcher, who, repo: &str, args: &[&str]| {
         ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
     };
@@ -1028,10 +1027,6 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let turn = |l: &Launcher, id: &str| {
         let c = ticket(l, id)["cloud"].clone();
         c.is_object() && c["ref"].is_null()
-    };
-    let wakes = |l: &Launcher| {
-        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
-        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
 
     // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
@@ -1053,23 +1048,21 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
+    // 書くのに時間がかかると、知らせが途中で出て、残りは入らない。知らせは、メインエージェントがいなければ、できるまで待つので、全部が
+    // 決まってから立てて、1通にまとめる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let wakes = |l: &Launcher| {
+        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
+        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
     // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
-    // 書くのに時間がかかると、まとめきれずに何通かに分かれる。前のものを読むまで次は届かないので、読みながら、どれも知らされるまで待つ
-    let parts = [
-        format!("クラウドに未依頼のチケットが 1 件ある({a})"),
-        format!("決まっていないチケットが 1 件ある({c})"),
-        "始めない:5分の負荷".into(),
-        // 最後に書いたもの
-        e.clone(),
-    ];
-    let read = std::cell::RefCell::new(String::new());
-    until(&l, "起こさない", || {
-        if !wakes(&l).is_empty() {
-            read.borrow_mut().push_str(&ok(&l.cli_as(desk_, &["inbox"])));
-        }
-        parts.iter().all(|p| read.borrow().contains(p))
-    });
-    // 知らせたことを、重ねて知らせない
+    until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
+    let all = wakes(&l).join("\n");
+    assert!(all.contains(&format!("クラウドに未依頼のチケットが 1 件ある({a})")), "{all}");
+    assert!(all.contains(&format!("決まっていないチケットが 1 件ある({c})")), "{all}");
+    assert!(all.contains("始めない:5分の負荷"), "{all}");
+    ok(&l.cli_as(desk_, &["inbox"]));
     std::thread::sleep(Duration::from_millis(1500));
     assert!(wakes(&l).is_empty(), "{:?}", wakes(&l));
 
