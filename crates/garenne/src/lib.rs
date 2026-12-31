@@ -147,6 +147,14 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(|d| d.join("garenne"))
 }
 
+/// 呼んだ人の環境 `env` での、人が書く設定の置き場。`env` に書いてなければ、自分の環境と同じ
+pub fn config_dir_of(env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
+    let dir = |k: &str| env.get(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = dir("HOME").filter(|h| absolute_env("HOME").is_none_or(|own| own != *h));
+    let theirs = dir("XDG_CONFIG_HOME").or_else(|| home.map(|h| h.join(".config")));
+    theirs.map(|d| d.join("garenne")).or_else(config_dir)
+}
+
 /// 人が書く設定のファイルを読む。無ければ None。途中のフォルダも含めて、リンクはあるのに先が無いときは断る
 /// (書いたはずの設定が、黙って消えないように)
 pub(crate) fn read_setting(p: &std::path::Path) -> anyhow::Result<Option<String>> {
