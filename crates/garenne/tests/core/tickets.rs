@@ -1033,9 +1033,12 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     };
 
     // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
-    refused(l.cli_as(imp_, &["ticket", "add", "X", "--cwd", repo, "--place", "anywhere"]), "人と窓口だけ");
+    refused(
+        l.cli_as(imp_, &["ticket", "add", "X", "--cwd", repo, "--place", "anywhere"]),
+        "人とメインエージェントだけ",
+    );
     let own = add(&l, imp_, repo, &["Own", "--place", "mac"]);
-    refused(l.cli_as(imp_, &["ticket", "edit", &own, "--place", "undecided"]), "人と窓口だけ");
+    refused(l.cli_as(imp_, &["ticket", "edit", &own, "--place", "undecided"]), "人とメインエージェントだけ");
     ok(&l.cli_as(imp_, &["ticket", "cancel", &own]));
 
     let body = "/Users/me/x.md を読む";
@@ -1087,7 +1090,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
 
     // 書いたら、未依頼でなくなるが、手元には渡さず、上限にも数える。書けるのは人と窓口だけ
     let sent = ["ticket", "cloud", &a, "--sent", "session_1", "--branch", "o/x"];
-    refused(l.cli_as(imp_, &sent), "人と窓口だけ");
+    refused(l.cli_as(imp_, &sent), "人とメインエージェントだけ");
     ok(&l.cli_as(desk_, &sent));
     let got = ticket(&l, &a);
     assert_eq!((&got["cloud"]["ref"], &got["cloud"]["branch"]), (&"session_1".into(), &"o/x".into()));

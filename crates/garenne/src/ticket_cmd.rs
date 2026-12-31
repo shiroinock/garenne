@@ -648,7 +648,7 @@ fn print_leads(l: &Leads, names: &Names) {
     }
     if !l.cloud.is_empty() {
         println!(
-            "\nクラウドに未依頼のチケット: {} 件(手元のリードには渡さない。`garenne ticket cloud <ID>`)",
+            "\nクラウドに未依頼のチケット: {} 件(手元のタスクリードには渡さない。`garenne ticket cloud <ID>`)",
             l.cloud.len()
         );
         l.cloud.iter().for_each(|t| print_line(t, &[], names));

@@ -7970,7 +7970,7 @@
       "rewritten": true
     },
     {
-      "label": "窓口に知らせかけている回",
+      "label": "メインエージェントに知らせかけている回",
       "light": [],
       "line": 0,
       "name": "wake-telling.json",

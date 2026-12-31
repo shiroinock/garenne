@@ -185,7 +185,7 @@ pub fn give_ticket(c: &Caller) -> Result<()> {
 /// 直してよいセッションなら、だれでも)
 pub fn place_ticket(c: &Caller, place: crate::cloud::Where) -> Result<()> {
     if place != crate::cloud::Where::Mac && !runs_tickets(c) {
-        bail!("どこでもできると付ける・決まっていないに戻すのは、人と窓口だけ");
+        bail!("どこでもできると付ける・決まっていないに戻すのは、人とメインエージェントだけ");
     }
     Ok(())
 }
@@ -193,7 +193,7 @@ pub fn place_ticket(c: &Caller, place: crate::cloud::Where) -> Result<()> {
 /// クラウドに頼む文を取る・頼んだと書く・手元に戻すのを頼んでよいか
 pub fn cloud_ticket(c: &Caller) -> Result<()> {
     if !runs_tickets(c) {
-        bail!("クラウドに頼む文を取る・頼んだと書く・手元に戻すのは、人と窓口だけ");
+        bail!("クラウドに頼む文を取る・頼んだと書く・手元に戻すのは、人とメインエージェントだけ");
     }
     Ok(())
 }

@@ -116,7 +116,7 @@ async fn try_wake(core: &Arc<Core>, gap: u64) -> Option<Duration> {
         let (fresh, withdrawn, ready, last) = look.await?;
         // 設定などが読めなくても、手元に渡せるもののことは知らせる
         let (turns, told, limit) = turns.await.unwrap_or_else(|e| {
-            eprintln!("garenne: クラウドに頼むチケットを、窓口に知らせられない: {e:#}");
+            eprintln!("garenne: クラウドに頼むチケットを、メインエージェントに知らせられない: {e:#}");
             Default::default()
         });
         // 手元のリードに渡せるもののことも知らせるか

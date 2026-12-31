@@ -812,7 +812,7 @@ fn not_in_cloud(t: &Ticket) -> Result<()> {
         None => "クラウドに頼む文を渡した(セッションの番号は、まだ書かれていない)",
     };
     bail!(
-        "チケット {0} は、{now}ので、手元のリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
+        "チケット {0} は、{now}ので、手元のタスクリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
         t.id
     );
 }
