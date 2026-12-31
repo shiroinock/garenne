@@ -1150,7 +1150,7 @@ fn the_purpose_is_the_ticket_of_the_workflow() {
     let give = |title: &str, body: &str| {
         let repo = slot.to_str().unwrap();
         let t = ok(&l.cli(&["ticket", "add", title, "--cwd", repo, "--body", body])).trim().to_string();
-        crate::harness::allow_without_conditions(&l, &t);
+        allow_without_conditions(&l, &t);
         ok(&l.cli(&["ticket", "give", &t, "--to", &id, "--why", "x"]));
         t
     };
@@ -1181,7 +1181,7 @@ fn the_purpose_keeps_the_tickets_held_since_the_start() {
     answer_review(&l, &[]);
     let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let (a, b) = (add("Alpha"), add("Beta"));
-    crate::harness::allow_without_conditions(&l, &a);
+    allow_without_conditions(&l, &a);
     let id = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let own = PathBuf::from(task_json(&l, &id)["worktree"].as_str().unwrap());
     commit(&own, "a.txt");
@@ -1198,7 +1198,7 @@ fn the_purpose_keeps_the_tickets_held_since_the_start() {
     const UNSURE: &str = "どれのための変更かは記録に無く";
     // 始めたときに1枚なら、あとから足されても変わらない
     let f = start();
-    crate::harness::allow_without_conditions(&l, &b);
+    allow_without_conditions(&l, &b);
     ok(&l.cli(&["ticket", "give", &b, "--to", &id, "--why", "x"]));
     let p = finish(f);
     assert!(p.contains("> Alpha") && !p.contains("Beta") && !p.contains(UNSURE), "{p}");
@@ -1210,7 +1210,7 @@ fn the_purpose_keeps_the_tickets_held_since_the_start() {
     assert!(!p.contains("候補 3"), "{p}");
     // 済んだ Alpha の写しは、もう候補にしない。始める前に担当が無ければ、足されたものだけを目的と決めつけない
     let c = add("Gamma");
-    crate::harness::allow_without_conditions(&l, &c);
+    allow_without_conditions(&l, &c);
     ok(&l.cli(&["ticket", "give", &c, "--to", &id, "--why", "x"]));
     let p = finish(start());
     assert!(!p.contains("Alpha") && p.contains("候補 1:\n> Beta") && p.contains("候補 2:\n> Gamma"), "{p}");
@@ -1218,7 +1218,7 @@ fn the_purpose_keeps_the_tickets_held_since_the_start() {
     ok(&l.cli(&["ticket", "done", &c]));
     let f = start();
     let d = add("Delta");
-    crate::harness::allow_without_conditions(&l, &d);
+    allow_without_conditions(&l, &d);
     ok(&l.cli(&["ticket", "give", &d, "--to", &id, "--why", "x"]));
     let p = finish(f);
     assert!(p.contains("候補 1:\n> Alpha") && p.contains("候補 2:\n> Delta") && !p.contains("候補 3"), "{p}");
@@ -1926,7 +1926,7 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
             let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
             let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
             *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
-            crate::harness::allow_without_conditions(&l, &ticket.borrow());
+            allow_without_conditions(&l, &ticket.borrow());
             ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
         });
         let ticket = ticket.into_inner();
@@ -1972,7 +1972,7 @@ fn a_cancel_is_not_lost_when_the_core_dies_right_after_it() {
         let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
         let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
         *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
-        crate::harness::allow_without_conditions(&l, &ticket.borrow());
+        allow_without_conditions(&l, &ticket.borrow());
         ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
     });
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
@@ -2007,7 +2007,7 @@ fn a_refused_act_keeps_the_consent() {
         let slot = task_json(&l, id)["worktree"].as_str().unwrap().to_string();
         let t = ok(&l.cli_at(Path::new(&slot), None, &["ticket", "add", "題"], &[]));
         *ticket.borrow_mut() = t.split_whitespace().find(|w| w.starts_with("tk-")).unwrap().to_string();
-        crate::harness::allow_without_conditions(&l, &ticket.borrow());
+        allow_without_conditions(&l, &ticket.borrow());
         ok(&l.cli(&["ticket", "give", &ticket.borrow(), "--to", id, "--why", "x"]));
     });
     let ticket = ticket.into_inner();
@@ -2798,8 +2798,8 @@ fn a_waiting_lead_takes_one_more_ticket() {
     let repo = task_json(&l, &a)["repo"].as_str().unwrap().to_string();
     let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", &repo])).trim().to_string();
     let (first, second) = (add("Beta"), add("Gamma"));
-    crate::harness::allow_without_conditions(&l, &first);
-    crate::harness::allow_without_conditions(&l, &second);
+    allow_without_conditions(&l, &first);
+    allow_without_conditions(&l, &second);
     let take = |id: &str| l.cli_at(&slot, Some(&lead), &["ticket", "take", id, "--why", "CI を待つあいだ"], &[]);
     let refused = |o: std::process::Output, why: &str| {
         assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
@@ -3095,7 +3095,7 @@ fn a_pr_is_linked_to_the_plan_it_was_made_from() {
     run(&["task", "pr", "plan", "先の題", "--body-file", body.to_str().unwrap(), "--task", &id]);
     let repo = dir.join("proj");
     let ticket = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo.to_str().unwrap()])).trim().to_string();
-    crate::harness::allow_without_conditions(&l, &ticket);
+    allow_without_conditions(&l, &ticket);
     ok(&l.cli(&["ticket", "give", &ticket, "--to", &id, "--why", "x"]));
     swap_ci(&dir, ci("IN_PROGRESS", ""));
     std::fs::write(dir.join("making"), "").unwrap();

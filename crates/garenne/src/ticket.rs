@@ -986,12 +986,13 @@ impl Tickets {
         }
     }
 
-    /// 書いてから、メモリの姿に当てる
+    /// 完了条件(と、main で確かめた結果)を、まとめて差し替える
     pub(crate) fn conditions(&mut self, id: &str, conditions: Box<crate::conditions::Conditions>) -> Result<Ticket> {
         self.get(id)?;
         self.record(id, Event::Conditions { id: id.into(), conditions })
     }
 
+    /// 書いてから、メモリの姿に当てる
     fn record(&mut self, id: &str, ev: Event) -> Result<Ticket> {
         self.write(ev)?;
         self.get(id).cloned()

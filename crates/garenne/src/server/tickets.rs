@@ -170,33 +170,11 @@ pub(super) async fn ticket_op(
     from: Option<String>,
     screen: bool,
 ) -> Result<Response> {
-    if let TicketAct::Check { id } = act {
-        access::give_ticket(&caller(core, &from).await?)?;
-        let t = get(core, &id).await?;
-        let old = t.conditions.context("完了条件が無い")?;
-        let mut next = old.clone();
-        let next = tokio::task::spawn_blocking(move || -> Result<_> {
-            next.check(Path::new(&t.repo))?;
-            Ok(next)
-        })
-        .await??;
-        let _one = core.giving.lock().await;
-        access::give_ticket(&caller(core, &from).await?)?;
-        let checked = with_tickets(core, move |ts| {
-            if ts.get(&id)?.conditions.as_ref() != Some(&old) {
-                bail!("実行中に完了条件が変わった。確かめ直す")
-            }
-            ts.conditions(&id, next)
-        })
-        .await?;
-        core.touch();
-        checked.require_conditions()?;
-        return Ok(Response { ok: true, ..Default::default() });
-    }
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen, Origin::default()).await;
     }
     let act = match act {
+        TicketAct::Check { id } => return check_conditions(core, id, from).await,
         TicketAct::CloudPrompt { id, said, again } => return ask_cloud(core, id, said, again, None, from).await,
         TicketAct::CloudSent { id, session, branch, said } => {
             let sent = (check_name(session, "セッションの番号")?, check_name(branch, "ブランチの名前")?);
@@ -239,6 +217,31 @@ pub(super) async fn ticket_op(
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
     ticket_change(core, act, from, screen, origin).await
+}
+
+/// 完了条件を origin/main で確かめて、結果を残す。時間がかかるので `giving` の鍵の外で動かし、書く前に、条件が変わっていないかを見る
+async fn check_conditions(core: &Arc<Core>, id: String, from: Option<String>) -> Result<Response> {
+    access::give_ticket(&caller(core, &from).await?)?;
+    let t = get(core, &id).await?;
+    let old = t.conditions.context("完了条件が無い")?;
+    let mut next = old.clone();
+    let next = tokio::task::spawn_blocking(move || -> Result<_> {
+        next.check(Path::new(&t.repo))?;
+        Ok(next)
+    })
+    .await??;
+    let _one = core.giving.lock().await;
+    access::give_ticket(&caller(core, &from).await?)?;
+    let checked = with_tickets(core, move |ts| {
+        if ts.get(&id)?.conditions.as_ref() != Some(&old) {
+            bail!("実行中に完了条件が変わった。確かめ直す")
+        }
+        ts.conditions(&id, next)
+    })
+    .await?;
+    core.touch();
+    checked.require_conditions()?;
+    Ok(Response { ok: true, ..Default::default() })
 }
 
 /// 「どこでも」を付けるときに残す、origin の GitHub の名前と番号(分からなければ無し)
@@ -305,7 +308,6 @@ async fn change(
 ) -> Result<Response> {
     let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     match act {
-        TicketAct::Check { .. } => unreachable!(),
         TicketAct::Conditions { id, items, human, why } => {
             access::give_ticket(&who)?;
             if human.is_some() && !who.human() {
@@ -324,7 +326,10 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
-        TicketAct::Order { .. } | TicketAct::CloudPrompt { .. } | TicketAct::CloudSent { .. } => unreachable!(),
+        TicketAct::Order { .. }
+        | TicketAct::Check { .. }
+        | TicketAct::CloudPrompt { .. }
+        | TicketAct::CloudSent { .. } => unreachable!(),
         TicketAct::Leads => {
             let l = leads(core).await?;
             // 窓口が、これを見て待つと決めることがある
@@ -547,8 +552,8 @@ async fn change(
                     );
                 }
             }
-            // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、元に戻す
             old.check_worker(&lead)?;
+            // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、元に戻す
             let to = Assignee { task: task.clone(), lead: Some(lead.clone()), added: true };
             let mut m = moved(State::Assigned, &from, Some(why.clone()), said);
             m.assignee = Some(to);

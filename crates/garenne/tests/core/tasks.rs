@@ -652,7 +652,7 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     let ((a, lead, slot_a), (b, other, slot_b)) = (new("Alpha"), new("「頼みが読めない」を調べる"));
     let ticket = |title: &str, task: &str| {
         let id = ok(&l.cli(&["ticket", "add", title, "--cwd", repo.to_str().unwrap()])).trim().to_string();
-        crate::harness::allow_without_conditions(&l, &id);
+        allow_without_conditions(&l, &id);
         ok(&l.cli(&["ticket", "give", &id, "--to", task, "--why", "x"]));
         id
     };

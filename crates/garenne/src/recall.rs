@@ -44,7 +44,7 @@ fn off(now: State) -> Option<&'static str> {
 
 /// チケット `k` が、仕事 `t` のいまの PR に関わりうるか:PR かワークフローに書いてあるものと、渡したことのあるもの(書かずに、同じ PR で
 /// 直していることがある)
-pub(crate) fn of(t: &TaskRec, k: &Ticket) -> bool {
+fn of(t: &TaskRec, k: &Ticket) -> bool {
     let plan = t.flow.as_ref().and_then(|f| f.pr.as_ref());
     let plan = t.prs.iter().filter(|p| plan.is_some() && p.url.as_ref() == plan);
     let named =
@@ -83,6 +83,12 @@ pub fn settled(t: &TaskRec, tickets: &Tickets, head: &str) -> bool {
         let seen = |r: &Refused| r.tickets.as_ref() == Some(&w) && r.allowed.as_deref() == Some(head);
         t.refused_merge.as_ref().is_some_and(seen)
     })
+}
+
+/// `head` のマージを頼む直前に:この仕事に関わりうるチケットの完了条件が、main で確かめてあるか(完了条件の無いものは見ない)
+pub fn conditions_checked(t: &TaskRec, tickets: &Tickets) -> Result<()> {
+    let mut all = tickets.all().into_iter().filter(|k| k.conditions.is_some() && of(t, k));
+    all.try_for_each(Ticket::require_conditions)
 }
 
 #[cfg(test)]

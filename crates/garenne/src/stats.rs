@@ -1071,9 +1071,9 @@ pub fn print(r: &Report) {
         println!("    残りの {} 種類\t{}({})", names.len() - SHOWN, rest(v), rest(old));
     }
     println!("    うち、同じコマンドの流し直し\t{}({})", length(v.spent.repeated_ms), length(old.spent.repeated_ms));
-    for key in n.auxiliary.keys().chain(b.auxiliary.keys()).collect::<std::collections::BTreeSet<_>>() {
-        let count = |v: &Numbers| v.auxiliary.get(key).copied().unwrap_or_default();
-        println!("補助の完了条件 {key}\t{}({})", count(n), count(b));
+    let count = |m: &BTreeMap<String, usize>, k: &str| m.get(k).copied().unwrap_or(0);
+    for key in n.auxiliary.keys().chain(b.auxiliary.keys()).collect::<BTreeSet<_>>() {
+        println!("補助の完了条件 {key}\t{}({})", count(&n.auxiliary, key), count(&b.auxiliary, key));
     }
     println!("\n流れ(回数\t真ん中)");
     for (what, s, old) in [
@@ -1087,7 +1087,6 @@ pub fn print(r: &Report) {
     }
     println!("  止められた・失敗した副エージェントの数\t{}({})", n.subagents_cut, b.subagents_cut);
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
-    let count = |m: &BTreeMap<String, usize>, k: &str| m.get(k).copied().unwrap_or(0);
     let mut why: Vec<&String> = n.permits.keys().chain(b.permits.keys()).collect::<BTreeSet<_>>().into_iter().collect();
     why.sort_by_key(|k| std::cmp::Reverse(count(&n.permits, k)));
     for k in why {

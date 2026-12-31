@@ -1,10 +1,13 @@
 //! チケットの完了条件と、着手前の main で確かめた結果。
 use crate::{github, ticket::Ticket, worktree::run};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{path::Path, process::Command, time::Duration};
+use std::{cell::OnceCell, path::Path, process::Command, time::Duration};
+
+/// git・展開・スクリプトの、それぞれの時間切れ
+const LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -54,11 +57,8 @@ impl Conditions {
         for item in &items {
             match item {
                 Condition::Script { script } => ensure!(!script.trim().is_empty(), "スクリプトが空"),
-                Condition::Test { name } => {
-                    line(name.clone())?;
-                }
-                Condition::Pr { url } => {
-                    line(url.clone())?;
+                Condition::Test { name: s } | Condition::Pr { url: s } => {
+                    line(s.clone())?;
                 }
                 Condition::Human { check, reason }
                 | Condition::Ai { check, reason }
@@ -106,11 +106,13 @@ impl Conditions {
     pub fn check(&mut self, repo: &Path) -> Result<()> {
         ensure!(!self.items.is_empty(), "完了条件が無い");
         let git = crate::worktree::git_command(repo, &["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
-        let main = run(git, "origin/main", Some(Duration::from_secs(5)))?;
+        let main = run(git, "origin/main", Some(LIMIT))?;
+        // CI のログは大きいので、テストの条件がいくつあっても、1回だけ取る
+        let ci_log = OnceCell::new();
         let results = self
             .items
             .iter()
-            .map(|item| item.evaluate(repo, &main).unwrap_or_else(|e| Outcome::Unavailable(format!("{e:#}"))))
+            .map(|item| item.evaluate(repo, &main, &ci_log).unwrap_or_else(|e| Outcome::Unavailable(format!("{e:#}"))))
             .collect();
         self.run = Some(Baseline { main, hash: self.hash()?, results });
         Ok(())
@@ -143,7 +145,7 @@ impl Ticket {
 }
 
 impl Condition {
-    fn evaluate(&self, repo: &Path, main: &str) -> Result<Outcome> {
+    fn evaluate(&self, repo: &Path, main: &str, ci_log: &OnceCell<Result<String, String>>) -> Result<Outcome> {
         match self {
             Self::Script { script } => script_on_main(repo, main, script),
             Self::Pr { url } => {
@@ -157,33 +159,8 @@ impl Condition {
                 })
             }
             Self::Test { name } => {
-                let at = github::origin(repo)?.to_string();
-                let runs = github::gh(
-                    repo,
-                    &[
-                        "run",
-                        "list",
-                        "-R",
-                        &at,
-                        "--branch",
-                        "main",
-                        "--commit",
-                        main,
-                        "--event",
-                        "push",
-                        "--workflow",
-                        "ci.yml",
-                        "--limit",
-                        "1",
-                        "--json",
-                        "databaseId,status",
-                    ],
-                )?;
-                let runs: serde_json::Value = serde_json::from_str(&runs)?;
-                ensure!(runs[0]["status"] == "completed", "main の CI が終わっていない");
-                let id = runs[0]["databaseId"].as_u64().context("CI の番号が無い")?.to_string();
-                let log = github::gh(repo, &["run", "view", &id, "-R", &at, "--log"])?;
-                test_result(&log, name)
+                let log = ci_log.get_or_init(|| github::main_ci_log(repo, main).map_err(|e| format!("{e:#}")));
+                test_result(log.as_deref().map_err(|e| anyhow!("{e}"))?, name)
             }
             _ => Ok(Outcome::Auxiliary),
         }
@@ -206,58 +183,44 @@ fn test_result(log: &str, name: &str) -> Result<Outcome> {
 
 // 作業中のファイルと .git は渡さない。隔離できない場合も実行できなかったものとする。
 fn script_on_main(repo: &Path, main: &str, script: &str) -> Result<Outcome> {
-    use std::os::unix::fs::DirBuilderExt;
-    let temp = std::env::temp_dir().canonicalize()?.join(crate::process::new_mark()?);
-    std::fs::DirBuilder::new().mode(0o700).create(&temp)?;
-    let result = (|| {
-        let tree = temp.join("tree");
-        std::fs::create_dir(&tree)?;
-        let archive = temp.join("main.tar");
-        let mut git = crate::worktree::git_command(repo, &["archive", "--format=tar", "-o"]);
-        git.arg(&archive).arg(main);
-        let limit = Some(Duration::from_secs(5));
-        run(git, "main の取得", limit)?;
-        let mut tar = Command::new("tar");
-        tar.current_dir(&tree).arg("-xf").arg(&archive);
-        run(tar, "main の展開", limit)?;
-        let mut cmd = sandbox(&tree);
-        // 隔離の開始に失敗したときの終了コードと、条件が成立しなかったときの 1 を区別する。
-        cmd.current_dir(&tree).env_clear().env("PATH", "/usr/bin:/bin").args([
-            "/bin/sh",
-            "-c",
-            r#"/bin/sh -ec "$1"
+    let temp = crate::discard::Made::new(&std::env::temp_dir().canonicalize()?, "garenne-condition")?;
+    let tree = temp.path().join("tree");
+    std::fs::create_dir(&tree)?;
+    let archive = temp.path().join("main.tar");
+    let mut git = crate::worktree::git_command(repo, &["archive", "--format=tar", "-o"]);
+    git.arg(&archive).arg(main);
+    run(git, "main の取得", Some(LIMIT))?;
+    let mut tar = Command::new("tar");
+    tar.current_dir(&tree).arg("-xf").arg(&archive);
+    run(tar, "main の展開", Some(LIMIT))?;
+    let mut cmd = sandbox(&tree);
+    // 隔離の開始に失敗したときの終了コードと、条件が成立しなかったときの 1 を区別する。
+    cmd.current_dir(&tree).env_clear().env("PATH", "/usr/bin:/bin").args([
+        "/bin/sh",
+        "-c",
+        r#"/bin/sh -ec "$1"
 case $? in
 0) printf '\nok';;
 1) printf '\nfailed';;
 *) exit 2;;
 esac"#,
-            "check",
-            script,
-        ]);
-        let answer = temp.join("stdout");
-        let files =
-            crate::runner::Files { output: &temp.join("stderr"), input: None, answer: Some(&answer), shrink: false };
-        let started = std::time::Instant::now();
-        let (end, left) = crate::runner::supervise(
-            cmd,
-            files,
-            64 * 1024,
-            None,
-            |_| {},
-            || started.elapsed() >= Duration::from_secs(5),
-        )?;
-        ensure!(end == crate::runner::Ended::Exit(0) && left.is_empty(), "完了条件を実行できない({end:?})");
-        let out = std::fs::read_to_string(answer)?;
-        let (text, status) = out.rsplit_once('\n').context("終了コードが無い")?;
-        let evidence = text.chars().take(512).collect();
-        match status {
-            "ok" => Ok(Outcome::Holds(evidence)),
-            "failed" => Ok(Outcome::Fails(evidence)),
-            _ => bail!("終了コードが不明"),
-        }
-    })();
-    std::fs::remove_dir_all(temp)?;
-    result
+        "check",
+        script,
+    ]);
+    let answer = temp.path().join("stdout");
+    let files =
+        crate::runner::Files { output: &temp.path().join("stderr"), input: None, answer: Some(&answer), shrink: false };
+    let started = std::time::Instant::now();
+    let (end, left) = crate::runner::supervise(cmd, files, 64 * 1024, None, |_| {}, || started.elapsed() >= LIMIT)?;
+    ensure!(end == crate::runner::Ended::Exit(0) && left.is_empty(), "完了条件を実行できない({end:?})");
+    let out = std::fs::read_to_string(answer)?;
+    let (text, status) = out.rsplit_once('\n').context("終了コードが無い")?;
+    let evidence = text.chars().take(512).collect();
+    match status {
+        "ok" => Ok(Outcome::Holds(evidence)),
+        "failed" => Ok(Outcome::Fails(evidence)),
+        _ => bail!("終了コードが不明"),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

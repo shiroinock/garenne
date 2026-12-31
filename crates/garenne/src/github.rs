@@ -5,7 +5,7 @@
 
 use crate::task::PrState;
 use crate::worktree::{git, git_within, without_login};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::path::Path;
 use std::process::Command;
@@ -114,7 +114,7 @@ pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
     origin(dir)
 }
 
-pub(crate) fn gh(dir: &Path, args: &[&str]) -> Result<String> {
+fn gh(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new(std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into()));
     cmd.current_dir(dir).args(args).env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0");
     crate::worktree::run(
@@ -230,6 +230,17 @@ pub fn scheduled_runs(dir: &Path, file: &str) -> Result<(Slug, Vec<crate::runs::
     let args = [&args[..], &["--json", "number,databaseId,status,conclusion"]].concat();
     let runs = serde_json::from_str(&gh(dir, &args)?).context("gh の実行の一覧が読めない")?;
     Ok((at, runs))
+}
+
+/// main の `commit` の CI(`ci.yml`)の、終わった回のログ
+pub fn main_ci_log(dir: &Path, commit: &str) -> Result<String> {
+    let repo = origin(dir)?.to_string();
+    let args = ["run", "list", "-R", &repo, "--branch", "main", "--commit", commit, "--event", "push"];
+    let args = [&args[..], &["--workflow", "ci.yml", "--limit", "1", "--json", "databaseId,status"]].concat();
+    let runs: serde_json::Value = serde_json::from_str(&gh(dir, &args)?)?;
+    ensure!(runs[0]["status"] == "completed", "main の CI が終わっていない");
+    let id = runs[0]["databaseId"].as_u64().context("CI の番号が無い")?.to_string();
+    gh(dir, &["run", "view", &id, "-R", &repo, "--log"])
 }
 
 /// 取り消しの PR のブランチの名前(`revert-<番号>-…`)と、本文(`Reverts owner/repo#<番号>`)から、元の PR の番号を読む

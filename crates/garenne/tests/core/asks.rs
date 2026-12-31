@@ -297,9 +297,9 @@ fn the_header_names_the_ticket_the_question_is_about() {
     let name = repo.file_name().unwrap().to_str().unwrap();
     let add = |t: &str| ok(&l.cli(&["ticket", "add", t, "--cwd", repo.to_str().unwrap()])).trim().to_string();
     let (first, second) = (add("はじめの仕事"), add("値段の並べ方"));
-    crate::harness::allow_without_conditions(&l, &first);
+    allow_without_conditions(&l, &first);
     let task = ok(&l.cli(&["ticket", "start", &first, "--why", "x"])).trim().to_string();
-    crate::harness::allow_without_conditions(&l, &second);
+    allow_without_conditions(&l, &second);
     ok(&l.cli(&["ticket", "give", &second, "--to", &task, "--why", "x"]));
     let show: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["task", "show", &task, "--json"]))).unwrap();
     let own = std::path::PathBuf::from(show["worktree"].as_str().unwrap());
