@@ -217,6 +217,32 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
+/// メインエージェントの役を持ったことのあるセッションと、持っていたあいだ(始まりから、終わりの前まで)。止まっただけでは終わりと
+/// しない(止まったあとに届いた知らせも、人に向けたものなので)。ほかのセッションに移すか、役を付け替えたら終わる
+pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<String, Vec<(u64, u64)>> {
+    let mut out: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut now: Option<(String, u64)> = None;
+    for (_, l) in crate::since::rows::<Line>("sessions", raw, LINE_VERSION, lost) {
+        let (id, role) = match l.ev {
+            // 立て直しの行には役が無いことがあり、あとで付け直す。役が無いだけでは終わりとしない
+            Event::Started(r) if r.role.is_some() => (r.id, r.role),
+            Event::Role { id, role } => (id, role),
+            _ => continue,
+        };
+        let (desk, mine) = (role == Some(Role::Desk), now.as_ref().is_some_and(|(n, _)| *n == id));
+        if desk != mine {
+            if let Some((was, from)) = now.take() {
+                out.entry(was).or_default().push((from, l.at_ms));
+            }
+            now = desk.then_some((id, l.at_ms));
+        }
+    }
+    if let Some((id, from)) = now {
+        out.entry(id).or_default().push((from, u64::MAX));
+    }
+    out
+}
+
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
 pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeMap<String, SessionRec> {
     let mut list = BTreeMap::new();
@@ -567,6 +593,8 @@ pub struct Launch<'a> {
     pub exe: &'a Path,
     /// Claude Code の mod のフォルダ
     pub claude_mod: Option<&'a Path>,
+    /// 場面ごとの手順を渡す引数([`crate::skills::hand`])
+    pub skills: &'a [String],
     /// 状態を送る先(持ち手のソケット)と印。Codex には、シェルの環境を絞られても届くよう、引数でも渡す
     pub status: Option<(&'a str, &'a str)>,
     /// 読むだけの道具で立てる(レビューの役。Claude Code だけ)
@@ -578,6 +606,7 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
     let adapter = Adapter::of(l.agent);
     let mut v = adapter.command.clone();
     v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
+    v.extend(l.skills.iter().cloned());
     match l.agent {
         Agent::Claude if l.read_only => v.extend(read_only_args()),
         Agent::Claude => v.extend(l.rules.into_iter().flat_map(|r| ["--append-system-prompt".into(), r.into()])),
@@ -884,6 +913,12 @@ pub fn find_claude_mod(exe: &Path) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("GARENNE_CLAUDE_MOD").map(PathBuf::from) {
         return (p.is_absolute() && ok(&p)).then_some(p);
     }
+    bundled_mod(exe)
+}
+
+/// 本体と一緒に入っている mod のフォルダ(`GARENNE_CLAUDE_MOD` を見ない)
+pub fn bundled_mod(exe: &Path) -> Option<PathBuf> {
+    let ok = |p: &Path| p.join(".claude-plugin/plugin.json").is_file();
     let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
     let bin = exe.parent()?;
     let share = bin.join("../share/garenne/mods/garenne-claude");
@@ -924,6 +959,7 @@ mod tests {
             rules: None,
             exe,
             claude_mod: Some(m),
+            skills: &[],
             status: Some(("/s.sock", "tok")),
             read_only: false,
         }

@@ -165,7 +165,14 @@ pub enum TaskAct {
         can_word: bool,
     },
     /// 人への質問 `ask` の、題と短い説明を書く
-    Word { ask: String, question: String, body: String },
+    Word {
+        ask: String,
+        question: String,
+        body: String,
+        /// 言葉の検査ができなかったわけ(サーバーが付ける)
+        #[serde(skip)]
+        unchecked: Option<String>,
+    },
     /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
     Clean,
     /// ワークフロー `name` を始める(進めているものがあれば断る)。`def` は定義の TOML(呼び手が見つけて確かめたものを
@@ -502,6 +509,15 @@ pub enum Op {
     // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
+    // Since も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす(人だけができる)
+    Since {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        act: Option<crate::since::MarkAct>,
+        /// このタスクのものだけ
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+    },
     // Begun も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)が、最初の頼みを受け取った(Claude Code の mod と Codex の hook が送る。2回めからは何もしない)
     Begun,
@@ -681,6 +697,9 @@ pub struct Response {
     /// SetRole と Start の答え:窓口を付けたときに、窓口から外れたセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unassigned: Option<String>,
+    /// Since の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<crate::since::Since>,
     /// 立てた・知らせを置いた相手が、まだ最初の頼みを受け取っていないなら、その段(Start・Ticket の Start・Notify の答え)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<crate::session::Stage>,

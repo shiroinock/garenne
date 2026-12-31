@@ -86,6 +86,14 @@ const FEATURES: &[Known] = &[
         about: |t| Some(!crate::places::over_ssh(t)?.is_empty()),
         places: crate::far::places,
     },
+    Known {
+        feature: crate::terms::setup,
+        steps: crate::terms::STEPS,
+        // 質問のたびに使うので、設定を外したときだけ出す
+        unused: |_, _, _| None,
+        about: |_| Some(true),
+        places: crate::terms::places,
+    },
 ];
 
 /// 1つの機能の、使っている様子と、片付けたところ
@@ -591,7 +599,7 @@ mod tests {
     }
 
     /// 設定のフォルダから読むもののうち、人の好みを書くだけのもの(外に作るものは無く、消せば既定に戻る)
-    const PLAIN: [&str; 10] = [
+    const PLAIN: [&str; 11] = [
         "cloud.toml",
         "disk.toml",
         "merge.toml",
@@ -599,6 +607,7 @@ mod tests {
         "profiles.toml",
         "queue.toml",
         "routines",
+        "runs.toml",
         "scope.toml",
         "tickets.toml",
         "workflows",

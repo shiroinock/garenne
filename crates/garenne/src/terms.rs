@@ -1,263 +1,204 @@
-//! 使わないと決めた言葉(docs/terms.toml)が、人への質問に無いかを見る。
+//! 使わないと決めた言葉が、人への質問に無いかを、外のコマンド(term-check)に聞く。
 //!
-//! 同じ表を、差分で足した行には scripts/terms.py が使う。言葉の数え方は、両方で同じにする。
+//! コマンドと言葉の一覧の場所は、`$XDG_CONFIG_HOME/garenne/terms.toml` に人が書く。無ければ、検査しない。判定はコマンドがする。garenne は、
+//! 一覧も、言葉の見分け方も持たない。呼ぶのは、サーバーが質問を受け取る所だけ。
 
 use crate::proto::{Op, TaskAct};
-use anyhow::{Context, Result, bail, ensure};
+use crate::setup::{Feature, Step, made};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-/// ビルドのときに入れる
-const TABLE: &str = include_str!("../../../docs/terms.toml");
+/// 時間で決めるわけ:止まったコマンドは、待っても終わるか分からない。ふつうは 0.3 秒もかからない
+const WAIT: Duration = Duration::from_secs(5);
 
-/// 「」の中を見ないのは、この長さ(字)まで。長いものは、引用でなく自分の文とみなす
-const QUOTE: usize = 20;
-
-#[derive(Deserialize, Debug)]
-#[serde(deny_unknown_fields)]
-struct Table {
-    term: Vec<Term>,
-}
+/// 読む答えの長さ。途中で切れると、見つかったのに判定できないことになるので、質問の長さの上限より、ずっと長くする
+const MAX: u64 = 4 << 20;
 
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
-struct Term {
-    avoid: String,
-    instead: String,
-    /// 当たっても直さない場合
-    ok: Vec<String>,
-    /// 数える所を絞る(無ければ、どこでも数える)
-    kind: Option<Kind>,
+struct Setting {
+    /// term-check の実行ファイル
+    command: String,
+    /// 使わない言葉の一覧(Markdown)
+    list: String,
 }
 
-#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum Kind {
-    /// 1つの言葉として使ったときだけ(前が漢字・カタカナでなく、後ろに助詞・句読点・行の終わりが続くとき)
-    Alone,
-    /// 名詞として使ったときだけ(後ろに助詞・句読点・行の終わりが続くとき)
-    Noun,
-}
-
-fn parse(text: &str) -> Result<Vec<Term>> {
-    let table: Table = toml::from_str(text).context("用語の表を読めない")?;
-    ensure!(!table.term.is_empty(), "用語の表が空");
-    let mut seen = BTreeSet::new();
-    for t in &table.term {
-        ensure!(!t.avoid.trim().is_empty() && !t.instead.trim().is_empty(), "用語の表に、空の言葉がある");
-        ensure!(t.ok.iter().all(|o| o.contains(&t.avoid)), "用語の表の「{}」の ok に、その言葉が入っていない", t.avoid);
-        ensure!(seen.insert(&t.avoid), "用語の表に「{}」が2回ある", t.avoid);
-    }
-    Ok(table.term)
-}
-
-/// 重なるものも含めた、出てくる所(バイト)
-fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
-    text.char_indices().map(|(i, _)| i).filter(move |i| text[*i..].starts_with(word)).map(move |i| (i, i + word.len()))
-}
-
-/// 漢字かカタカナ(前にあれば、別の言葉の途中)
-fn joined(c: char) -> bool {
-    matches!(c, '一'..='龠' | '々' | 'ァ'..='ヶ' | 'ー')
-}
-
-fn katakana(c: char) -> bool {
-    matches!(c, 'ァ'..='ヴ' | 'ー')
-}
-
-impl Term {
-    fn is_in(&self, text: &str) -> bool {
-        let fine: Vec<_> = self.ok.iter().flat_map(|o| places(text, o)).collect();
-        let whole = self.avoid.chars().all(katakana);
-        places(text, &self.avoid).any(|(a, b)| {
-            let inside = fine.iter().any(|(x, y)| *x <= a && b <= *y);
-            let part = whole && (text[..a].ends_with(katakana) || text[b..].starts_with(katakana));
-            // 後ろに来てよい、ひらがなの助詞。文字でないもの(句読点・空白・行の終わり)は、どれもよい
-            let next = |particles: &str| {
-                text[b..].chars().next().is_none_or(|c| !c.is_alphanumeric() && !joined(c) || particles.contains(c))
-            };
-            let used = match self.kind {
-                None => true,
-                Some(Kind::Alone) => !text[..a].ends_with(joined) && next("のをがにはでともへやかよだな"),
-                // 「や・か・よ・だ・な」は、動詞の続き(〜しやすい・〜しながら)と見分けられない
-                Some(Kind::Noun) => next("をがはのにでともへ"),
-            };
-            !inside && !part && used
-        })
+pub fn setup() -> Feature {
+    Feature {
+        id: "terms".into(),
+        name: "人への質問の、言葉の検査".into(),
+        files: vec!["terms.toml".into()],
+        data: vec![],
+        by_hand: None,
+        made: vec![made(
+            "command",
+            "term-check のコマンド",
+            "設定に `command` で書いた場所",
+            "`nix build` の `--out-link` で作ったリンクなら、リンクを消す(中身は、次の Nix の掃除で消える)。言葉の一覧は、ほかでも使っているなら消さない。",
+        )],
     }
 }
 
-/// バッククォートの中と、「」で引用した短い言葉を除く。閉じていないものは残す(書き忘れで、あとの文を見落とさないように)
-fn own_words(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(i) = rest.find(['`', '「']) {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let (open, end) = if rest.starts_with('`') {
-            let n = rest.len() - rest.trim_start_matches('`').len();
-            (n, closing(&rest[n..], n).map(|e| n + e))
-        } else {
-            let n = '「'.len_utf8();
-            let inner = rest[n..].split(['「', '」', '\n']).next().unwrap_or_default();
-            let closed = rest[n + inner.len()..].starts_with('」') && inner.chars().count() <= QUOTE;
-            (n, closed.then(|| n + inner.len() + '」'.len_utf8()))
-        };
-        // 前後の文字がつながって、別の言葉にならないように
-        out.push(' ');
-        rest = &rest[end.unwrap_or(open)..];
-    }
-    out + rest
+/// 用意の手順(`docs/setup/terms.md` に書き出す)
+pub const STEPS: &[Step] = &[
+    Step {
+        makes: &["command"],
+        how: "検査のコマンドを作る。リンクの場所は、消えないところなら、どこでもよい。
+
+```sh
+nix build github:shiroinock/agent-plugins#term-check --out-link ~/.local/share/term-check
+```",
+    },
+    Step {
+        makes: &["terms.toml"],
+        how: "`~/.config/garenne/terms.toml` に、コマンドと、使わない言葉の一覧の場所を書く。一覧は `- 言葉 → 代わり` を並べた Markdown。次の質問から検査する。
+
+```toml
+command = \"~/.local/share/term-check/bin/term-check\"
+list = \"~/.claude/terms.md\"
+```",
+    },
+];
+
+/// 設定に書いてある、コマンドの場所
+pub fn places(text: &str) -> Vec<String> {
+    let set = toml::from_str::<Setting>(text).ok();
+    set.map(|s| s.command).filter(|c| crate::setup::is_path(c)).into_iter().collect()
 }
 
-/// `n` 個のバッククォートで閉じる所の終わり。3つより少なければ、同じ行の中だけを見る
-fn closing(text: &str, n: usize) -> Option<usize> {
-    let text = if n < 3 { text.split('\n').next().unwrap_or_default() } else { text };
-    let mut at = 0;
-    while let Some(i) = text[at..].find('`') {
-        let run = text[at + i..].len() - text[at + i..].trim_start_matches('`').len();
-        at += i + run;
-        if run == n {
-            return Some(at);
+/// 人への質問なら、使わない言葉が無いかを見る。あれば、代わりの言葉を示して断る。判定できなければ、質問は通し、そのわけを返す
+pub async fn check(op: &Op, data: &Path) -> Result<Option<String>> {
+    let parts = texts(op);
+    let Some(path) = crate::config_dir().map(|d| d.join("terms.toml")).filter(|_| !parts.is_empty()) else {
+        return Ok(None);
+    };
+    let text = match crate::read_setting(&path) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Ok(None),
+        Err(e) => return Ok(Some(told(&format!("設定の terms.toml を{e:#}")))),
+    };
+    let data = data.to_path_buf();
+    let asked = {
+        let input = joined(&parts);
+        tokio::task::spawn_blocking(move || ask(&text, &input, &data)).await?
+    };
+    match asked {
+        Err(why) => Ok(Some(told(&format!("{why:#}")))),
+        Ok(found) if found.is_empty() => Ok(None),
+        Ok(found) => {
+            let line = |f: &Found| format!("- {}の「{}」→ {}", place(&parts, f.start), f.term, f.instead);
+            bail!(
+                "質問を出していない。使わないと決めた言葉がある:\n{}\n書き直して、もう一度聞く。言葉そのものを指すときは、その言葉だけを「」で引用する",
+                found.iter().map(line).collect::<Vec<_>>().join("\n")
+            )
         }
     }
-    None
 }
 
-/// 人への質問なら、使わないと決めた言葉が無いかを見る。送る側と、サーバーの両方で見る(どちらかが前のバージョンでも、見落とさない)
-pub fn check_op(op: &Op) -> Result<()> {
+fn told(why: &str) -> String {
+    let why: String = crate::visible_line(why).chars().take(300).collect();
+    format!("言葉の検査ができなかった({why})")
+}
+
+/// 人が読む文と、その項目の名前。人への質問でなければ、空
+fn texts(op: &Op) -> Vec<(&'static str, String)> {
+    let own = |v: Vec<(&'static str, &String)>| v.into_iter().map(|(n, t)| (n, t.clone())).collect();
     match op {
-        Op::Ask { question, background, detail, blocks, choices, effects, .. } => check_question(
-            [("質問", question.as_str())]
-                .into_iter()
-                .chain(choices.iter().map(|c| ("選択肢", c.as_str())))
-                .chain(effects.iter().map(|e| ("効果", e.as_str())))
-                .chain(detail.iter().map(|d| ("くわしいこと", d.as_str())))
-                .chain(background.iter().map(|b| ("背景", b.as_str())))
-                .chain(blocks.iter().map(|b| ("止まるもの", b.as_str()))),
-        ),
-        Op::AskPermit { draft, .. } => check_question(draft.texts()),
+        Op::Ask { question, background, detail, blocks, choices, effects, .. } => own([("質問", question)]
+            .into_iter()
+            .chain(choices.iter().map(|c| ("選択肢", c)))
+            .chain(effects.iter().map(|e| ("効果", e)))
+            .chain(blocks.iter().map(|b| ("止まるもの", b)))
+            .chain(background.iter().map(|b| ("背景", b)))
+            .chain(detail.iter().map(|d| ("くわしいこと", d)))
+            .collect()),
+        Op::AskPermit { draft, .. } => draft.texts().map(|(n, t)| (n, t.to_string())).into(),
         // ワークフローが止まったことを人に聞く文(`garenne task word`)
-        Op::TaskAct { act: TaskAct::Word { question, body, .. }, .. } => {
-            check_question([("質問", question.as_str()), ("説明", body.as_str())])
-        }
-        _ => Ok(()),
+        Op::TaskAct { act: TaskAct::Word { question, body, .. }, .. } => own(vec![("質問", question), ("説明", body)]),
+        _ => Vec::new(),
     }
 }
 
-/// 人への質問の文(名前と中身の並び)に使わない言葉があれば、代わりの言葉を示して断る
-pub fn check_question<'a>(parts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<()> {
-    // 表が壊れていれば、見ないまま送らずに断る
-    let terms = parse(TABLE)?;
-    let mut bad = Vec::new();
-    for (name, text) in parts {
-        let text = own_words(text);
-        let hits = terms.iter().filter(|t| t.is_in(&text));
-        bad.extend(hits.map(|t| format!("- {name}の「{}」→ {}", t.avoid, t.instead)));
+/// 項目のあいだ。段落を分けて、前の項目の言葉とつながらないように
+const GAP: &str = "\n\n";
+
+/// 1回で聞けるように、1つの文にする
+fn joined(parts: &[(&'static str, String)]) -> String {
+    parts.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(GAP)
+}
+
+/// 先頭から `at` 文字目が、どの項目か
+fn place(parts: &[(&'static str, String)], at: usize) -> &'static str {
+    let mut end = 0;
+    for (name, t) in parts {
+        end += t.chars().count() + GAP.len();
+        if at < end {
+            return name;
+        }
     }
-    if bad.is_empty() {
-        return Ok(());
+    parts.last().map_or("", |(n, _)| n)
+}
+
+#[derive(Deserialize)]
+struct Found {
+    term: String,
+    instead: String,
+    /// 文字の位置(バイトではない)
+    start: usize,
+}
+
+/// コマンドに聞く。判定できなければ、そのわけ
+fn ask(setting: &str, input: &str, data: &Path) -> Result<Vec<Found>> {
+    #[derive(Deserialize)]
+    struct Answer {
+        findings: Vec<Found>,
     }
-    bail!(
-        "質問を出していない。使わないと決めた言葉がある(docs/terms.toml):\n{}\n書き直して、もう一度聞く。言葉そのものを指すなら、「」({QUOTE} 字まで)かバッククォートで囲む",
-        bad.join("\n")
-    )
+    let set: Setting = toml::from_str(setting).context("terms.toml の形が違う")?;
+    let (command, list) = (home(&set.command)?, home(&set.list)?);
+    if !command.is_file() {
+        bail!("コマンドが無い:{}", command.display());
+    }
+    let mut cmd = std::process::Command::new(command);
+    cmd.arg("--terms").arg(list).arg("--json");
+    let a = crate::auth::ask_with(cmd, input.as_bytes(), data, crate::auth::Limit::new(WAIT).long(MAX))
+        .map_err(anyhow::Error::msg)?;
+    // 0 は無い、1 はある、ほかは判定できない
+    let found = serde_json::from_slice::<Answer>(&a.out).map(|v| v.findings);
+    match (a.code, found) {
+        (Some(0), Ok(v)) if v.is_empty() => Ok(v),
+        (Some(1), Ok(v)) if !v.is_empty() => Ok(v),
+        (Some(0 | 1), _) => bail!("コマンドの答えの形が違う"),
+        (code, _) => {
+            let code = code.map_or("シグナル".into(), |c| c.to_string());
+            bail!("コマンドが失敗した(終了コード {code}):{}", String::from_utf8_lossy(&a.err).trim())
+        }
+    }
+}
+
+fn home(path: &str) -> Result<PathBuf> {
+    let full = match path.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME").context("HOME が無い")?).join(rest),
+        None => path.into(),
+    };
+    if !full.is_absolute() {
+        bail!("場所は、絶対パスか ~/ で書く:{path}");
+    }
+    Ok(full)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // このファイルも scripts/terms.py の検査を通るよう、使わない言葉は文字の番号で書く
-    const BRANCH: &str = "\u{679d}";
-    const LEAD: &str = "\u{30ea}\u{30fc}\u{30c9}";
-
-    fn bad(text: &str) -> bool {
-        check_question([("質問", text)]).is_err()
-    }
-
     #[test]
-    fn every_term_in_the_bundled_table_is_found_and_its_exceptions_are_not() {
-        for t in parse(TABLE).unwrap() {
-            let e = check_question([("選択肢", format!("これは、{}の話", t.avoid).as_str())]).unwrap_err().to_string();
-            assert!(e.contains("選択肢の") && e.contains(&t.avoid) && e.contains(&t.instead), "{e}");
-            for o in &t.ok {
-                assert!(!bad(o), "{o}");
-            }
-        }
-        // カタカナ語の中は数えない
-        assert!(!bad(&format!("タスク{LEAD}・ス{LEAD}・ス{LEAD}ー")) && bad(&format!("この{LEAD}に")));
-        assert!(bad(&format!("{BRANCH}分かれした{BRANCH}")));
-    }
-
-    #[test]
-    fn a_narrowed_term_is_found_only_where_it_stands_as_a_word() {
-        let (version, fix) = ("\u{7248}", "\u{76f4}\u{3057}");
-        for text in [
-            format!("前の{version}に戻す"),
-            format!("新しい{version}"),
-            format!("{version}\nを"),
-            format!("{fix}を頼む"),
-            format!("どの{version}?"),
-            format!("古い{version} "),
-            format!("この{version}から"),
-            format!("古い{version}\r\n"),
-        ] {
-            assert!(bad(&text), "{text}");
-        }
-        for text in [
-            format!("出{version}の話"),
-            format!("{version}権の話"),
-            format!("{fix}て送る"),
-            format!("やり{fix}を頼む"),
-            format!("{fix}ながら"),
-            format!("{fix}やすい"),
-        ] {
-            assert!(!bad(&text), "{text}");
-        }
-    }
-
-    #[test]
-    fn only_short_quotes_and_closed_code_are_left_out() {
-        let b = BRANCH;
-        let long = "あ".repeat(QUOTE);
-        for text in [
-            format!("「{b}」と呼ぶ"),
-            format!("「「{b}」」"),
-            format!("`git {b}`"),
-            format!("``a`{b}``"),
-            format!("```\n{b}\n```\n"),
-        ] {
-            assert!(!bad(&text), "{text}");
-        }
-        for text in [
-            format!("「{long}{b}」"),
-            format!("「{b}"),
-            format!("「a\n{b}」"),
-            format!("`{b}"),
-            format!("`a\n{b}`"),
-            format!("`a`{b}`b`"),
-            format!("「a」{b}「b」"),
-        ] {
-            assert!(bad(&text), "{text}");
-        }
-    }
-
-    #[test]
-    fn a_broken_table_is_refused() {
-        let good = "avoid = \"a\"\ninstead = \"b\"\nok = []\n";
-        assert!(parse(&format!("[[term]]\n{good}")).is_ok());
-        for text in [
-            String::new(),
-            "term = []".into(),
-            "[[term]]\navoid = \"a\"\ninstead = \"b\"\n".into(),
-            format!("[[term]]\n{good}more = 1\n"),
-            format!("[[term]]\n{good}kind = \"any\"\n"),
-            "[[term]]\navoid = \"\"\ninstead = \"b\"\nok = []\n".into(),
-            "[[term]]\navoid = \"a\"\ninstead = \"b\"\nok = [\"c\"]\n".into(),
-            format!("[[term]]\n{good}[[term]]\n{good}"),
-        ] {
-            assert!(parse(&text).is_err(), "{text}");
+    fn a_finding_is_told_by_the_item_it_is_in() {
+        let parts = vec![("質問", "色は".to_string()), ("選択肢", "赤".to_string()), ("背景", "長い話".to_string())];
+        let all = joined(&parts);
+        for (word, name) in [("色", "質問"), ("赤", "選択肢"), ("長い", "背景"), ("話", "背景")] {
+            let at = all[..all.find(word).unwrap()].chars().count();
+            assert_eq!(place(&parts, at), name, "{word}");
         }
     }
 }

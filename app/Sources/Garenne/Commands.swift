@@ -1,38 +1,8 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
-/// 操作のキー(⌘⇧D など)。メニューに付けるものと、パレットに出す文を、同じところから作る
-struct CommandKey {
-    let key: KeyEquivalent
-    let modifiers: EventModifiers
-
-    init(_ key: Character, _ modifiers: EventModifiers = .command) { (self.key, self.modifiers) = (KeyEquivalent(key), modifiers) }
-
-    /// メニューと同じ並び(⌃⌥⇧⌘)の文
-    var label: String {
-        [(EventModifiers.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
-            .filter { modifiers.contains($0.0) }.map(\.1).joined() + String(key.character).uppercased()
-    }
-}
-
-/// 操作を使うところ
-enum AppSpot: String, CaseIterable {
-    case terminal = "ターミナル", viewer = "ビューワー", answer = "答えるモード", kanban = "看板", overview = "ワークスペースの一覧"
-    static let everywhere = Set(allCases)
-}
-
-/// キーを割り当てた操作でない技(⌘クリックなど)。パレットからは使えない。操作とキーの一覧(チートシート)を作るときに出すもので、
-/// まだどこにも出していない
-struct AppTip: Identifiable {
-    let id: String
-    let title: String
-    let about: String
-    /// どうするか(「⌘ を押しながらクリック」など)
-    let how: String
-    let spots: Set<AppSpot>
-}
-
-/// 画面の操作の1つ。メニューとコマンドパレット(⌘⇧P)の両方が、`Commands.all` から作る(片方だけに足し忘れないように)
+/// 画面の操作の1つ。メニュー・コマンドパレット(⌘⇧P)・ショートカットの一覧(⌘/)のどれも、`Commands.all` から作る(片方だけに足し忘れないように)
 @MainActor
 struct AppCommand: Identifiable {
     /// パレットの分け方。上から、この順に並べる
@@ -57,8 +27,14 @@ struct AppCommand: Identifiable {
     let words: String
     /// 題の横に添える、いまの様子(ワークスペースの名前など)
     var detail: () -> String? = { nil }
+    /// 使った時刻を、記録に残さない(読んでいない出来事:人がいつ席にいたかの記録になるので)
+    var unlogged = false
     /// 入り切りするものの、いまの様子
     var isOn: (() -> Bool)?
+    /// ショートカットの一覧で、同じ名前のものを1行にまとめる
+    var series: String?
+    /// 答えるモードでは別のことをするキーの、そのときの名前。ショートカットの一覧に出す
+    var inAnswer: (() -> String?) = { nil }
     /// いま使えるか。パレットでは薄く出し、選べなくする(どのキーかは見えるように)。メニューはいつも押せる
     /// (止めると、そのキーがターミナルに入るので)
     var isReady: () -> Bool = { true }
@@ -71,15 +47,6 @@ struct AppCommand: Identifiable {
 enum Commands {
     static let all: [AppCommand] = sessions + panes + workspaces + app
 
-    static let tips: [AppTip] = [
-        AppTip(id: "select-in-program", title: "マウスを受けるプログラムの中で選ぶ", about: "Codex のように、引いても選べないものの中の文を選ぶ",
-               how: "⇧ を押しながら引く", spots: [.terminal]),
-        AppTip(id: "open-link", title: "リンクやファイルを開く", about: "ターミナルに出ているファイルの場所を、ビューワーで開く",
-               how: "⌘ を押しながらクリック", spots: [.terminal]),
-        AppTip(id: "zoom-image", title: "画像を拡大・縮小する", about: "ビューワーの画像を、指の動きに合わせて拡大・縮小する",
-               how: "ピンチ", spots: [.viewer]),
-    ]
-
     static func at(_ place: AppCommand.Place) -> [AppCommand] { all.filter { $0.place == place } }
 
     private static let sessions: [AppCommand] = [
@@ -91,6 +58,8 @@ enum Commands {
                    words: "こたえるもーど しつもんにこたえる answer questions") { _ in AnswerState.shared.toggle() },
         AppCommand(id: "kanban", title: KanbanText.title, about: "チケットを5列に並べて、窓いっぱいに出す", group: .session, place: .sessions, key: CommandKey("j", [.command, .shift]),
                    words: "かんばん kanban") { _ in KanbanState.shared.toggle() },
+        AppCommand(id: "slides", title: SlidesText.title, about: "最後に読んだ所から後に起きたことを、仕事ごとに1枚ずつめくる", group: .session, place: .sessions, key: CommandKey("u", [.command, .shift]),
+                   words: "よんでいないできごと かみしばい slides unread catch up", unlogged: true) { _ in SlidesState.shared.toggle() },
         AppCommand(id: "routines", title: RoutineText.title, about: "決めた時刻にチケットを書く作業を、看板で見る。オン・オフもここで", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
                    words: "ていきのさぎょう るーちん routines schedule recurring") { _ in KanbanState.shared.toggleRoutines() },
         AppCommand(id: "desk", title: "メインエージェントに戻る", about: "メインエージェントのセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),
@@ -105,6 +74,8 @@ enum Commands {
                    words: "こーでっくすをたてる start new codex agent") { _ in SessionsModel.shared.start(.codex) },
         AppCommand(id: "phone", title: PhoneState.menuTitle, about: "スマホのアプリをつなぐための窓を出す", group: .session, place: .sessionSettings,
                    words: "すまほにつなぐ phone mobile") { $0(id: PhoneState.window) },
+        AppCommand(id: "skills", title: SkillsState.menuTitle, about: "skill のインストール・更新と、どこに何が入っているかを見る", group: .session, place: .sessionSettings,
+                   words: "えーじぇんとにいれるもの すきる いんすとーる skill install update plugin") { $0(id: SkillsState.window) },
         AppCommand(id: "notify", title: "答えを待っているときに通知する", about: "答えを待っているものがあると、macOS の通知を出す", group: .session, place: .sessionSettings,
                    words: "こたえをまっているときにつうちする notifications alert", isOn: { Notifier.isOn }) { _ in
             let on = !Notifier.isOn
@@ -115,7 +86,7 @@ enum Commands {
 
     private static let panes: [AppCommand] = [
         AppCommand(id: "split-right", title: "右に分ける", about: "手前のペインを左右に分け、右にシェルを開く", group: .pane, place: .new, key: CommandKey("d"),
-                   words: "みぎにわける ぶんかつ split right vertical pane") { _ in
+                   words: "みぎにわける ぶんかつ split right vertical pane", inAnswer: { AnswerState.shared.canMove ? AnswerText.moveToPane : nil }) { _ in
             // 答えるモードでは、見ている質問を出す
             AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) }
         },
@@ -124,17 +95,20 @@ enum Commands {
         AppCommand(id: "viewer", title: "ファイルを見る", about: "手前のペインのフォルダを、右のビューワーで開く", group: .pane, place: .new, key: CommandKey("o"),
                    words: "ふぁいるをみる びゅーわー open file viewer") { _ in SwitcherState.command { Workspace.shared.openViewer() } },
         AppCommand(id: "next-pane", title: "次のペイン", about: "次のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("]"),
-                   words: "つぎのぺいん next pane focus", isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "つぎのぺいん next pane focus", inAnswer: { AnswerText.talkKey }, isReady: { AnswerState.shared.isOpen ? AnswerState.shared.partner != nil : Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) }
         },
         AppCommand(id: "previous-pane", title: "前のペイン", about: "前のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("["),
-                   words: "まえのぺいん previous pane focus", isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "まえのぺいん previous pane focus", inAnswer: { AnswerText.backKey }, isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) }
         },
         AppCommand(id: "quote", title: "選んだ文や画像を引用", about: "選んだ文や画像を、エージェントの入力欄に引用として入れる(送らない)", group: .pane, place: .edit, key: CommandKey("c", [.command, .shift]),
-                   spots: [.terminal, .viewer, .answer, .kanban], words: "えらんだぶんやがぞうをいんよう quote selection image") { _ in Quote.shared.run() },
+                   spots: [.terminal, .viewer, .ask, .answer, .kanban], words: "えらんだぶんやがぞうをいんよう quote selection image") { _ in
+            SheetState.shared.close()
+            Quote.shared.run()
+        },
         AppCommand(id: "close-pane", title: "ペインを閉じる", about: "ペインだけを閉じる。中のものは裏で動き続け、⌘P から戻せる", group: .pane, place: .close, key: CommandKey("w"),
                    words: "ぺいんをとじる でたっち close pane detach") { _ in SwitcherState.closeOr { Workspace.shared.closeFocused() } },
         AppCommand(id: "stop-pane", title: "中のものを止めて、ペインを閉じる", about: "シェルと、その中で動いているものを終わらせて閉じる。何か動いていれば、先に確かめる", group: .pane, place: .close,
@@ -146,7 +120,7 @@ enum Commands {
         AppCommand(id: "overview", title: "ワークスペースの一覧", about: "開いているワークスペースを、縮小した絵で並べる", group: .workspace, place: .workspaces, key: CommandKey("e", [.command, .shift]),
                    words: "わーくすぺーすのいちらん overview expose workspaces") { _ in OverviewState.shared.toggle() },
         AppCommand(id: "new-workspace", title: "新しいワークスペース", about: "シェルが1枚のワークスペースを足す", group: .workspace, place: .newSpace, key: CommandKey("n"),
-                   words: "あたらしいわーくすぺーす new workspace") { _ in
+                   words: "あたらしいわーくすぺーす new workspace", inAnswer: { AnswerState.shared.canMove ? AnswerText.moveToSpace : nil }) { _ in
             AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() }
         },
         AppCommand(id: "rename-workspace", title: "ワークスペースの名前を変える…", about: "いまのワークスペースの名前を変える", group: .workspace,
@@ -173,12 +147,14 @@ enum Commands {
                        guard all.indices.contains(n - 1), all[n - 1].name != "ワークスペース \(n)" else { return nil }
                        return all[n - 1].name
                    },
-                   isMissing: { !Workspace.shared.spaces.indices.contains(n - 1) }) { _ in
+                   series: "workspace", isMissing: { !Workspace.shared.spaces.indices.contains(n - 1) }) { _ in
             SwitcherState.command { Workspace.shared.switchTo(index: n - 1) }
         }
     }
 
     private static let app: [AppCommand] = [
+        AppCommand(id: "shortcuts", title: "ショートカットの一覧", about: "使えるキーを1枚に並べて出す。いまいる所で使えるものが先", group: .app, place: .sessions, key: CommandKey("/"),
+                   words: "しょーとかっとのいちらん きー ちーとしーと keyboard shortcuts cheat sheet help") { _ in SheetState.shared.toggle() },
         AppCommand(id: "status-bar", title: "ステータスバー", about: "窓の下に、使用量と重い処理の列を出す", group: .app, place: .view,
                    words: "すてーたすばー status bar", isOn: { StatusBarState.isOn }) { _ in
             UserDefaults.standard.set(!StatusBarState.isOn, forKey: StatusBarState.key)
@@ -201,7 +177,7 @@ struct CommandItems: View {
     var body: some View {
         let _ = (bar, notify)
         ForEach(Commands.at(place)) { c in
-            item(c).keyboardShortcut(c.key.map { KeyboardShortcut($0.key, modifiers: $0.modifiers) })
+            item(c).keyboardShortcut(c.key?.shortcut)
         }
     }
 

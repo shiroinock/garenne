@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import GarenneLogic
 import SwiftUI
 
 // 看板(設計の文書(非公開)の「5. 画面」):チケットを、窓いっぱいに重ねた5列で見る。⌘⇧J で開く。札を押すと、同じ画面の中で
@@ -232,7 +233,11 @@ final class KanbanState: ObservableObject {
     }
     private var opened = Date()
 
-    func toggle() { isOpen ? close() : open() }
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
+    func toggle() {
+        SwitcherState.closeSearch()
+        isOpen ? close() : open()
+    }
 
     /// `item` があれば、その詳細から見せる(閉じるまでは、戻ると看板になる)
     func open(_ item: String? = nil) {
@@ -240,6 +245,7 @@ final class KanbanState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             AnswerState.shared.close()
+            SlidesState.shared.close()
             // 閉じてすぐ開いたときは、まだ戻していない
             reset()
             isOpen = true
@@ -350,6 +356,7 @@ final class KanbanState: ObservableObject {
 
     /// 窓の上の題から:そのタスクが、いま受けているチケット(無ければ、最後に受けたもの)の詳細。もう出ていれば閉じる
     func toggle(task: String) {
+        SwitcherState.closeSearch()
         let b = BoardState.shared.board
         let mine = (b?.tickets ?? []).filter { $0.task == task }.sorted { $0.movedMs > $1.movedMs }
         let id = (mine.first { $0.state == .assigned } ?? mine.first)?.id ?? b?.loose?.first { $0.id == task }?.id
@@ -575,6 +582,7 @@ private struct KanbanColumnView: View {
 
 /// TODO を書き足すボタン
 private struct KanbanWriteButton: View {
+    @ObservedObject private var sheet = SheetState.shared
     @ObservedObject private var state = KanbanState.shared
     @ObservedObject private var board = BoardState.shared
 
@@ -582,6 +590,8 @@ private struct KanbanWriteButton: View {
         Button(KanbanText.write, systemImage: "plus") { state.writing = true }.labelStyle(.iconOnly).help(KanbanText.write)
             .popover(isPresented: $state.writing, arrowEdge: .bottom) {
                 TicketForm(repos: board.board?.repos ?? [], close: { state.writing = false }).padding(10).frame(width: 460)
+                    // ショートカットの一覧を、外を押して閉じたときに、書きかけまで閉じない
+                    .interactiveDismissDisabled(sheet.isOpen)
             }
     }
 }
@@ -813,11 +823,11 @@ private struct KanbanKeys: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
-            switch event.keyCode {
-            case 53: KanbanState.shared.escape()
-            case 125: KanbanState.shared.move(1)
-            case 126: KanbanState.shared.move(-1)
-            default: break
+            switch KanbanKey(code: event.keyCode) {
+            case .close: KanbanState.shared.escape()
+            case .down: KanbanState.shared.move(1)
+            case .up: KanbanState.shared.move(-1)
+            case nil: break
             }
         }
     }

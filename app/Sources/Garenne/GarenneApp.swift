@@ -3,6 +3,7 @@ import AppKit
 import Backstage
 #endif
 import Packaging
+import GarenneLogic
 import SwiftUI
 
 /// garenne の画面(試作)。窓にはペインだけを出し、ほかのセッションは ⌘P の切り替えの画面から呼び出す。
@@ -79,6 +80,11 @@ struct GarenneApp: App {
             .defaultLaunchBehavior(.suppressed)
             .restorationBehavior(.disabled)
             .commandsRemoved()
+        Window(SkillsState.title, id: SkillsState.window) { SkillsWindow() }
+            .windowResizability(.contentSize)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+            .commandsRemoved()
     }
 }
 
@@ -90,6 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
     /// スマホの口の窓か(題は、ターミナルの中のプログラムが同じものにできるので、題では見分けない)
     @MainActor static func isPhone(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(PhoneState.window) ?? false }
+    /// エージェントに入れるもののウィンドウか
+    @MainActor static func isSkills(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(SkillsState.window) ?? false }
+    /// 作業のウィンドウの横に出す、設定のウィンドウか
+    @MainActor static func isSide(_ w: NSWindow?) -> Bool { isPhone(w) || isSkills(w) }
 
     func applicationWillFinishLaunching(_ notification: Notification) { MainActor.assumeIsolated { HandedInbox.shared.start() } }
 
@@ -105,7 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
             MainActor.assumeIsolated {
                 guard Self.isMain(n.object as? NSWindow) else { return }
-                NSApp.windows.filter(Self.isPhone).forEach { $0.close() }
+                NSApp.windows.filter(Self.isSide).forEach { $0.close() }
             }
         }
         MainActor.assumeIsolated { Notifier.shared.start() }
@@ -151,19 +161,15 @@ struct MainView: View {
     @ObservedObject private var ws = Workspace.shared
     @ObservedObject private var window = WindowWidth.shared
     @AppStorage(StatusBarState.key) private var bar = true
-    /// タスクの進み具合を、ツールバーの空きに置ける窓の幅(これより狭いと、ツールバーは項目ごと隠すので、ペインの上に1行取る)
-    private static let wide: CGFloat = 1020
-    /// ツールバーの真ん中に置くときに、左右のもの(窓のボタンとワークスペース・右の印)に残す幅。足りないと、macOS がそれらを隠す
-    private static let others: CGFloat = 710
+    @ObservedObject private var skills = SkillsState.shared
 
     var body: some View {
         let width = window.value
         let task = model.task(of: ws.focusedPane?.content)
-        let inToolbar = width >= Self.wide
         // ツールバーに入りきらないと、macOS は項目ごと隠す。操作されていることと、切るボタンが見えなくならないように、入らなければ
         // ペインの上に重ねて出す(行を取ると、ターミナルの大きさが変わるので)
-        let middle: CGFloat = task != nil && inToolbar ? Self.wide - Self.others : 0
-        let badge = width >= Self.others + OperatingBadge.width + middle
+        let room = ToolbarRoom(width: width, task: task != nil, operating: !model.operating.isEmpty, skill: skills.view?.page.badge != nil)
+        let inToolbar = room.taskInBar, badge = room.operatingInBar
         // 普段はペインだけを出す(ほかのセッションは並べず、⌘P の切り替えの画面から呼び出す)
         VStack(spacing: 0) {
             PaneNodeView(node: ws.root, model: model, edges: PaneEdges(leading: true, trailing: true, bottom: !bar))
@@ -191,9 +197,11 @@ struct MainView: View {
             .overlay(alignment: .bottom) { if !bar { DeskOverlay().padding(.bottom, model.error == nil ? 16 : 52) } }
             .overlay { OverviewOverlay(model: model) }
             .overlay { KanbanOverlay(model: model) }
+            .overlay { SlidesOverlay(model: model) }
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay { PaletteOverlay() }
+            .overlay { SheetOverlay() }
             // 角には、答える画面や看板やサイドバーの、閉じるボタンがある
             .overlay(alignment: .top) {
                 if !badge {
@@ -228,12 +236,14 @@ struct MainView: View {
                 if let task, inToolbar {
                     ToolbarItem(placement: .principal) {
                         FocusedTaskProgress(model: model, task: task)
-                            .frame(width: width - Self.others - (badge && !model.operating.isEmpty ? OperatingBadge.width : 0))
+                            .frame(width: room.taskWidth)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 }
                 ToolbarItem(placement: .primaryAction) { if badge { OperatingBadge(model: model) } }
+                ToolbarItem(placement: .primaryAction) { SkillsBadge(text: room.skill == .text) }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) { SlidesBadge() }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {

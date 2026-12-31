@@ -173,6 +173,22 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
     }
 }
 
+/// 読んでいない出来事を見てよいか。メインエージェントに届いた知らせが入るので、ほかのセッションには見せない
+pub fn see_unread(c: &Caller) -> Result<()> {
+    if !c.human() && c.role() != Some(Role::Desk) {
+        bail!("読んでいない出来事を見られるのは、人とメインエージェントだけ");
+    }
+    Ok(())
+}
+
+/// 読んだ印を動かしてよいか。人が読んだかは人にしか分からないので、言葉を添えても代わりにはできない
+pub fn mark_read(c: &Caller) -> Result<()> {
+    if !c.human() {
+        bail!("読んだ印を動かせるのは、人だけ(画面か、セッションの外のターミナルから)");
+    }
+    Ok(())
+}
+
 /// チケットを渡してよいか
 pub fn give_ticket(c: &Caller) -> Result<()> {
     if !runs_tickets(c) {
@@ -645,6 +661,22 @@ mod tests {
     }
 
     const STATES: [State; 5] = [State::Candidate, State::Todo, State::Assigned, State::Done, State::Cancelled];
+
+    /// 一覧にはメインエージェントに届いた知らせが入る。読んだかは、人にしか分からない
+    #[test]
+    fn only_the_human_marks_as_read_and_only_the_desk_also_sees() {
+        for (c, see, mark) in [
+            (Caller::Human, true, true),
+            (who("claude-dddddd", Some(Role::Desk)), true, false),
+            (who("claude-llllll", Some(Role::Lead)), false, false),
+            (who("claude-iiiiii", Some(Role::Implement)), false, false),
+            (who("claude-rrrrrr", Some(Role::Review)), false, false),
+            (who("claude-xxxxxx", None), false, false),
+        ] {
+            assert_eq!(see_unread(&c).is_ok(), see, "{c:?}");
+            assert_eq!(mark_read(&c).is_ok(), mark, "{c:?}");
+        }
+    }
 
     /// クラウドに出しうるほうへ動かせるのは、人と窓口だけ
     #[test]

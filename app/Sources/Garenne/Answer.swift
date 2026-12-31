@@ -14,6 +14,8 @@ enum AnswerText {
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "ターミナルを閉じる", backHelp = "ターミナルを閉じて、質問に戻る(⌘[)"
+    /// ショートカットの一覧に出す、答えるモードでの ⌘D・⌘N・⌘]・⌘[ の名前
+    static let moveToPane = "質問をペインに出す", moveToSpace = "質問を新しいワークスペースに出す", talkKey = "ターミナルに移る", backKey = "ターミナルを閉じる・前の列に戻る"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
     static let undo = "取り消す"
@@ -141,7 +143,9 @@ final class AnswerState: ObservableObject {
 
     // MARK: 開け閉め
 
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
     func toggle() {
+        SwitcherState.closeSearch()
         guard !isOpen else { return close() }
         // 質問のペインからは、その質問を選んで開く
         if case .ask(let id) = Workspace.shared.focusedPane?.content { open(id) } else { open() }
@@ -185,6 +189,7 @@ final class AnswerState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             KanbanState.shared.close()
+            SlidesState.shared.close()
             (isOpen, terminal, column, opened) = (true, TerminalColumn(), .question, Date())
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()
@@ -907,7 +912,7 @@ private struct AnswerQuestion: View {
 
     private var next: some View {
         Button(AnswerText.next) { state.next() }.buttonStyle(.borderedProminent)
-            .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+            .keyboardShortcut(state.typing ? nil : CommandKey.send.shortcut)
     }
 
     @ViewBuilder private var undo: some View {
@@ -917,29 +922,12 @@ private struct AnswerQuestion: View {
                 Spacer(minLength: 8)
                 Button(AnswerText.undo) { state.undo() }
                     // 書いている途中の ⌘Z は、書いた文を戻すほうに使う
-                    .keyboardShortcut(state.typing || field != nil ? nil : KeyboardShortcut("z"))
+                    .keyboardShortcut(state.typing || field != nil ? nil : CommandKey.undo.shortcut)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         } else {
             Color.clear
-        }
-    }
-
-    /// 答えたものを読み返すときの、選んだものと、ほかの選択肢
-    private func answered(_ r: AnsweredAsk) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(r.full.choices, id: \.key) { c in
-                let mine = c.key == r.key
-                Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
-                    .foregroundStyle(mine ? .primary : .secondary)
-                    .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)
-            }
-            if let s = r.said {
-                Text("あなたのひとこと").font(.callout).foregroundStyle(.secondary).padding(.top, 4)
-                Text(s).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            Text("\(ShortTime.text(r.atMs)) に答えた").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -987,13 +975,13 @@ private struct AnswerQuestion: View {
                     Spacer(minLength: 0)
                     Button(d.sending ? AnswerText.sending : AnswerText.send) { state.answer() }
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+                        .keyboardShortcut(state.typing ? nil : CommandKey.send.shortcut)
                         .disabled(!AnswerState.ready(a, d))
                         .modifier(SpotRing(on: state.column == .question && state.spot == .send, outside: 3))
                 }
                 .id("send")
             } else if let r = state.past {
-                answered(r)
+                AnsweredChoices(one: r)
             } else if !model.linked {
                 Label(AnswerText.offline, systemImage: "bolt.horizontal.circle").foregroundStyle(.secondary)
             } else {
@@ -1049,7 +1037,7 @@ private struct AnswerTerminal: View {
 }
 
 /// 質問のほうのキーを受けるところ。何も書いていないあいだは、ここが受ける
-/// 答えるモードで押した return か space の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
+/// 答えるモードで押した return か space と、ショートカットの一覧を閉じた esc の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
 /// 読む前に通してしまう。シェルをペインに戻すときは、このモードが閉じたあとも続くので、画面の部品には持たせない
 @MainActor
 enum HeldKey {
@@ -1156,32 +1144,34 @@ struct AnswerKeys: NSViewRepresentable {
         /// 扱ったら true
         private func handle(_ event: NSEvent) -> Bool {
             guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
-            let state = AnswerState.shared, code = event.keyCode
+            let state = AnswerState.shared, chars = event.charactersIgnoringModifiers, shift = event.modifierFlags.contains(.shift)
+            let key = AnswerKey(code: event.keyCode, chars: chars, shift: shift)
             // 選んだ文を伸び縮みさせるキーは、奪わない
-            if event.modifierFlags.contains(.shift), (123...126).contains(code) { return false }
+            if key == nil, shift, (123...126).contains(event.keyCode) { return false }
             // 押し続けて、何段も進まないように
-            if [36, 76, 49].contains(code) {
+            if key == .press {
                 if event.isARepeat { return true }
-                HeldKey.hold(code)
+                HeldKey.hold(event.keyCode)
             }
             // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
             if state.narrow, state.talking {
-                if event.keyCode == 53 { state.toQuestion() }
+                if key == .close { state.toQuestion() }
                 return true
             }
-            switch event.keyCode {
-            case 53: state.close()
-            case 125: state.column == .list ? state.move(1) : state.step(1)
-            case 126: state.column == .list ? state.move(-1) : state.step(-1)
+            switch key {
+            case .close: state.close()
+            case .down: state.column == .list ? state.move(1) : state.step(1)
+            case .up: state.column == .list ? state.move(-1) : state.step(-1)
             // 一覧が出ていなければ、← と → で前後の質問へ
-            case 123: state.listShown ? state.toList() : state.move(-1)
+            case .left: state.listShown ? state.toList() : state.move(-1)
             // 一覧からは、→ か return で質問に入る
-            case 124: if state.column == .list { state.toQuestion(keepTalking: true) } else if !state.listShown { state.move(1) }
-            case 36, 76, 49: state.column == .list ? state.toQuestion(keepTalking: true) : state.press()
-            case 48: state.tab(event.modifierFlags.contains(.shift) ? -1 : 1)
-            default:
-                guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
-                if n == 0 { state.unfold() } else { state.choose(n) }
+            case .right: if state.column == .list { state.toQuestion(keepTalking: true) } else if !state.listShown { state.move(1) }
+            case .press: state.column == .list ? state.toQuestion(keepTalking: true) : state.press()
+            case .nextStop: state.tab(1)
+            case .previousStop: state.tab(-1)
+            case .detail: state.unfold()
+            case .choose: chars.flatMap { Int($0) }.map(state.choose)
+            case nil: return false
             }
             return true
         }

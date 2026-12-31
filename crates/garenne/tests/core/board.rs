@@ -139,3 +139,33 @@ fn tickets_are_listed_even_if_the_routines_folder_is_unreadable() {
     std::fs::write(conf.join("broken.toml"), "title = 1\n").unwrap();
     assert_eq!(list()[0]["name"], "broken");
 }
+
+#[test]
+fn turning_a_slide_marks_only_that_slide() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let as_desk = |args: &[&str]| ok(&l.cli_as(Some(&desk), args)).trim().to_string();
+    let q = as_desk(&["ask", "どちら", "--option", "あ", "あになる", "--option", "い", "いになる"]);
+    let tickets = ["Alpha", "Beta"].map(|t| as_desk(&["ticket", "add", t, "--cwd", repo.to_str().unwrap()]));
+    let mut s = Screen::subscribed(&l.core.dir);
+    let mut ask = |op: serde_json::Value| done(s.ask(op))["unread"].clone();
+    let ids = |u: &serde_json::Value| -> Vec<String> {
+        u["slides"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    };
+    // 答えを待っている質問が先。どのリポジトリのものかも分かる。見ただけでは減らない
+    let first = ask(json!({"op": "unread"}));
+    let all = [format!("ask:{q}"), format!("job:{}", tickets[0]), format!("job:{}", tickets[1])];
+    assert_eq!((ids(&first), &first["count"], &first["slides"][0]["ask"]), (all.to_vec(), &json!(3), &json!(q)));
+    // どの1枚にも、リポジトリと仕事の名前がある
+    let repo = repo.file_name().unwrap().to_str().unwrap();
+    assert_eq!((&first["slides"][1]["repo"], &first["slides"][1]["work"]), (&json!(repo), &json!("Alpha")));
+    assert_eq!(ids(&ask(json!({"op": "unread"}))), all);
+    // めくった1枚だけを読んだとする。飛ばしたものは残る
+    let keys = |i: usize| json!([first["slides"][i]["items"][0]["events"][0]["key"]]);
+    let left = ask(json!({"op": "unread_read", "keys": keys(1)}));
+    assert_eq!((ids(&left), &left["count"]), (vec![all[0].clone(), all[2].clone()], &json!(2)));
+    // 戻すと、また出る
+    assert_eq!(ids(&ask(json!({"op": "unread_back", "keys": keys(1)}))), all);
+}

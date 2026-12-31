@@ -186,8 +186,14 @@ final class SessionsModel: ObservableObject {
         screen.start()
     }
 
+    /// 始まりごとに変わるもの(続きから始めたものは同じ ID で時刻が、起動し直したものはロールが変わる)
+    private static func started(_ s: SessionView) -> String { "\(s.id) \(s.startedMs) \(s.role?.rawValue ?? "")" }
+
     private func received(_ snap: Snapshot) {
+        // 新しく始まったものに skill を渡せなかったら、ツールバーに出る
+        let fresh = Set(snap.sessions.map(Self.started)).subtracting(all.map(Self.started))
         all = snap.sessions
+        if linked, !fresh.isEmpty { SkillsState.shared.refresh() }
         // 変わったものだけを入れる(入れるたびに、見張っている画面が描き直されるので)
         if asks != snap.asks { asks = snap.asks }
         let back = !linked
@@ -209,7 +215,9 @@ final class SessionsModel: ObservableObject {
         // 止めるのは、後始末を待つので長くかかる
         MonitorState.shared.ask = { [screen] in try await screen.ask($0, timeout: 20) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
+        SlidesState.shared.sync { [screen] in try await screen.ask($0, timeout: 20) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
+        if back { SkillsState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) } }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }
     }
 

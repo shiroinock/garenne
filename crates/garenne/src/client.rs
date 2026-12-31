@@ -106,8 +106,6 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
 }
 
 async fn send(sock: &Path, from: Option<String>, op: Op, via: Via) -> Result<(Response, BufReader<UnixStream>)> {
-    // サーバーが前のバージョンのときも、送る前に見る
-    crate::terms::check_op(&op)?;
     let stream = match UnixStream::connect(sock).await {
         Ok(stream) => stream,
         // 本体だけが落ち、セッションが生き残ったとき。新しい置き場に本体を作ったり、送信した頼みを再送したりしない

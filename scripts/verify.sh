@@ -294,8 +294,8 @@ kanban() {
   task "$@"
   lead="$GARENNE_SESSION_ID"
   # リードが書いたものは候補、人が書いたものは TODO
-  for n in $(seq 1 14); do "$GARENNE_BIN" ticket add "候補 $n:通知の一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" > /dev/null; done
-  "$GARENNE_BIN" ask 絞り込みの入力欄は、いつも出しておくか --option いつも出す "すぐ絞り込める。一覧に出るのが1行減る" --option 押したら出す "一覧が1行広い。絞り込むたびに、1回多く押す" --background "いつも出すと、1行分だけ一覧が短くなる。
+  for n in $(seq 1 14); do "$GARENNE_BIN" ticket add "候補 $n:知らせの一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" > /dev/null; done
+  "$GARENNE_BIN" ask 絞り込みの欄は、いつも出しておくか --option いつも出す "すぐ絞り込める。一覧に出るのが1行減る" --option 押したら出す "一覧が1行広い。絞り込むたびに、1回多く押す" --background "いつも出すと、1行分だけ一覧が短くなる。
 
 $G/window.png" > /dev/null
   unset GARENNE_SESSION_ID
@@ -328,7 +328,7 @@ many() {
   mkdir -p "$G/show"
   git -C "$G/show" init -q -b main
   git -C "$G/show" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m x
-  line='一覧を開くたびに並びを作り直しているので、`app/Sources/View.swift` の **並べ替え** を1度だけにし、変わったものだけを描き直す。'
+  line='一覧を開くたびに並びを作り直しているので、`app/Sources/View.swift` の **組み立て** を1度だけにし、変わったものだけを描き直す。'
   # 説明の長さは、人のもの(130〜1900 字。真ん中は 600 字)に合わせ、1行を 70 字ほどにして、行の数で変える
   text() { local i; for ((i = 0; i < 2 + ($1 * 7) % 15 + ($1 % 18 == 0 ? 12 : 0); i++)); do echo "- $((i + 1)). $line"; done; }
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
@@ -342,7 +342,7 @@ many() {
   done
   for n in $(seq 1 23); do "$GARENNE_BIN" ticket add "未着手 $n:ペインを分けたときに、題が長いと右の印が隠れるのを直す" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
   export GARENNE_SESSION_ID="$lead"
-  for n in $(seq 1 18); do "$GARENNE_BIN" ticket add "候補 $n:通知の一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
+  for n in $(seq 1 18); do "$GARENNE_BIN" ticket add "候補 $n:知らせの一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
   for n in $(seq 1 6); do "$GARENNE_BIN" ask "質問 $n:一覧の並びは、新しいものを上にするか" --option 上にする "新しいものがすぐ見つかる" --option 今のまま "場所が変わらない。新しいものは下まで探す" --background="$(text "$n")" > /dev/null; done
   for n in $(seq 1 100); do "$GARENNE_BIN" notify --up --kind report "報告 $n
 $(text "$n")" > /dev/null; done
@@ -353,7 +353,7 @@ answer() {
   local lead n
   task "$@"
   lead="$GARENNE_SESSION_ID"
-  "$GARENNE_BIN" ask 設定の画面の並べ方を、どちらにするか --option 左に分類 "目当ての設定に早く着く。ウィンドウを狭くすると、分類が隠れる" --option 1カラムに並べる "狭いウィンドウでも全部見える。下まで送って探す" --background "項目が増えて、1枚に収まらなくなった。左に分類がよい。
+  "$GARENNE_BIN" ask 設定の画面の並べ方を、どちらにするか --option 左に分類 "目当ての設定に早く着く。窓を狭くすると、分類が隠れる" --option 1列に並べる "狭い窓でも全部見える。下まで送って探す" --background "項目が増えて、1枚に収まらなくなった。左に分類がよい。
 
 $G/window.png" --detail "いまの項目は 34 個。いちばん長い分類は「通知」の 11 個。
 
@@ -436,7 +436,7 @@ stop_app() {
   rm -f "$G/began"
   if [ -n "$fell" ]; then
     (unwatch) || true
-    die "試しのものが落ちて、人の画面にダイアログが出た。流し直さず、メインエージェントに上げる: $fell"
+    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、メインエージェントに上げる: $fell"
   fi
   unwatch
 }

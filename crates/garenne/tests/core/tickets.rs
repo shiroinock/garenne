@@ -21,7 +21,7 @@ pub fn unread(l: &Launcher, who: &str) -> Vec<Value> {
     serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", who, "--json"]))).unwrap()
 }
 
-fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
+pub fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "{what}: {}", l.log());
@@ -444,6 +444,20 @@ fn reports_wake_the_desk_without_their_text() {
         ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
     };
 
+    // 続けて送っても、間が空けば、通知は分かれることがある。次の通知が出てよいのは、前の通知との間に届いたものがあるときだけ
+    let settle = || {
+        until(&l, "起こさない", || !wakes().is_empty());
+        let mut woke = wakes()[0]["seq"].as_u64().unwrap();
+        loop {
+            hand_over();
+            quiet();
+            let Some(next) = wakes().first().map(|n| n["seq"].as_u64().unwrap()) else { break };
+            let between = |n: &Value| n["from"] == imp.as_str() && (woke..next).contains(&n["seq"].as_u64().unwrap());
+            assert!(unread(&l, &desk).iter().any(between), "同じもので繰り返した: {:?}", wakes());
+            woke = next;
+        }
+    };
+
     // 人が自分で置いたもの・窓口が自分に置いたものでは起こさない
     ok(&l.cli(&["notify", "--to", &desk, "人のメモ"]));
     ok(&l.cli_as(Some(&desk), &["notify", "--to", &desk, "自分のメモ"]));
@@ -459,9 +473,7 @@ fn reports_wake_the_desk_without_their_text() {
     // 起こすための知らせは、一覧に出さない
     let seen = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "recent", "session": desk, "limit": 9}));
     assert!(!seen.to_string().contains("通知が届いた"), "{seen}");
-    hand_over();
-    quiet();
-    assert!(wakes().is_empty(), "{:?}", wakes());
+    settle();
     // 続けて届いた報告と質問は、まとめて1度だけ知らせる。送り手の文は入れない
     send("report", "秘密の報告");
     send("question", "秘密の質問");
@@ -479,10 +491,7 @@ fn reports_wake_the_desk_without_their_text() {
     send("report", "1つ目");
     std::thread::sleep(Duration::from_millis(100));
     send("report", "2つ目");
-    until(&l, "起こさない", || !wakes().is_empty());
-    hand_over();
-    quiet();
-    assert!(wakes().is_empty(), "{:?}", wakes());
+    settle();
     // 読んだあとに届けば、また起こす。知らせる前に読まれていれば、起こさない
     ok(&l.cli_as(Some(&desk), &["inbox"]));
     send("report", "次");
@@ -540,7 +549,9 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     // 人が選んだものは、間を空けずに起こす
     ok(&l.cli(&["ticket", "pick", &c]));
     until(&l, "起こさない", || !wakes().is_empty());
-    let first = Instant::now();
+    // 通知を出した時刻で比べる(見つけるのが遅れても、間が短く見えないように)
+    let at = || wakes()[0]["at_ms"].as_u64().unwrap();
+    let first = at();
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
     hand_over();
     // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
@@ -548,7 +559,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &a, "--why", "x"]));
     until(&l, "起こさない", || !wakes().is_empty());
-    assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
+    assert!(at() >= first + 2500, "{first} {}", at());
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
     hand_over();
     // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
@@ -1018,9 +1029,8 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
     fake_mac(&dir, 30.0);
     let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
-    let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
+    let imp_ = Some(imp.as_str());
     let add = |l: &Launcher, who, repo: &str, args: &[&str]| {
         ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
     };
@@ -1028,10 +1038,6 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let turn = |l: &Launcher, id: &str| {
         let c = ticket(l, id)["cloud"].clone();
         c.is_object() && c["ref"].is_null()
-    };
-    let wakes = |l: &Launcher| {
-        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
-        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
 
     // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
@@ -1053,6 +1059,14 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
+    // 書くのに時間がかかると、通知が途中で出て、残りは入らない。通知は、メインエージェントがいなければ、できるまで待つので、全部が
+    // 決まってから始めて、1通にまとめる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let wakes = |l: &Launcher| {
+        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
+        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
     // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
     until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
     let all = wakes(&l).join("\n");
@@ -1169,4 +1183,116 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     // scripts/verify.sh は、ここから担当の ID を読む。始まる前も後も、ID だけが入っている
     assert_eq!(task_json(&l, &task)["lead"], lead);
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
+}
+
+/// `garenne since` の、`what` のある行の終わりに出た名前
+fn since_row(l: &Launcher, what: &str) -> String {
+    let shown = ok(&l.cli(&["since"]));
+    let line = shown.lines().find(|l| l.starts_with("- ") && l.contains(what));
+    line.unwrap_or_else(|| panic!("{what} が無い: {shown}")).rsplit('\t').next().unwrap().to_string()
+}
+
+#[test]
+fn the_mark_survives_a_restart_of_the_server() {
+    let mut l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let repo = repo.to_str().unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let since = |l: &Launcher| -> Value { serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap() };
+    let dids = |v: &Value| v["unread"].as_array().unwrap().iter().map(|e| e["did"].clone()).collect::<Vec<_>>();
+    assert_eq!(dids(&since(&l)), Vec::<Value>::new());
+    for title in ["Alpha", "Beta"] {
+        ok(&l.cli_as(Some(&desk), &["ticket", "add", title, "--cwd", repo]));
+    }
+    for q in ["どちら", "いつ"] {
+        ok(&l.cli_as(Some(&desk), &["ask", q, "--option", "あ", "あになる", "--option", "い", "いになる"]));
+    }
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "--kind", "report", "済んだ"]));
+    let all = since(&l);
+    assert_eq!(dids(&all), ["ticket_written", "ticket_written", "asked", "asked", "noticed"], "{all:#}");
+    // エージェントは、見られるが、印は動かせない
+    let key = |v: &Value, i: usize| v["unread"][i]["key"].as_str().unwrap().to_string();
+    refused(l.cli_as(Some(&desk), &["since", "--read-to", &since_row(&l, "いつ")]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--unread-from", &key(&all, 0)]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--read"]), "人だけ");
+    assert_eq!(ok(&l.cli_as(Some(&desk), &["since", "--count"])).trim(), "5");
+    ok(&l.cli(&["since", "--read", &since_row(&l, "Alpha"), &since_row(&l, "Beta")]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "いつ")]));
+    let left = since(&l);
+    assert_eq!(dids(&left), ["asked", "noticed"]);
+    let old = since_row(&l, "どちら");
+    l.crash_and_restart();
+    assert_eq!(since(&l)["unread"], left["unread"]);
+    refused(l.cli(&["since", "--read", &old]), "出し直して");
+    ok(&l.cli(&["since", "--unread-from", &key(&all, 3)]));
+    assert_eq!(dids(&since(&l)), ["asked", "asked", "noticed"]);
+}
+
+#[test]
+fn answering_a_question_marks_that_question_as_read() {
+    let l = Launcher::new();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let left = || -> Vec<(String, String)> {
+        let v: Value = serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap();
+        let say = |e: &Value| (e["did"].as_str().unwrap().to_string(), e["title"].as_str().unwrap().to_string());
+        v["unread"].as_array().unwrap().iter().map(say).collect()
+    };
+    assert_eq!(left(), []);
+    let ask = |q: &str| {
+        ok(&l.cli_as(desk_, &["ask", q, "--option", "あ", "あになる", "--option", "い", "いになる"])).trim().to_string()
+    };
+    let (first, _second) = (ask("どちら"), ask("いつ"));
+    let add = |t: &str| ok(&l.cli_as(desk_, &["ticket", "add", t, "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let (a, _b) = (add("Alpha"), add("Beta"));
+    assert_eq!(left().len(), 4);
+    // 人が答えた質問と、人が選んだチケットは、そこまでを読んでいる。答えの写しの知らせも、別に出さない
+    ok(&l.cli(&["answer", &first, "1", "--human", "あで"]));
+    ok(&l.cli(&["ticket", "pick", &a]));
+    let two = [("asked".into(), "いつ".into()), ("ticket_written".into(), "Beta".into())];
+    assert_eq!(left(), two);
+    // エージェントが人の言葉を伝えて答えたものは、人が見たとは限らないので残る
+    let third = ask("だれ");
+    ok(&l.cli_as(desk_, &["answer", &third, "1", "--human", "いいよ"]));
+    let relayed = [("asked".into(), "だれ".into()), ("answered".into(), "だれ".into())];
+    assert_eq!(left()[2..], relayed);
+    ok(&l.cli(&["since", "--read", &since_row(&l, "だれ")]));
+    assert_eq!(left(), two);
+    // エージェントが変えたことは、また読んでいないものになる
+    ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 2"]));
+    assert_eq!(left().last().unwrap(), &("ticket_edited".into(), "Alpha 2".into()));
+    // 人には、同じものを1行にまとめて出す。行の名前で、その行の全部を読んだとできる
+    ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 3"]));
+    let shown = ok(&l.cli(&["since"]));
+    assert!(shown.contains("4 件(3 行にまとめた)") && shown.contains("書き直した → 書き直した"), "{shown}");
+    let place = |what: &str| shown.find(what).unwrap_or_else(|| panic!("{what} が無い: {shown}"));
+    assert!(
+        place("あなたの答えを待っている") < place("「いつ」") && place("「いつ」") < place("「Alpha 3」"),
+        "{shown}"
+    );
+    ok(&l.cli(&["since", "--read", &since_row(&l, "Alpha 3")]));
+    assert_eq!(left(), two);
+    // 1回で、いまの所まで読んだことにできる
+    ok(&l.cli(&["since", "--read"]));
+    assert_eq!(left(), []);
+}
+
+#[test]
+fn one_act_marks_everything_up_to_now_as_read() {
+    let l = Launcher::new();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let count = || ok(&l.cli(&["since", "--count"])).trim().to_string();
+    for _ in 0..3 {
+        ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
+    }
+    // ほかのセッションには、メインエージェントに届いた知らせを見せない。使い始めるのは、だれかが見たときでなく、サーバーが立ったとき
+    refused(l.cli_as(Some("impl-a"), &["since", "--json"]), "だけ");
+    assert_eq!(count(), "3");
+    ok(&l.cli(&["since", "--read"]));
+    assert_eq!(count(), "0");
+    ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
+    assert_eq!(count(), "1");
 }

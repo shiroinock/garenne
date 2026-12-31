@@ -18,6 +18,17 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SkillCmd {
+    /// アプリに入っている skill を入れる(更新も同じ)。これから始める Claude Code のセッションに、ロールに合うものが渡る。人だけが使う
+    Install,
+    /// これから始めるセッションに渡さないようにする。人だけが使う
+    Remove,
+    /// skill のフォルダを、ロールごとの plugin にまとめる(ビルドが呼ぶ)
+    #[command(hide = true)]
+    Build { from: std::path::PathBuf, to: std::path::PathBuf },
+}
+
+#[derive(Subcommand)]
 enum SetupCmd {
     /// この Mac の設定のファイルと記録を消す。--yes を付けなければ、消すものを見せるだけ
     Remove {
@@ -194,6 +205,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
+    /// 人がまだ読んでいない出来事を、同じ PR・チケット・質問ごとに1行にまとめて出す。出しただけでは、読んだことにならない。
+    /// 印を動かせるのは人だけ
+    Since {
+        /// このタスクのものだけを、まとめずに出す
+        #[arg(long, value_name = "タスクの ID")]
+        task: Option<String>,
+        /// 行ごとに、もとの出来事の全部を出す
+        #[arg(long)]
+        open: bool,
+        /// この行を読んだとする(行の終わりに出た名前を、そのまま。いくつでも)。名前を書かなければ、いま出ているものの全部
+        #[arg(long, value_name = "名前", num_args = 0.., conflicts_with_all = ["read_to", "unread_from"])]
+        read: Option<Vec<String>>,
+        /// この行までを、出ている順に、全部読んだとする
+        #[arg(long, value_name = "名前", conflicts_with = "unread_from")]
+        read_to: Option<String>,
+        /// この出来事から後(起きた順)を、読んでいないことにする。出来事の名前は、--open に出る
+        #[arg(long, value_name = "出来事の名前")]
+        unread_from: Option<String>,
+        /// 数だけを出す
+        #[arg(long)]
+        count: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// 記録から、期間ごとの数字を出す(検査とビルド・ワークフローの段・チケットと PR の流れ・人の待ち)。前の同じ長さの期間と並べる
     Stats {
         /// 今までの何日分か
@@ -263,6 +298,11 @@ enum Cmd {
         ahead: bool,
         #[arg(long, requires = "compare")]
         json: bool,
+    },
+    /// 場面ごとの手順(skill)の、入っているもの・場所・渡るロールを見る。入れる・更新する・外す
+    Skill {
+        #[command(subcommand)]
+        act: Option<SkillCmd>,
     },
     /// 人が手で作った設定(Apple の鍵・1Password のアイテム・設定のファイルなど)の様子と、片付け方
     Setup {
@@ -1516,6 +1556,7 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Skill { act } => return skill(&data, act.as_ref()),
         // 機能をやめたあとに使うものなので、本体を立てない
         Cmd::Setup { act } => {
             let said = match act {
@@ -1785,6 +1826,7 @@ async fn run() -> Result<()> {
         | Cmd::Doctor { .. }
         | Cmd::Records { .. }
         | Cmd::Setup { .. }
+        | Cmd::Skill { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
@@ -2133,6 +2175,40 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Decision { cmd } => decision_cmd(&sock, cmd).await,
+        Cmd::Since { task, open, read, read_to, unread_from, count, json } => {
+            use garenne::since::{self, MarkAct, Since};
+            let ask = async |act| -> Result<Since> {
+                let (res, _) = client::request(&sock, Op::Since { act, task: task.clone() }).await?;
+                res.since.context("本体が、読んでいない出来事を返さなかった")
+            };
+            let act = match (read_to, unread_from, read) {
+                (_, Some(key), _) => Some(MarkAct::UnreadFrom { key }),
+                (Some(to), ..) => Some(MarkAct::Rows { names: vec![to], upto: true }),
+                // いま出ているものの全部(頼むあいだに起きたものは、残る)
+                (.., Some(names)) if names.is_empty() => {
+                    Some(MarkAct::Read { keys: ask(None).await?.unread.into_iter().map(|e| e.key).collect() })
+                }
+                (.., Some(names)) => Some(MarkAct::Rows { names, upto: false }),
+                _ => None,
+            };
+            let s = ask(act).await?;
+            if let Some(k) = &s.undo {
+                eprintln!(
+                    "garenne: 読んだとした。戻すなら `garenne since --unread-from {k}`(その出来事から後の全部が、読んでいないことに戻る)"
+                );
+            }
+            if count {
+                s.unknown
+                    .iter()
+                    .for_each(|u| eprintln!("garenne: 読めない記録(数に入っていない): {}", garenne::visible_line(u)));
+                println!("{}", s.unread.len());
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                since::print(&s, task.as_deref(), open);
+            }
+            Ok(())
+        }
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
             let list = res.sessions.unwrap_or_default();
@@ -2239,6 +2315,65 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     client::ensure_server(sock, data).await?;
     client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await?;
     remind(sock, &input).await;
+    Ok(())
+}
+
+fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
+    use garenne::skills;
+    let exe = std::env::current_exe()?;
+    // 何を入れるかは人が決める
+    let human = || match client::caller_session() {
+        Some(_) => bail!("skill を入れる・外すのは、人だけ。セッションからはできない"),
+        None => Ok(()),
+    };
+    match act {
+        Some(SkillCmd::Build { from, to }) => {
+            println!("{}", skills::build(from, to)?.version);
+            return Ok(());
+        }
+        Some(SkillCmd::Install) => {
+            human()?;
+            let p = skills::install(data, &exe)?;
+            println!(
+                "skill を入れた(バージョン {})。次に始める Claude Code のセッションから渡る(アプリを更新したばかりなら、開き直してから)",
+                p.version
+            );
+        }
+        Some(SkillCmd::Remove) => {
+            human()?;
+            let had = skills::remove(data)?;
+            println!(
+                "{}",
+                if had {
+                    "これから始めるセッションには渡さない。動いているセッションは、そのまま"
+                } else {
+                    "入っていない"
+                }
+            );
+            return Ok(());
+        }
+        None => {}
+    }
+    let s = skills::status(data, &exe)?;
+    match (&s.trouble, &s.installed) {
+        (Some(t), _) => println!("渡せない:{t}。`garenne skill install` で入れ直せる"),
+        (None, None) => println!("まだ入っていない。`garenne skill install` で、下のものが入る"),
+        (None, Some(i)) if s.outdated() => {
+            println!("更新がある({} → {})。`garenne skill install` で更新する", i.version, s.bundled.version)
+        }
+        (None, Some(i)) => println!("最新(バージョン {})", i.version),
+    }
+    if let Some(p) = &s.path {
+        println!("場所: {}", visible(&p.to_string_lossy()));
+    }
+    for k in &s.installed.as_ref().unwrap_or(&s.bundled).skills {
+        let roles = if k.for_all() {
+            "全部のロール".to_string()
+        } else {
+            k.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join("・")
+        };
+        println!("- {}({roles}):{}", visible(&k.name), visible(&k.description));
+    }
     Ok(())
 }
 
@@ -2463,7 +2598,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Word { ask, question, body } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
-            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body }).await?;
+            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body, unchecked: None }).await?;
             eprintln!("garenne: 質問の文を書いた。人には、これが題と説明として出る");
             Ok(())
         }

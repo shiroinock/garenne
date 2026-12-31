@@ -19,13 +19,14 @@ die() { echo "verify-all.sh: $*" >&2; exit 2; }
 # 入れていないもの:kanban-speed(速さは、ほかと比べられる Mac でしか測れない)・prompt(本物の Claude Code と Codex のログインが要る)
 trials='
 switcher flow 60
-palette kanban 110
+palette kanban 150
 views sessions 200
 asks flow 40
 pictures pictures 60
 phone phone 60
 phone-operate answer 60
 notify answer 60
+skills sessions 60
 zoom sessions 60
 zoomback sessions 180
 desk kanban 120

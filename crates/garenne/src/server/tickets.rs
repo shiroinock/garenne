@@ -253,6 +253,12 @@ pub(super) async fn ticket_change(
     core.wake.placing.notify_one();
     core.touch();
     let res = res?;
+    // 人が自分で変えたものは、そこまでを見ている。`giving` の鍵のあるうちに付ける(すぐあとのほかの変更まで、読んだとしないように)
+    if screen || who.human() {
+        for t in res.tickets.iter().flatten() {
+            super::questions::touched(core, crate::since::Thing::Ticket(t.id.clone())).await;
+        }
+    }
     // 窓口が自分で頼んだことでは、窓口を起こさない
     if who.role() != Some(crate::session::Role::Desk) {
         core.wake.note(&before, &ready_ids(core).await?, cause, now, done && !who.human());
@@ -687,7 +693,15 @@ pub(super) async fn tell_begun(core: &Arc<Core>, lead: &str) {
             continue;
         }
         let body = format!("「{title}」のタスクリードが、最初の頼みを受け取って始まった。");
-        if let Err(e) = super::deliver::core_notify_once(core, &by, body, format!("begun:{lead}:{ticket}")).await {
+        if let Err(e) = super::deliver::core_notify_once(
+            core,
+            &by,
+            crate::proto::Kind::Info,
+            body,
+            format!("begun:{lead}:{ticket}"),
+        )
+        .await
+        {
             eprintln!("garenne: タスクリードが始まったことを {by} に知らせられない: {e:#}");
         }
     }

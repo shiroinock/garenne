@@ -1199,6 +1199,10 @@ enum SelfTest {
             PaletteTest.run()
             return
         }
+        if mode == "shortcuts" {
+            SheetTest.run()
+            return
+        }
         if mode == "views" {
             PaletteTest.views()
             return
@@ -1227,6 +1231,14 @@ enum SelfTest {
             Task { await desk() }
             return
         }
+        if mode == "slides" {
+            Task { await slides() }
+            return
+        }
+        if mode == "slides-answer" {
+            Task { await slidesAnswer() }
+            return
+        }
         if mode == "monitor" {
             Task { await monitor() }
             return
@@ -1241,6 +1253,10 @@ enum SelfTest {
         }
         if mode == "answer" {
             Task { await answer() }
+            return
+        }
+        if mode == "skills" {
+            Task { await skills() }
             return
         }
         if mode == "phone-operate" {

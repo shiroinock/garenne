@@ -184,8 +184,6 @@
                 ./schema
                 # 手で作る設定の手順は一覧から書き出したもので、書き出し忘れを試験で見る
                 (pkgs.lib.fileset.maybeMissing ./docs/setup)
-                # 使わない言葉の表。人への質問を見るのに、バイナリに入れる
-                ./docs/terms.toml
                 # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
                 ./app/Sources/Garenne/ScreenProtocol.swift
                 ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
@@ -200,6 +198,7 @@
                 ./mods/garenne-claude/.claude-plugin
                 ./mods/garenne-claude/.mcp.json
                 ./mods/garenne-claude/hooks
+                ./mods/skills
               ];
             };
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
@@ -213,6 +212,8 @@
             postInstall = ''
               mkdir -p $out/share/garenne/mods
               cp -r mods/garenne-claude $out/share/garenne/mods/
+              # 渡すロールが書いていないものや、知らないロールがあれば、ここで失敗する
+              $out/bin/garenne skill build mods/skills $out/share/garenne/presets
               rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
             '';
             meta = {
@@ -303,22 +304,6 @@
         ${if pkgs.stdenv.hostPlatform.isDarwin then "garenne-portable" else null} = portable pkgs;
         # 配るバイナリに入る部品が、全部、ライセンスの一覧にあるか
         third-party-licenses = (licenses pkgs).check;
-        # 用語の検査(scripts/terms.py)そのもののテスト
-        terms =
-          let
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./docs/terms.toml
-                ./scripts/terms.py
-                ./scripts/terms-test.py
-              ];
-            };
-          in
-          pkgs.runCommand "garenne-terms" { nativeBuildInputs = [ pkgs.git ]; } ''
-            ${pkgs.python3}/bin/python3 ${src}/scripts/terms-test.py
-            touch "$out"
-          '';
         accept-mcp = pkgs.runCommand "garenne-accept-mcp" { } ''
           ${pkgs.python3}/bin/python3 ${./scripts/accept-mcp.py} ${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne}/bin/garenne
           touch "$out"
@@ -358,8 +343,6 @@
         {
           default = shell [
             pkgs.clippy
-            # scripts/terms.py
-            pkgs.python3
             pkgs.rustfmt
             pkgs.quint
             pkgs.tlaplus

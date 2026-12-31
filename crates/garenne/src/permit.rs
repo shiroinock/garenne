@@ -128,7 +128,6 @@ const CALLED: &[&str] = &[
     "licenses/rust-std.toml",
     "licenses/rust.toml",
     "spec/check.sh",
-    "docs/terms.toml",
     "scripts/accept-mcp.py",
     "scripts/app-bundle.sh",
     "scripts/ci-cache-key.sh",
@@ -143,8 +142,6 @@ const CALLED: &[&str] = &[
     "scripts/release-notes.sh",
     "scripts/release.sh",
     "scripts/swiftterm.sh",
-    "scripts/terms-test.py",
-    "scripts/terms.py",
 ];
 
 /// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書・[`CALLED`]。どのリポジトリの
@@ -260,7 +257,10 @@ mod tests {
 
     /// 検査が使うが、一覧に入れないと、わけを付けて決めたもの(中のファイルも)
     const LEFT_OUT: &[(&str, &str)] = &[
-        ("scripts/verify-all.sh", "画面の確かめ(app-trial.yml)。人が手で始めるもので、必須の検査でもリリースでもない"),
+        (
+            "scripts/verify-all.sh",
+            "画面の確かめ(app-trial.yml)。毎晩と、人が始めたときに動く。必須の検査でもリリースでもない",
+        ),
         ("scripts/verify.sh", "画面の確かめ。使い方の文にも名前が出る"),
         ("scripts/app-swap.sh", "説明の文に名前が出るだけ(app-bundle.sh)。手元のアプリの入れ替えに使う"),
         ("scripts/env.sh", "このリポジトリのファイルでない(試しの置き場に書き出すもの)"),

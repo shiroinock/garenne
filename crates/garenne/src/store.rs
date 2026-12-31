@@ -48,6 +48,32 @@ enum Event {
     },
 }
 
+/// メインエージェント `to` の箱から、届いた知らせを読み出す([`crate::since`])。`copies` は、答えを知らせる文(文が全部同じものだけを
+/// 写しとみなす。番号で見分けると、置き直しのときに別の知らせを抜かすことがある)
+pub(crate) fn facts(to: &str, raw: &[u8], copies: &crate::since::Copies) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>(&format!("inbox/{to}"), raw, LINE_VERSION, &mut out) {
+        let Event::Notice(n) = l.ev else { continue };
+        // 人の答えの写しは、質問の記録にもとがある。エージェントを起こすだけのもの(`wake`)は、もとのチケットの出来事がある。
+        // 2度数えない
+        if copies.contains(&n.body) || n.echo || n.wake {
+            continue;
+        }
+        // チケットが分かれば、どのタスクのものかは、そのチケットから決まる
+        let about = n.about.clone().filter(|_| n.ticket.is_none());
+        let within = crate::since::Within::of(about, n.ticket.clone());
+        let thing = match n.ticket {
+            Some(t) => Thing::Ticket(t),
+            None => Thing::Notice(format!("{to}/{}", n.seq)),
+        };
+        // 1行めだけを見せる(全文は、知らせの一覧で読める)
+        let note = Some(format!("{}: {}", n.from, n.body.lines().next().unwrap_or_default()));
+        out.push(Fact { line, at_ms: n.at_ms, thing, did: Did::Noticed, title: String::new(), note, within });
+    }
+    out
+}
+
 /// 宛て先ごとの状態。ファイルは開いたままにしない(宛て先が増えても、ファイル記述子が尽きないように)
 struct Inbox {
     path: PathBuf,

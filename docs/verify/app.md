@@ -44,11 +44,13 @@ scripts/verify.sh app <置き場> asks 16
 |---|---|---|
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` がメインエージェントの ID |
 | `palette` | コマンドパレット(⌘⇧P)と、メニューとの揃い | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもので、キーが右に揃い、使えないものが薄い。`layout.json` の無い、チケットと、メインエージェントが聞いている質問が1つずつはある置き場で流す(ペインが1枚のところから始め、チケットの詳細の上でも見るため) |
+| `shortcuts` | ショートカットの一覧(⌘/)。どこで開いたか・後ろにキーが届かない・閉じたらキーが戻る | `SELFTEST done`。`SELFTEST BAD` が無い。用意は `palette` と同じで、`palette` の終わりにも同じものが動く。秒は 60。撮ったもの(`sheet-*`)で、文が切れず、いまいる所のキーが左上にある。`sheet-4-narrow` では、ほかの所のキーが無く、箱が窓からはみ出さない |
 | `views` | 切り替えの画面の2つのビュー(エージェント・ターミナル)の行き来と大きさ、⌘W・⌘⇧W・ワークスペースを閉じるとき | `SELFTEST done`。`SELFTEST BAD` が無い。秒は 200。`5-narrow` と `5-narrow-palette` で、箱が窓からはみ出さない。その幅でも、止めて閉じる札と名前の札が出る(`narrow-asks`・`narrow-rename`)。デタッチの無い置き場で、実装の役のセッションを1つ立ててから流す。⌘W の動きを変えたら、次の全部で、閉じても止まらず ⌘P に出ることを見る:本体が立てたエージェント(`agent-kept`)、シェルで立てたエージェント(`shell-agent-kept`)、待っているだけのシェルと何かを動かしているシェル(`detached`・`infos`)、ワークスペースの最後のペイン(`last-pane`・`last-alive`)、ワークスペースごと(`space-kept`)。`picked` は、エージェントの行にポインタを置いたときの説明に、選んだものとわけが入っているか(説明の窓そのものは、裏では出せないので、文を記録に出す)。止めるほうは、`exec` で置き換わったシェル(`exec-asks`)とデタッチしたもの(`detached-asks`・`detached-shell-asks`)でも、先に聞くことを見る |
 | `asks` | 人が決める質問に、選ばずに文だけで答える(断られる文・欄の説明・引っ込むこと・答えた跡) | `SELFTEST answered` の `asks` が空。`SELFTEST BAD` が無い(自動入力の候補の窓も出ていない)。先に、本体の手順の「止まったワークフローを作る」で、人に上げるところまで流す。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出て、ワークフローは止まったまま |
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、メインエージェントから `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `phone-operate` | 端末に操作を許すボタンと、「操作中」の印・その一覧の見た目 | `SELFTEST done`。`SELFTEST BAD` が無い。様子は作ったもので、本体には何も頼まない(許さない)。絵の `1-devices`〜`5-narrow` を目で見る。確かめの札は、出すと人の画面に重なるので撮らない |
+| `skills` | インストールの画面(メニューから開く・インストール・渡せないとき・外す)と、することがあるときだけ出るツールバーのボタン | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもの(`1-toolbar`〜`5-broken`)で、文が切れず、`4-toolbar-quiet` にボタンが無い |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、メインエージェントに通知を送っておく(読まない)。ロック中は流せない |
@@ -56,8 +58,10 @@ scripts/verify.sh app <置き場> asks 16
 | `handed` | terrier から渡された資料(`garenne://quote`)を、メインエージェントの入力欄に引用で入れる・断るとき | `SELFTEST done` で、`BAD` が無い。先に、新しい置き場で `scripts/verify.sh handed <置き場>` を流す(本物の terrier は呼ばない)。秒は 40。リンクは自分あての Apple event で届けるので、macOS がリンクから Garenne.app を選ぶところは見ない |
 | `prompt` | 本物の Claude Code と Codex の入力欄が空かの見分けと、引用の入り方(送信はしない) | `SELFTEST done` で、`BAD` が無い。撮ったもので、1行の引用が入力の印のすぐ後ろから始まり、続けた引用とのあいだの空行は1行だけで、どれもカーソルが空行の次の行の頭にある。先に、置き場の `files/prompt` に、立てるコマンドを1行ずつ書く(共用のものに触らない形で:`claude --setting-sources ''`、`codex --no-daemon -s read-only`。人が信用済みのフォルダで)。秒は 60。人の契約で立てるので、流すのは見分け方を変えたときだけ |
 | `quote` | 選んだ文の引用(ターミナル・ビューワー・マウスを受けるプログラムの中。質問の文は `answer` で見る)と、断るとき | `SELFTEST done` で、`BAD` が無い。先に、置き場の `bin/claude` を `bin/claude.old` に変え、`scripts/verify-agent.py` を `bin/claude` に置いてから、実装の役のセッションを立て、人への質問を1つ送っておく(`$GARENNE_BIN ask`)。入った文は、置き場の `got-*.bin` に残る(`ESC[200~` と `ESC[201~` の間にあり、外に改行が無いこと)。クリップボードは、試しだけのものを使う(人のものは変わらない) |
-| `status` | 下のステータスバー(使用量の色・ペース・古い・不明・狭い窓・消したとき・押したとき) | `SELFTEST done`。`SELFTEST BAD` が無い。メーターの色は、前に出して流さないと灰色になる |
+| `status` | 下のステータスバー(使用量の色・ペース・古い・不明・狭い窓・消したとき・押したとき・詳細を開いたまま幅が変わったとき) | `SELFTEST done`。`SELFTEST BAD` が無い。バーのゲージの色は、裏でも見える。クリックして出る詳細のゲージは、前に出して流さないと灰色になる |
 | `monitor` | リソースモニター(右下の印。本体から届いたもの・混んでいる・跳ねたところ・止める確かめ・断られたとき・空いている・記録が無い) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-real` は本体が集めたもの、ほかは作りもの |
+| `slides` | 読んでいない出来事の紙芝居(⌘⇧U。めくる・戻す・記録を出す・全部読む・終わり・狭い窓・ほかの全面の画面と入れ替わる) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-real` は本体から届いたもの、ほかは作りもの(本体には何も頼まない)。秒は 60 |
+| `slides-answer` | 紙芝居の1枚の上で、質問に答える(効果とくわしくの見え方・ひとことを書いているあいだの →・マウスで選んで答える・答えたあとの1枚) | `SELFTEST done`。`SELFTEST BAD` が無い。用意は `answer` と同じ。秒は 60 |
 | `answer` | 答えるモード(⌘⇧A)の、いる列と場所の枠・キーだけで選ぶ(`k1`〜`k5` と `2-undo` が、その連続の絵)・答える・取り消す・あとで・ターミナルとの行き来・狭い窓 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh answer <置き場>` を流す。秒は 130。入った引用と画像の場所は、置き場の `got-*.bin` に残る(画像は1枚ずつ、別の貼り付けになる)。`borrow` と `close` は、ペインに出ているターミナルを借りて、閉じたら返すか |
 | `answer-out` | 答えるモードから、質問をペイン(⌘D)と新しいワークスペース(⌘N)に移す(ターミナルのつなぎと書きかけが、そのまま移る)・質問のペインで選んで答える | `SELFTEST done`。`SELFTEST BAD` が無い。用意は `answer` と同じ。秒は 80 |
 | `kanban-speed` | 看板の速さ(開く・閉じる・閉じているあいだに1件やほかのことが変わる・列を送る・1件が変わる・ほかのことが変わる・詳細への行き来) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh many <置き場>` を流す。秒は 150。人のアプリに近い速さで測れるように、`swift build --package-path app -c release -Xswiftc -DDEBUG --scratch-path app/.build/speed` で作り、`GARENNE_SELFTEST_APP=app/.build/speed/release/Garenne` を付け、`garenne queue run --alone --` に通す。`blocked` は主スレッドのいちばん長いふさがり、`late` は落ちたコマ、`cards` は描いた札の数。時間は Mac の負荷で大きく変わるので、直す前と後を同じときに交互に3回ずつ流して比べる。直す前の版には、比べたいファイルだけを前に戻し、札を数える行(`SelfTest.kanbanCards`)を残したものを使う。`kanban-loop` は開け閉めだけを繰り返し、記録に出る `pid` を `sample` で見る |
@@ -68,7 +72,7 @@ scripts/verify.sh app <置き場> asks 16
 | `detach` | デタッチして戻す | コードの `detach()` を見る。並びが読めないときにシェルを止めないことは、1回流したあとで、置き場の `layout.json` を読めない中身に書き替えて、もう1回流し、`kept mark=still-here` が出るのを見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
 
-上の試しは、GitHub の Mac でもまとめて流せる(`kanban-speed` と `prompt` のほか。GitHub の画面の Actions から「App trial」を手で始め、1つか `all` を選ぶ。`scripts/verify-all.sh`)。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
+上のテストは、`kanban-speed` と `prompt` のほかの全部が、毎晩、日本時間の午前4時17分ごろに、GitHub の Mac で main に対して動く(`.github/workflows/app-trial.yml` と `scripts/verify-all.sh`)。main の最新のコミットで、もう全部を動かしていれば(成功でも失敗でも)、その夜は動かさず、実行の記録に「変更が無いので動かさない」と出す。手で動かすときは(いつでも動く)、GitHub の画面の Actions から「App trial」を始め、1つか `all` を選ぶ。撮った画像と記録は1日で消えるので、失敗を調べるなら、その日のうちに取り出す。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
 
 `keys` は届いた文字を、`detach` は切り替えの試し(`switcher`)のあとに流したときの結果を、当てにしない(届いた文字は残らず、画面の並びは前の試しから残る)。
 

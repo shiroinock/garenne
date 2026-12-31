@@ -55,8 +55,72 @@ pub(super) async fn asker(core: &Arc<Core>, from: &Option<String>, ticket: Optio
     Ok(Asker { me, role: rec.role, task, ticket, hint: super::tickets::both(which, hint) })
 }
 
+/// 人が `thing` に直に手を付けたので、そこまでのその出来事は読んだとする。できなくても、読んでいないまま残るだけなので、頼みは失敗に
+/// しない
+pub(super) async fn touched(core: &Arc<Core>, thing: crate::since::Thing) {
+    let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
+    let mark = move || {
+        let _one = reading.lock().unwrap_or_else(|e| e.into_inner());
+        crate::since::touched(&dir, &thing).map(drop)
+    };
+    if let Err(e) = tokio::task::spawn_blocking(mark).await.map_err(Into::into).flatten() {
+        eprintln!("garenne: 人が手を付けたものを、読んだとできない: {e:#}");
+    }
+}
+
+/// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす
+pub(super) async fn since_op(
+    core: &Arc<Core>,
+    act: Option<crate::since::MarkAct>,
+    task: Option<String>,
+    from: Option<String>,
+) -> Result<Response> {
+    let who = caller(core, &from).await?;
+    access::see_unread(&who)?;
+    if act.is_some() {
+        access::mark_read(&who)?;
+    }
+    // 覚えるのは、人に返したものだけ(エージェントが何度見ても、人が見た一覧を忘れないように)
+    let since = unread(core, act, task, who.human()).await?;
+    Ok(Response { ok: true, since: Some(since), ..Default::default() })
+}
+
+/// 画面で1枚ずつ見せるもの。画面からの頼みは、人の頼み
+pub(super) async fn slides(core: &Arc<Core>, act: Option<crate::since::MarkAct>) -> Result<crate::since::Unread> {
+    Ok(crate::since::slides(&unread(core, act, None, false).await?))
+}
+
+/// 印を動かしてから(`act` があれば)、読んでいない出来事を読む。`list` なら、行の名前で指せるように、一覧を覚える
+async fn unread(
+    core: &Arc<Core>,
+    act: Option<crate::since::MarkAct>,
+    task: Option<String>,
+    list: bool,
+) -> Result<crate::since::Since> {
+    // 聞けなければ、記録から分かる様子のまま出す
+    let asks = asks(core).await.map(|(shown, _)| shown.into_iter().map(|a| a.id).collect());
+    let asks = asks.inspect_err(|e| eprintln!("garenne: 人に出している質問を見られない: {e:#}")).ok();
+    let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
+    let look = move || {
+        let mut shown = reading.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = match act {
+            Some(act) => crate::since::mark(&dir, &shown.resolve(act)?)?,
+            None => crate::since::look(&dir)?,
+        };
+        if let Some(asks) = &asks {
+            s.asked(asks);
+        }
+        s.only(task.as_deref());
+        if list {
+            s.list = Some(shown.add(crate::since::digest(&s, task.as_deref())));
+        }
+        Ok::<_, anyhow::Error>(s)
+    };
+    tokio::task::spawn_blocking(look).await?
+}
+
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
-    crate::terms::check_op(&op)?;
+    let unchecked = crate::terms::check(&op, &core.data_dir).await?;
     let ok = || Response { ok: true, ..Default::default() };
     match op {
         Op::Asks => {
@@ -65,15 +129,16 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         }
         Op::Ask { question, background, detail, blocks, choices, effects, ticket } => {
             let Asker { me, role, task, ticket, hint } = asker(core, &from, ticket).await?;
+            let hint = super::tickets::both(hint, unchecked.clone());
             let of = ticket.clone();
             let q = with_questions(core, move |q| {
-                q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects)
+                q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects, unchecked)
             })
             .await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
             Ok(Response { asks: Some(vec![q.ask()]), role, ticket, hint, ..ok() })
         }
-        Op::AskPermit { draft, ticket } => super::permits::ask(core, draft, ticket, from).await,
+        Op::AskPermit { draft, ticket } => super::permits::ask(core, draft, ticket, from, unchecked).await,
         Op::ShowPermits { ask } => super::permits::show(core, ask, from).await,
         Op::RequestReview { draft, print, ticket } => request_review(core, draft, print, ticket, from).await,
         Op::Withdraw { ask } => {

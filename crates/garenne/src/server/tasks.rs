@@ -22,7 +22,7 @@ pub(super) async fn with_tasks<T: Send + 'static>(
 
 /// タスクを立てる・一覧する・見る
 pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
-    crate::terms::check_op(&op)?;
+    let unchecked = crate::terms::check(&op, &core.data_dir).await?;
     let tasks = |v: Vec<crate::task::TaskRec>| Response { ok: true, tasks: Some(v), ..Default::default() };
     match op {
         Op::Tasks => {
@@ -44,6 +44,12 @@ pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> R
         Op::TaskAct { id, act } => {
             super::tickets::check_folder(core, &from, &id).await?;
             let (act, ticket, hint) = link_act(core, &id, act).await?;
+            let hint = super::tickets::both(hint, unchecked.clone());
+            use crate::proto::TaskAct::Word;
+            let act = match act {
+                Word { ask, question, body, .. } => Word { ask, question, body, unchecked },
+                a => a,
+            };
             let t = task_act(core, &id, act, from).await?;
             Ok(Response { ticket, hint, ..tasks(vec![t]) })
         }
@@ -734,7 +740,7 @@ async fn task_act_as(
             let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await?;
             with_tasks(core, move |t| t.words(&id2, &ask, &text, head.ok(), who)).await
         }
-        TaskAct::Word { ask, question, body } => {
+        TaskAct::Word { ask, question, body, unchecked } => {
             let of: Vec<String> =
                 t.prs.iter().filter_map(|p| p.ticket.clone()).chain(t.flow.and_then(|f| f.ticket)).collect();
             let titles = with_tickets(core, move |ts| {
@@ -742,7 +748,8 @@ async fn task_act_as(
             });
             // チケットを読めなくても、文を書くのは止めない
             let titles = titles.await.unwrap_or_default();
-            with_tasks(core, move |t| t.word(&id2, crate::task::Worded { ask, question, body }, &titles)).await
+            with_tasks(core, move |t| t.word(&id2, crate::task::Worded { ask, question, body }, &titles, unchecked))
+                .await
         }
         TaskAct::Hold { why } => with_tasks(core, move |t| t.hold(&id2, &why, from)).await,
         TaskAct::HoldDone { n, note } => {

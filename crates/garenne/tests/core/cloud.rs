@@ -118,8 +118,8 @@ fn a_broken_setting_does_not_drop_the_notice_of_local_tickets() {
     for file in ["tickets.toml", "cloud.toml"] {
         lab.setting(file, "[nai]\nx = 1\n");
     }
-    let got = lab.read_wake("渡せるチケットが");
-    assert!(got.contains(&format!("渡せるチケットが 1 件ある({here})")), "{got}");
+    // 先に、クラウドに頼む前の Alpha を知らせることもある
+    lab.read_wake(&format!("渡せるチケットが 1 件ある({here})"));
 }
 
 /// 指摘 11
@@ -279,8 +279,8 @@ fn a_late_ticket_is_told_again_only_once() {
     let first = lab.read_wake("過ぎている");
     assert!(first.contains(&a), "{first}");
     let b = lab.add_turn(&repo, "Beta");
-    let second = lab.read_wake(&b);
-    assert!(!second.contains(&a), "また {a} を知らせた: {second}");
+    let second = lab.read_wake("ticket cloud");
+    assert!(second.contains(&b) && !second.contains(&a), "また {a} を知らせた: {second}");
 }
 
 /// 指摘 9:知らせを書いてから、知らせたと記録するまでに、本体が落ちた
@@ -289,9 +289,13 @@ fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
     let mut lab = Lab::new(&[]);
     let repo = lab.repo("pub", "PUBLIC");
     let a = lab.add_turn(&repo, "Alpha");
-    lab.read_wake(&a);
-    lab.l.crash();
+    // GitHub の答えが遅いと、先に「渡せるチケット」の知らせが届く。クラウドの知らせまで読んでから落とす
+    assert!(lab.read_wake("ticket cloud").contains(&a));
     let log = lab.dir.join("data/tickets.jsonl");
+    // 知らせたと記録するのは、置いたあと
+    let turn = format!("\"cloud\":[[\"{a}\"");
+    lab.until("知らせたと記録しない", || std::fs::read_to_string(&log).unwrap().contains(&turn));
+    lab.l.crash();
     let text = std::fs::read_to_string(&log).unwrap();
     let left: String = text.lines().filter(|l| !l.contains("\"t\":\"woke\"")).map(|l| format!("{l}\n")).collect();
     assert_ne!(left, text);
@@ -301,7 +305,7 @@ fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
     assert_eq!(lab.wakes(), Vec::<String>::new());
     // 次の新しいものは、知らせる
     let b = lab.add_turn(&repo, "Beta");
-    lab.read_wake(&b);
+    assert!(lab.read_wake("ticket cloud").contains(&b));
 }
 
 /// 指摘 12:前の版の本体は、`--place` を読み飛ばして成功を返す
@@ -450,21 +454,27 @@ fn a_second_session_does_not_replace_the_first() {
 /// 2回目の指摘 5:取りやめてから知らせるまでに、本体が落ちた
 #[test]
 fn a_withdrawal_is_told_after_a_restart() {
-    let mut lab = Lab::new(&[("GARENNE_WAKE_GATHER_MS", "2000")]);
+    let mut lab = Lab::new(&[]);
     let repo = lab.repo("pub", "PUBLIC");
     let a = lab.add_turn(&repo, "Alpha");
     lab.read_wake("ticket cloud");
+    // 取りやめてから落とすまでに知らせないように、まとめる長さを、終わらないほど長くしておく
+    lab.l.crash();
+    let quick = lab.env.clone();
+    lab.env.push(("GARENNE_WAKE_GATHER_MS", "3600000"));
+    lab.restart();
     lab.withdraw(&a);
     lab.l.crash();
+    lab.env = quick;
     let told = std::fs::read_to_string(lab.dir.join("data/inbox").join(format!("{}.jsonl", lab.desk))).unwrap();
-    assert!(!told.contains("渡せるチケットが"), "落ちる前に知らせてしまった: {told}");
+    assert!(!told.contains("取りやめ"), "落ちる前に知らせてしまった: {told}");
     lab.restart();
     let got = lab.read_wake("渡せるチケットが");
     assert!(got.contains(&a) && got.contains("取りやめ"), "{got}");
     // 知らせたことも残る
     lab.l.crash();
     lab.restart();
-    std::thread::sleep(Duration::from_millis(3500));
+    std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(lab.wakes(), Vec::<String>::new());
 }
 

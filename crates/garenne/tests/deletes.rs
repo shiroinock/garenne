@@ -33,7 +33,12 @@ const WORDS: &[&str] =
 const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("garenne/discard.rs", "remove_dir_all", 1, "フォルダを消す、ただ1か所"),
     ("garenne/discard.rs", "remove_file", 7, "控え・ソケット・リンク(脇に置いた印も)を外す。フォルダには効かない"),
-    ("garenne/discard.rs", "rename", 7, "消す前に脇へ置く・戻す・脇に置いた印を付け替える・書き終えた控えを差し替える"),
+    (
+        "garenne/discard.rs",
+        "rename",
+        8,
+        "消す前に脇へ置く・戻す・脇に置いた印を付け替える・書き終えた控えを差し替える・作り終えたフォルダに名前を付ける",
+    ),
     (
         "garenne-pty/server.rs",
         "remove_file",

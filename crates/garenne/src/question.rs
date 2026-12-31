@@ -92,7 +92,9 @@ impl Question {
                         _ => None,
                     };
                 }
-                (choices, Some(f.detail()), Some(f.background()), Some(f.text()))
+                // 背景には、言葉の検査ができなかったことだけが入る
+                let with = |t: String| Some(join(vec![self.background.clone(), Some(t)]));
+                (choices, Some(f.detail()), with(f.background()), with(f.text()))
             }
             None => {
                 let short = self.review.as_ref().map(Request::text).or(self.background.clone());
@@ -214,6 +216,35 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 /// 1行の形([`crate::records`])
 pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
+}
+
+/// 記録から、質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(聞き直しで取り下げたものは、行に
+/// 書かれないので)
+pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing, Within};
+    let mut q = Questions { path: PathBuf::new(), list: BTreeMap::new() };
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>("questions", raw, LINE_VERSION, &mut out) {
+        let open = |q: &Questions| -> std::collections::BTreeSet<String> {
+            q.list.values().filter(|q| q.open()).map(|q| q.id.clone()).collect()
+        };
+        let was = open(&q);
+        q.apply(l.at_ms, l.ev);
+        let now = open(&q);
+        for id in was.symmetric_difference(&now) {
+            let one = &q.list[id];
+            let (did, note) = match &one.answer {
+                _ if now.contains(id) => (Did::Asked, None),
+                Some(a) => (Did::Answered, Some(a.text.clone().unwrap_or(a.label.clone()))),
+                None => (Did::AskGone, one.lapsed.clone()),
+            };
+            let (thing, title) = (Thing::Ask(id.clone()), one.question.clone());
+            let within = Within::of(one.task.clone(), one.ticket.clone());
+            out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note, within });
+        }
+    }
+    copies.extend(q.list.values().filter_map(|q| Some(q.notice(q.answer.as_ref()?))));
+    out
 }
 
 pub struct Questions {
@@ -358,6 +389,7 @@ impl Questions {
         blocks: Option<String>,
         choices: &[String],
         effects: &[String],
+        unchecked: Option<String>,
     ) -> Result<Question> {
         if !(2..=MAX_CHOICES).contains(&choices.len()) {
             bail!("選べることは、2〜{MAX_CHOICES} 個にする");
@@ -373,6 +405,11 @@ impl Questions {
                 );
             }
         }
+        // 長さを見たあとで足す(検査できなかっただけで、質問を断らないように)
+        let background = match (unchecked, background) {
+            (Some(u), Some(b)) => Some(format!("{u}\n\n{b}")),
+            (u, b) => u.or(b),
+        };
         let blocks = blocks.map(|b| one_line(&b, "止まるもの")).transpose()?;
         // 前の版の CLI は、効果を送らない
         let bare: Vec<&str> = match effects.len() {
@@ -432,6 +469,7 @@ impl Questions {
         task: Option<(String, String)>,
         ticket: Option<String>,
         f: Form,
+        unchecked: Option<String>,
     ) -> Result<Question> {
         let choice = |key: &str, label: &str, effect: String| Choice {
             key: key.into(),
@@ -443,7 +481,7 @@ impl Questions {
             choice(crate::permission::YES, "いいよ", f.if_yes()),
             choice(crate::permission::NO, "だめ", f.no.clone()),
         ];
-        self.push(by, task, ticket, f.question(), (None, None), None, choices, None, Some(f))
+        self.push(by, task, ticket, f.question(), (unchecked, None), None, choices, None, Some(f))
     }
 
     /// 許しの質問の、PR の様子を読み直したものにして返す。もう答えたか、取り下げていれば断る
@@ -589,7 +627,7 @@ mod tests {
             "yes": "消す", "no": "残す", "change": "一覧が短くなる", "harm": "戻せない",
         }))
         .unwrap();
-        let mut q = Questions::load(&dir).unwrap().permit("s-1", None, None, f).unwrap();
+        let mut q = Questions::load(&dir).unwrap().permit("s-1", None, None, f, None).unwrap();
         q.choices.iter_mut().for_each(|c| c.effect = None);
         let a = q.ask();
         assert_eq!(a.question, "枝を消す。進めてよいですか?");
@@ -606,7 +644,7 @@ mod tests {
         let mut q = Questions::load(&dir).unwrap();
         let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut add = |effects: &[&str]| {
-            let got = q.add("s-1", None, None, "色は", (None, None), None, &list(&["赤", "青"]), &list(effects));
+            let got = q.add("s-1", None, None, "色は", (None, None), None, &list(&["赤", "青"]), &list(effects), None);
             got.map(|q| q.choices).map_err(|e| e.to_string())
         };
         let made = add(&["目立つ。印刷でつぶれる", "読みやすい"]).unwrap();
@@ -626,7 +664,7 @@ mod tests {
         let mut q = Questions::load(&d).unwrap();
         let two = ["赤".to_string(), "青".to_string()];
         let ask = |q: &mut Questions, n: &[String], text: &str| {
-            q.add("claude-aaaaaa", None, None, text, (None, None), None, n, &[])
+            q.add("claude-aaaaaa", None, None, text, (None, None), None, n, &[], None)
         };
         for (n, text) in [(&two[..1], "色は"), (&two[..], ""), (&two[..], "a\nb")] {
             assert!(ask(&mut q, n, text).is_err(), "{n:?} {text:?}");
@@ -673,8 +711,10 @@ mod tests {
         let by =
             |s: &str| crate::task::Answering { by: Some("s-9".into()), said: Some(s.into()), ..Default::default() };
         let mut add = |ask: &str, task: &str, reply: Option<(&str, Option<&str>, crate::task::Answering)>| {
-            let id =
-                q.add("s-1", Some((task.into(), "題".into())), None, ask, (None, None), None, &two, &[]).unwrap().id;
+            let id = q
+                .add("s-1", Some((task.into(), "題".into())), None, ask, (None, None), None, &two, &[], None)
+                .unwrap()
+                .id;
             std::thread::sleep(std::time::Duration::from_millis(3));
             if let Some((choice, text, who)) = reply {
                 q.answer(&id, choice, text.map(Into::into), who).unwrap();
