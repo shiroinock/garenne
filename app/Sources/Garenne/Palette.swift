@@ -60,6 +60,8 @@ final class KeyReturn {
     private weak var before: NSResponder?
     /// 書く欄で選んでいたところ(カーソルの位置)
     private var selection: NSRange?
+    /// 見えなくしている、吹き出しのウィンドウ(看板の「TODO を書き足す」など)。重ねたものより手前に出るので
+    private var hidden: [NSWindow] = []
     static var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
 
     func hold() {
@@ -69,13 +71,20 @@ final class KeyReturn {
         before = editor?.delegate as? NSResponder ?? r
         selection = editor?.selectedRange()
         Quote.shared.hold()
+        hidden = (Self.window?.childWindows ?? []).filter { $0.isVisible && $0.alphaValue > 0 }
+        hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (0, true) }
     }
+
+    /// 作業の窓か、その吹き出しか
+    static func covers(_ w: NSWindow?) -> Bool { w != nil && (w === window || w?.parent === window) }
 
     /// 閉じたことにしてから呼ぶ
     func giveBack() {
         let window = Self.window
+        hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (1, false) }
+        hidden = []
         // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
-        if let v = before as? NSView, let w = v.window, w === window, !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
+        if let v = before as? NSView, let w = v.window, Self.covers(w), !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
             // 欄に戻しただけだと、書いた文の全部が選ばれ、続けて打つと消える
             if let at = selection, let t = w.firstResponder as? NSTextView, t.isFieldEditor, NSMaxRange(at) <= (t.string as NSString).length { t.setSelectedRange(at) }
         } else if SwitcherState.takesKeys {

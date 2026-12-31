@@ -114,9 +114,11 @@ enum SheetTest {
         await wait(300)
         check("writing", editor()?.string == "あいう")
         await toggle()
-        check("over-writing", st.isOpen && editor() == nil)
+        let form = window()?.childWindows?.first
+        check("over-writing", st.isOpen && editor() == nil && form?.alphaValue == 0)
+        shot("5-writing")
         await toggle()
-        check("cursor-back", editor()?.string == "あいう" && editor()?.selectedRange() == NSRange(location: 2, length: 0))
+        check("cursor-back", editor()?.string == "あいう" && editor()?.selectedRange() == NSRange(location: 2, length: 0) && form?.alphaValue == 1)
         editor()?.selectAll(nil)
         editor()?.insertText("", replacementRange: NSRange(location: NSNotFound, length: 0))
         KanbanState.shared.close()

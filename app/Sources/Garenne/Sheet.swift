@@ -137,7 +137,7 @@ private struct SheetKeys: NSViewRepresentable {
         }
 
         private func takes(_ e: NSEvent) -> Bool {
-            guard SheetState.shared.isOpen, let window, e.window === window, window.attachedSheet == nil else { return false }
+            guard SheetState.shared.isOpen, let window, KeyReturn.covers(e.window), window.attachedSheet == nil else { return false }
             if NSApp.mainMenu?.performKeyEquivalent(with: e) != true { keyDown(with: e) }
             return true
         }
