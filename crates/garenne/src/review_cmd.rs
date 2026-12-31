@@ -122,7 +122,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
             &head[..head.len().min(9)]
         );
     }
-    who.ran = who.used(&out);
+    who.ran = who.used(&out, &log);
     let mut findings = report.findings;
     findings.sort_by_key(|f| f.severity != review::Severity::Important);
     Ok(Review {

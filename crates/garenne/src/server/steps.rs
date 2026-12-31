@@ -527,7 +527,8 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         // 答えは標準出力にある。エラーの文も標準出力に出ることがあるので、読めなければ記録に足す
         let out = std::fs::read(at.path().join(ANSWER)).unwrap_or_default();
         let report = reviewer.answer(&out, count);
-        let used = crate::review::usage(reviewer.agent, &out, &std::fs::read(log).unwrap_or_default());
+        let said = std::fs::read(log).unwrap_or_default();
+        let used = crate::review::usage(reviewer.agent, &out, &said);
         let kept = match &report {
             Ok(_) => None,
             Err(_) => {
@@ -537,7 +538,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             }
         };
         drop(at);
-        (report, reviewer.raised(&out), kept, used, reviewer.used(&out))
+        (report, reviewer.raised(&out), kept, used, reviewer.used(&out, &said))
     };
     let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
     let branch = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &branch)).await?;
@@ -778,7 +779,8 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         // 証拠を写す時間を、エージェントの時間に入れない
         let ended = crate::store::now_ms();
         let out = std::fs::read(tmp.path().join(ANSWER)).unwrap_or_default();
-        let used = crate::review::usage(agent, &out, &std::fs::read(log).unwrap_or_default());
+        let said = std::fs::read(log).unwrap_or_default();
+        let used = crate::review::usage(agent, &out, &said);
         let answer = crate::verify::receive(agent, &out, count, &tmp.path().join(EVIDENCE), data);
         // 読めなければ、答えのままを記録に足して残す
         let kept = answer.is_err().then(|| {
@@ -787,7 +789,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
             crate::blob::put_output(data, log).ok()
         });
         drop(tmp);
-        (answer, kept.flatten(), used, crate::spent::read(&out, ended), asked.used(&out))
+        (answer, kept.flatten(), used, crate::spent::read(&out, ended), asked.used(&out, &said))
     };
     let mut before = None;
     let got = s.command(n, &head, run, Some(&mut before), read).await;

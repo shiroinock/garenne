@@ -456,10 +456,11 @@ impl Reviewer {
         self.ran.as_ref().or(self.model.as_ref())
     }
 
-    /// 答えの標準出力から、実際に使ったモデルを読む
-    pub fn used(&self, out: &[u8]) -> Option<String> {
+    /// 標準出力 `out` と標準エラー `log` から、実際に使ったモデルを読む
+    pub fn used(&self, out: &[u8], log: &[u8]) -> Option<String> {
         let told = claude_result(out).and_then(|v| crate::models::used(self.agent, &v, self.model.as_deref()));
-        told.or_else(|| self.ran.clone())
+        let rerouted = || crate::models::rerouted(self.agent, log, self.model_arg()?);
+        told.or_else(rerouted).or_else(|| self.ran.clone())
     }
 
     /// 記録に残す形。`tier` は頼んだ重さ

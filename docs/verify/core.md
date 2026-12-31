@@ -63,6 +63,14 @@ nix develop -c cargo build --manifest-path "$b/Cargo.toml" --target-dir "$b/targ
 
 エージェントの選び方を変えたときは、`crates/garenne/profiles/pace.toml` を置き場の `profiles.toml` に写し、次を見る。どれに渡したかと、わけは `garenne task show` に出る。枠の数字は記録(`usage.jsonl`)からも読むので、場面ごとに新しい置き場を作る(前の場面の数字が残ると、週の途中で枠が戻されたと見て、替わらない)。
 
+見本はモデルを系列の名前で書いてあり、Codex の分は、Codex が書く一覧から決まる。人の一覧を読まないように、サーバーを立てる前に、置き場に一覧を作る。
+
+```sh
+mkdir -p "$G/codex"
+printf '{"models": [{"slug": "gpt-6.3-astra", "visibility": "list"}, {"slug": "gpt-6.2-sol", "visibility": "list"}, {"slug": "gpt-6-luna", "visibility": "list"}]}' > "$G/codex/models_cache.json"
+export CODEX_HOME="$G/codex"
+```
+
 - 枠の差で替わるとき・替わらないとき(差が小さい・数字が古い・選ぶ先が、週が始まったばかりなのにもう 10% 以上使った・95% 以上使った)。週が戻ったばかりで 10% も使っていなければ、替わる。
 - レビューの指摘を受けて直し、別の commit になったあとの最後のレビューが、実装と別のほうになる。
 - レビューの途中で本体を落として立て直すと、最初から流し直し、選び直したものが記録に残る。

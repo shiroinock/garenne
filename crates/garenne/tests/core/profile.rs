@@ -123,7 +123,8 @@ desk = { agent = "claude", model = "fable" }
 lead = [{ agent = "claude", model = "opus", effort = "high" }, { agent = "codex", model = "sol" }]
 "#;
 
-const CACHE: &str = r#"{"models": [{"slug": "gpt-6.9-sol"}, {"slug": "gpt-6.10-sol"}]}"#;
+const CACHE: &str =
+    r#"{"models": [{"slug": "gpt-6.9-sol", "visibility": "list"}, {"slug": "gpt-6.10-sol", "visibility": "list"}]}"#;
 
 /// Codex の設定の場所を決めて立てる
 fn with_codex_home(name: &str) -> (Launcher, std::path::PathBuf) {

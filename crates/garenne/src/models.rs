@@ -34,6 +34,10 @@ trait Maker: Sync {
     fn list(&self, env: Env) -> Option<Result<Vec<String>>>;
     /// 答えに書いてある、実際に使ったモデル
     fn used(&self, answer: &serde_json::Value, asked: Option<&str>) -> Option<String>;
+    /// `sent` を渡して始めたあとに CLI が別のモデルに替えたと、標準エラー `log` に書いてあれば、替えた先
+    fn rerouted(&self, _log: &str, _sent: &str) -> Option<String> {
+        None
+    }
 }
 
 fn maker(agent: Agent) -> &'static dyn Maker {
@@ -106,6 +110,11 @@ pub fn used(agent: Agent, answer: &serde_json::Value, asked: Option<&str>) -> Op
     maker(agent).used(answer, asked).filter(|id| crate::adapter::usable_value(id))
 }
 
+/// `sent` を渡して始めたあとに、CLI が別のモデルに替えたなら、替えた先
+pub fn rerouted(agent: Agent, log: &[u8], sent: &str) -> Option<String> {
+    maker(agent).rerouted(&String::from_utf8_lossy(log), sent).filter(|id| crate::adapter::usable_value(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +138,7 @@ mod tests {
 
     const CACHE: &str = r#"{"models": [
         {"slug": "gpt-6.2-astra", "visibility": "list"}, {"slug": "gpt-6.9-sol", "visibility": "list"},
-        {"slug": "gpt-6.10-sol", "visibility": "list"}, {"slug": "gpt-7-sol", "visibility": "hide"},
+        {"slug": "gpt-6.10-sol", "visibility": "list"}, {"slug": "gpt-7-sol", "visibility": "hide"}, {"slug": "gpt-8-sol", "visibility": "none"},
         {"slug": "gpt-6-luna", "visibility": "list"}, {"slug": "gpt-5.6-luna", "visibility": "list"},
         {"slug": "gpt-reserve", "visibility": "list"}, {"slug": "codex-auto-review", "visibility": "list"}]}"#;
 
@@ -159,6 +168,20 @@ mod tests {
         assert!(resolve(Agent::Codex, "sol", &|_| None).is_err());
         let relative = |k: &str| (k == "CODEX_HOME").then(|| ".codex".to_string());
         assert!(format!("{:#}", resolve(Agent::Codex, "sol", &relative).unwrap_err()).contains("絶対パス"));
+    }
+
+    #[test]
+    fn a_model_codex_switched_to_is_read() {
+        let line = |from: &str, to: &str| format!("model rerouted: {from} -> {to}\n");
+        let got = |log: String| rerouted(Agent::Codex, log.as_bytes(), "gpt-a");
+        assert_eq!(got("考えている\n".into()), None);
+        assert_eq!(got(format!("x\n{}y\n", line("gpt-a", "gpt-b"))).as_deref(), Some("gpt-b"));
+        assert_eq!(got(line("gpt-a", "gpt-b") + &line("gpt-b", "gpt-c")).as_deref(), Some("gpt-c"));
+        // 頼んだものから替わっていない行と、行の途中のもの(読んだファイルの中身)、名前に使えないものは使わない
+        assert_eq!(got(line("gpt-z", "gpt-b")), None);
+        assert_eq!(got(format!("+{}", line("gpt-a", "gpt-b"))), None);
+        assert_eq!(got(line("gpt-a", "--x y")), None);
+        assert_eq!(rerouted(Agent::Claude, line("opus", "x").as_bytes(), "opus"), None);
     }
 
     #[test]

@@ -27,8 +27,8 @@ fn read(env: Env) -> Result<Vec<String>> {
     let v: serde_json::Value =
         serde_json::from_slice(&text).map_err(|_| anyhow::anyhow!("JSON でない")).with_context(what)?;
     let all = v["models"].as_array().context("models が無い").with_context(what)?;
-    // 選ぶ画面に出さないものは除く
-    let shown = all.iter().filter(|m| m["visibility"] != "hide").filter_map(|m| m["slug"].as_str());
+    // Codex の選ぶ画面に出るのは list だけ(ほかに hide と none がある)
+    let shown = all.iter().filter(|m| m["visibility"] == "list").filter_map(|m| m["slug"].as_str());
     Ok(shown.map(String::from).collect())
 }
 
@@ -43,8 +43,23 @@ impl Maker for Codex {
         Some(read(env))
     }
 
-    /// 答えには書かれない(始めるときに決めたものを使う)
+    /// 答えには書かれない(始めるときに決めたものと、`rerouted` を使う)
     fn used(&self, _: &serde_json::Value, _: Option<&str>) -> Option<String> {
         None
+    }
+
+    /// 途中で別のモデルに替えると、標準エラーに `model rerouted: 前 -> 後` の行が出る。標準エラーには、読んだファイルの中身も
+    /// 混ざるので、頼んだものから順にたどれる行だけを使う
+    fn rerouted(&self, log: &str, sent: &str) -> Option<String> {
+        let mut now = sent;
+        for l in log.lines() {
+            let Some((from, to)) = l.strip_prefix("model rerouted: ").and_then(|l| l.split_once(" -> ")) else {
+                continue;
+            };
+            if from == now {
+                now = to.trim_end();
+            }
+        }
+        (now != sent).then(|| now.to_string())
     }
 }
