@@ -279,7 +279,18 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                 use crate::flow::Action::*;
                 matches!(
                     action,
-                    Script(_) | Checks | OpenPr | Gate(_) | Merge | Nits | Review(_) | Verify(_) | Skip | Ask { .. }
+                    Script(_)
+                        | Checks
+                        | OpenPr
+                        | DraftCi
+                        | Ready
+                        | Gate(_)
+                        | Merge
+                        | Nits
+                        | Review(_)
+                        | Verify(_)
+                        | Skip
+                        | Ask { .. }
                 )
             };
             let ready = tell_answers(&core, &id).await || alone;
@@ -635,7 +646,9 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
         Action::Agent => agent_step(&s).await,
         Action::Script(argv) => script_step(&s, Some(argv)).await,
         Action::OpenPr => open_pr_step(&s).await,
-        Action::Gate(require) => gate_step(&s, require).await,
+        Action::Gate(require) => gate_step(&s, Some(require)).await,
+        Action::DraftCi => gate_step(&s, None).await,
+        Action::Ready => ready_step(&s).await,
         Action::Merge => merge_step(&s).await,
         Action::Nits => nits_step(&s).await,
         Action::Checks => script_step(&s, None).await,
