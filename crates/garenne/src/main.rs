@@ -287,12 +287,12 @@ enum Cmd {
         #[arg(required_unless_present = "withdraw")]
         question: Option<String>,
         /// 案と、選ぶと何が起きるか(困ることも)。1行ずつ。2〜8 個並べる。「どれでもない(文で答える)」は、いつも足す
-        #[arg(long = "option", num_args = 2, value_names = ["案", "選ぶと起きること"])]
+        #[arg(long = "option", num_args = 2, value_names = ["案", "効果"])]
         options: Vec<String>,
-        /// 前の版の書き方(起きることが無いので、断る)
+        /// 前の版の書き方(効果が無いので、断る)
         #[arg(long = "choice", hide = true)]
         choices: Vec<String>,
-        /// 決めるのに要る背景(いま困っていること・案ごとに、選ぶと何が起きるか・自分の見立て)。`-` なら標準入力から読む
+        /// 決めるのに要る背景(課題・自分の見立て。案ごとの効果は `--option` に)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
         /// くわしいこと(閉じて出て、開けば読める)。決めるのに、初めから要らないものを書く
@@ -560,22 +560,22 @@ struct PermitArgs {
     #[arg(long = "reason", value_name = "決まり")]
     reasons: Vec<String>,
     /// 「いいよ」のあとに、聞いた側がすること(1行)
-    #[arg(long = "if-yes", value_name = "起きること", default_value = "", hide_default_value = true)]
+    #[arg(long = "if-yes", value_name = "効果", default_value = "", hide_default_value = true)]
     yes: String,
-    /// 「だめ」なら、読む人に起きること(1行)
-    #[arg(long = "if-no", value_name = "起きること", default_value = "", hide_default_value = true)]
+    /// 「だめ」の効果:読む人に起きること(1行)
+    #[arg(long = "if-no", value_name = "効果", default_value = "", hide_default_value = true)]
     no: String,
     /// 答えが無いまま:`wait`(待ち続ける)か、取り下げる時刻(18:00 か "2027-01-02 09:00")。「いいよ」とみなすことはできない
     #[arg(long, value_name = "wait か時刻", default_value = "", hide_default_value = true)]
     silence: String,
-    /// 「いいよ」なら、読む人に起きること(1行)
+    /// 「いいよ」の効果:読む人に起きること(1行)
     #[arg(long, value_name = "変わること", default_value = "", hide_default_value = true)]
     change: String,
     /// 「いいよ」のとき困ること(1行。無ければ「無い」と書く)
     #[arg(long, value_name = "困ること", default_value = "", hide_default_value = true)]
     harm: String,
-    /// いま困っていること(1行)
-    #[arg(long = "problem", value_name = "困っていること", default_value = "", hide_default_value = true)]
+    /// 課題:いま、読む人が困っていること(1行)
+    #[arg(long = "problem", value_name = "課題", default_value = "", hide_default_value = true)]
     trouble: String,
 }
 
@@ -2027,7 +2027,7 @@ async fn run() -> Result<()> {
                 // 前の版の本体は、新しい欄を読まずに捨てる
                 if a.brief.is_none() {
                     eprintln!(
-                        "garenne: 本体が前の版なので、いま困っていることは、人に見えない。返事に書き足すか、本体が新しくなってから聞き直す"
+                        "garenne: 本体が前の版なので、課題は、人に見えない。返事に書き足すか、本体が新しくなってから聞き直す"
                     );
                 }
                 eprintln!(
@@ -2043,7 +2043,9 @@ async fn run() -> Result<()> {
         }
         Cmd::Ask { question, options, choices, background, detail, blocks, ticket, .. } => {
             if !choices.is_empty() {
-                bail!("`--choice` は、`--option <案> <選ぶと起きること(困ることも)>` に変わった。案ごとに書き直す");
+                bail!(
+                    "`--choice` は、`--option <案> <効果(選ぶと起きること。困ることも)>` に変わった。案ごとに書き直す"
+                );
             }
             // clap が2つずつに決めている
             let (choices, effects): (Vec<String>, Vec<String>) =
@@ -2076,7 +2078,7 @@ async fn run() -> Result<()> {
             );
             if !client::effects_shown(&a, &told.0, told.1.as_deref()) {
                 eprintln!(
-                    "garenne: 本体が前の版なので、案ごとに起きることとくわしいことは、人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)"
+                    "garenne: 本体が前の版なので、案ごとの効果とくわしいことは、人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)"
                 );
             }
             if let Some(blocks) = stops {
@@ -2761,18 +2763,16 @@ fn print_flow(t: &garenne::task::TaskRec) {
         println!("  今の段: 役 {}、重さ {}", role.name(), tier.name());
     }
     for r in &f.runs {
-        let what = match r.result {
+        let what = r.on_ci_text().unwrap_or_else(|| match r.result {
             None if f.judging().is_some_and(|(n, _)| n == r.n) => "指摘の判定を待っている",
             None => "動かしている",
-            Some(RunResult::Passed) if !r.on_ci.is_empty() => "手元の分は通った。GitHub でも見る",
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
             Some(RunResult::Void) => "数えない",
-            Some(RunResult::Skipped) if !r.on_ci.is_empty() => "GitHub で見る",
             Some(RunResult::Skipped) => "流さずに通した",
             Some(RunResult::Waived) => "人が進めると決めた",
-        };
+        });
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);

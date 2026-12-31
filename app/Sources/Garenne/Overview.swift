@@ -3,6 +3,9 @@ import CoreImage
 import GhosttyKit
 import IOSurface
 import SwiftUI
+#if DEBUG
+import WindowShot
+#endif
 
 // ワークスペースの一覧:開いているワークスペースを、窓いっぱいのタイルで出して切り替える。タイルには、ペインの並びのままの縮小した絵
 // (隠れているものは、最後に見えていたとき)を出す。
@@ -810,16 +813,18 @@ extension SelfTest {
             await rest(1.1)
             let k = w.backingScaleFactor, area = st.area.applying(CGAffineTransform(scaleX: k, y: k))
             let got = await r.stop(into: "\(shots)/\(name)", zero: zero, area: area)
-            // 広がり終わりに、一度明るくなってから暗く沈まないか(終わりの明るさより明るい分は、数えない)と、重なったあとに変わらないか
-            // (流れ続ける出力の分は残る)
+            // 広がり終わりに、一度明るくなってから暗く沈まないか(終わりの明るさより明るい分は、数えない)
             let end = got.last?.light ?? 0
             var top = 0.0, dip = 0.0
             for f in got where f.ms >= 100 {
                 top = max(top, min(f.light, end))
                 if f.ms > 200 { dip = max(dip, top - f.light) }
             }
-            let left = got.filter { $0.ms >= 340 }.map(\.diff).max() ?? 99
-            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (left < 1 || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) left=\(left) area=\(area)")
+            // 重なったら、もう変わらないか(流れ続ける出力の分は残る)と、ずれた所で止まってから替わっていないか。遅い Mac でも、0.8 秒
+            // までには重なる
+            let look = Settling(got.filter { $0.ms >= 0 }.map { ($0.ms, $0.diff) }, before: got.last { $0.ms < 0 }?.diff)
+            let settled = look.map { $0.isClean && $0.landed <= 800 } == true
+            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (settled || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) landed=\(look.map { "\($0.landed)ms" } ?? "-") left=\(look?.left ?? 99) stuck=\(look?.stuck ?? 0)ms area=\(area)")
         }
         log("SELFTEST start")
         await rest(1.5)

@@ -111,6 +111,10 @@ jobs:
             swift build -c "$conf" --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
           done
 
+      # The trial app must stay silent and behind the desktop. These run in a sandbox without the sound server.
+      - name: Test the macOS app
+        run: swift test --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
+
       - name: Check the iPhone app
         if: ${{ !cancelled() }}
         run: scripts/ios.sh check

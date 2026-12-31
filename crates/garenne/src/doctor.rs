@@ -84,8 +84,17 @@ pub struct Report {
     pub setups: Vec<crate::setup::Unused>,
     /// 残っている試しの置き場
     pub trials: Vec<crate::trial::Trial>,
+    /// クラウドに未依頼のまま、決めた時間を過ぎたチケット
+    pub cloud: Vec<LateTurn>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
+}
+
+/// クラウドに未依頼のまま、決めた時間を過ぎたチケット
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct LateTurn {
+    pub ticket: String,
+    pub age_ms: u64,
 }
 
 /// 点検の記録の1行
@@ -108,6 +117,8 @@ struct Line {
     trials: usize,
     #[serde(default)]
     trial_bytes: u64,
+    #[serde(default)]
+    cloud: usize,
     unknown: usize,
 }
 
@@ -173,6 +184,13 @@ pub async fn run(data: &Path) -> Result<Report> {
         Ok(v) => r.trials = v,
         Err(e) => r.unknown.push(format!("試しの置き場を調べられない: {e:#}")),
     }
+    match crate::cloud::Limits::load() {
+        Ok(s) => {
+            let late = known.turns.late(at_ms, s.remind_ms()).into_iter().filter(|t| t.2);
+            r.cloud = late.map(|(ticket, at, _)| LateTurn { ticket, age_ms: at_ms.saturating_sub(at) }).collect();
+        }
+        Err(e) => r.unknown.push(format!("クラウドに未依頼のチケットを見られない: {e:#}")),
+    }
     if data.is_dir() {
         let line = Line {
             v: LINE_VERSION,
@@ -186,6 +204,7 @@ pub async fn run(data: &Path) -> Result<Report> {
             setups: r.setups.iter().filter(|u| u.kept.is_none()).count(),
             trials: r.trials.len(),
             trial_bytes: r.trials.iter().map(|t| t.bytes).sum(),
+            cloud: r.cloud.len(),
             unknown: r.unknown.len(),
         };
         let file = data.join("doctor.jsonl");
@@ -216,6 +235,7 @@ pub(crate) async fn idle_targets(data: &Path) -> Option<Vec<(PathBuf, u64)>> {
 #[derive(Default)]
 struct Known {
     sessions: BTreeMap<String, SessionRec>,
+    turns: crate::ticket::Tickets,
     tasks: BTreeMap<String, TaskRec>,
     /// タスクの記録に、読めないものがある(枠が使われていないと言い切れない)
     tasks_broken: bool,
@@ -289,8 +309,10 @@ fn records(data: &Path, r: &mut Report, deep: bool) -> Known {
     for &(name, check) in FILES {
         let path = data.join(name);
         let buf = file(&path, Some(check), &mut r.broken);
-        if name == "sessions.jsonl" {
-            known.sessions = crate::session::parse(&path, &buf.unwrap_or_default(), |_| {});
+        match name {
+            "sessions.jsonl" => known.sessions = crate::session::parse(&path, &buf.unwrap_or_default(), |_| {}),
+            "tickets.jsonl" => known.turns = crate::ticket::Tickets::parse(&buf.unwrap_or_default()),
+            _ => {}
         }
     }
     for path in entries(&data.join("inbox"), &mut r.unknown) {
@@ -691,6 +713,14 @@ pub fn print(r: &Report) {
     line(format!("試しの置き場: {} 個(合わせて {})", r.trials.len(), bytes(sum)));
     if !r.trials.is_empty() {
         line("  一覧は `garenne trials`。止まっていて2日より古いものを消すなら: garenne trials sweep".into());
+    }
+
+    line(format!("クラウドに未依頼のまま残っているチケット: {} 件", r.cloud.len()));
+    for t in &r.cloud {
+        line(format!("  {}: 未依頼になって {}", t.ticket, length(t.age_ms)));
+    }
+    if !r.cloud.is_empty() {
+        line("  出すなら `garenne ticket cloud <ID>`、手元に戻すなら `--back --why <わけ>` を付ける".into());
     }
 
     if !r.unknown.is_empty() {

@@ -22,7 +22,7 @@ const MAX_FILES: usize = 8;
 pub struct Draft {
     pub target: String,
     pub what: String,
-    /// いま困っていること
+    /// 課題(いま、読む人が困っていること)
     pub trouble: String,
     /// 任せる範囲の表の、決まりの名前
     pub reasons: Vec<String>,
@@ -39,11 +39,14 @@ const ITEMS: [(&str, &str); 9] = [
     ("聞くこと", "--question <「…していいですか?」の1文>"),
     ("聞く理由", "--reason <決まりの名前>"),
     ("「いいよ」のあとにすること", "--if-yes <1行>"),
-    ("「だめ」なら、読む人に起きること", "--if-no <1行>"),
+    ("「だめ」の効果", "--if-no <読む人に起きることの1行>"),
     ("答えが無いまま", "--silence wait か --silence <取り下げる時刻>"),
-    ("「いいよ」なら、読む人に起きること", "--change <1行>"),
+    ("「いいよ」の効果", "--change <読む人に起きることの1行>"),
     ("「いいよ」のとき困ること", "--harm <1行。無ければ「無い」>"),
-    ("いま困っていること", "--problem <1行>。ツールにこの欄が無ければ前の版なので、`garenne ask permit` を使う"),
+    (
+        "課題",
+        "--problem <いま、読む人が困っていることの1行>。ツールにこの欄が無ければ前の版なので、`garenne ask permit` を使う",
+    ),
 ];
 
 /// 何についての許しか
@@ -185,7 +188,7 @@ pub struct Form {
     pub until_ms: Option<u64>,
     pub change: String,
     pub harm: String,
-    /// いま困っていること(前の版で聞いたものには無い)
+    /// 課題(前の版で聞いたものには無い)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub trouble: String,
 }
@@ -341,7 +344,7 @@ impl Form {
         }
     }
 
-    /// 「いいよ」なら、読む人に起きること。困ることも、どの答えの話かが分かるように、ここに続ける
+    /// 「いいよ」の効果。困ることも、どの答えの話かが分かるように、ここに続ける
     pub fn if_yes(&self) -> String {
         let end = |s: &str| s.trim_end_matches(['。', '.']).to_string();
         match end(&self.harm).as_str() {
@@ -350,11 +353,11 @@ impl Form {
         }
     }
 
-    /// いま困っていること・答えごとに起きること・対象・注意の行
+    /// 課題・答えごとの効果・対象・注意の行
     fn lines(&self) -> [Vec<String>; 3] {
         // 前の版で聞いたものには無い
-        let now = Some(&self.trouble).filter(|t| !t.is_empty()).map(|t| format!("- いま困っていること:{t}"));
-        let answers = vec![format!("- 「いいよ」なら:{}", self.if_yes()), format!("- 「だめ」なら:{}", self.no)];
+        let now = Some(&self.trouble).filter(|t| !t.is_empty()).map(|t| format!("- 課題:{t}"));
+        let answers = vec![format!("- 「いいよ」の効果:{}", self.if_yes()), format!("- 「だめ」の効果:{}", self.no)];
         let mut about = vec![match &self.target {
             Target::Pr(p) => format!("- 対象:{}", p.url),
             // 人には ID を見せない
@@ -367,12 +370,12 @@ impl Form {
         [now.into_iter().collect(), answers, about]
     }
 
-    /// 会話で初めに見せる行。読む人に起きることの順にする:いま何が困るのか → 「いいよ」と「だめ」で、何が起きるか。形はいつも同じ
+    /// 会話で初めに見せる行。読む人に起きることの順にする:課題 → 「いいよ」と「だめ」の効果。形はいつも同じ
     pub fn text(&self) -> String {
         self.lines().concat().join("\n")
     }
 
-    /// 画面で、選ぶ所の上に出す行(答えごとに起きることは、選ぶ所の横に出す)
+    /// 画面で、選ぶ所の上に出す行(答えごとの効果は、選ぶ所の横に出す)
     pub fn background(&self) -> String {
         let [now, _, about] = self.lines();
         [now, about].concat().join("\n")
@@ -531,8 +534,8 @@ mod tests {
         let f = check(&draft(), text()).unwrap();
         assert_eq!(
             f.whole(),
-            "古いフォルダを消していいですか?(いいよ/だめ/文で答える)\n- いま困っていること:ディスクが足りない\n\
-             - 「いいよ」なら:ディスクが 3GB 空く\n- 「だめ」なら:残す\n- 対象:~/old を消す"
+            "古いフォルダを消していいですか?(いいよ/だめ/文で答える)\n- 課題:ディスクが足りない\n\
+             - 「いいよ」の効果:ディスクが 3GB 空く\n- 「だめ」の効果:残す\n- 対象:~/old を消す"
         );
         assert_eq!(
             f.detail(),
@@ -542,7 +545,7 @@ mod tests {
         // 困ることは、「いいよ」の行に入れる
         let harm = check(&Draft { harm: "戻せない。".into(), ..draft() }, text()).unwrap();
         assert!(
-            harm.text().contains("- 「いいよ」なら:ディスクが 3GB 空く。ただし、戻せない\n- 「だめ」なら"),
+            harm.text().contains("- 「いいよ」の効果:ディスクが 3GB 空く。ただし、戻せない\n- 「だめ」の効果"),
             "{}",
             harm.text()
         );
