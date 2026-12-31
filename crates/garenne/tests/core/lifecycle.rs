@@ -54,6 +54,7 @@ fn second_core_is_refused() {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .env("GARENNE_CORE_SOCK", &other)
         .env("GARENNE_DATA_DIR", c.data())
         .output()
@@ -67,6 +68,7 @@ fn second_core_is_refused() {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .env("GARENNE_CORE_SOCK", c.sock())
         .env("GARENNE_DATA_DIR", c.dir.join("data2"))
         .output()
@@ -156,6 +158,7 @@ fn stale_core_is_restarted_with_the_current_garenne() {
             // 立て直した本体に、本物の CLI で使用量を聞かせない(本体を止めても、聞いている子が残る)
             .env("GARENNE_USAGE_POLL_MS", "0")
             .env("GARENNE_NAMES_POLL_MS", "0")
+            .env("GARENNE_CLOUD_POLL_MS", "0")
             .output()
             .unwrap()
     };

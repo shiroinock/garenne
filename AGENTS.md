@@ -32,7 +32,7 @@ garenne で作業するエージェント(Claude Code・Codex など)への決�
 CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwin で `nix flake check` と `nix build` を流す。公開リポジトリでは、GitHub の標準の macOS の runner も無料で使える(2026-12-30 に、手元の Mac だけで確かめる形から変えた)。
 
 - aarch64-darwin の CI が緑なら、手元の Mac で同じ検査を流し直さなくてよい。
-- Mac のアプリの型の誤りと、iPhone のアプリの組み立て(`scripts/ios.sh check`)は、CI の `apps(mac, iphone)` が見る(まだ必須ではない)。緑なら、手元で組み立て直さなくてよい。
+- Mac のアプリの型の誤りとテスト(`swift test --package-path app`)、iPhone のアプリの組み立て(`scripts/ios.sh check`)は、CI の `apps(mac, iphone)` が見る(まだ必須ではない)。緑なら、手元で組み立て直さなくてよい。
 - `apps(mac, iphone)` が見ないもの(Ghostty とのリンク、画面の見え方)は、これまでどおり手元の Mac で確かめる。
 - CI の aarch64-darwin が使えないとき(runner が空かない、など)は、PR の head のコミットを未コミットの変更の無い状態にして、手元の Mac で次を流す。
 

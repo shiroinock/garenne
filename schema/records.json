@@ -3226,6 +3226,20 @@
             ],
             "type": "object"
           },
+          "By": {
+            "oneOf": [
+              {
+                "enum": [
+                  "human"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "auto",
+                "type": "string"
+              }
+            ]
+          },
           "ByPr": {
             "properties": {
               "url": {
@@ -3265,6 +3279,129 @@
               }
             ]
           },
+          "Did": {
+            "oneOf": [
+              {
+                "properties": {
+                  "did": {
+                    "const": "turn",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "$ref": "#/$defs/Ran"
+                  }
+                },
+                "required": [
+                  "did",
+                  "ran"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "did": {
+                    "const": "stay",
+                    "type": "string"
+                  },
+                  "stay": {
+                    "$ref": "#/$defs/Stay"
+                  }
+                },
+                "required": [
+                  "did",
+                  "stay"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "did": {
+                    "const": "handed",
+                    "type": "string"
+                  },
+                  "said": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "did"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "branch": {
+                    "type": "string"
+                  },
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "did": {
+                    "const": "sent",
+                    "type": "string"
+                  },
+                  "said": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "session": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "did",
+                  "session",
+                  "branch"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "did": {
+                    "const": "back",
+                    "type": "string"
+                  },
+                  "keep": {
+                    "type": "boolean"
+                  },
+                  "session": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "did",
+                  "why"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "Edit": {
             "properties": {
               "after": {
@@ -3286,6 +3423,30 @@
                 "type": [
                   "string",
                   "null"
+                ]
+              },
+              "github": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "github_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "place": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Where"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               },
               "priority": {
@@ -3377,6 +3538,154 @@
             ],
             "type": "object"
           },
+          "Out": {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "branch": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "by": {
+                "$ref": "#/$defs/By"
+              },
+              "handed_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tree": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "by",
+              "why"
+            ],
+            "type": "object"
+          },
+          "Ran": {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "at_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "by": {
+                "$ref": "#/$defs/By"
+              },
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tree": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "at",
+              "by",
+              "why"
+            ],
+            "type": "object"
+          },
+          "Stay": {
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/StayKind"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "why"
+            ],
+            "type": "object"
+          },
+          "StayKind": {
+            "oneOf": [
+              {
+                "const": "not_allowed",
+                "type": "string"
+              },
+              {
+                "const": "waiting",
+                "type": "string"
+              },
+              {
+                "const": "returned",
+                "type": "string"
+              },
+              {
+                "const": "needs_mac",
+                "type": "string"
+              },
+              {
+                "const": "unverified",
+                "type": "string"
+              },
+              {
+                "const": "private",
+                "type": "string"
+              },
+              {
+                "const": "undecided",
+                "type": "string"
+              },
+              {
+                "const": "full",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "type": "string"
+              }
+            ],
+            "x-other": true
+          },
           "Ticket": {
             "properties": {
               "after": {
@@ -3403,11 +3712,35 @@
                   "null"
                 ]
               },
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Out"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "created_ms": {
                 "default": 0,
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "github": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "github_id": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "id": {
                 "type": "string"
@@ -3418,12 +3751,18 @@
                 },
                 "type": "array"
               },
+              "place": {
+                "$ref": "#/$defs/Where"
+              },
               "priority": {
                 "$ref": "#/$defs/TicketPriority",
                 "default": "normal"
               },
               "repo": {
                 "type": "string"
+              },
+              "returned": {
+                "type": "boolean"
               },
               "routine": {
                 "type": [
@@ -3461,6 +3800,16 @@
               },
               "state": {
                 "$ref": "#/$defs/TicketState"
+              },
+              "stay": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Stay"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "title": {
                 "type": "string"
@@ -3505,6 +3854,90 @@
                 "type": "string"
               }
             ]
+          },
+          "Where": {
+            "oneOf": [
+              {
+                "const": "mac",
+                "type": "string"
+              },
+              {
+                "const": "anywhere",
+                "type": "string"
+              },
+              {
+                "const": "undecided",
+                "type": "string"
+              }
+            ],
+            "x-other": true
+          },
+          "Woke": {
+            "properties": {
+              "causes": {
+                "items": {
+                  "$ref": "#/$defs/Cause"
+                },
+                "type": "array"
+              },
+              "cloud": {
+                "items": {
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "boolean"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "once": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tickets": {
+                "items": {
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "format": "uint",
+                      "minimum": 0,
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "to": {
+                "type": "string"
+              },
+              "withdrawn": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "to",
+              "causes",
+              "tickets"
+            ],
+            "type": "object"
           }
         },
         "oneOf": [
@@ -3526,6 +3959,16 @@
           },
           {
             "properties": {
+              "cloud": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Did"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "edit": {
                 "$ref": "#/$defs/Edit"
               },
@@ -3623,44 +4066,15 @@
             "type": "object"
           },
           {
+            "$ref": "#/$defs/Woke",
             "properties": {
-              "causes": {
-                "items": {
-                  "$ref": "#/$defs/Cause"
-                },
-                "type": "array"
-              },
               "t": {
                 "const": "woke",
-                "type": "string"
-              },
-              "tickets": {
-                "items": {
-                  "maxItems": 2,
-                  "minItems": 2,
-                  "prefixItems": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "format": "uint",
-                      "minimum": 0,
-                      "type": "integer"
-                    }
-                  ],
-                  "type": "array"
-                },
-                "type": "array"
-              },
-              "to": {
                 "type": "string"
               }
             },
             "required": [
-              "t",
-              "to",
-              "causes",
-              "tickets"
+              "t"
             ],
             "type": "object"
           }
@@ -7551,6 +7965,107 @@
         "additionalProperties": {
           "type": "string"
         },
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "メインエージェントに知らせかけている回",
+      "light": [],
+      "line": 0,
+      "name": "wake-telling.json",
+      "on_unknown": "reset",
+      "reads": {
+        "$defs": {
+          "Cause": {
+            "oneOf": [
+              {
+                "enum": [
+                  "written",
+                  "picked",
+                  "edited"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "unblocked",
+                "type": "string"
+              },
+              {
+                "const": "freed",
+                "type": "string"
+              },
+              {
+                "const": "room",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "causes": {
+            "items": {
+              "$ref": "#/$defs/Cause"
+            },
+            "type": "array"
+          },
+          "cloud": {
+            "items": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "once": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tickets": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "to": {
+            "type": "string"
+          },
+          "withdrawn": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "to",
+          "causes",
+          "tickets"
+        ],
         "type": "object"
       },
       "rewritten": true
