@@ -19,14 +19,6 @@ garenne で作業するエージェント(Claude Code・Codex など)への決�
 - 下書きのあいだの緑は、x86_64-linux だけのもの。マージできる状態と言うのは、下書きを外した head で全部が緑になってから。
 - 手元で、全部の試験を流し直さない。
 
-## 用語
-
-画面・質問・文書・コードのコメントでは、使わない言葉と代わりの言葉を [docs/terms.toml](docs/terms.toml) に決めてある。
-
-- push する前に、コミットしてから `nix develop -c python3 scripts/terms.py --base origin/main` を実行する。使わない言葉を増やしていれば、代わりの言葉を出して失敗する。前からある言葉は、同じ行のほかの所を直しても数えない。見るのは作業フォルダの中身なので、コミットしていない修正があると、push するコミットに残った言葉を見落とす。マージの途中だと、main から来た行まで数える。
-- PR の本文などは `scripts/terms.py --text - < 本文のファイル` で見る。
-- 失敗したら、文を直す。ふつうの言葉まで数えているときだけ、表の `ok` に足す。
-
 ## macOS(aarch64-darwin)の確かめ
 
 CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwin で `nix flake check` と `nix build` を流す。公開リポジトリでは、GitHub の標準の macOS の runner も無料で使える(2026-12-30 に、手元の Mac だけで確かめる形から変えた)。

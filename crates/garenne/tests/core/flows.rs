@@ -2501,15 +2501,23 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
     ] {
         assert!(!word(q, b).status.success(), "{q}");
     }
-    ok(&word(
+    // 言葉の検査ができなくても、文は書ける。できなかったことは、書いた側にも、人にも見える
+    std::fs::create_dir_all(l.core.dir.join("config/garenne")).unwrap();
+    let set = "command = \"/no/such/command\"\nlist = \"/no/such/list\"\n";
+    std::fs::write(l.core.dir.join("config/garenne/terms.toml"), set).unwrap();
+    let o = word(
         "起動が速くなる変更を、このまま仕上げてよいですか?",
         "起動を速くしました。自動の検査がまだ通っていません。",
-    ));
+    );
+    ok(&o);
+    let unchecked = "言葉の検査ができなかった(コマンドが無い";
+    assert!(String::from_utf8_lossy(&o.stderr).contains(unchecked), "{o:?}");
     ok(&raise());
     let a = shown(&l)[0].take();
     assert_eq!(a["question"], "起動が速くなる変更を、このまま仕上げてよいですか?");
     let body = a["background"].as_str().unwrap();
-    assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n止まったわけ:"), "{body}");
+    assert!(body.starts_with(unchecked) && body.contains("\n\n起動を速くしました。"), "{body}");
+    assert!(body.contains("\n\n止まったわけ:"), "{body}");
     assert_eq!(a["choices"][1]["label"], "このまま進める(自動の検査は通っていないまま)");
 
     // だれも書かず、動きもしなければ、本体の文で出す。画面にも、そのときに流す

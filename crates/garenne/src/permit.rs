@@ -128,7 +128,6 @@ const CALLED: &[&str] = &[
     "licenses/rust-std.toml",
     "licenses/rust.toml",
     "spec/check.sh",
-    "docs/terms.toml",
     "scripts/accept-mcp.py",
     "scripts/app-bundle.sh",
     "scripts/ci-cache-key.sh",
@@ -143,8 +142,6 @@ const CALLED: &[&str] = &[
     "scripts/release-notes.sh",
     "scripts/release.sh",
     "scripts/swiftterm.sh",
-    "scripts/terms-test.py",
-    "scripts/terms.py",
 ];
 
 /// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書・[`CALLED`]。どのリポジトリの

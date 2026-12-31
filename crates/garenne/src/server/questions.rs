@@ -120,7 +120,7 @@ async fn unread(
 }
 
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
-    crate::terms::check_op(&op)?;
+    let unchecked = crate::terms::check(&op, &core.data_dir).await?;
     let ok = || Response { ok: true, ..Default::default() };
     match op {
         Op::Asks => {
@@ -129,6 +129,9 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         }
         Op::Ask { question, background, detail, blocks, choices, effects, ticket } => {
             let Asker { me, role, task, ticket, hint } = asker(core, &from, ticket).await?;
+            let hint = super::tickets::both(hint, unchecked.clone());
+            // 人にも見えるように、背景の頭に出す
+            let background = super::tickets::both(unchecked, background);
             let of = ticket.clone();
             let q = with_questions(core, move |q| {
                 q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects)
@@ -137,7 +140,7 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
             Ok(Response { asks: Some(vec![q.ask()]), role, ticket, hint, ..ok() })
         }
-        Op::AskPermit { draft, ticket } => super::permits::ask(core, draft, ticket, from).await,
+        Op::AskPermit { draft, ticket } => super::permits::ask(core, draft, ticket, from, unchecked).await,
         Op::ShowPermits { ask } => super::permits::show(core, ask, from).await,
         Op::RequestReview { draft, print, ticket } => request_review(core, draft, print, ticket, from).await,
         Op::Withdraw { ask } => {

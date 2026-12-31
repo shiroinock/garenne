@@ -92,7 +92,9 @@ impl Question {
                         _ => None,
                     };
                 }
-                (choices, Some(f.detail()), Some(f.background()), Some(f.text()))
+                // 背景には、言葉の検査ができなかったことだけが入る
+                let with = |t: String| Some(join(vec![self.background.clone(), Some(t)]));
+                (choices, Some(f.detail()), with(f.background()), with(f.text()))
             }
             None => {
                 let short = self.review.as_ref().map(Request::text).or(self.background.clone());
@@ -461,6 +463,7 @@ impl Questions {
         task: Option<(String, String)>,
         ticket: Option<String>,
         f: Form,
+        unchecked: Option<String>,
     ) -> Result<Question> {
         let choice = |key: &str, label: &str, effect: String| Choice {
             key: key.into(),
@@ -472,7 +475,7 @@ impl Questions {
             choice(crate::permission::YES, "いいよ", f.if_yes()),
             choice(crate::permission::NO, "だめ", f.no.clone()),
         ];
-        self.push(by, task, ticket, f.question(), (None, None), None, choices, None, Some(f))
+        self.push(by, task, ticket, f.question(), (unchecked, None), None, choices, None, Some(f))
     }
 
     /// 許しの質問の、PR の様子を読み直したものにして返す。もう答えたか、取り下げていれば断る
@@ -618,7 +621,7 @@ mod tests {
             "yes": "消す", "no": "残す", "change": "一覧が短くなる", "harm": "戻せない",
         }))
         .unwrap();
-        let mut q = Questions::load(&dir).unwrap().permit("s-1", None, None, f).unwrap();
+        let mut q = Questions::load(&dir).unwrap().permit("s-1", None, None, f, None).unwrap();
         q.choices.iter_mut().for_each(|c| c.effect = None);
         let a = q.ask();
         assert_eq!(a.question, "枝を消す。進めてよいですか?");

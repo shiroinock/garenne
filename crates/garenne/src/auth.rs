@@ -130,7 +130,7 @@ impl Limit {
 pub(crate) struct Answer {
     pub(crate) ok: bool,
     pub(crate) out: Vec<u8>,
-    err: Vec<u8>,
+    pub(crate) err: Vec<u8>,
 }
 
 /// 答えとして取っておく長さの上限。残りは読み捨てる(読むのをやめると、書いている側が SIGPIPE で落ちる)
