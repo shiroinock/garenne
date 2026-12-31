@@ -478,7 +478,13 @@ pub(super) async fn check_trust(
              答えるまで、この仕事は始まりません。ほかの仕事は進みます。"
         );
         let choices = TRUST_CHOICES.map(String::from);
-        q.add(&me, task, None, &question, Some(background), Some("Codex に頼もうとした仕事".into()), &choices)
+        let effects = [
+            "Codex に頼もうとした仕事を、始められるようになる。Codex は、そのフォルダの Codex 用の設定にも従う",
+            "Codex に頼もうとした仕事は、始まらない",
+        ]
+        .map(String::from);
+        let blocks = Some("Codex に頼もうとした仕事".into());
+        q.add(&me, task, None, &question, (Some(background), None), blocks, &choices, &effects)
     })
     .await?;
     match &q.answer {
