@@ -55,6 +55,13 @@ pub enum Did {
     TicketGiven,
     TicketDone,
     TicketCancelled,
+    /// クラウドに出すと決めた(まだ頼んでいない)
+    CloudPlanned,
+    /// クラウドに頼む文を渡した
+    CloudHanded,
+    CloudStarted,
+    /// クラウドに出すのを取りやめた
+    CloudBack,
     /// 人に聞いた
     Asked,
     /// 人でなく、エージェントが答えるものを聞いた
@@ -108,9 +115,13 @@ impl Did {
             Did::TicketPicked => "着手してよいと決めた",
             Did::TicketBack => "候補に戻した",
             Did::TicketReturned => "未着手に戻った",
-            Did::TicketGiven => "担当に渡した",
+            Did::TicketGiven => "タスクリードに渡した",
             Did::TicketDone => "済んだ",
             Did::TicketCancelled => "取りやめた",
+            Did::CloudPlanned => "クラウドに出すと決めた",
+            Did::CloudHanded => "クラウドに頼む文を渡した",
+            Did::CloudStarted => "クラウドで始めた",
+            Did::CloudBack => "クラウドに出すのを取りやめた",
             Did::Asked => "人に聞いた",
             Did::AskedAgent => "エージェントに聞いた",
             Did::Answered => "答えた",
@@ -263,6 +274,10 @@ impl Stand {
             | Did::TicketBack
             | Did::TicketReturned
             | Did::TicketGiven
+            | Did::CloudPlanned
+            | Did::CloudHanded
+            | Did::CloudStarted
+            | Did::CloudBack
             | Did::AskedAgent
             // 段が落ちても、直してまた流す。人が決めないと進まなくなったときは、質問が出る
             | Did::StepStarted

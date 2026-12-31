@@ -713,19 +713,15 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
             }
             Event::Edited { id, cloud: Some(did), .. } => {
                 use crate::cloud::Did as Cloud;
-                let with = |head: &str, why: Option<String>| {
-                    let why = why.map(|w| format!("({w})")).unwrap_or_default();
-                    format!("{head}{why}")
-                };
-                let note = match did {
-                    Cloud::Turn { .. } => "クラウドに出すと決めた".to_string(),
-                    Cloud::Handed { said, .. } => with("クラウドに頼む文を渡した", said),
-                    Cloud::Sent { said, .. } => with("クラウドで始めた", said),
-                    Cloud::Back { why, .. } => with("クラウドに出すのを取りやめた", Some(why)),
+                let (did, note) = match did {
+                    Cloud::Turn { .. } => (Did::CloudPlanned, None),
+                    Cloud::Handed { said, .. } => (Did::CloudHanded, said),
+                    Cloud::Sent { said, .. } => (Did::CloudStarted, said),
+                    Cloud::Back { why, .. } => (Did::CloudBack, Some(why)),
                     // いまは出さないという判定は、上限の空きなどで何度も書き直される。仕事は未着手のまま変わらない
                     Cloud::Stay { .. } => continue,
                 };
-                (id, Did::TicketMoved, Some(note))
+                (id, did, note)
             }
             Event::Edited { id, edit, cloud: None } => {
                 if let Some(title) = edit.title {
@@ -1569,13 +1565,12 @@ mod tests {
         .join("\n")
             + "\n";
         let told: Vec<_> = facts(raw.as_bytes()).into_iter().map(|f| (f.did, f.note)).collect();
-        use crate::since::Did::{TicketEdited, TicketMoved};
-        let moved = |s: &str| (TicketMoved, Some(s.to_string()));
+        use crate::since::Did::{CloudBack, CloudHanded, CloudPlanned, CloudStarted, TicketEdited};
         let want = [
-            moved("クラウドに出すと決めた"),
-            moved("クラウドに頼む文を渡した"),
-            moved("クラウドで始めた(いいよ)"),
-            moved("クラウドに出すのを取りやめた(手元でする)"),
+            (CloudPlanned, None),
+            (CloudHanded, None),
+            (CloudStarted, Some("いいよ".to_string())),
+            (CloudBack, Some("手元でする".to_string())),
             (TicketEdited, None),
         ];
         assert_eq!(told, want);
