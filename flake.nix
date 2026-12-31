@@ -207,7 +207,17 @@
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
             # 持ち手は、上で組み立てた配る物のほうを使う
             checkPhaseCargoCommand = ''
-              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+              cat > reaper.rs <<'END'
+              extern "C" { fn prctl(o: i32, a: usize, b: usize, c: usize, d: usize) -> i32; }
+              fn main() {
+                  let a: Vec<String> = std::env::args().skip(1).collect();
+                  assert_eq!(unsafe { prctl(36, 1, 0, 0, 0) }, 0);
+                  std::process::exit(std::process::Command::new(&a[0]).args(&a[1..]).status().unwrap().code().unwrap_or(1));
+              }
+              END
+              rustc -o reaper reaper.rs
+              CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="$PWD/reaper" \
+              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne --no-fail-fast
             '';
             postInstall = ''
               mkdir -p $out/share/garenne/mods
