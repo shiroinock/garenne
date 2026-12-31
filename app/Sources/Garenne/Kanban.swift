@@ -355,6 +355,7 @@ final class KanbanState: ObservableObject {
 
     /// 窓の上の題から:そのタスクが、いま受けているチケット(無ければ、最後に受けたもの)の詳細。もう出ていれば閉じる
     func toggle(task: String) {
+        SwitcherState.closeSearch()
         let b = BoardState.shared.board
         let mine = (b?.tickets ?? []).filter { $0.task == task }.sorted { $0.movedMs > $1.movedMs }
         let id = (mine.first { $0.state == .assigned } ?? mine.first)?.id ?? b?.loose?.first { $0.id == task }?.id

@@ -18,9 +18,10 @@ final class SheetState: ObservableObject {
     /// 後ろの画面は閉じずに、上に重ねる(その画面で使えるキーを見るものなので)
     func open() {
         guard !isOpen else { return }
+        let from = PaletteState.shared.isOpen
         SwitcherState.closeSearch()
         here = Self.spot
-        keys.hold()
+        keys.hold(from: from)
         isOpen = true
         SwitcherState.releaseKeys()
         ViewerLog.write("open", to: "shortcuts.jsonl", ["spot": here.rawValue])

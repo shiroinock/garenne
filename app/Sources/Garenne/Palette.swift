@@ -23,8 +23,9 @@ final class PaletteState: ObservableObject {
     func open() {
         guard !isOpen else { return }
         SwitcherState.shared.close()
+        let from = SheetState.shared.isOpen
         SheetState.shared.close()
-        keys.hold()
+        keys.hold(from: from)
         (query, selected, isOpen) = ("", nil, true)
         SwitcherState.releaseKeys()
     }
@@ -64,13 +65,14 @@ final class KeyReturn {
     private var hidden: [NSWindow] = []
     static var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
 
-    func hold() {
+    /// `from`:もう片方の重ねたものから、直に移ったか
+    func hold(from other: Bool) {
         let r = Self.window?.firstResponder
         // 書く欄は、打つあいだだけ窓の共用の欄を借りているので、欄そのものを覚える
         let editor = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
         before = editor?.delegate as? NSResponder ?? r
         selection = editor?.selectedRange()
-        Quote.shared.hold()
+        Quote.shared.hold(keeping: other)
         hidden = (Self.window?.childWindows ?? []).filter { $0.isVisible && $0.alphaValue > 0 }
         hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (0, true) }
     }
