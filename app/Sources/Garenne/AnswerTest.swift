@@ -469,6 +469,11 @@ extension SelfTest {
         shoot(window(), "\(shots)/1-pane.png")
         key("1", 18)
         await rest(0.3)
+        // 画像の下に隠れている選択肢は、1回目では選ばずに見せ、もう一度押すと選ぶ
+        check("reveal-first", model.drafts[ask.id]?.choice == nil)
+        shoot(window(), "\(shots)/1-revealed.png")
+        key("1", 18)
+        await rest(0.3)
         check("choose", model.drafts[ask.id]?.choice == ask.choices[0].key)
 
         // ターミナルにいるときに質問のペインを押すと、キーもそこへ移る(枠だけが移って、打ったものがターミナルに届かないように)
@@ -507,6 +512,10 @@ extension SelfTest {
             click(w, at(4, box.bounds.height - 6))
             await rest(0.6)
             check("margin-again", responder() == "AskPaneView")
+            // 選択肢までスクロールしているので、頭に戻してから
+            func scroll(_ v: NSView) -> NSScrollView? { (v as? NSScrollView).flatMap { $0.documentView is NSText ? nil : $0 } ?? v.subviews.lazy.compactMap(scroll).first }
+            if let s = scroll(box) { s.contentView.scroll(to: .zero); s.reflectScrolledClipView(s.contentView) } else { log("SELFTEST BAD no-scroll") }
+            await rest(0.4)
             // 質問の文を引いて選ぶと、選んだままになり、引用は、質問を書いたリードに入る
             let (from, to) = (at(26, 57), at(150, 57))
             for (t, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, CGPoint(x: (from.x + to.x) / 2, y: from.y)), (.leftMouseDragged, to), (.leftMouseUp, to)] {
