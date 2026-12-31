@@ -1,6 +1,6 @@
 ---
 name: queue-heavy-work
-description: ビルド・テストの全部・画面テストなど、Mac に重い処理を実行する前に、順番待ちのキューに入れる。cargo・nix・swift・xcodebuild を実行するとき、キューで長く待っているときに使う。
+description: ビルド・テストや検査の全部・画面テストなど、Mac に重い処理を実行する前に、順番待ちのキューに入れる。cargo・nix・swift・xcodebuild を実行するとき、キューで長く待っているときに使う。
 roles: [all]
 ---
 # 重い処理を順番待ちに入れる
@@ -10,9 +10,9 @@ roles: [all]
 
    | 実行するもの | 付けるもの |
    |---|---|
-   | ビルド、テストの全部 | 何も付けない |
+   | ビルド、テストや検査の全部 | 何も付けない |
    | もうビルドしてある作業フォルダで、テストを1つ2つ | `--weight light` |
-   | マージ前のテスト | `--priority merge` |
+   | マージ待ちのテストや検査 | `--priority merge` |
    | 動作確認 | `--priority trial` |
    | 長さを測るとき | `--alone` |
 
