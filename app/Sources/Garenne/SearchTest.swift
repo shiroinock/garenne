@@ -78,10 +78,19 @@ enum SearchTest {
         shot("5-narrow")
         // 奥のペインの欄を押すと、そのペインが手前になる
         bar?.onPress()
-        await until("press-focuses") { terminal() === first }
+        await until("press-focuses") { terminal() === first && SearchBarHost.holding(window()?.firstResponder) === bar }
+        // 欄を出したまま、ほかのペインに移って並べ替わっても、キーを奪わない
+        ws.moveFocus(1)
+        await until("moved") { terminal() !== first && window()?.firstResponder === terminal() }
+        if let c = bar?.superview, let first { first.removeFromSuperview(); (c as? TerminalContainer)?.adopt(first) }
+        await wait(300)
+        SelfTest.log("SELFTEST \(bar?.superview != nil && window()?.firstResponder === terminal() ? "ok" : "BAD") search-keeps-out")
+        ws.moveFocus(1)
+        await wait(300)
         first.map { v in _ = v.window?.makeFirstResponder(v) }
+        let typed = first?.typed
         key("\u{1b}", 53)
-        await until("terminal-esc") { first?.search == nil }
+        await until("terminal-esc") { first?.search == nil && first?.typed == typed }
         // 別画面(Claude Code と同じ)では、出ている分だけ
         send("printf '\\033[?1049h\\033[2J\\033[Hscreen only'; sleep 6; printf '\\033[?1049l'")
         await until("alternate") { seen().hasPrefix("screen only") }
@@ -94,7 +103,7 @@ enum SearchTest {
         await wait(300)
         // エージェントのペインで、さかのぼる分が無ければ、見えている分だけだと書く
         SessionsModel.shared.showDesk()
-        await until("agent") { terminal()?.isAgent == true && terminal()?.hasOutput == true && window()?.firstResponder === terminal() }
+        await until("agent") { terminal()?.isAgent() == true && terminal()?.hasOutput == true && window()?.firstResponder === terminal() }
         key("f", 3, .command)
         await until("agent-visible") { terminal()?.search?.state.scope == .visible }
         await wait(200)

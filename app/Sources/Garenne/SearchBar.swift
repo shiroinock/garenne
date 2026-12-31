@@ -15,7 +15,7 @@ final class SearchModel: ObservableObject {
 
     func type(_ text: String) {
         guard text != state.text else { return }
-        state = PaneSearch(text: text, scope: state.scope)
+        state = state.typing(text)
         onText(text)
     }
 }
@@ -29,7 +29,7 @@ struct SearchBar: View {
             SearchField(text: Binding(get: { model.state.text }, set: { model.type($0) }), placeholder: model.state.scope.placeholder,
                         onMove: { model.onMove($0 < 0 ? .older : .newer) },
                         onSubmit: { model.onMove(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? .newer : .older) },
-                        onCancel: model.onClose, font: .systemFont(ofSize: NSFont.systemFontSize), focus: model.focus)
+                        onCancel: model.onClose, font: .systemFont(ofSize: NSFont.systemFontSize), focus: model.focus, takesOnce: true)
                 .frame(minWidth: 60, idealWidth: 200, maxWidth: 200)
             // 数が変わっても、欄の幅と左の端が動かないように、いちばん長い文の幅を取っておく
             Text(model.state.scope.nothing).hidden()
@@ -56,6 +56,8 @@ struct SearchBar: View {
 /// 欄にキーがあるあいだの cmd+F・cmd+G も受ける
 final class SearchBarHost: NSHostingView<SearchBar> {
     var onKey: (TerminalKey) -> Bool = { _ in false }
+    /// どのターミナルの欄か
+    weak var terminal: TerminalNSView?
     /// 押されたとき(このペインを手前にする)
     var onPress: () -> Void = {}
 

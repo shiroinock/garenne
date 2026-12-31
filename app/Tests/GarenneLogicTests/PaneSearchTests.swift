@@ -164,4 +164,14 @@ struct PaneSearchTests {
         #expect(PaneSearch(text: "a", total: 0, scope: .visible).label == "見える分には無い")
         #expect(PaneSearch(text: "a", total: 2, scope: .visible).label == "2件")
     }
+
+    /// 大文字・小文字だけを変えても、数は消えない(GhosttyKit は、送り直してこない)
+    @Test func changing_only_the_case_keeps_the_count() {
+        let was = PaneSearch(text: "error", total: 4, selected: 1, scope: .visible)
+        #expect(was.typing("ERROR") == PaneSearch(text: "ERROR", total: 4, selected: 1, scope: .visible))
+        #expect(was.typing("errors") == PaneSearch(text: "errors", scope: .visible))
+        #expect(was.typing("") == PaneSearch(scope: .visible))
+        // GhosttyKit がまとめるのは英字だけ
+        #expect(PaneSearch(text: "é", total: 1).typing("É").total == nil)
+    }
 }

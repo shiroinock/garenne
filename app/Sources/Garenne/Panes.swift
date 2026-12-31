@@ -37,8 +37,8 @@ enum PaneContent: Codable, Hashable {
         }
     }
 
-    /// その受け手が、ターミナルでない中身(ビューワーか質問)のペインの中にあるか
-    @MainActor static func holds(_ r: NSResponder?) -> Bool { ViewerView.contains(r) || AskPaneView.contains(r) }
+    /// その受け手が、ターミナルでない中身(ビューワーか質問)のペインか、ペインの中の検索の欄にあるか
+    @MainActor static func holds(_ r: NSResponder?) -> Bool { ViewerView.contains(r) || AskPaneView.contains(r) || SearchBarHost.holding(r) != nil }
 
     var isTerminal: Bool {
         switch self {
@@ -776,7 +776,7 @@ final class TerminalStore {
         // シェルは、持ち手の中で終わったと確かめられたら、すぐペインごと閉じる(Ctrl+D で一度に閉じる)。
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
-        if case .session = pane.content { v.isAgent = true }
+        v.isAgent = { Quote.agent(in: pane) != nil }
         if case .shell(let key) = pane.content {
             v.onChildExited = { [weak v] ms in
                 // 立ててすぐ(1 秒より前に)終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない

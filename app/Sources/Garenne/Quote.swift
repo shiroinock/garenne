@@ -315,7 +315,8 @@ final class Quote {
 
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
-        if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
+        // 検索の欄にいるときは、欄に打った言葉でなく、そのターミナルで選んだ文
+        if let t = r as? TerminalNSView ?? SearchBarHost.holding(r)?.terminal { return t.selectedText.map { ($0, "terminal") } }
         let kind = AnswerState.shared.isOpen ? "answer" : KanbanState.shared.isOpen ? "kanban" : "viewer"
         if let t = r as? NSText {
             // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
@@ -349,7 +350,7 @@ final class Quote {
     }
 
     /// ペインで動いているエージェント(シェルのペインで立てたものも)
-    private static func agent(in p: Pane) -> SessionView? {
+    static func agent(in p: Pane) -> SessionView? {
         SessionsModel.shared.sessions.first { s in
             guard s.state == "running", !s.isStopped else { return false }
             return switch p.content {

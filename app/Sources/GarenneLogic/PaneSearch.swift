@@ -32,6 +32,14 @@ public struct PaneSearch: Equatable, Sendable {
         (self.text, self.total, self.selected, self.scope) = (text, total, selected, scope)
     }
 
+    /// 言葉を打ち替えたあとの様子。英字の大文字・小文字だけの違いは、GhosttyKit が同じ検索とみなし、数を送り直さないので、数を残す
+    public func typing(_ now: String) -> PaneSearch {
+        func folded(_ s: String) -> [UInt8] { s.utf8.map { (0x41...0x5A).contains($0) ? $0 + 0x20 : $0 } }
+        var next = PaneSearch(text: now, scope: scope)
+        if folded(now) == folded(text) { (next.total, next.selected) = (total, selected) }
+        return next
+    }
+
     /// GhosttyKit から来た数(負なら、無い)
     public static func count(_ n: Int) -> Int? { n < 0 ? nil : n }
 

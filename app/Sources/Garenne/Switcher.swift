@@ -701,6 +701,8 @@ struct SearchField: NSViewRepresentable {
     var font = NSFont.preferredFont(forTextStyle: .title3)
     /// 増えたら、受け手を取り直して、字を全部選ぶ
     var focus = 0
+    /// 窓に載ったときに受け手を取るのを、初めの1回だけにする(ペインと一緒に載せ替えられるものが、人のいる所からキーを奪わないように)
+    var takesOnce = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -710,6 +712,7 @@ struct SearchField: NSViewRepresentable {
         f.drawsBackground = false
         f.focusRingType = .none
         f.font = font
+        f.takesOnce = takesOnce
         f.hint = placeholder
         f.delegate = context.coordinator
         f.stringValue = text
@@ -733,6 +736,9 @@ struct SearchField: NSViewRepresentable {
     }
 
     final class Field: NSTextField {
+        var takesOnce = false
+        private var took = false
+
         /// 欄の案内。狭ければ「…」で切る(欄そのものを切る設定にすると、長く打った字が送られなくなる)
         var hint = "" {
             didSet {
@@ -766,6 +772,8 @@ struct SearchField: NSViewRepresentable {
                     DispatchQueue.main.async { MainActor.assumeIsolated { self.report() } }
                 }
             }
+            if takesOnce, took { return }
+            took = true
             DispatchQueue.main.async { [weak self] in
                 guard let self, let w = self.window else { return }
                 w.makeFirstResponder(self)

@@ -182,13 +182,13 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     // MARK: - 検索(GhosttyKit の検索を使う。言葉は、記録にもファイルにも残さない)
 
-    /// エージェントのペインか
-    var isAgent = false
+    /// いま、エージェントが動いているペインか(シェルの中で立てたものも)
+    var isAgent: () -> Bool = { false }
     /// ターミナルが持っている行と、見えている行の数
     var rows = (total: 0, shown: 0) {
         didSet { if let search, search.state.scope != scope { search.state.scope = scope } }
     }
-    private var scope: PaneSearch.Scope { PaneSearch.Scope(isAgent: isAgent, total: rows.total, shown: rows.shown) }
+    private var scope: PaneSearch.Scope { PaneSearch.Scope(isAgent: isAgent(), total: rows.total, shown: rows.shown) }
 
     /// 検索の欄を出しているあいだの様子(出していなければ nil)
     private(set) var search: SearchModel?
@@ -214,7 +214,13 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         m.onClose = { [weak self] in self?.endSearch() }
         let bar = SearchBarHost(rootView: SearchBar(model: m))
         bar.onKey = { [weak self] in self?.search($0) ?? false }
-        bar.onPress = { [weak self] in self?.onFocus?() }
+        bar.terminal = self
+        // 欄のボタンを押しただけでは受け手が移らないので、キーが前のペインに残らないように、欄に移す
+        bar.onPress = { [weak self, weak bar] in
+            guard let self, let bar, bar === searchBar, SearchBarHost.holding(window?.firstResponder) !== bar else { return }
+            onFocus?()
+            if window?.firstResponder !== self { search?.focus += 1 }
+        }
         (search, searchBar) = (m, bar)
         placeSearch()
     }
@@ -225,6 +231,8 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     static var endingSearch = false
 
     private func endSearch() {
+        // esc を押し続けても、閉じたあとの続きを、中のプログラムに渡さない(エージェントの仕事を止めてしまう)
+        if let e = NSApp.currentEvent, e.type == .keyDown, e.keyCode == 53 { HeldKey.hold(e.keyCode) }
         Self.endingSearch = true
         bindingAction(PaneSearch.end)
         Self.endingSearch = false
@@ -245,14 +253,14 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         placeSearch()
     }
 
-    /// 欄を、ターミナルと同じ器の右下に載せる。上だと、さかのぼって見つけた行(いちばん上に出る)を隠す(ターミナルの大きさは変えない。答えるモードに貸すと、欄も付いていく)
+    /// 欄を、ターミナルと同じ器の右上に載せる(人が選んだ。ターミナルの大きさは変えない。答えるモードに貸すと、欄も付いていく)
     private func placeSearch() {
         guard let bar = searchBar else { return }
         guard let superview else { return bar.removeFromSuperview() }
         superview.addSubview(bar, positioned: .above, relativeTo: self)
         bar.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            bar.bottomAnchor.constraint(equalTo: superview.bottomAnchor, constant: -6),
+            bar.topAnchor.constraint(equalTo: superview.topAnchor, constant: 6),
             bar.trailingAnchor.constraint(equalTo: superview.trailingAnchor, constant: -6),
             bar.leadingAnchor.constraint(greaterThanOrEqualTo: superview.leadingAnchor, constant: 6),
         ])
@@ -302,6 +310,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     var leftGap: Date?
 
     override func keyDown(with event: NSEvent) {
+        // 検索の欄が出ていれば、esc は欄を閉じるだけで、中のプログラムには渡さない(組み立て中の esc は IME のもの)
+        if event.keyCode == 53, search != nil, markedText.length == 0, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) {
+            return endSearch()
+        }
         typed += 1
         touched = Date()
         HandedInbox.strokes += 1
