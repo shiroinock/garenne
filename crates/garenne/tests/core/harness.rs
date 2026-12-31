@@ -402,6 +402,17 @@ impl Launcher {
         self.call(session, args, &[], input.into(), &self.core.dir)
     }
 
+    /// 同じく、環境変数も足す
+    pub fn cli_input(
+        &self,
+        session: Option<&str>,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: impl Into<Stdio>,
+    ) -> Output {
+        self.call(session, args, env, input.into(), &self.core.dir)
+    }
+
     /// 同じく、フォルダ `cwd` で呼ぶ
     pub fn cli_at(&self, cwd: &Path, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
         self.call(session, args, env, Stdio::null(), cwd)
@@ -617,6 +628,14 @@ pub fn repo_with_origin(dir: &Path) -> PathBuf {
         git_in(&repo, args);
     }
     repo
+}
+
+/// ファイル `to` の中身を、1度に替える(作るときも)。直に書くと、動いている途中のサーバーや、偽の `gh` が、空の中身を読むことがある。
+/// 途中のファイルは `dir` に置く(`to` が worktree の中なら、その外を渡す)
+pub fn swap(dir: impl AsRef<Path>, to: impl AsRef<Path>, text: impl AsRef<str>) {
+    let new = dir.as_ref().join("swap.new");
+    std::fs::write(&new, text.as_ref()).unwrap();
+    std::fs::rename(&new, to).unwrap();
 }
 
 pub fn alive(pid: i64) -> bool {

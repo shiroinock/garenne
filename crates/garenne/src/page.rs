@@ -197,7 +197,7 @@ fn run(r: &StepRun, name: &str) -> RunView {
         verified: r.verify.as_ref().map(verified).unwrap_or_default(),
         output: r.output.clone(),
         ticket: None,
-        picked: r.made.as_ref().map(crate::pick::Made::text),
+        picked: r.made_text(),
         result_text: r.on_ci_text().map(Into::into),
     }
 }

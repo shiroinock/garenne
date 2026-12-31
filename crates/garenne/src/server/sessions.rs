@@ -114,6 +114,9 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
     })
     .await?
     .into_iter();
+    let data = core.data_dir.clone();
+    let skills = tokio::task::spawn_blocking(move || crate::skills::current(&data)).await?;
+    let again = core.again.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut ended = Vec::new();
     let mut without = Vec::new();
     let views: Vec<proto::SessionView> = recs
@@ -143,7 +146,21 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
             let rec = SessionRec { status_token: None, ..rec };
             proto::SessionView {
-                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)),
+                relaunching: again.contains(&rec.id),
+                old_skills: state == "running" && skills.is_some() && rec.skills.is_some() && rec.skills != skills,
+                // 選んだ記録が無くても(シェルで始め直した、など)、実際のモデルが届いていれば出す
+                picked: rec
+                    .pick
+                    .as_ref()
+                    .map(|p| p.text(rec.agent))
+                    .or_else(|| {
+                        let of = |m: &String| format!("{}、実際のモデル {}", rec.agent.name(), crate::visible_line(m));
+                        rec.model.as_ref().map(of)
+                    })
+                    .map(|p| match &rec.environment {
+                        Some(e) => format!("{p}、作業環境 {}", e.name),
+                        None => p,
+                    }),
                 rec,
                 state: state.into(),
                 exit,
@@ -181,6 +198,12 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
     let exe = std::env::current_exe()?;
     match op {
         op @ Op::Start { .. } => start(core, op, from, exe).await,
+        op @ Op::StartIn { .. } => start_in(core, op, from, exe).await,
+        Op::Environments => {
+            let all = tokio::task::spawn_blocking(crate::environment::load).await??;
+            let list = all.all().iter().map(|e| e.view()).collect();
+            Ok(Response { ok: true, environments: Some(list), ..Default::default() })
+        }
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Conversation { conversation } => {
             let id = from.context("会話の ID は、セッションからしか届けられない")?;
@@ -188,6 +211,14 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
                 bail!("会話の ID に使えない: {conversation:?}");
             }
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
+            Ok(Response { ok: true, ..Default::default() })
+        }
+        Op::Model { model } => {
+            let id = from.context("モデルは、セッションからしか届けられない")?;
+            if model.len() > 100 || !crate::adapter::usable_value(&model) {
+                bail!("モデルの名前に使えない: {model:?}");
+            }
+            with_sessions(core, move |s, _| s.set_model(&id, &model)).await?;
             Ok(Response { ok: true, ..Default::default() })
         }
         Op::Begun => {
@@ -221,6 +252,9 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         op @ Op::Adopt { .. } => adopt(core, op, from, exe).await,
         Op::Release => release(core, from).await,
         Op::Relaunch => relaunch(core, from, exe).await,
+        Op::RelaunchSession { id, env, cols, rows } => {
+            relaunch::relaunch_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await
+        }
         Op::Stop { id } => stop(core, id).await,
         Op::SetRole { id, role, relaunch } => set_role(core, id, role, relaunch, from).await,
         _ => unreachable!(),

@@ -142,6 +142,20 @@ pub(super) async fn pty_list(core: &Arc<Core>, sock: &str) -> Option<Vec<garenne
     ask_pty(sock).await
 }
 
+/// サーバーが始めたセッション `rec` が、PTY ホストの一覧から消えて、プロセスも残っていないか。確かめられなければ false
+pub(super) async fn pty_forgot(rec: &crate::session::SessionRec) -> bool {
+    let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
+    match tokio::time::timeout(Duration::from_secs(3), ask).await {
+        Ok(Ok((res, _))) if res.sessions.as_ref().is_none_or(|l| l.iter().any(|i| i.id == rec.pty)) => return false,
+        Err(_) => return false,
+        Ok(_) => {}
+    }
+    // 一覧に無い・つなげないだけでは、終わったとはみなさない(ホストが動いたまま、ソケットだけが消えたり、別のホストに替わったりする)。セッションの印の付いた
+    // プロセスが、1つも無いことを見る
+    let mark = Some(Some((rec.id.clone(), rec.pty.clone())));
+    tokio::task::spawn_blocking(move || crate::leftover::look().iter().all(|p| p.origin != mark)).await.unwrap_or(false)
+}
+
 /// 持ち手 `sock` に一覧を直に聞く(期限付き)。ソケットが無ければ持ち手ごと終わったとして空、聞けなければ None
 pub(super) async fn ask_pty(sock: &str) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
     // 固まった持ち手で一覧ごと止まらないよう、期限を付ける

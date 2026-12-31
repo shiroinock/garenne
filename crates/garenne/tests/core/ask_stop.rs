@@ -39,7 +39,7 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     let l = Launcher::new();
     let start = |role: &str| ok(&l.cli(&["start", "claude", "--role", role, "hi"])).trim().to_string();
     let (desk, other) = (start("desk"), start("implement"));
-    let bare = "枝を消してもよいですか?";
+    let bare = "ブランチを消してもよいですか?";
     let run = |me: &str, text: &str, again: bool| {
         String::from_utf8(stop(&l, Some(me), &said(text, again), &[]).stdout).unwrap()
     };
@@ -58,9 +58,9 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     // コマンドの出した文を、そのまま貼れば通る。短くすると止まり、出し直し方を言う
     let args = [
         "--target",
-        "古い枝",
+        "古いブランチ",
         "--question",
-        "古い枝を消していいですか?",
+        "古いブランチを消していいですか?",
         "--reason",
         "消すこと",
         "--if-yes",
@@ -68,7 +68,7 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
         "--if-no",
         "残す",
     ];
-    let rest = ["--silence", "wait", "--change", "枝が減る", "--harm", "無い", "--problem", "一覧が長い"];
+    let rest = ["--silence", "wait", "--change", "ブランチが減る", "--harm", "無い", "--problem", "一覧が長い"];
     let text = ok(&l.cli_as(Some(&desk), &[&["ask", "permit"], &args[..], &rest].concat()));
     assert_eq!(run(&desk, &format!("1つ、お願いがあります。\n\n{text}\n急ぎません。"), true), "");
     assert_eq!(run(&desk, &text, false), "");

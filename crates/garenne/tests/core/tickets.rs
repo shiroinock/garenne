@@ -303,7 +303,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     let url = |repo: &str, n: u32| format!("https://github.com/{repo}/pull/{n}");
     let write_pr = |n: u32, repo: &str, state: &str| {
         let text = serde_json::json!({ "url": url(repo, n), "state": state, "headRefOid": "" }).to_string();
-        std::fs::write(dir.join(format!("gh-prs/{n}")), text).unwrap();
+        swap(&dir, dir.join(format!("gh-prs/{n}")), text);
     };
     let mine = format!("{owner}/origin");
     write_pr(1, &mine, "MERGED");
@@ -786,7 +786,7 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     let url = |n: u32| format!("https://github.com/{owner}/origin/pull/{n}");
     let gh = |n: u32, state: &str| {
         let text = serde_json::json!({ "url": url(n), "state": state, "headRefOid": "" }).to_string();
-        std::fs::write(dir.join(format!("gh-prs/{n}")), text).unwrap();
+        swap(&dir, dir.join(format!("gh-prs/{n}")), text);
     };
     let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let (a, b) = (add("Alpha"), add("Beta"));
@@ -849,7 +849,7 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
 
     // GitHub で取り消されたら、窓口に1回だけ知らせる。状態は変えない
     let undo = serde_json::json!([{ "url": url(90), "body": "", "headRefName": "revert-3-x", "at": 1 }]);
-    std::fs::write(dir.join("gh-prs/-R"), undo.to_string()).unwrap();
+    swap(&dir, dir.join("gh-prs/-R"), undo.to_string());
     // 一覧は、origin から決めた GitHub のリポジトリに聞く
     let origin = git_in(std::path::Path::new(repo), &["remote", "get-url", "origin"]);
     let github = format!("https://github.com/{owner}/origin");
@@ -933,7 +933,7 @@ fn what_the_former_holder_said_does_not_bind_the_next() {
     let repo = repo.to_str().unwrap();
     let url = format!("https://github.com/{}/origin/pull/1", dir.file_name().unwrap().to_str().unwrap());
     let text = serde_json::json!({ "url": url, "state": "MERGED", "headRefOid": "" }).to_string();
-    std::fs::write(dir.join("gh-prs/1"), text).unwrap();
+    swap(&dir, dir.join("gh-prs/1"), text);
     let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
     let start = || ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let first = start();
@@ -962,7 +962,7 @@ fn earlier_prs_do_not_finish_a_ticket_given_later() {
     let write = |n: u32, state: &str| {
         let url = format!("https://github.com/{owner}/origin/pull/{n}");
         let text = serde_json::json!({ "url": url, "state": state, "headRefOid": "" }).to_string();
-        std::fs::write(dir.join(format!("gh-prs/{n}")), text).unwrap();
+        swap(&dir, dir.join(format!("gh-prs/{n}")), text);
     };
     let (gh, gh2) = (|state: &str| write(1, state), |state: &str| write(2, state));
     let task = ok(&l.cli(&["task", "new", "--cwd", repo, "Zeta"])).trim().to_string();
@@ -1022,8 +1022,8 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let private = dir.join("private");
     git_in(&dir, &["init", "--quiet", "-b", "main", private.to_str().unwrap()]);
     git_in(&private, &["remote", "add", "origin", "https://github.com/o/priv.git"]);
-    std::fs::write(dir.join("gh-prs/pub"), "PUBLIC\n").unwrap();
-    std::fs::write(dir.join("gh-prs/priv"), "PRIVATE\n").unwrap();
+    swap(&dir, dir.join("gh-prs/pub"), "PUBLIC\n");
+    swap(&dir, dir.join("gh-prs/priv"), "PRIVATE\n");
     let settings = dir.join("config/garenne/cloud.toml");
     std::fs::write(&settings, "max = 1\n").unwrap();
     // Mac に余裕が無くても、クラウドに未依頼のものは知らせる

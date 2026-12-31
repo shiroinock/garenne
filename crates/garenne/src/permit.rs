@@ -132,6 +132,8 @@ const CALLED: &[&str] = &[
     "scripts/app-bundle.sh",
     "scripts/ci-cache-key.sh",
     "scripts/ci-cache.sh",
+    "scripts/ci-scope-test.sh",
+    "scripts/ci-scope.sh",
     "scripts/ghosttykit.sh",
     "scripts/ios-device-test.py",
     "scripts/ios-device.py",
@@ -142,6 +144,8 @@ const CALLED: &[&str] = &[
     "scripts/release-notes.sh",
     "scripts/release.sh",
     "scripts/swiftterm.sh",
+    "scripts/test-trust-test.py",
+    "scripts/test-trust.py",
 ];
 
 /// 守りに関わるファイルか:GitHub の設定(CI・持ち主・鍵など)・garenne の方針とワークフロー・守りの文書・[`CALLED`]。どのリポジトリの

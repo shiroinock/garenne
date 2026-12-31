@@ -50,6 +50,7 @@ scripts/verify.sh app <置き場> asks 16
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、メインエージェントから `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `phone-operate` | 端末に操作を許すボタンと、「操作中」の印・その一覧の見た目 | `SELFTEST done`。`SELFTEST BAD` が無い。様子は作ったもので、本体には何も頼まない(許さない)。絵の `1-devices`〜`5-narrow` を目で見る。確かめの札は、出すと人の画面に重なるので撮らない |
+| `skills` | インストールの画面(メニューから開く・インストール・渡せないとき・外す)と、することがあるときだけ出るツールバーのボタン | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもの(`1-toolbar`〜`5-broken`)で、文が切れず、`4-toolbar-quiet` にボタンが無い |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、メインエージェントに知らせを送っておく(読まない)。ロック中は流せない |
@@ -70,6 +71,7 @@ scripts/verify.sh app <置き場> asks 16
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
 | `detach` | デタッチして戻す | コードの `detach()` を見る。並びが読めないときにシェルを止めないことは、1回流したあとで、置き場の `layout.json` を読めない中身に書き替えて、もう1回流し、`kept mark=still-here` が出るのを見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
+| `search` | ペインの中の検索(cmd+F):さかのぼった分から見つかる・次と前・閉じたらキーがターミナルに戻る・分けて狭くなったとき・別画面(vim など)と、エージェントのペインでは出ている分だけ | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもので、選んだ一致の色が違い、欄がペインからはみ出さない。先に、メインエージェントを立てておく([本体の手順](core.md)の 3)。秒は 60 |
 
 上のテストは、`kanban-speed` と `prompt` のほかの全部が、毎晩、日本時間の午前4時17分ごろに、GitHub の Mac で main に対して動く(`.github/workflows/app-trial.yml` と `scripts/verify-all.sh`)。main の最新のコミットで、もう全部を動かしていれば(成功でも失敗でも)、その夜は動かさず、実行の記録に「変更が無いので動かさない」と出す。手で動かすときは(いつでも動く)、GitHub の画面の Actions から「App trial」を始め、1つか `all` を選ぶ。撮った画像と記録は1日で消えるので、失敗を調べるなら、その日のうちに取り出す。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
 

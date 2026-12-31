@@ -4,7 +4,17 @@
   "records": [
     {
       "label": "タスク",
-      "light": [],
+      "light": [
+        "flow の flow の made の made の pick の sent",
+        "flow の flow の made の made の pick の ran",
+        "flow の flow の made の made の pick の why の start",
+        "flow の flow の reviewed の review の pick の sent",
+        "flow の flow の reviewed の review の pick の ran",
+        "flow の flow の reviewed の review の pick の why の start",
+        "flow の flow の ended の verify の pick の sent",
+        "flow の flow の ended の verify の pick の ran",
+        "flow の flow の ended の verify の pick の why の start"
+      ],
       "line": 1,
       "name": "events.jsonl",
       "on_unknown": "skip",
@@ -1624,11 +1634,23 @@
                   "null"
                 ]
               },
+              "ran": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "rooms": {
                 "items": {
                   "$ref": "#/$defs/Room"
                 },
                 "type": "array"
+              },
+              "sent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tier": {
                 "anyOf": [
@@ -2112,6 +2134,28 @@
                 },
                 "required": [
                   "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "start",
+                    "type": "string"
+                  },
+                  "named": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
                 ],
                 "type": "object"
               },
@@ -4837,7 +4881,13 @@
     },
     {
       "label": "セッション",
-      "light": [],
+      "light": [
+        "model",
+        "started の model",
+        "started の pick の sent",
+        "started の pick の ran",
+        "started の pick の why の start"
+      ],
       "line": 1,
       "name": "sessions.jsonl",
       "on_unknown": "skip",
@@ -4849,6 +4899,21 @@
               "codex"
             ],
             "type": "string"
+          },
+          "Mark": {
+            "properties": {
+              "connected": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "connected"
+            ],
+            "type": "object"
           },
           "Pick": {
             "properties": {
@@ -4864,11 +4929,23 @@
                   "null"
                 ]
               },
+              "ran": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "rooms": {
                 "items": {
                   "$ref": "#/$defs/Room"
                 },
                 "type": "array"
+              },
+              "sent": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tier": {
                 "anyOf": [
@@ -4974,6 +5051,17 @@
               "cwd": {
                 "type": "string"
               },
+              "environment": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Mark"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "x-record-only": true
+              },
               "id": {
                 "type": "string"
               },
@@ -4986,6 +5074,13 @@
                     "type": "null"
                   }
                 ]
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
               },
               "pane": {
                 "type": "boolean"
@@ -5022,6 +5117,13 @@
                     "type": "null"
                   }
                 ]
+              },
+              "skills": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
               },
               "stage": {
                 "anyOf": [
@@ -5114,6 +5216,28 @@
                 },
                 "required": [
                   "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "start",
+                    "type": "string"
+                  },
+                  "named": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
                 ],
                 "type": "object"
               },
@@ -5320,6 +5444,26 @@
             "required": [
               "t",
               "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "t": {
+                "const": "model",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "model"
             ],
             "type": "object"
           }
@@ -7982,6 +8126,10 @@
         "$defs": {
           "Listed": {
             "properties": {
+              "about": {
+                "default": "",
+                "type": "string"
+              },
               "description": {
                 "type": "string"
               },
@@ -7993,6 +8141,10 @@
                   "$ref": "#/$defs/Role"
                 },
                 "type": "array"
+              },
+              "title": {
+                "default": "",
+                "type": "string"
               }
             },
             "required": [
@@ -8339,7 +8491,9 @@
     },
     {
       "label": "決まった時刻に動くワークフローの、最後に見た回",
-      "light": [],
+      "light": [
+        "*"
+      ],
       "line": 0,
       "name": "runs-seen.json",
       "on_unknown": "halt",

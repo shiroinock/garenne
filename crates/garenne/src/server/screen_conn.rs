@@ -81,6 +81,34 @@ enum Ask {
     Ticket(crate::ticket::TicketAct),
     Routine(crate::routine::RoutineAct),
     Phone(PhoneAct),
+    Skills(SkillsAct),
+}
+
+#[derive(Clone, Copy)]
+enum SkillsAct {
+    Show,
+    Install,
+    Remove,
+}
+
+async fn skills_op(core: &Core, act: SkillsAct) -> Result<crate::skills_view::SkillsView> {
+    let data = core.data_dir.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        let exe = std::env::current_exe()?;
+        match act {
+            SkillsAct::Show => {}
+            SkillsAct::Install => _ = crate::skills::install(&data, &exe)?,
+            SkillsAct::Remove => _ = crate::skills::remove(&data)?,
+        }
+        let view = crate::skills_view::view(&data, &exe);
+        if let SkillsAct::Show = act { view } else { view.context("変えたが、いまの様子を読めない") }
+    })
+    .await?;
+    // 使うバージョンが変わると、前のバージョンで動いているセッションも変わる
+    if !matches!(act, SkillsAct::Show) {
+        core.touch();
+    }
+    done
 }
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
@@ -180,9 +208,13 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     role,
                     no_role,
                     for_task: None,
+                    environment: None,
                 })
             }
             ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
+            ScreenOp::Relaunch { session, env, cols, rows } => {
+                Ask::Op(Op::RelaunchSession { id: session, env, cols, rows })
+            }
             ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),
             ScreenOp::Peek { session } => Ask::Op(Op::Peek { session }),
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
@@ -226,6 +258,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::PhoneUnpair => Ask::Phone(PhoneAct::Unpair),
             ScreenOp::PhoneRemove { device } => Ask::Phone(PhoneAct::Remove(device)),
             ScreenOp::PhoneStage { device, operate } => Ask::Phone(PhoneAct::Stage(device, operate)),
+            ScreenOp::Skills => Ask::Skills(SkillsAct::Show),
+            ScreenOp::SkillsInstall => Ask::Skills(SkillsAct::Install),
+            ScreenOp::SkillsRemove => Ask::Skills(SkillsAct::Remove),
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);
@@ -238,7 +273,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         tokio::spawn(async move {
             let _busy = busy;
             let (mut list, mut shown, mut page, mut path, mut phone) = (None, None, None, None, None);
-            let (mut seen, mut unread) = (None, None);
+            let (mut seen, mut unread, mut skills) = (None, None, None);
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -276,6 +311,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     phone = Some(Box::new(v));
                     Response { ok: true, ..Default::default() }
                 }),
+                Ask::Skills(act) => skills_op(&core, act).await.map(|v| {
+                    skills = Some(Box::new(v));
+                    Response { ok: true, ..Default::default() }
+                }),
                 Ask::Op(op @ Op::Peek { .. }) => {
                     let c = core.clone();
                     let req = Request {
@@ -297,6 +336,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ok(r) if r.ok => Reply {
                     id,
                     ok: true,
+                    hint: r.hint,
                     session: r.session,
                     role: r.role,
                     unassigned: r.unassigned,
@@ -308,6 +348,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     task: page,
                     path,
                     phone,
+                    skills,
                     ..Default::default()
                 },
                 Ok(r) => Reply::err(id, r.error.unwrap_or_default()),

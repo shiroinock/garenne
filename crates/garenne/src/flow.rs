@@ -384,6 +384,22 @@ pub struct StepRun {
 }
 
 impl StepRun {
+    /// 答えを読んで分かった、実際のモデル(始めるときには、まだ分からないものがある)
+    pub fn ran(&self) -> Option<&String> {
+        let picks =
+            [self.review.as_ref().and_then(|v| v.pick.as_ref()), self.verify.as_ref().and_then(|v| v.pick.as_ref())];
+        picks.into_iter().flatten().find_map(|p| p.ran.as_ref())
+    }
+
+    /// だれが進めたか(人に見せる文)
+    pub fn made_text(&self) -> Option<String> {
+        let mut m = self.made.clone()?;
+        if let (Some(p), Some(ran)) = (&mut m.pick, self.ran()) {
+            p.ran = Some(ran.clone());
+        }
+        Some(m.text())
+    }
+
     /// GitHub で見る分がある検査の段の、結果の文。手元の結果だけで済んだように見せない(ほかの段なら無し)
     pub fn on_ci_text(&self) -> Option<&'static str> {
         match self.result {

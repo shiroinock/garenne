@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 35
+let screenRevision: UInt32 = 37
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -480,6 +480,12 @@ struct PhoneView: Codable, Equatable, Sendable {
     var url: String?
 }
 
+struct Placed: Codable, Equatable, Sendable {
+    var about: String
+    var path: String
+    var title: String
+}
+
 /// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
 enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
     case open
@@ -609,6 +615,8 @@ struct Reply: Codable, Equatable, Sendable {
     /// describe の答え
     var describe: Describe?
     var error: String?
+    /// できたが、人に伝えること(API の 37 から)
+    var hint: String?
     var id: UInt64
     /// monitor の答え
     var monitor: Monitor?
@@ -625,6 +633,8 @@ struct Reply: Codable, Equatable, Sendable {
     var role: Role?
     /// start の答え:立てたセッションの ID
     var session: String?
+    /// skills と、入れる・外す頼みの答え
+    var skills: SkillsView?
     /// task の答え
     var task: TaskPage?
     /// start と set_role の答え:メインエージェントを付けたときに、メインエージェントから外れたセッション
@@ -859,6 +869,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case start(ScreenRequestStart)
     /// 本体が立てたセッションを止める
     case stop(ScreenRequestStop)
+    /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
+    case relaunch(ScreenRequestRelaunch)
     /// 役を付ける(`role` が無ければ外す)
     case setRole(ScreenRequestSetRole)
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
@@ -915,6 +927,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case phoneRemove(ScreenRequestPhoneRemove)
     /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
     case phoneStage(ScreenRequestPhoneStage)
+    /// エージェントに入れるもの(版 35 から。下の頼みも、変えたあとの様子を返す)
+    case skills
+    /// skill をインストールする。更新も同じ
+    case skillsInstall
+    /// これから始めるセッションに、skill を渡さないようにする
+    case skillsRemove
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -925,6 +943,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "subscribe": self = .subscribe
         case "start": self = .start(try ScreenRequestStart(from: decoder))
         case "stop": self = .stop(try ScreenRequestStop(from: decoder))
+        case "relaunch": self = .relaunch(try ScreenRequestRelaunch(from: decoder))
         case "set_role": self = .setRole(try ScreenRequestSetRole(from: decoder))
         case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
         case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
@@ -952,6 +971,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "phone_unpair": self = .phoneUnpair
         case "phone_remove": self = .phoneRemove(try ScreenRequestPhoneRemove(from: decoder))
         case "phone_stage": self = .phoneStage(try ScreenRequestPhoneStage(from: decoder))
+        case "skills": self = .skills
+        case "skills_install": self = .skillsInstall
+        case "skills_remove": self = .skillsRemove
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -972,6 +994,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .stop(let v):
             try c.encode("stop", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .relaunch(let v):
+            try c.encode("relaunch", forKey: TagKey("op"))
             try v.encode(to: encoder)
         case .setRole(let v):
             try c.encode("set_role", forKey: TagKey("op"))
@@ -1048,6 +1073,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case .phoneStage(let v):
             try c.encode("phone_stage", forKey: TagKey("op"))
             try v.encode(to: encoder)
+        case .skills:
+            try c.encode("skills", forKey: TagKey("op"))
+        case .skillsInstall:
+            try c.encode("skills_install", forKey: TagKey("op"))
+        case .skillsRemove:
+            try c.encode("skills_remove", forKey: TagKey("op"))
         }
     }
 }
@@ -1087,6 +1118,14 @@ struct ScreenRequestStart: Codable, Equatable, Sendable {
 
 /// 本体が立てたセッションを止める
 struct ScreenRequestStop: Codable, Equatable, Sendable {
+    var session: String
+}
+
+/// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
+struct ScreenRequestRelaunch: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var env: [String: String]
+    var rows: UInt16
     var session: String
 }
 
@@ -1249,6 +1288,8 @@ struct SessionView: Codable, Equatable, Sendable {
     var id: String
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     var lastRole: Role?
+    /// いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)
+    var oldSkills: Bool?
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
     var pane: Bool?
@@ -1262,6 +1303,8 @@ struct SessionView: Codable, Equatable, Sendable {
     /// シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、
     /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
     var relaunchable: Bool?
+    /// 起動し直している途中(画面の API の 37 から)
+    var relaunching: Bool?
     /// 人が付けた役
     var role: Role?
     /// 最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない
@@ -1291,12 +1334,14 @@ struct SessionView: Codable, Equatable, Sendable {
         case exit
         case id
         case lastRole = "last_role"
+        case oldSkills = "old_skills"
         case pane
         case picked
         case pty
         case ptySock = "pty_sock"
         case readOnly = "read_only"
         case relaunchable
+        case relaunching
         case role
         case stage
         case startedMs = "started_ms"
@@ -1316,6 +1361,53 @@ enum Severity: String, Codable, Equatable, Sendable, CaseIterable {
     case important
     /// 直した方がよいが、このままでも困らない
     case nit
+}
+
+struct SkillItem: Codable, Equatable, Sendable {
+    /// いつ使うか
+    var about: String
+    /// 渡るロール(人が読む名前。全部なら「全部のロール」)
+    var roles: String
+    /// 人が読む名前
+    var title: String
+}
+
+enum SkillState: String, Codable, Equatable, Sendable, CaseIterable {
+    case latest
+    /// まだインストールしていない
+    case absent
+    /// アプリに、入っているものと違うバージョンがある
+    case outdated
+    /// インストールしたはずのものを、渡せない(わけは `trouble`)
+    case broken
+}
+
+struct SkillsView: Codable, Equatable, Sendable {
+    /// インストールしなくても、いつも入っているもの
+    var always: [Placed]
+    /// アプリにあるバージョン
+    var bundled: String
+    /// インストールした時刻
+    var installedMs: UInt64?
+    /// 入っている場所
+    var path: String?
+    /// 入っている skill。入っていなければ、インストールすると入るもの
+    var skills: [SkillItem]
+    var state: SkillState
+    var trouble: String?
+    /// 入っているバージョン
+    var version: String?
+
+    enum CodingKeys: String, CodingKey {
+        case always
+        case bundled
+        case installedMs = "installed_ms"
+        case path
+        case skills
+        case state
+        case trouble
+        case version
+    }
 }
 
 struct Skipped: Codable, Equatable, Sendable {
