@@ -102,6 +102,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// いま実際に使っているモデルを本体に知らせる(Claude Code の SessionStart と Stop の hook。標準入力の JSON の `model` を読む)
+    #[command(hide = true)]
+    Model,
     /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
     #[command(hide = true)]
     Remind,
@@ -1132,7 +1135,7 @@ enum ProfileCmd {
     Check { file: Option<std::path::PathBuf> },
 }
 
-fn profile(cmd: &ProfileCmd) -> Result<()> {
+fn profile(cmd: &ProfileCmd, data: &std::path::Path) -> Result<()> {
     use clap::ValueEnum;
     use garenne::profile::{load, read_file, user_file};
     use garenne::session::Role;
@@ -1142,16 +1145,24 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
+            // 系列の名前で書いた Codex のモデルには、いま始めるとどれになるかを添える
+            let home = garenne::models::own_codex_home();
+            let now =
+                |a: &garenne::profile::Assignment| match garenne::models::resolve(a.agent, &a.model, home.as_deref()) {
+                    Ok(Some(id)) => format!("{a}[いまは {}]", visible_line(&id)),
+                    Ok(None) => a.to_string(),
+                    Err(e) => format!("{a}[いまは始められない: {}]", visible_line(&format!("{e:#}"))),
+                };
             let line = |t: Tier, r: Option<Role>| {
                 // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
                 let first = p.to_start(r, t);
-                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(now).collect();
                 let others = if others.is_empty() {
                     String::new()
                 } else {
                     format!("、ほかの候補 {}", others.join("・"))
                 };
-                println!("{}\t{first}{others}", t.name());
+                println!("{}\t{}{others}", t.name(), now(first));
             };
             for &t in Tier::value_variants() {
                 line(t, *role);
@@ -1161,6 +1172,12 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
                 for &t in Tier::value_variants().iter().filter(|&&t| p.overridden(r, t)) {
                     print!("役 {} の ", r.name());
                     line(t, Some(r));
+                }
+            }
+            for r in garenne::profile::STARTS.into_iter().filter(|r| role.is_none_or(|x| x == *r)) {
+                let set: Vec<_> = p.starts(r).iter().map(now).collect();
+                if !set.is_empty() {
+                    println!("役 {} を、モデルを指さずに始めるとき\t{}", r.name(), set.join("・"));
                 }
             }
             let others: Vec<_> = all.names().filter(|n| *n != name).collect();
@@ -1182,6 +1199,11 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
                     );
                     for n in names {
                         warn_reviews(n, all.pick(Some(n))?.1);
+                    }
+                    let home = garenne::models::own_codex_home();
+                    let old = garenne::models::outdated(&all, home.as_deref(), &garenne::models::seen(data));
+                    for l in old.found.iter().chain(&old.unknown) {
+                        eprintln!("garenne: 注意:{}", visible_line(l));
                     }
                 }
                 // 指さなかったものは、無くてもよい
@@ -1592,7 +1614,7 @@ async fn run() -> Result<()> {
         // 定義のファイルを読むだけなので、本体を立てない
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
-        Cmd::Profile { cmd } => return profile(cmd),
+        Cmd::Profile { cmd } => return profile(cmd, &data),
         Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
             let done = client::restart_stale_server(&sock, &data, *newer_too).await;
@@ -1724,6 +1746,17 @@ async fn run() -> Result<()> {
             remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
             return Ok(());
         }
+        Cmd::Model => {
+            let mut raw = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+            let input: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            // 届かなくても、次のターンの終わりに届く。Claude Code を待たせず、本体も立てない
+            if let (Some(_), Some(model)) = (client::caller_session(), input["model"].as_str()) {
+                let tell = client::request(&sock, Op::Model { model: model.into() });
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tell).await;
+            }
+            return Ok(());
+        }
         Cmd::AskStop => {
             // うまくいかなければ、止めずに通す(人への返事が出なくなるのを防ぐ)。本体も立てない
             if let Some(me) = client::caller_session()
@@ -1757,6 +1790,7 @@ async fn run() -> Result<()> {
         Cmd::Serve
         | Cmd::Mcp
         | Cmd::Auth { .. }
+        | Cmd::Model
         | Cmd::Remind
         | Cmd::AskStop
         | Cmd::Codex { .. }

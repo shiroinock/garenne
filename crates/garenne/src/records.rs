@@ -122,6 +122,8 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 許しの質問と、そこにだけ付くこと。前の版では質問が見えず、答えられない(許しは出ない)だけで、新しい版に戻れば続きから聞ける。
     // `asked` の行には、`permit` を書かない
     ("questions.jsonl", &["asked_permit", "lapsed", "lapse_told", "refreshed", "asked の permit"]),
+    // 実際に使っているモデル。前の版では見えないだけで、次に替わったときか、始め直したときに、また書く
+    ("sessions.jsonl", &["model", "started の model"]),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う
@@ -679,7 +681,8 @@ mod tests {
             }
         }
         // データの置き場のものでない
-        const OTHERS: &[&str] = &["start.json", "schema.json", "credentials.json", "records.json", "package.json"];
+        const OTHERS: &[&str] =
+            &["start.json", "schema.json", "credentials.json", "records.json", "package.json", "settings.json"];
         let known: Vec<String> = shapes().records.into_iter().map(|r| r.name).collect();
         let covered = |n: &str| known.iter().any(|k| k == n) || COUNTED.contains(&n) || OTHERS.contains(&n);
         let mut files = Vec::new();

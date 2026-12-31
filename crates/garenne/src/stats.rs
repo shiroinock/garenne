@@ -488,7 +488,11 @@ impl Records {
                 };
                 return Some((agent.name(), model.clone(), false, true));
             };
-            Some((m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), m.pick.is_none(), m.session.is_none()))
+            // 見る段では、どのモデルになったかが、結果のほうにだけ入っていることがある
+            let seen = r.review.as_ref().and_then(|v| v.pick.as_ref());
+            let seen = seen.or(r.verify.as_ref().and_then(|v| v.pick.as_ref())).and_then(|p| p.ran.clone());
+            let model = seen.or_else(|| m.pick.as_ref().and_then(|p| p.real().cloned()));
+            Some((m.agent.name(), model, m.pick.is_none(), m.session.is_none()))
         }
         let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
         for (_, task) in &self.tasks {

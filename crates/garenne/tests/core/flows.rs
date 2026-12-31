@@ -759,7 +759,7 @@ fn the_last_review_goes_to_the_other_agent_when_it_has_not_seen_the_fix() {
     let step = "id = \"eye\"\nkind = \"review\"\ntier = \"light\"\nother_agent = true\non_fail = \"impl\"\nmax_rounds = 1\n\
                 on_limit = \"pass\"\n[[step]]\nid = \"rev\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\nmax_rounds = 3\n";
     let (id, lead, slot) = task_with(&l, step);
-    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]"#;
+    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "gpt-6-x" }]"#;
     let text = format!("default = \"p\"\n[profile.p]\nlight = {both}\nstandard = {both}\nheavy = {both}\n");
     std::fs::write(l.core.dir.join("config/garenne/profiles.toml"), text).unwrap();
     let flow = |args: &[&str]| ok(&l.cli_as(Some(&lead), &[&["task", "flow"], args, &["--task", &id]].concat()));

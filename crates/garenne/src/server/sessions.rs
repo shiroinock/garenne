@@ -190,6 +190,14 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
             Ok(Response { ok: true, ..Default::default() })
         }
+        Op::Model { model } => {
+            let id = from.context("モデルは、セッションからしか届けられない")?;
+            if model.len() > 100 || !crate::adapter::usable_value(&model) {
+                bail!("モデルの名前に使えない: {model:?}");
+            }
+            with_sessions(core, move |s, _| s.set_model(&id, &model)).await?;
+            Ok(Response { ok: true, ..Default::default() })
+        }
         Op::Begun => {
             let id = from.context("始まったことは、セッションからしか届けられない")?;
             let me = id.clone();

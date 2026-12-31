@@ -3,7 +3,8 @@
 # 写す前に、動いている本体を、候補の並びを読める版にする(前の版の本体は読めず、進行中のワークフローが止まる)。
 #
 # 初めは、それぞれの先頭。ほかのエージェントの週の枠がはっきり余っていれば、そちらに替える。実装と別のエージェントに見せるレビューは、並びの中の、実装と違うほうを使う。
-# モデルの名前は、新しい版が出たらここで書き直す(コードには書いていない)。
+# モデルは系列の名前で書いてある。始めるたびに、その系列のいちばん新しいモデルになる。バージョン付きの ID(claude-opus-5-6・
+# gpt-6.2-sol など)で固定もできる。系列の名前と start を読めない前の版のサーバーが動いているあいだは、写さない。
 
 default = "pace"
 
@@ -11,19 +12,27 @@ default = "pace"
 
 # 軽い:文書・小さい直し
 light = [
-  { agent = "claude", model = "claude-sonnet-5-6" },
-  { agent = "codex", model = "gpt-6-luna" },
+  { agent = "claude", model = "sonnet" },
+  { agent = "codex", model = "luna" },
 ]
 
 # ふつう:実装・直し
 standard = [
-  { agent = "claude", model = "claude-opus-5-6" },
-  { agent = "claude", model = "claude-sonnet-5-6" },
-  { agent = "codex", model = "gpt-6.2-sol", effort = "medium" },
+  { agent = "claude", model = "opus" },
+  { agent = "claude", model = "sonnet" },
+  { agent = "codex", model = "sol", effort = "medium" },
 ]
 
 # 重い:設計・守り・最後のレビュー
 heavy = [
-  { agent = "claude", model = "claude-opus-5-6" },
-  { agent = "codex", model = "gpt-6.3-astra", effort = "high" },
+  { agent = "claude", model = "opus" },
+  { agent = "codex", model = "astra", effort = "high" },
+]
+
+# メインエージェント(desk)とタスクリード(lead)を、モデルを指さずに始めるとき。エージェントごとに1つ書ける
+[profile.pace.start]
+desk = { agent = "claude", model = "opus" }
+lead = [
+  { agent = "claude", model = "opus" },
+  { agent = "codex", model = "sol", effort = "medium" },
 ]

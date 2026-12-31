@@ -45,8 +45,9 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     } else {
         role
     };
-    // 役(自動で窓口になるときも)が決まってから、枠を見て選び直す
+    // 役(自動で窓口になるときも)が決まってから、モデルを指していなければ設定のものにし、枠を見て選び直す
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
+    let first = by_role(first, role)?;
     let ((agent, model, effort, why), rooms) = by_room(core, first.clone(), role, &choices).await?;
     let mut trust = None;
     if agent == session::Agent::Codex {
@@ -63,6 +64,16 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             bail!("モデルや effort に使えない: {v:?}");
         }
     }
+    // 系列の名前なら、いまのモデルにする(読めなければ始めない)
+    let ran = real_model(agent, model.as_deref(), &env)?;
+    // 設定にも無いまま、CLI の既定で始まるなら、どれになるかを言う(CLI の設定が替わると、黙ってモデルが替わるので)
+    let by_default = (model.is_none() && crate::profile::STARTS.iter().any(|r| Some(*r) == role)).then(|| {
+        let what = crate::models::default_text(agent, |k| env.get(k).cloned(), Path::new(&cwd));
+        format!(
+            "モデルを指していないので、{what}で始める。決めておくなら、profiles.toml の [profile.<名前>.start] に {} を書く",
+            role.map_or("", session::Role::name)
+        )
+    });
     // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
     if agent == session::Agent::Codex {
         // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
@@ -195,7 +206,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         rules: rules.as_deref(),
         id: &id,
         agent,
-        model: model.as_deref(),
+        model: ran.as_deref().or(model.as_deref()),
         effort: effort.as_deref(),
         prompt: prompt.as_deref(),
         exe: &exe,
@@ -243,11 +254,11 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         .await?;
         bail!("持ち手が ID を返さなかった");
     };
-    let pick = crate::pick::Pick { model, effort, tier, why, rooms };
+    let pick = crate::pick::Pick { model, ran, effort, tier, why, rooms };
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
-    let hint = super::tickets::both(hint, trust);
+    let hint = super::tickets::both(super::tickets::both(hint, by_default), trust);
     let rec = SessionRec {
         id: id.clone(),
         agent,
@@ -266,6 +277,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         last_role: None,
         relaunchable: false,
         read_only,
+        model: None,
         pick: Some(pick),
         stage: Some(session::Stage::Spawned),
     };
@@ -337,6 +349,40 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
 }
 
 type First = (crate::session::Agent, Option<String>, Option<String>, crate::pick::Why);
+
+/// メインエージェントかタスクリードを、モデルを指さずに始めるなら、既定のプロファイルの `start` に書いたものにする。設定が壊れて
+/// いれば断る(違うモデルで黙って始めない)
+fn by_role(first: First, role: Option<crate::session::Role>) -> Result<First> {
+    let (agent, None, effort, _) = &first else { return Ok(first) };
+    let Some(role) = role.filter(|r| crate::profile::STARTS.contains(r)) else { return Ok(first) };
+    let what = || format!("{} を始めるときのモデルを、設定から決められない(--model で指せば始められる)", role.name());
+    let Some(all) = crate::profile::load().with_context(what)? else { return Ok(first) };
+    let (name, p) = all.pick(None)?;
+    let Some(a) = p.starting(role, *agent) else { return Ok(first) };
+    let why = crate::pick::Why::Start { profile: name.into() };
+    Ok((*agent, Some(a.model.clone()), effort.clone().or(a.effort.clone()), why))
+}
+
+/// 系列の名前を、いまのモデルの ID にする(そのまま渡すものは None)。`env` は、始めるエージェントの環境
+fn real_model(
+    agent: crate::session::Agent,
+    model: Option<&str>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<String>> {
+    let Some(m) = model else { return Ok(None) };
+    crate::models::resolve(agent, m, crate::models::codex_home(|k| env.get(k).cloned()).as_deref())
+}
+
+/// タスクリードを始められないと、worktree を作る前に分かるように、モデルだけを先に決めてみる
+pub(super) fn check_lead_model(
+    agent: crate::session::Agent,
+    model: &Option<String>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    let first = (agent, model.clone(), None, crate::pick::Why::Other);
+    let (_, model, ..) = by_role(first, Some(crate::session::Role::Lead))?;
+    real_model(agent, model.as_deref(), env).map(drop)
+}
 
 /// 候補の並び `choices` があれば、週の枠を見て選び直す。返すのは、立てるものと、見た枠
 async fn by_room(

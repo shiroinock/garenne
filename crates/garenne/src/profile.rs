@@ -4,6 +4,9 @@
 //! 同じ)。間違いは読み込みのときに、見つかったものを全部まとめて断る。基本の割り当ては3つの段階を全部書かせる(抜けると、
 //! 上書きの無い役でその段階が決まらないので)。役ごとの上書きは段階ごとに置き換え、無い段階は基本に当たる。
 //!
+//! 重さで選ばない役(メインエージェントとタスクリード)が、モデルを指さずに始まるときのものは、`[profile.<名前>.start]` に書く。
+//! モデルには、系列の名前(`opus`・`sol`)か、バージョン付きの ID を書く([`crate::models`])。
+//!
 //! 1つの段階に、候補を並べて書ける。先頭が、初めの割り当て。ほかのエージェントの週の枠がはっきり余っていれば、そちらに替える
 //! ([`crate::split`])。先頭では役に合わないとき(実装と別のエージェントに見せるレビュー、Claude Code でしか立てられない
 //! レビューの役、実機チェック)は、並びの順に探す。
@@ -42,7 +45,12 @@ pub struct Profile {
     /// 基本の割り当ての候補(`Tier` の順)。どれも1つ以上ある
     base: [Vec<Assignment>; 3],
     overrides: Vec<(Role, Tier, Vec<Assignment>)>,
+    /// モデルを指さずに始めたときのもの([`STARTS`] の役だけ。エージェントごとに1つまで)
+    start: Vec<(Role, Vec<Assignment>)>,
 }
+
+/// `start` に書ける役
+pub const STARTS: [Role; 2] = [Role::Desk, Role::Lead];
 
 impl Profile {
     /// 役と段階に当たる候補(1つ以上)。役の上書きが無ければ(役が無いときも)基本のもの
@@ -71,6 +79,25 @@ impl Profile {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// 役 `role` を `agent` で、モデルを指さずに始めるときのもの(書いていなければ None)
+    pub fn starting(&self, role: Role, agent: Agent) -> Option<&Assignment> {
+        self.starts(role).iter().find(|a| a.agent == agent)
+    }
+
+    /// 役 `role` を、モデルを指さずに始めるときのものの全部
+    pub fn starts(&self, role: Role) -> &[Assignment] {
+        self.start.iter().find(|(r, _)| *r == role).map_or(&[], |(_, a)| a)
+    }
+
+    /// 書いてある割り当ての全部と、書いてある場所
+    fn assignments(&self) -> impl Iterator<Item = (String, &Assignment)> {
+        let base = Tier::value_variants().iter().map(|t| (t.name().to_string(), &self.base[*t as usize]));
+        let over = self.overrides.iter().map(|(r, t, a)| (format!("{}.{}", r.name(), t.name()), a));
+        let start = self.start.iter().map(|(r, a)| (format!("start.{}", r.name()), a));
+        let all = base.chain(over).chain(start);
+        all.flat_map(move |(at, list)| list.iter().map(move |a| (format!("profile.{}.{at}", self.name), a)))
     }
 
     /// 引いたもの `a` を選んだわけ
@@ -107,6 +134,11 @@ pub struct Profiles {
 impl Profiles {
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.profiles.keys().map(String::as_str)
+    }
+
+    /// どのプロファイルにも書いてある割り当ての全部と、書いてある場所
+    pub fn assignments(&self) -> impl Iterator<Item = (String, &Assignment)> {
+        self.profiles.values().flat_map(Profile::assignments)
     }
 
     /// 名前のプロファイル(無ければ既定のもの)
@@ -206,10 +238,12 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
         return None;
     };
     let mut base = [None, None, None];
-    let mut overrides = Vec::new();
+    let (mut overrides, mut start) = (Vec::new(), Vec::new());
     for (k, v) in t {
         let at = format!("{at}.{k}");
-        if let Ok(tier) = Tier::from_str(k, false) {
+        if k == "start" {
+            start = starts(&at, v, errs);
+        } else if let Ok(tier) = Tier::from_str(k, false) {
             base[tier as usize] = assignments(&at, v, errs);
         } else if let Ok(role) = Role::from_str(k, false) {
             let Value::Table(t) = v else {
@@ -224,7 +258,7 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
                 }
             }
         } else {
-            errs.add(&at, format!("段階({})でも役({})でもない", words::<Tier>(), words::<Role>()));
+            errs.add(&at, format!("段階({})でも役({})でも start でもない", words::<Tier>(), words::<Role>()));
         }
     }
     let missing: Vec<_> = Tier::value_variants().iter().map(|t| t.name()).filter(|k| !t.contains_key(*k)).collect();
@@ -232,7 +266,29 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
         errs.add(at, format!("段階 {} の割り当てが無い(3つとも書く)", missing.join("・")));
     }
     let [Some(light), Some(standard), Some(heavy)] = base else { return None };
-    Some(Profile { name: String::new(), base: [light, standard, heavy], overrides })
+    Some(Profile { name: String::new(), base: [light, standard, heavy], overrides, start })
+}
+
+/// モデルを指さずに始めたときのもの:役ごとに、エージェントごとの割り当て
+fn starts(at: &str, v: &Value, errs: &mut Errors) -> Vec<(Role, Vec<Assignment>)> {
+    let Value::Table(t) = v else {
+        errs.add(at, "役ごとの表で書く");
+        return Vec::new();
+    };
+    let mut all = Vec::new();
+    for (k, v) in t {
+        let at = format!("{at}.{k}");
+        let Some(role) = STARTS.into_iter().find(|r| r.name() == k) else {
+            errs.add(&at, format!("書けるのは {}(ほかの役は、重さの段階で選ぶ)", STARTS.map(|r| r.name()).join("・")));
+            continue;
+        };
+        let Some(list) = assignments(&at, v, errs) else { continue };
+        if (1..list.len()).any(|i| list[..i].iter().any(|a| a.agent == list[i].agent)) {
+            errs.add(&at, "同じエージェントは1つだけ書く(始めるエージェントに合うものを使うので)");
+        }
+        all.push((role, list));
+    }
+    all
 }
 
 /// 選べる言葉を並べる
@@ -394,6 +450,12 @@ review.heavy = [{ agent = "codex", model = "r" }, { agent = "claude", model = "s
             (base("{ agent = \"claude\", model = \"m\", efort = \"x\" }"), "profile.p.light.efort: 書けない"),
             (base("{ agent = \"claude\", model = \"m\", auth = \"api-key\" }"), "まだ使えない"),
             (format!("{}mid = {ok}", base(ok)), "profile.p.mid: 段階(light・standard・heavy)でも役"),
+            (format!("{}start = 1", base(ok)), "profile.p.start: 役ごとの表"),
+            (format!("{}start.review = {ok}", base(ok)), "profile.p.start.review: 書けるのは desk・lead"),
+            (
+                format!("{}start.lead = [{ok}, {{ agent = \"claude\", model = \"n\" }}]", base(ok)),
+                "profile.p.start.lead: 同じエージェントは1つだけ",
+            ),
             (format!("{}implement = 1", base(ok)), "profile.p.implement: 役の上書きは"),
             (format!("{}implement.mid = {ok}", base(ok)), "profile.p.implement.mid: 段階でない"),
             (

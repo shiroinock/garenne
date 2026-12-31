@@ -1624,6 +1624,12 @@
                   "null"
                 ]
               },
+              "ran": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "rooms": {
                 "items": {
                   "$ref": "#/$defs/Room"
@@ -2112,6 +2118,22 @@
                 },
                 "required": [
                   "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "start",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
                 ],
                 "type": "object"
               },
@@ -4812,7 +4834,10 @@
     },
     {
       "label": "セッション",
-      "light": [],
+      "light": [
+        "model",
+        "started の model"
+      ],
       "line": 1,
       "name": "sessions.jsonl",
       "on_unknown": "skip",
@@ -4834,6 +4859,12 @@
                 ]
               },
               "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ran": {
                 "type": [
                   "string",
                   "null"
@@ -4962,6 +4993,13 @@
                   }
                 ]
               },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
+              },
               "pane": {
                 "type": "boolean"
               },
@@ -5089,6 +5127,22 @@
                 },
                 "required": [
                   "by"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "const": "start",
+                    "type": "string"
+                  },
+                  "profile": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "profile"
                 ],
                 "type": "object"
               },
@@ -5295,6 +5349,26 @@
             "required": [
               "t",
               "id"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "t": {
+                "const": "model",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "model"
             ],
             "type": "object"
           }

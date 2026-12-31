@@ -13,6 +13,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GARENNE_BIN:-garenne}\" model || true",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -21,6 +30,15 @@
           {
             "type": "command",
             "command": "\"${GARENNE_BIN:-garenne}\" ask-stop || true",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${GARENNE_BIN:-garenne}\" model || true",
             "timeout": 5
           }
         ]

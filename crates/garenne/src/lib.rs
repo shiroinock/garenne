@@ -30,6 +30,7 @@ mod leftover;
 pub mod load;
 pub mod mcp;
 pub mod merge;
+pub mod models;
 pub mod monitor;
 pub mod naming;
 pub mod operate;

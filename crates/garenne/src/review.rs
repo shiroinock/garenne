@@ -423,22 +423,59 @@ pub struct Reviewer {
     /// 選んだわけと、見た枠
     pub why: crate::pick::Why,
     pub rooms: Vec<crate::split::Room>,
+    /// `model` が、実際にどのモデルになったか(Codex は流す前に決め、Claude は答えから読む)
+    pub ran: Option<String>,
 }
 
 impl Reviewer {
     /// プロファイルが無いときのもの
     pub fn plain(agent: Agent) -> Reviewer {
-        Reviewer { agent, model: None, effort: None, why: crate::pick::Why::NoProfile, rooms: Vec::new() }
+        Reviewer { agent, model: None, effort: None, why: crate::pick::Why::NoProfile, rooms: Vec::new(), ran: None }
     }
 
     pub fn of(a: &crate::profile::Assignment, why: crate::pick::Why) -> Reviewer {
-        Reviewer { agent: a.agent, model: Some(a.model.clone()), effort: a.effort.clone(), why, rooms: Vec::new() }
+        Reviewer {
+            agent: a.agent,
+            model: Some(a.model.clone()),
+            effort: a.effort.clone(),
+            why,
+            rooms: Vec::new(),
+            ran: None,
+        }
+    }
+
+    /// 流す前に、系列の名前を、いまのモデルの ID にする(決められなければ断る)。`env` は、流すコマンドの環境
+    pub fn resolve(&mut self, env: &std::collections::BTreeMap<String, String>) -> Result<()> {
+        let Some(m) = &self.model else { return Ok(()) };
+        let home = crate::models::codex_home(|k| env.get(k).cloned());
+        self.ran = crate::models::resolve(self.agent, m, home.as_deref())?;
+        Ok(())
+    }
+
+    /// `--model` に渡す名前
+    pub fn model_arg(&self) -> Option<&String> {
+        self.ran.as_ref().or(self.model.as_ref())
+    }
+
+    /// 答えの標準出力から、実際に使ったモデルを読む
+    pub fn used(&self, out: &[u8]) -> Option<String> {
+        match self.agent {
+            Agent::Claude => claude_result(out).and_then(|v| crate::models::used(&v, self.model.as_deref())),
+            Agent::Codex => self.ran.clone(),
+        }
     }
 
     /// 記録に残す形。`tier` は頼んだ重さ
     pub fn pick(&self, tier: Tier) -> crate::pick::Pick {
         let (model, effort) = (self.model.clone(), self.effort.clone());
-        crate::pick::Pick { model, effort, tier: Some(tier), why: self.why.clone(), rooms: self.rooms.clone() }
+        crate::pick::Pick {
+            model,
+            ran: self.ran.clone(),
+            effort,
+            tier: Some(tier),
+            why: self.why.clone(),
+            rooms: self.rooms.clone(),
+        }
     }
 }
 
@@ -533,7 +570,7 @@ impl Reviewer {
                 v.push(utf8(schema_file)?);
             }
         }
-        v.extend(self.model.iter().flat_map(|m| adapter.model_args(m)));
+        v.extend(self.model_arg().iter().flat_map(|m| adapter.model_args(m)));
         v.extend(self.effort.iter().flat_map(|e| adapter.effort_args(e)));
         if self.agent == Agent::Codex {
             v.push("-".into());

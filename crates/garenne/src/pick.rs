@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 pub enum Why {
     /// 頼んだ側が、エージェントかモデルを名指しした
     Named,
+    /// モデルを指していないので、プロファイルの `start` に書いた、その役のもの
+    Start { profile: String },
     /// だれも指していないので、頼みごとに決まっているものにした(リードは Claude Code。余った枠で始める
     /// チケットなら、余っているほう。`garenne review` は Codex)
     Default,
@@ -40,6 +42,7 @@ impl Why {
     pub fn text(&self) -> String {
         match self {
             Why::Named => "名指し".into(),
+            Why::Start { profile } => format!("プロファイル {profile} の、始めるときのモデル"),
             Why::Default => "指していないので、決まったもの".into(),
             Why::First { profile } => format!("プロファイル {profile} の先頭"),
             Why::Room { profile } => format!("プロファイル {profile} のうち、枠が余っているほう"),
@@ -50,11 +53,15 @@ impl Why {
     }
 }
 
-/// 選んだもの。モデルと effort は、無ければ CLI の既定
+/// 選んだもの。モデルと effort は、無ければ CLI の既定。`model` は書いてあったとおりの名前(`opus`・`sol` など)で、
+/// `ran` は、それが実際にどのモデルになったか
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Pick {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// 実際のモデルの ID(前の版の記録と、まだ分からないものには無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// 頼んだ重さ(名指しなら無し)
@@ -67,13 +74,29 @@ pub struct Pick {
 }
 
 impl Pick {
+    /// 数えるときに使うモデルの名前(実際のもの。分からなければ、頼んだ名前)
+    pub fn real(&self) -> Option<&String> {
+        self.ran.as_ref().or(self.model.as_ref())
+    }
+
     /// 人に見せる文(例:codex、モデル gpt、effort high、重さ standard(プロファイル pace の先頭))
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();
-        let (model, effort) = (of("モデル", self.model.as_deref()), of("effort", self.effort.as_deref()));
+        let (model, effort) = (
+            of("モデル", model_text(self.model.as_deref(), self.ran.as_deref()).as_deref()),
+            of("effort", self.effort.as_deref()),
+        );
         let rooms = crate::split::text(&self.rooms);
         let rooms = if rooms.is_empty() { rooms } else { format!("。{rooms}") };
         format!("{}{model}{effort}{}({}{rooms})", agent.name(), of("重さ", self.tier.map(Tier::name)), self.why.text())
+    }
+}
+
+/// 頼んだ名前と、実際のモデル(同じなら1つだけ)
+pub fn model_text(asked: Option<&str>, ran: Option<&str>) -> Option<String> {
+    match (asked, ran) {
+        (Some(a), Some(r)) if a != r => Some(format!("{a}(実際は {r})")),
+        (a, r) => r.or(a).map(String::from),
     }
 }
 
@@ -111,6 +134,7 @@ mod tests {
         assert_eq!(p.text(Agent::Codex), "codex、モデル m、重さ heavy(分からない)");
         let p = Pick {
             model: None,
+            ran: None,
             effort: None,
             tier: None,
             why: Why::First { profile: "pace".into() },
