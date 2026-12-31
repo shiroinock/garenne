@@ -1267,13 +1267,14 @@ open app/build/Garenne.app
 `scripts/test-trust.py` は、揺れたテスト・わざと入れた間違いに気付いた割合・main に入ったあとで見つかった不具合・かかる時間を、表と JSON で出す。測るだけで、何も止めない。
 
 ```sh
-scripts/test-trust.py fetch /tmp/ci                       # main の CI の直近 100 回と、そのあいだの PR の回のログを取る
+scripts/test-trust.py fetch /tmp/ci                       # main の CI の直近 100 回(push の回だけ)と、そのあいだの PR の回のログを取る
 scripts/test-trust.py repeat /tmp/again --times 20 -- cargo test -p garenne --test core
 scripts/test-trust.py report --runs /tmp/ci --runs /tmp/again --lines lines.toml --json trust.json
 ```
 
+- くり返すときは、1回を1つのログにする。1つのログの中で結果が食い違うと、読めないログになる。
 - 揺れと言うのは、同じ中身(git の tree)で、落ちも通りもしたテストだけ。中身が変わってから落ちたものは、別に数える。
-- 読めないログや渡していないものがあれば、その数は「分からない」。線(`--lines`)は、1つでも分からなければ、満たさない。
+- 読めないログ・終わる前に止まったジョブ・渡していないものがあれば、その数は「分からない」。線(`--lines`)は、1つでも分からなければ、満たさない。
 - 渡すものの形は、`scripts/test-trust.py` の頭に書いてある。
 
 ## CI のキャッシュ

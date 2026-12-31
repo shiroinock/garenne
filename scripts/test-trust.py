@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """テストをどれだけ信頼できるかを、数で出す(測るだけで、何も止めない)
 
-    test-trust.py fetch  <フォルダ> [--repo o/r] [--last 100]     GitHub の CI の一覧とログを取る(gh を使う)
+    test-trust.py fetch  <フォルダ> [--repo o/r] [--last 100]     GitHub の CI の一覧とログを取る(gh を使う。main は push の回だけ)
     test-trust.py repeat <フォルダ> --times 20 [--at-once 1] [--label 空き] -- <コマンド>
                                                                   同じ中身で、テストをくり返す
     test-trust.py report [--runs <フォルダ>]... [--mutants <mutants.out>]... [--escapes <JSON>]
@@ -43,6 +43,7 @@ import sys
 import tomllib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 
 UNKNOWN = "分からない"
@@ -66,6 +67,7 @@ PANIC = re.compile(r"^thread '(.+?)' (?:\(\d+\) )?panicked at (\S+?):?$")
 FINISHED = re.compile(r"^\s*Finished `(\w+)` profile")
 NOT_BUILT = re.compile(r"^error: could not compile `[^`]+` \((.+?)\)")
 NOT_MADE = re.compile(r"Cannot build '/nix/store/[0-9a-z]+-([^']+)\.drv'")
+WAITED = re.compile(r"dependenc(?:y|ies) failed")
 OUTSIDE = re.compile(r"unable to download|cannot download|lost communication|No space left on device|HTTP error 5\d\d")
 OUTCOME = {"ok": "pass", "FAILED": "fail", "ignored": "ignored"}
 
@@ -90,6 +92,16 @@ FAILURES = {
     "outside": "環境(取りに行けない・runner が止まる、など)",
     "other": "ほか(テストとビルドのほかの検査か、わけが分からないもの)",
 }
+
+
+def unbuilt(text):
+    """nix が、自分のせいで組み立たなかったと言うもの(ほかを待っていて作れなかっただけのものは除く)の名前"""
+    lines, out = text.splitlines(), set()
+    for i, line in enumerate(lines):
+        # わけ(Reason)は、同じ行か次の行にある
+        if (m := NOT_MADE.search(line)) and not WAITED.search(" ".join(lines[i : i + 2])):
+            out.add(re.sub(r"-\d[\w.]*$", "", m.group(1)))
+    return out
 
 
 def read_log(text, conclusion):
@@ -158,13 +170,12 @@ def read_log(text, conclusion):
         close(package)
 
     failed = "fail" in log.tests.values()
-    outside = bool(OUTSIDE.search(text))
-    unmade = {re.sub(r"-\d[\w.]*$", "", name) for name in NOT_MADE.findall(text)}
+    unmade = unbuilt(text)
     if conclusion != "success":
-        log.failed_as = "test" if failed else broke[0] if broke else "outside" if outside else "other"
+        log.failed_as = "test" if failed else broke[0] if broke else "outside" if OUTSIDE.search(text) else "other"
         # nix は、1つ落ちると、並べて流していた別のパッケージを途中で止める。自分が落ちて切れたものは、読めていない
         guilty = red | unmade | ({broke[1]} if broke else set())
-        cut = {p: t for p, t in cut.items() if not (guilty - {p}) and not outside}
+        cut = {p: t for p, t in cut.items() if not (guilty - {p})}
     if not text.strip():
         log.why = "空"
     elif wrong or cut:
@@ -553,8 +564,10 @@ def pages(path, key):
 
 TESTED = re.compile(r"git log -1 --format=%H\s*\n\S+ ([0-9a-f]{40})")
 SYSTEM = re.compile(r"^nix\((.+)\)$")
-APPS = re.compile(r"^apps\(mac")
-ENDED = ("success", "failure", "timed_out")  # 止められたジョブは、結果が無い
+APPS = re.compile(r"^(?:apps\(mac|apple$)")  # apple は、2026-12-31 までの名前
+# 上限の時間を超えたジョブも、GitHub は「止められた」と言う。PR では、次の push で止められたものと見分けられないので、
+# ci.yml の上限(短いほうで 40 分)より長く動いていたら、時間切れかもしれないとみなす
+LIMIT_MINUTES = 40
 MOST = 1000  # GitHub は、絞り込んだ一覧を、ここまでしか返さない
 
 
@@ -582,15 +595,31 @@ def fetch(folder, repo, workflow, last):
             print("PR の回が多すぎて、期間の頭まで届かなかった。--last を小さくする", file=sys.stderr)
             missing = [{"id": "PR の回の一覧", "kind": "pr", "why": "期間の頭まで届かなかった"}]
 
+    def lasted(j):
+        ends = [datetime.fromisoformat(j[k]) for k in ("started_at", "completed_at") if j.get(k)]
+        return (ends[1] - ends[0]).total_seconds() / 60 if len(ends) == 2 else 0
+
+    def unsure(kind, j):
+        """結果の分からないジョブなら、そのわけ。数えなくてよいものは None"""
+        if j["conclusion"] in ("success", "failure", "skipped", "neutral", None):
+            known = SYSTEM.match(j["name"]) or APPS.match(j["name"])
+            return f"知らないジョブ {j['name']} が落ちた" if j["conclusion"] == "failure" and not known else None
+        if j["conclusion"] == "cancelled" and kind == "pr" and lasted(j) < LIMIT_MINUTES:
+            return None
+        return f"{j['name']} が、終わる前に止まった({j['conclusion']})"
+
     def jobs(item):
         kind, r = item
         # やり直して通ったジョブの、前の失敗も取る(filter=all)
         listed = pages(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all", "jobs")
-        return [(kind, r, j) for j in listed if j["conclusion"] in ENDED and (SYSTEM.match(j["name"]) or APPS.match(j["name"]))]
+        done = lambda j: j["conclusion"] in ("success", "failure") and (SYSTEM.match(j["name"]) or APPS.match(j["name"]))  # noqa: E731
+        return [(kind, r, j) for j in listed if done(j) or unsure(kind, j)]
 
     def take(item):
         kind, r, j = item
         run = {"id": f"{r['id']}/{j['id']}", "kind": kind, "conclusion": j["conclusion"], "at": r["created_at"]}
+        if why := unsure(kind, j):
+            return run | {"system": j["name"], "why": why}
         if APPS.match(j["name"]):
             return run | {"system": "apps", "only_result": True}
         path = f"logs/{j['id']}.log"

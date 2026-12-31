@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import pathlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -50,6 +51,18 @@ def runs(*logs):
 
 def measured(*logs):
     return trust.measure(runs(*logs), NONE, None)
+
+
+FIRST, OLD = "2026-12-01T00:00:00Z", "2026-11-01T00:00:00Z"
+
+
+def ran(i, how, at="2026-12-30T00:00:00Z"):
+    return {"id": i, "conclusion": how, "created_at": at}
+
+
+def job(i, how, name="nix(x86_64-linux)", minutes=10):
+    times = {"started_at": "2026-12-30T00:00:00Z", "completed_at": f"2026-12-30T{minutes // 60:02}:{minutes % 60:02}:00Z"}
+    return {"id": i, "conclusion": how, "name": name, **times}
 
 
 class Trust(unittest.TestCase):
@@ -123,7 +136,16 @@ class Trust(unittest.TestCase):
         stopped = whole[: whole.index("test a")] + "error: Cannot build '/nix/store/abc-garenne-spec.drv'.\n"
         self.assertIsNone(trust.read_log(stopped, "failure").why)
         own = stopped.replace("garenne-spec", "garenne-0.1.0")
-        self.assertIsNotNone(trust.read_log(own, "failure").why)
+        # 自分が落ちて切れたのなら、読めていない。待っていたものが作れなかったことや、取り直して済んだ通信の失敗は、わけにならない
+        waited = "error: Cannot build '/nix/store/abc-garenne-portable.drv'.\n       Reason: 1 dependency failed.\n"
+        retried = "warning: error: unable to download 'https://x': HTTP error 502; retrying in 300 ms\n"
+        for text in [own, own + waited, retried + own]:
+            self.assertIsNotNone(trust.read_log(text, "failure").why, text)
+
+    def a_run_of_unknown_code_makes_the_count_unknown(self):
+        good = ("t1", ci_log(a="ok"))
+        self.assertEqual(measured(good, good)["numbers"]["flaky_tests"]["value"], 0)
+        self.assertIsNone(measured(good, good, (None, ci_log(a="FAILED")))["numbers"]["flaky_tests"]["value"])
 
     def a_retry_in_one_log_does_not_hide_the_first_failure(self):
         for text in [ci_log(b="FAILED") + ci_log(b="ok"), ci_log(b="ok") + ci_log(b="FAILED")]:
@@ -157,16 +179,8 @@ class Trust(unittest.TestCase):
             r["kind"] = "repeat"
         self.assertEqual(trust.measure(out, NONE, None)["numbers"]["repeat_red_rate"]["value"], 0.5)
 
-    def fetch_takes_every_finished_job(self):
-        """やり直す前の失敗・止めた回の中の失敗・アプリのジョブ・2ページ目を取り落とさない"""
-        run = lambda i, how, at="2026-12-30T00:00:00Z": {"id": i, "conclusion": how, "created_at": at}  # noqa: E731
-        job = lambda i, how, name="nix(x86_64-linux)": {"id": i, "conclusion": how, "name": name}  # noqa: E731
-        main = [run(1, "failure", "2026-12-01T00:00:00Z")]
-        pr = [*(run(100 + n, "success") for n in range(100)), run(2, "cancelled"), run(3, None), run(4, "success", "2026-11-01")]
-        listed = {
-            1: [job(11, "success"), job(12, "failure", "apps(mac, iphone)")],
-            2: [job(21, "failure"), job(22, "cancelled", "nix(aarch64-linux)")],
-        }
+    def fetched(self, main, pr, listed, log=None):
+        """偽の GitHub から2度取って、数える。期間の重なる2つを渡しても、2度は数えない"""
         text = "git log -1 --format=%H\n2026-12-30T00:00:00Z " + "a" * 40 + "\n"
 
         def gh(path, *_):
@@ -178,23 +192,48 @@ class Trust(unittest.TestCase):
                 self.assertIn("filter=all", path)
                 return json.dumps({"jobs": listed.get(int(path.split("/runs/")[1].split("/")[0]), [])})
             if path.endswith("/logs"):
-                return text + ci_log(a="FAILED" if "/21/" in path else "ok")
+                return text + (log or (lambda _: ci_log(a="ok")))(path)
             return json.dumps({"tree": {"sha": "t1"}})
 
         old, trust.gh = trust.gh, gh
         try:
             with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
-                # 期間の重なる2つを渡しても、2度は数えない
                 both = [pathlib.Path(d) / "1", pathlib.Path(d) / "2"]
                 for folder in both:
                     trust.fetch(folder, "o/r", "ci.yml", 100)
-                r = trust.measure(trust.load_runs(both), NONE, None)
+                return trust.measure(trust.load_runs(both), NONE, None)
         finally:
             trust.gh = old
+
+    def fetch_takes_every_finished_job(self):
+        """やり直す前の失敗・止めた回の中の失敗・アプリのジョブ・2ページ目を取り落とさない"""
+        pr = [*(ran(100 + n, "success") for n in range(100)), ran(2, "cancelled"), ran(3, None), ran(4, "success", OLD)]
+        listed = {
+            1: [job(11, "success"), job(12, "failure", "apps(mac, iphone)")],
+            2: [job(21, "failure"), job(22, "cancelled", "nix(aarch64-linux)", 39)],
+        }
+        r = self.fetched([ran(1, "failure", FIRST)], pr, listed, lambda p: ci_log(a="FAILED" if "/21/" in p else "ok"))
         self.assertEqual(r["failures"], {"main": {"jobs": 2, "apps": 1}, "pr": {"jobs": 1, "test": 1}})
         n = r["numbers"]
         self.assertEqual((n["main_failed_rate"]["value"], n["main_red_rate"]["value"]), (1, 0))
         self.assertEqual((n["flaky_tests"]["value"], n["unread_logs"]["value"]), (1, 0))
+
+    def what_fetch_cannot_see_is_unknown(self):
+        def lost(_):
+            raise subprocess.CalledProcessError(1, "gh", stderr=b"HTTP 410")
+
+        main, good = [ran(1, "success", FIRST)], job(11, "success")
+        many = [ran(100 + n, "success") for n in range(trust.MOST)]
+        for name, args in [
+            ("main で止められた(時間切れかもしれない)", (main, [], {1: [good, job(12, "cancelled", minutes=5)]})),
+            ("PR で、上限より長く動いて止められた", (main, [ran(2, "cancelled")], {1: [good], 2: [job(21, "cancelled", minutes=60)]})),
+            ("知らない名前のジョブが落ちた", (main, [], {1: [good, job(12, "failure", "new")]})),
+            ("ログを取れない", (main, [], {1: [good]}, lost)),
+            ("一覧が、期間の頭まで届かない", (main, many, {1: [good]})),
+        ]:
+            with self.subTest(name):
+                n = self.fetched(*args)["numbers"]
+                self.assertEqual((n["unread_logs"]["value"], n["flaky_tests"]["value"]), (1, None))
 
     def the_line_is_not_met_when_a_number_is_unknown(self):
         n = {"flaky_tests": trust.number(0), "escapes": trust.number(0, why="渡されていない")}
@@ -255,7 +294,7 @@ class Trust(unittest.TestCase):
 
 def load_tests(loader, _tests, _pattern):
     # 名前の頭が test でないので、自分で集める
-    names = [n for n, f in vars(Trust).items() if callable(f) and not n.startswith("_")]
+    names = [n for n, f in vars(Trust).items() if callable(f) and not n.startswith("_") and n != "fetched"]
     return unittest.TestSuite(map(Trust, names))
 
 
