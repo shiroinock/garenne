@@ -143,15 +143,19 @@ def plain(text):
 
 
 def undone(prs):
-    """取り消された PR の番号。`prs` は新しい順。取り消しを、さらに取り消したものは、戻ったとみなす"""
-    gone = set()
+    """取り消された PR の番号と、それを取り消した PR の番号。`prs` は新しい順。取り消しを、さらに取り消したものは、戻ったとみなす。
+
+    取り消した側は、相手も `prs` にあるときだけ入る(使う人には、どちらも届いていない)。前に公開したものの取り消しは、変わったこと"""
+    gone, by, here = set(), set(), {pr["number"] for pr in prs}
     for pr in prs:
         if pr["number"] in gone:
             continue
         said = [re.fullmatch(rf"(?i)Reverts (?:{REPO})?#(\d+)\.?", l.strip()) for l, code in visible(pr["body"]) if not code]
-        gone |= {m[1] for m in said if m}
-        gone |= set(re.findall(r"^revert-(\d+)-", pr["branch"] or ""))
-    return gone
+        these = {m[1] for m in said if m} | set(re.findall(r"^revert-(\d+)-", pr["branch"] or ""))
+        gone |= these
+        if these and these <= here:
+            by.add(pr["number"])
+    return gone, by
 
 
 def fit(items, limit):
@@ -165,12 +169,16 @@ def fit(items, limit):
 
 def changes(prs):
     """`prs`(新しい順)から、変更点の文を作る"""
-    shown, same, old, gone = [], [], [], undone(prs)
+    shown, same, old = [], [], []
+    gone, by = undone(prs)
     for pr in prs:
         ref = f" (#{pr['number']})" if pr["number"] else ""
         title = f"- {plain(pr['title'])}{ref}"
         if pr["number"] in gone:
             same.append(title + "(取り消した)")
+            continue
+        if pr["number"] in by:
+            same.append(title)
             continue
         try:
             notes = entry(pr["body"])
@@ -236,11 +244,24 @@ def collect(root, since, commit):
     if not since:
         return "最初のバージョンです。"
     subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", since, commit], check=True)
-    prs = []
-    for subject in git("log", "--first-parent", "--format=%s", f"{since}..{commit}").splitlines():
-        m = re.match(r"Merge pull request #(\d+) ", subject)
-        prs.append(pull(m[1]) if m else {"number": "", "title": subject, "body": None, "author": None, "branch": None})
-    return changes(prs)
+    log = lambda *a: [tuple(l.split("\0")) for l in git("log", "--topo-order", "--format=%H%x00%s", *a, f"{since}..{commit}").splitlines()]
+    found = merged(log(), {h for h, _ in log("--first-parent")}, {h for h, _ in log("--merges")})
+    return changes([pull(n) if n else {"number": "", "title": title, "body": None, "author": None, "branch": None} for n, title in found])
+
+
+def merged(commits, main, merges):
+    """入った PR の番号と、PR を通さずに main に入ったコミットの題。`commits` は新しい順の (hash, 題)、`main` は main に直に並ぶもの。
+
+    ほかの PR のブランチにマージしてから、一緒に main に入った PR も拾う"""
+    out, seen = [], set()
+    for h, subject in commits:
+        m = h in merges and re.match(rf"Merge pull request #(\d+) from {REPO.split('/')[0]}/", subject)
+        if m and m[1] not in seen:
+            seen.add(m[1])
+            out.append((m[1], ""))
+        elif not m and h in main:
+            out.append(("", subject))
+    return out
 
 
 def selftest():
@@ -298,6 +319,14 @@ def selftest():
     same("題1 (#1)(取り消した)" in changes([back, first]), True)
     same("足しました" in changes([pr("2", h + "なし", branch="revert-1-x"), first]), False)
     same("足しました" in changes([pr("3", f"Reverts {REPO}#2\n\n{h}なし"), back, first]), True)
+    # 足したのと取り消したのが、同じリリースに入るなら、どちらも載せない。前に公開したものの取り消しは、載せる
+    away = pr("2", f"Reverts {REPO}#1\n\n{h}取りやめました。")
+    same("ました。 (#" in changes([away, first]), False)
+    same("取りやめました。 (#2)" in changes([away]), True)
+    # ほかの PR のブランチに重ねてマージした PR も拾う
+    at = f"from {REPO.split('/')[0]}/x"
+    line = [("e", "直に入れた"), ("d", f"Merge pull request #7 {at}"), ("c", f"Merge pull request #6 {at}"), ("b", "Merge remote-tracking branch 'origin/main'"), ("a", f"Merge pull request #5 {at}(書いただけ)")]
+    same(merged(line, {"e", "d"}, {"d", "c", "b"}), [("", "直に入れた"), ("7", ""), ("6", "")])
     # 例として書いた行や、一部だけの取り消しは、取り消しとみなさない
     for text in ("```\nReverts #1\n```", "<!-- Reverts #1 -->", "Reverts #1 の一部"):
         same("足しました" in changes([pr("2", f"{text}\n\n{h}なし"), first]), True)
