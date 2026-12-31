@@ -247,7 +247,7 @@ impl<'a> StepCtx<'a> {
     }
 
     /// worktree が `head` から変わっていれば、`when`(変わったかもしれない間)を付けて、そのわけ(記録した commit で通ったとは言えない)
-    async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
+    pub(super) async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
         let d = self.dir();
         Ok(match tokio::task::spawn_blocking(move || clean_head(&d)).await? {
             Ok(Ok(now)) if now == head => None,
@@ -288,10 +288,10 @@ fn failed_check(file: &Path) -> Option<usize> {
     text.trim_end().lines().last()?.strip_prefix("garenne: 検査 ")?.strip_suffix(" が落ちた")?.parse().ok()
 }
 
-/// 今の段よりあとに、PR の検査を見る段(関門かマージ)があるか
+/// 今の段よりあとに、方針が GitHub で見るとした検査を確かめる段(関門かマージ)があるか
 fn guarded(f: &Flow) -> Result<bool> {
     let wf = crate::workflow::parse(&f.def)?;
-    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::guards))
+    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::sees_policy_ci))
 }
 
 /// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
@@ -309,7 +309,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
                 // 済んだあとに、だれも GitHub の結果を見ないまま終わらないように
                 Ok((_, on_ci)) if !on_ci.is_empty() && !guarded(s.f)? => {
                     let why = format!(
-                        "方針が GitHub で見るとした検査({})を、このワークフローは見ない。このあとに gate か merge の段を足す",
+                        "方針が GitHub で見るとした検査({})を、このワークフローは見ない。このあとに gate の段を足す",
                         on_ci.join("・")
                     );
                     return s.void(n, "を流せない", why, None, None).await;
@@ -716,6 +716,21 @@ fn prepare_verify(
 pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) -> Result<bool> {
     use crate::verify::{SkipReason, Verdict};
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    // 前の commit の CI が通ったことで、今の中身を動かし始めない
+    if crate::gate::before_draft_ci(s.f, &head) {
+        let wf = crate::workflow::parse(&s.f.def)?;
+        let why =
+            "いまの commit では、下書きの PR の CI がまだ通っていない(止まっているあいだに中身が変わった)".to_string();
+        return s
+            .end(n, move |f| {
+                let next = match f.back(&wf) {
+                    Some(step) => Next::Step { step },
+                    None => Next::Ask { reason: why.clone(), limit: false },
+                };
+                FlowEvent::ended(n, RunResult::Void, why, next)
+            })
+            .await;
+    }
     let purpose = match s.purpose().await {
         Ok(p) => p,
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,

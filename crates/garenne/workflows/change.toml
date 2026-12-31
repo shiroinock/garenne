@@ -16,15 +16,6 @@ kind = "script"
 builtin = "checks"
 on_fail = "implement"
 
-# 変更を実際に動かして確かめる(手順は、方針の verify が指す。無ければ飛ばす)
-[[step]]
-id = "verify"
-label = "実機チェック"
-kind = "verify"
-tier = "standard"
-on_fail = "implement"
-max_failures = 3
-
 # 実装と別のエージェントに 1 回だけ見せる。直したものは、次の review が見る
 [[step]]
 id = "second-eye"
@@ -50,6 +41,32 @@ id = "open-pr"
 label = "PR を出す"
 kind = "script"
 builtin = "open-pr"
+
+# PR は下書きで出す。下書きのあいだに流れる CI が通るのを待つ
+[[step]]
+id = "draft-ci"
+label = "GitHub の検査(下書き)"
+kind = "script"
+builtin = "draft-ci"
+on_fail = "implement"
+
+# 変更を実際に動かして確かめる(手順は、方針の verify が指す。無ければ飛ばす)。手元の Mac を使うので、GitHub で
+# 組み立てと試験が通ったものだけを確かめる
+[[step]]
+id = "verify"
+label = "実機チェック"
+kind = "verify"
+tier = "standard"
+on_fail = "implement"
+max_failures = 3
+
+# 下書きを外すと、残りの CI も流れる。関門が、その全部を見る
+[[step]]
+id = "ready"
+label = "下書きを外す"
+kind = "script"
+builtin = "ready"
+on_fail = "implement"
 
 [[step]]
 id = "gate"
