@@ -1332,7 +1332,7 @@ fn fake_github(l: &Launcher, slot: &Path) -> PathBuf {
         std::fs::write(dir.join(f), text).unwrap();
     }
     let script = r#"#!/bin/sh
-cd 'DIR'
+cd "${0%/*}"
 echo "$1 $2 $3 $4" >> gh.calls
 branch=$(cat branch)
 [ -e head ] && head=$(cat head) || head=$(git -C origin.git rev-parse --verify --quiet "refs/heads/$branch")
@@ -1352,7 +1352,7 @@ case "$1 $2" in
 *) echo "知らない頼み: $*" >&2; exit 1;;
 esac
 "#;
-    std::fs::write(dir.join("gh"), script.replace("DIR", dir.to_str().unwrap())).unwrap();
+    fake(&dir.join("gh"), script);
     std::fs::write(dir.join("branch"), git_in(slot, &["branch", "--show-current"])).unwrap();
     dir
 }
@@ -2743,7 +2743,7 @@ fn consent_to_merge_is_for_one_pr() {
     std::fs::write(dir.join("no"), "8").unwrap();
     let script = std::fs::read_to_string(dir.join("gh")).unwrap();
     let script = script.replace("'api graphql') ", "'api graphql') case \"$*\" in *n=7*) state=CLOSED;; esac; ");
-    std::fs::write(dir.join("gh"), script).unwrap();
+    fake(&dir.join("gh"), &script);
     restart_fast(&mut l);
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
     let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
