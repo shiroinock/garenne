@@ -249,7 +249,7 @@ EOF
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
   k="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket add 一覧に絞り込みを足す --human それをやって --cwd "$G/show" --body $'目的:多いときに、見たいものだけを出せるようにする。\n- 題で絞る\n- 状態で絞る\n- 閉じたら、絞り込みは外す\n- 速さは変えない')"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: \([a-z0-9-]*\).*/\1/p')"
   slot="$("$GARENNE_BIN" task show "$t" | sed -n 's/^worktree: //p')"
   export GARENNE_SESSION_ID="$lead"
   "$GARENNE_BIN" task flow start show --task "$t"
@@ -301,7 +301,7 @@ $G/window.png" > /dev/null
   done
   m="$("$GARENNE_BIN" ticket add 'Docker の試しの続き' --cwd "$G/show")"
   "$GARENNE_BIN" ticket give "$m" --to "$t" --why 同じところを触る
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: \([a-z0-9-]*\).*/\1/p')"
   GARENNE_SESSION_ID="$lead" "$GARENNE_BIN" notify --up --kind report どちらのチケットのことか書いていない報告
   "$GARENNE_BIN" task new --cwd "$G/show" チケット無しで始めたタスク > /dev/null
   echo "看板に出すものを用意した"
@@ -319,7 +319,7 @@ many() {
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
   k="$("$GARENNE_BIN" ticket add '担当 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --human それをやって --why 手が空いた)"
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: \([a-z0-9-]*\).*/\1/p')"
   for n in $(seq 1 25); do
     k="$("$GARENNE_BIN" ticket add "担当 $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
     "$GARENNE_BIN" ticket give "$k" --to "$t" --why 続き > /dev/null
