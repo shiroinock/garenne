@@ -44,6 +44,7 @@ pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_AL
 /// 試験で garenne を立てる、ただ1つの入口。試験を流した人の環境(鍵が入っていることがある)と設定を渡さないように、環境を
 /// 空にして、要るものだけを入れる
 pub fn garenne() -> Command {
+    pause();
     clean(env!("CARGO_BIN_EXE_garenne"))
 }
 
@@ -59,7 +60,24 @@ pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// 遅い機械の代わりに、garenne を立てる前と、終わったあとに待つ(長さは `GARENNE_TEST_SLOW_MS`。ふだんは待たない)。速さに頼った
+/// テストを見つけるのに使う
+fn pause() {
+    static MS: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(0, |v| v.parse().unwrap()));
+    std::thread::sleep(Duration::from_millis(*MS));
+}
+
+struct PauseAfter;
+
+impl Drop for PauseAfter {
+    fn drop(&mut self) {
+        pause();
+    }
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
+    let _after = PauseAfter;
     let mut c = garenne();
     c.args(args)
         .envs(LOCAL_GIT)
@@ -390,6 +408,7 @@ impl Launcher {
     }
 
     fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
+        let _after = PauseAfter;
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = garenne();
