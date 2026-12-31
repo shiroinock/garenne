@@ -1298,7 +1298,8 @@ fn checks_come_from_the_policy() {
     assert_eq!(f["runs"][1]["result"], "skipped");
 }
 
-/// GitHub の振り:PR を1つ持ち、頼まれたことを `gh.calls` に残す。`ci` と `head` のファイルで、CI と PR の head を決める
+/// GitHub の振り:PR を1つ持ち、頼まれたことを `gh.calls` に残す。`ci` と `head` のファイルで、CI と PR の head を決める。
+/// `ci` の終わりに `#UNKNOWN` を付けると、マージできるかを GitHub がまだ調べている(1つのファイルなので、[`swap_ci`] で同時に替わる)
 fn fake_github(l: &Launcher, slot: &Path) -> PathBuf {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let origin = dir.join("origin.git");
@@ -1319,7 +1320,7 @@ case "$1 $2" in
 'pr create') while [ -e making ]; do sleep 0.02; done; case "$*" in *--draft*) [ -e nodraft ] && { touch refused; echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; };; esac; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
 'pr ready') case "$*" in *--undo*) touch undo-asked; while [ -e undoing ]; do sleep 0.02; done; [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; ci=$(cat ci); can=CLEAN; case "$ci" in *'#UNKNOWN') can=UNKNOWN; ci=${ci%'#UNKNOWN'};; esac; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo $can)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$ci]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; while [ -e hold ]; do sleep 0.02; done; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
@@ -1337,6 +1338,12 @@ fn ci(status: &str, conclusion: &str) -> String {
     format!(
         r#"{{"__typename":"CheckRun","name":"nix","status":"{status}","conclusion":"{conclusion}","isRequired":false}}"#
     )
+}
+
+/// CI の結果とマージできるかを、1度に替える。動いている途中の `gh` は、替える前か後のどちらかだけを読む
+fn swap_ci(dir: &Path, text: &str) {
+    std::fs::write(dir.join("ci.new"), text).unwrap();
+    std::fs::rename(dir.join("ci.new"), dir.join("ci")).unwrap();
 }
 
 const PR_STEPS: &str = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
@@ -2400,8 +2407,12 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_IDLE_ASK_MS", "4000"), ("GARENNE_TASK_POLL_MS", "300")]].concat());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let mut screen = Screen::subscribed(&l.core.dir);
+    // 人に出た時刻。ほかを見ているあいだに遅れないように、別のスレッドで受ける
+    let raised = std::thread::spawn(move || {
+        screen.asks_until("人への質問", |a| a.len() == 1);
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+    });
     let (ask, ..) = stop_at_limit(&l);
-    assert!(shown(&l).is_empty());
     let want = format!("garenne task raise {ask}");
     let until = Instant::now() + Duration::from_secs(30);
     let nudge = || -> Vec<serde_json::Value> {
@@ -2415,9 +2426,11 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
         std::thread::sleep(Duration::from_millis(100));
     }
     // ふつうの知らせでは起きない
-    assert_eq!(nudge()[0]["kind"], "question");
-    assert!(shown(&l).is_empty(), "メインエージェントより先に人に出した");
-    screen.asks_until("人への質問", |a| a.len() == 1);
+    let n = nudge().remove(0);
+    assert_eq!(n["kind"], "question");
+    // 起こしてから、間を空けて人に出す(4 秒。サーバーの見回りが遅れた分だけ縮むので、短めに見る)
+    let (woke, raised) = (n["at_ms"].as_u64().unwrap(), raised.join().unwrap());
+    assert!(raised >= woke + 1000, "メインエージェントより先か、間を空けずに人に出した: {woke} {raised}");
 }
 
 /// 同じ仕事でまた止まったら、何回目で、前のものがどうなったかを言う
@@ -2737,12 +2750,11 @@ fn what_a_lead_waits_for_is_recorded() {
     let waits = |on| last("on", on);
     waits(serde_json::json!(["ci"]));
     // CI が通れば、GitHub がマージできるかを調べているあいだも、マージを待っている。まだマージできるとは書かない
-    let gh = std::fs::read_to_string(dir.join("gh")).unwrap();
-    std::fs::write(dir.join("gh"), gh.replace("CLEAN", "UNKNOWN")).unwrap();
-    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    let passed = ci("COMPLETED", "SUCCESS");
+    swap_ci(&dir, &format!("{passed}#UNKNOWN"));
     waits(serde_json::json!(["merge"]));
     assert!(lines().iter().all(|v| v["t"] != "ready"), "{:?}", lines());
-    std::fs::write(dir.join("gh"), gh).unwrap();
+    swap_ci(&dir, &passed);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while lines().iter().all(|v| v["t"] != "ready") {
         assert!(std::time::Instant::now() < deadline, "マージできると書かない: {:?}", lines());
