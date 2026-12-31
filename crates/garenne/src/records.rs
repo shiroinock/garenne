@@ -143,6 +143,7 @@ const LIGHT: &[(&str, &[&str])] = &[
     ("preset.json", &["*"]),
     // 読めなければ、窓口の同じ返事を、もう1度書き足させることがあるだけ
     ("ask-stops.jsonl", &["*"]),
+    ("judge.jsonl", &["*"]),
 ];
 
 pub fn shapes() -> Shapes {
@@ -169,6 +170,7 @@ pub fn shapes() -> Shapes {
         one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
         one("waits.jsonl", "タスクリードの待ち", Skip, crate::waits::shape()),
         one("ask-stops.jsonl", "メインエージェントの返事を見た結果", Skip, crate::ask_stop::shape()),
+        one("judge.jsonl", "方針の判定と費用", Skip, crate::judge::shape()),
         one("starts.jsonl", "タスクリードを始めた記録", Skip, crate::room::shape()),
         one("subagents.jsonl", "副エージェント", Skip, crate::subagents::shape()),
         one("usage.jsonl", "使用量", Skip, crate::usage::shape()),

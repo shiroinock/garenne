@@ -19,6 +19,13 @@ pub(super) async fn watch_usage(core: Arc<Core>, every: Duration) {
         }
         if now() >= next {
             next = now() + every.as_millis() as u64;
+            let c = core.clone();
+            let label =
+                tokio::task::spawn_blocking(move || crate::judge::summary(&c.data_dir, now()).map(|s| s.label()))
+                    .await
+                    .unwrap_or_default();
+            *core.judge.lock().unwrap_or_else(|e| e.into_inner()) = label;
+            core.touch();
             tokio::join!(ask_usage(&core, Agent::Claude), ask_usage(&core, Agent::Codex));
         }
         tokio::time::sleep(step).await;

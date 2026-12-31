@@ -229,6 +229,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 手元の採点結果から、観点としきい値ごとの見逃し・誤検出・費用を出す
+    JudgeMeasure { path: std::path::PathBuf },
     /// 記録から、期間ごとの数字を出す(検査とビルド・ワークフローの段・チケットと PR の流れ・人の待ち)。前の同じ長さの期間と並べる
     Stats {
         /// 今までの何日分か
@@ -1483,6 +1485,10 @@ async fn run() -> Result<()> {
             return garenne::runner::supervisor_main(files, argv);
         }
         // 記録を読むだけなので、本体は要らない
+        Cmd::JudgeMeasure { path } => {
+            print!("{}", garenne::judge::measure(path)?);
+            return Ok(());
+        }
         Cmd::Stats { days, json } => {
             let r = garenne::stats::report(&data, *days, garenne::routine::now())?;
             if *json {
@@ -1819,6 +1825,7 @@ async fn run() -> Result<()> {
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }
         | Cmd::StepRun { .. }
+        | Cmd::JudgeMeasure { .. }
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
         | Cmd::Trials { .. }

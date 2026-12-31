@@ -153,7 +153,7 @@ impl When {
 }
 
 /// この Mac の時刻
-fn local(ms: u64) -> Option<libc::tm> {
+pub(crate) fn local(ms: u64) -> Option<libc::tm> {
     let secs = libc::time_t::try_from(ms / 1000).ok()?;
     let mut t: libc::tm = unsafe { std::mem::zeroed() };
     (!unsafe { libc::localtime_r(&secs, &mut t) }.is_null()).then_some(t)

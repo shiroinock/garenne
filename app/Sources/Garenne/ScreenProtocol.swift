@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 35
+let screenRevision: UInt32 = 36
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -1375,6 +1375,8 @@ struct Snapshot: Codable, Equatable, Sendable {
     var asks: [Ask]
     /// チケットと routine の様子(版 10 から)
     var board: BoardMark?
+    /// 方針の判定の費用と残高(版 36 から)
+    var judge: String?
     /// いまスマホから操作しているもの(版 28 から。無ければ付けない)
     var operating: [OperatingView]?
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(版 23 から)

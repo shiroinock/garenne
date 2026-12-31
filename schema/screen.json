@@ -2933,6 +2933,13 @@
           ],
           "description": "チケットと routine の様子(版 10 から)"
         },
+        "judge": {
+          "description": "方針の判定の費用と残高(版 36 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "operating": {
           "description": "いまスマホから操作しているもの(版 28 から。無ければ付けない)",
           "items": {

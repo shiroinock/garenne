@@ -26,6 +26,7 @@ pub mod flow;
 pub mod gate;
 pub mod git_gate;
 pub mod github;
+pub mod judge;
 mod leftover;
 pub mod load;
 pub mod mcp;

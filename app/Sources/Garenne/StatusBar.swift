@@ -23,6 +23,9 @@ struct StatusBar: View {
         TimelineView(.periodic(from: .now, by: 30)) { now in
             HStack(spacing: 14) {
                 UsageMeters(all: model.usage, paces: model.paces, now: now.date)
+                if let label = model.judge {
+                    Image(systemName: "dollarsign.circle").help(label).accessibilityLabel(Text(label))
+                }
                 Spacer(minLength: 0)
                 DeskBadge(now: now.date)
                 QueueBadge(model: model)

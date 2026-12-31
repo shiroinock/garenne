@@ -6701,6 +6701,89 @@
       "rewritten": false
     },
     {
+      "label": "方針の判定と費用",
+      "light": [
+        "*"
+      ],
+      "line": 1,
+      "name": "judge.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Answer": {
+            "properties": {
+              "input_tokens": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "likelihood": {
+                "format": "double",
+                "type": "number"
+              },
+              "model": {
+                "type": "string"
+              },
+              "output_tokens": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "model",
+              "likelihood",
+              "input_tokens",
+              "output_tokens"
+            ],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Answer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cost": {
+            "format": "double",
+            "type": "number"
+          },
+          "name": {
+            "type": "string"
+          },
+          "threshold": {
+            "format": "double",
+            "type": "number"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms",
+          "name",
+          "threshold",
+          "cost"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
       "label": "タスクリードを始めた記録",
       "light": [
         "*"

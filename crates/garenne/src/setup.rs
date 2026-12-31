@@ -72,6 +72,13 @@ struct Known {
 /// 機能のコードを消すときは、先に `garenne setup` で残りを片付けてもらい、`docs/setup/` の手順と一緒に消す
 const FEATURES: &[Known] = &[
     Known {
+        feature: crate::judge::setup,
+        steps: crate::judge::STEPS,
+        unused: |_, _, _| None,
+        about: |_| Some(true),
+        places: |_| vec![],
+    },
+    Known {
         feature: crate::push::setup,
         steps: crate::push::STEPS,
         unused: crate::push::unused,

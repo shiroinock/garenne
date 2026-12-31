@@ -112,6 +112,7 @@ final class SessionsModel: ObservableObject {
     @Published var usage: [AgentUsage] = []
     /// 使用量の枠ごとの、期間の進み具合と終わりの見込み(計算は本体がする)
     @Published var paces: [UsagePace] = []
+    @Published var judge: String?
     /// いまスマホから操作しているもの
     @Published var operating: [OperatingView] = []
     /// 本体とのつなぎが切れていて、操作が続いているかが分からない
@@ -198,6 +199,7 @@ final class SessionsModel: ObservableObject {
         if queue != snap.queue { queue = snap.queue }
         if let u = snap.usage, u != usage { usage = u }
         if let p = snap.paces, p != paces { paces = p }
+        if snap.judge != judge { judge = snap.judge }
         if (snap.operating ?? []) != operating { operating = snap.operating ?? [] }
         if operatingUnsure { operatingUnsure = false }
         settleDrafts()

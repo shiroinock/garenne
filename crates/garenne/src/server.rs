@@ -143,6 +143,7 @@ struct Core {
     usage: Mutex<crate::usage::Usage>,
     /// 使用量の見込み。使用量を聞くたびに作り直す
     paces: Mutex<Vec<crate::pace::UsagePace>>,
+    judge: Mutex<Option<String>>,
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
@@ -183,7 +184,7 @@ impl Core {
 }
 
 /// 鍵のファイルを開いて鍵を取る(取れなければ `busy` で失敗する)。鍵は返したファイルを閉じるまで持つ
-fn take_lock(path: &Path, busy: &str) -> Result<std::fs::File> {
+pub(crate) fn take_lock(path: &Path, busy: &str) -> Result<std::fs::File> {
     let lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -332,6 +333,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         telling_scope: Default::default(),
         usage: Mutex::new(usage),
         paces: Default::default(),
+        judge: Default::default(),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
         public: Default::default(),

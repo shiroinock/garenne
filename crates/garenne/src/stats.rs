@@ -888,6 +888,8 @@ pub fn keep_weekly(data: &Path, now: u64) -> Result<Option<u64>> {
 /// `garenne stats` の答え
 #[derive(Serialize, Debug)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub judge: Option<crate::judge::Summary>,
     pub now: Period,
     /// 前の、同じ長さの期間
     pub before: Period,
@@ -913,6 +915,7 @@ pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
     let (r, len) = (Records::load(data)?, u64::from(days) * DAY);
     let mid = now.saturating_sub(len);
     Ok(Report {
+        judge: crate::judge::summary(data, now),
         now: r.period(mid, now),
         before: r.period(mid.saturating_sub(len), mid),
         starts: crate::room::recent(data, 10)?,
@@ -922,6 +925,9 @@ pub fn report(data: &Path, days: u32, now: u64) -> Result<Report> {
 
 /// 人向けの出力。括弧の中は、前の期間の数字
 pub fn print(r: &Report) {
+    if let Some(j) = &r.judge {
+        println!("{}", j.label());
+    }
     use crate::routine::time_label;
     let (n, b) = (&r.now.numbers, &r.before.numbers);
     println!("{} から {} まで(括弧の中は、その前の同じ長さの期間)", time_label(r.now.from_ms), time_label(r.now.to_ms));

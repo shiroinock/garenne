@@ -384,6 +384,7 @@ pub(super) async fn screen_subscribe(core: Arc<Core>, tx: tokio::sync::mpsc::Sen
                     .ok(),
                 usage: Some(core.usage.lock().unwrap_or_else(|e| e.into_inner()).all()),
                 paces: Some(core.paces.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+                judge: core.judge.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             })
         };
         match made.await {
