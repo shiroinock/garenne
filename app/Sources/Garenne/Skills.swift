@@ -178,7 +178,7 @@ extension SelfTest {
         shoot(window(), "\(shots)/3-latest.png")
         shoot(main, "\(shots)/4-toolbar-quiet.png")
         // 入れたものが読めなくなったら、わけが出て、ツールバーにも戻る
-        if let p = state.view?.path { try? FileManager.default.moveItem(atPath: p, toPath: p + ".away") }
+        if let p = state.view?.path { try? FileManager.default.moveItem(atPath: p, toPath: "\(p).\(UUID().uuidString)") }
         state.refresh()
         await until("broken") { state.view?.state == .broken && !state.busy }
         await rest()
