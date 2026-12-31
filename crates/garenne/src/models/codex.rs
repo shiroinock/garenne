@@ -43,14 +43,8 @@ impl Maker for Codex {
         Some(read(env))
     }
 
-    /// 答えには書かれない(始めるときに決めたものを使う)
+    /// 答えには書かれない(渡した ID は分かるが、途中で替わることがあるので、実際のものとは言わない)
     fn used(&self, _: &serde_json::Value, _: Option<&str>) -> Option<String> {
         None
-    }
-
-    /// 途中で別のモデルに替えると、標準エラーに `model rerouted: 前 -> 後` の行が出る。標準エラーには、流したコマンドの出力
-    /// (読んだファイルの中身など)も、見分けの付かない形で出るので、替えた先は読まない
-    fn maybe_switched(&self, log: &str) -> bool {
-        log.lines().any(|l| l.starts_with("model rerouted: "))
     }
 }

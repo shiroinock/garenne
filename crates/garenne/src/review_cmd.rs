@@ -67,9 +67,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     std::fs::write(file("prompt.txt"), m.prompt(&place, &Purpose(ask.purpose), &[], false, &[]))?;
     let argv = who.argv(&place, &file("schema.json"))?;
     let (program, args) = argv.split_first().context("流すコマンドが無い")?;
-    let model = crate::pick::model_text(who.model.as_deref(), who.ran.as_deref())
-        .map(|m| format!("、モデル {m}"))
-        .unwrap_or_default();
+    let model = who.model_arg().map(|m| format!("、モデル {m}")).unwrap_or_default();
     eprintln!("garenne: {}{model}、重さ {} に見せる(数分かかる)", who.agent.name(), m.tier.name());
     let mut child = Command::new(program)
         .args(args)
@@ -122,7 +120,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
             &head[..head.len().min(9)]
         );
     }
-    who.ran = who.used(&out, &log);
+    who.ran = who.used(&out);
     let mut findings = report.findings;
     findings.sort_by_key(|f| f.severity != review::Severity::Important);
     Ok(Review {

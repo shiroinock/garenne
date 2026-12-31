@@ -423,14 +423,24 @@ pub struct Reviewer {
     /// 選んだわけと、見た枠
     pub why: crate::pick::Why,
     pub rooms: Vec<crate::split::Room>,
-    /// `model` が、実際にどのモデルになったか(Codex は流す前に決め、Claude は答えから読む)
+    /// 系列の名前から決めて、CLI に渡す ID
+    pub sent: Option<String>,
+    /// 実際に使ったモデル(答えに書いてあったものだけ)
     pub ran: Option<String>,
 }
 
 impl Reviewer {
     /// プロファイルが無いときのもの
     pub fn plain(agent: Agent) -> Reviewer {
-        Reviewer { agent, model: None, effort: None, why: crate::pick::Why::NoProfile, rooms: Vec::new(), ran: None }
+        Reviewer {
+            agent,
+            model: None,
+            effort: None,
+            why: crate::pick::Why::NoProfile,
+            rooms: Vec::new(),
+            sent: None,
+            ran: None,
+        }
     }
 
     pub fn of(a: &crate::profile::Assignment, why: crate::pick::Why) -> Reviewer {
@@ -440,6 +450,7 @@ impl Reviewer {
             effort: a.effort.clone(),
             why,
             rooms: Vec::new(),
+            sent: None,
             ran: None,
         }
     }
@@ -447,19 +458,18 @@ impl Reviewer {
     /// 流す前に、系列の名前を、いまのモデルの ID にする(決められなければ断る)。`env` は、流すコマンドの環境
     pub fn resolve(&mut self, env: &std::collections::BTreeMap<String, String>) -> Result<()> {
         let Some(m) = &self.model else { return Ok(()) };
-        self.ran = crate::models::resolve(self.agent, m, &|k| env.get(k).cloned())?;
+        self.sent = crate::models::resolve(self.agent, m, &|k| env.get(k).cloned())?;
         Ok(())
     }
 
     /// `--model` に渡す名前
     pub fn model_arg(&self) -> Option<&String> {
-        self.ran.as_ref().or(self.model.as_ref())
+        self.sent.as_ref().or(self.model.as_ref())
     }
 
-    /// 標準出力 `out` と標準エラー `log` から、実際に使ったモデルを読む。途中で替わったかもしれなければ、分からないとする
-    pub fn used(&self, out: &[u8], log: &[u8]) -> Option<String> {
-        let told = claude_result(out).and_then(|v| crate::models::used(self.agent, &v, self.model.as_deref()));
-        told.or_else(|| self.ran.clone().filter(|_| !crate::models::maybe_switched(self.agent, log)))
+    /// 答えの標準出力から、実際に使ったモデルを読む(書いていなければ、分からない)
+    pub fn used(&self, out: &[u8]) -> Option<String> {
+        claude_result(out).and_then(|v| crate::models::used(self.agent, &v, self.model.as_deref()))
     }
 
     /// 記録に残す形。`tier` は頼んだ重さ
@@ -467,6 +477,7 @@ impl Reviewer {
         let (model, effort) = (self.model.clone(), self.effort.clone());
         crate::pick::Pick {
             model,
+            sent: self.sent.clone(),
             ran: self.ran.clone(),
             effort,
             tier: Some(tier),
@@ -680,18 +691,6 @@ impl Finding {
 mod tests {
     use super::*;
     use crate::policy::{Layer, parse};
-
-    #[test]
-    fn a_model_that_may_have_been_switched_is_unknown() {
-        let codex = |ran: Option<&str>| Reviewer { ran: ran.map(String::from), ..Reviewer::plain(Agent::Codex) };
-        let line = b"model rerouted: gpt-a -> gpt-b\n";
-        assert_eq!(codex(Some("gpt-a")).used(b"", b"").as_deref(), Some("gpt-a"));
-        assert_eq!(codex(Some("gpt-a")).used(b"", line), None);
-        assert_eq!(codex(None).used(b"", line), None);
-        // Claude Code は、答えに書いてあるものを使う
-        let out = br#"{"type":"result","modelUsage":{"claude-opus-5-6":{}}}"#;
-        assert_eq!(Reviewer::plain(Agent::Claude).used(out, line).as_deref(), Some("claude-opus-5-6"));
-    }
 
     #[test]
     fn the_tokens_used_are_read_when_they_are_there() {

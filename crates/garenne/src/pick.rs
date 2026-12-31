@@ -71,12 +71,15 @@ impl Why {
 }
 
 /// 選んだもの。モデルと effort は、無ければ CLI の既定。`model` は書いてあったとおりの名前(`opus`・`sol` など)で、
-/// `ran` は、それが実際にどのモデルになったか
+/// `sent` は、それを始めるときにどの ID にして渡したか、`ran` は、実際にどのモデルが動いたか
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Pick {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// 実際のモデルの ID(前の版の記録と、まだ分からないものには無い)
+    /// 系列の名前から garenne が決めて、CLI に渡した ID(名前をそのまま渡したものには無い)。動いたとも、替わらなかったとも限らない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
+    /// 実際のモデルの ID。エージェントが知らせてきたものだけ(前の版の記録と、分からないものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +102,7 @@ impl Pick {
             (None, None) => "、既定のモデル".into(),
             // 途中で替えたものかもしれないので、既定のものとは言わない
             (None, ran) => of("実際のモデル", ran.as_deref()),
+            (Some(asked), None) if let Some(sent) = &self.sent => format!("、モデル {asked}(渡した ID は {sent})"),
             (asked, ran) => of("モデル", model_text(asked.as_deref(), ran.as_deref()).as_deref()),
         };
         let effort = of("effort", self.effort.as_deref());
@@ -140,10 +144,15 @@ mod tests {
 
     #[test]
     fn the_model_is_told_by_how_it_was_decided() {
-        let text = |model: Option<&str>, ran: Option<&str>| {
+        let pick = |model: Option<&str>, ran: Option<&str>| {
             let (model, ran) = (model.map(String::from), ran.map(String::from));
-            Pick { model, ran, effort: None, tier: None, why: Why::Named, rooms: Vec::new() }.text(Agent::Claude)
+            Pick { model, sent: None, ran, effort: None, tier: None, why: Why::Named, rooms: Vec::new() }
         };
+        // 渡しただけの ID を、実際のものとは言わない。知らせてきたものがあれば、そちら
+        let sent = |ran| Pick { sent: Some("gpt-6.10-sol".into()), ..pick(Some("sol"), ran) }.text(Agent::Codex);
+        assert_eq!(sent(None), "codex、モデル sol(渡した ID は gpt-6.10-sol)(名指し)");
+        assert_eq!(sent(Some("gpt-6.9-sol")), "codex、モデル sol(実際は gpt-6.9-sol)(名指し)");
+        let text = |model: Option<&str>, ran: Option<&str>| pick(model, ran).text(Agent::Claude);
         assert_eq!(text(None, None), "claude、既定のモデル(名指し)");
         assert_eq!(text(None, Some("claude-opus-5-6")), "claude、実際のモデル claude-opus-5-6(名指し)");
         assert_eq!(text(Some("opus"), Some("claude-opus-5-6")), "claude、モデル opus(実際は claude-opus-5-6)(名指し)");
@@ -169,6 +178,7 @@ mod tests {
         assert_eq!(p.text(Agent::Codex), "codex、モデル m、重さ heavy(分からない)");
         let p = Pick {
             model: None,
+            sent: None,
             ran: None,
             effort: None,
             tier: None,

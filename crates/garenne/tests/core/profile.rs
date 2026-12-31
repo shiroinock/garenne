@@ -210,11 +210,11 @@ fn the_resolved_model_is_recorded() {
     let env = [("CODEX_HOME", home.to_str().unwrap())];
     std::fs::write(home.join("models_cache.json"), CACHE).unwrap();
     let log = || std::fs::read_to_string(l.core.data().join("sessions.jsonl")).unwrap();
-    // Codex は、始めるときに分かる
+    // Codex に渡した ID は、始めるときに残る。実際のモデルとは言わない
     let o = l.cli_with(None, &["start", "codex", "--role", "none", "--model", "sol"], &env);
     let id = ok(&o).trim().to_string();
     assert!(has(&l.out_of("codex", &id), &["-m", "gpt-6.10-sol"]));
-    assert!(log().contains(r#""model":"sol","ran":"gpt-6.10-sol""#), "{}", log());
+    assert!(log().contains(r#""model":"sol","sent":"gpt-6.10-sol""#), "{}", log());
 
     // Claude Code は、hook が届ける。hooks.json に書いたとおりに流す
     let id = ok(&l.cli(&["start", "claude", "--role", "none", "--model", "opus"])).trim().to_string();

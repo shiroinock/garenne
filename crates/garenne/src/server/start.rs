@@ -65,7 +65,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
     }
     // 系列の名前なら、いまのモデルにする(読めなければ始めない)
-    let ran = real_model(agent, model.as_deref(), &env)?;
+    let sent = sent_model(agent, model.as_deref(), &env)?;
     // 設定にも無いまま、CLI の既定で始まるなら、そう言う。どのモデルになるかは、CLI の設定の優先順位をまねて当てずに、hook で
     // 届いたものを出す
     let by_default = (model.is_none() && crate::profile::STARTS.iter().any(|r| Some(*r) == role)).then(|| {
@@ -208,7 +208,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         rules: rules.as_deref(),
         id: &id,
         agent,
-        model: ran.as_deref().or(model.as_deref()),
+        model: sent.as_deref().or(model.as_deref()),
         effort: effort.as_deref(),
         prompt: prompt.as_deref(),
         exe: &exe,
@@ -257,7 +257,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         .await?;
         bail!("持ち手が ID を返さなかった");
     };
-    let pick = crate::pick::Pick { model, ran, effort, tier, why, rooms };
+    let pick = crate::pick::Pick { model, sent, ran: None, effort, tier, why, rooms };
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
@@ -372,7 +372,7 @@ fn by_role(
 }
 
 /// 系列の名前を、いまのモデルの ID にする(そのまま渡すものは None)。`env` は、始めるエージェントの環境
-fn real_model(
+fn sent_model(
     agent: crate::session::Agent,
     model: Option<&str>,
     env: &std::collections::BTreeMap<String, String>,
@@ -389,7 +389,7 @@ pub(super) fn check_lead_model(
 ) -> Result<()> {
     let first = (agent, model.clone(), None, crate::pick::Why::Other);
     let (_, model, ..) = by_role(first, Some(crate::session::Role::Lead), env)?;
-    real_model(agent, model.as_deref(), env).map(drop)
+    sent_model(agent, model.as_deref(), env).map(drop)
 }
 
 /// 候補の並び `choices` があれば、週の枠を見て選び直す。返すのは、立てるものと、見た枠

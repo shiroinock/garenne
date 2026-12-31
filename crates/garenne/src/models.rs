@@ -34,10 +34,6 @@ trait Maker: Sync {
     fn list(&self, env: Env) -> Option<Result<Vec<String>>>;
     /// 答えに書いてある、実際に使ったモデル
     fn used(&self, answer: &serde_json::Value, asked: Option<&str>) -> Option<String>;
-    /// 標準エラー `log` から見て、CLI が途中で別のモデルに替えたかもしれないか
-    fn maybe_switched(&self, _log: &str) -> bool {
-        false
-    }
 }
 
 fn maker(agent: Agent) -> &'static dyn Maker {
@@ -110,11 +106,6 @@ pub fn used(agent: Agent, answer: &serde_json::Value, asked: Option<&str>) -> Op
     maker(agent).used(answer, asked).filter(|id| crate::adapter::usable_value(id))
 }
 
-/// CLI が、途中で別のモデルに替えたかもしれないか(そうなら、始めるときに決めたものを、実際のモデルと言わない)
-pub fn maybe_switched(agent: Agent, log: &[u8]) -> bool {
-    maker(agent).maybe_switched(&String::from_utf8_lossy(log))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,16 +159,6 @@ mod tests {
         assert!(resolve(Agent::Codex, "sol", &|_| None).is_err());
         let relative = |k: &str| (k == "CODEX_HOME").then(|| ".codex".to_string());
         assert!(format!("{:#}", resolve(Agent::Codex, "sol", &relative).unwrap_err()).contains("絶対パス"));
-    }
-
-    #[test]
-    fn a_switch_to_another_model_is_noticed() {
-        let line = "model rerouted: gpt-a -> gpt-b\n";
-        let got = |agent, log: String| maybe_switched(agent, log.as_bytes());
-        assert!(got(Agent::Codex, format!("x\n{line}y\n")));
-        assert!(!got(Agent::Codex, format!("x\n+{line}")));
-        assert!(!got(Agent::Codex, String::new()));
-        assert!(!got(Agent::Claude, line.into()));
     }
 
     #[test]
