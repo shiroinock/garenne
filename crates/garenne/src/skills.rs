@@ -7,9 +7,10 @@
 //!
 //! エージェントごとの形と渡し方は [`crate::skill_pack`] だけが知っている。ここには、エージェントの名前を書かない。
 
+use crate::discard::{self, Made};
 use crate::session::{Agent, Role};
 use crate::skill_pack::{self, Set};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::ValueEnum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -205,25 +206,25 @@ fn record(data: &Path) -> Result<Option<Record>> {
 
 /// アプリに入っているものを入れ、これから始めるセッションに渡すようにする
 pub fn install(data: &Path, exe: &Path) -> Result<Preset> {
-    garenne_pty::create_private_dir(&data.join(PRESETS))?;
-    let tmp = data.join(PRESETS).join(format!(".new-{}", crate::session::random_base36(8)?));
-    let placed = put(exe, &tmp).and_then(|p| {
-        let to = home(data, &p.version);
-        // 同じバージョンがもうあれば、中身も同じ。壊れていたら、置き直す
-        if !same(&to, &tmp) {
-            if to.exists() {
-                std::fs::remove_dir_all(&to)?;
-            }
-            std::fs::rename(&tmp, &to)?;
-        }
-        Ok(p)
-    });
-    let _ = std::fs::remove_dir_all(&tmp);
-    let p = placed.context("skill を入れられない")?;
+    let presets = data.join(PRESETS);
+    garenne_pty::create_private_dir(&presets)?;
+    let tmp = Made::new(&presets, ".new")?;
+    let fresh = tmp.path().join("preset");
+    let p = put(exe, &fresh).context("skill を入れられない")?;
+    let to = home(data, &p.version);
+    // 書きかけを見せないように、できてから置く。同じバージョンがもうあれば、中身も同じ。欠けていたら、書き足す
+    if !same(&to, &fresh) && discard::swap(&fresh, &to).is_err() {
+        copy(&fresh, &to)?;
+        ensure!(
+            same(&to, &fresh),
+            "前に入れたものに、余分なファイルがある。フォルダを消してから、もう一度入れる: {}",
+            to.display()
+        );
+    }
     let r = Record { v: 1, version: p.version.clone(), at_ms: crate::store::now_ms() };
-    let new = data.join(format!("{RECORD}.new"));
+    let new = tmp.path().join(RECORD);
     std::fs::write(&new, serde_json::to_vec(&r)?)?;
-    std::fs::rename(&new, data.join(RECORD))?;
+    discard::swap(&new, &data.join(RECORD))?;
     Ok(p)
 }
 
@@ -252,11 +253,12 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// これから始めるセッションに、渡さないようにする。入れたものは、動いているセッションが読むので残す
 pub fn remove(data: &Path) -> Result<bool> {
-    match std::fs::remove_file(data.join(RECORD)) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e).context("記録を消せない"),
+    let p = data.join(RECORD);
+    let had = p.exists();
+    if had {
+        discard::file(&p).context("記録を消せない")?;
     }
+    Ok(had)
 }
 
 /// いまの様子
@@ -280,22 +282,26 @@ impl Status {
 }
 
 pub fn status(data: &Path, exe: &Path) -> Result<Status> {
-    let tmp = std::env::temp_dir().join(format!("garenne-preset-{}", crate::session::random_base36(8)?));
-    let bundled = put(exe, &tmp);
-    let _ = std::fs::remove_dir_all(&tmp);
+    let tmp = Made::new(&std::env::temp_dir(), "garenne-preset")?;
+    let bundled = put(exe, &tmp.path().join("preset"))?;
     let (installed, path, trouble) = match installed(data) {
         Ok(Some((dir, p))) => (Some(p), Some(dir), None),
         Ok(None) => (None, None, None),
         Err(e) => (None, None, Some(format!("{e:#}"))),
     };
-    Ok(Status { installed, path, bundled: bundled?, trouble })
+    Ok(Status { installed, path, bundled, trouble })
 }
 
-/// 記録のバージョンの場所と中身。記録が無ければ `None`
+/// 記録のバージョンの場所と中身。記録が無ければ `None`。1つでも欠けていれば、失敗する
 fn installed(data: &Path) -> Result<Option<(PathBuf, Preset)>> {
     let Some(r) = record(data)? else { return Ok(None) };
     let dir = home(data, &r.version);
     let p = list(&dir).with_context(|| format!("入れたはずの skill(バージョン {})が無い", r.version))?;
+    for (pack, role) in skill_pack::ALL.iter().flat_map(|p| Role::value_variants().iter().map(move |r| (p, *r))) {
+        let names: Vec<&str> = p.skills.iter().filter(|s| s.roles.contains(&role)).map(|s| s.name.as_str()).collect();
+        let at = dir.join(place(pack.agent(), role));
+        ensure!(names.is_empty() || pack.whole(&at, &names), "入れたはずの skill が欠けている: {}", at.display());
+    }
     Ok(Some((dir, p)))
 }
 
@@ -314,11 +320,7 @@ pub fn hand(data: &Path, agent: Agent, role: Option<Role>) -> Handed {
         if !p.skills.iter().any(|s| s.roles.contains(&role)) {
             return Ok(None);
         }
-        let dir = dir.join(place(agent, role));
-        if !pack.whole(&dir) {
-            bail!("入れたはずの skill が欠けている: {}", dir.display());
-        }
-        Ok(Some(dir))
+        Ok(Some(dir.join(place(agent, role))))
     });
     match found {
         Ok(None) => Handed::default(),

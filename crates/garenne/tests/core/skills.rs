@@ -176,6 +176,16 @@ fn a_missing_recorded_version_is_told_not_replaced() {
     assert!(said.contains("skill を渡さずに始めた") && said.contains("garenne skill install"), "{said}");
     assert!(handed(&l.out_of("claude", &id)).is_empty());
     assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
+    // 手順が1つ欠けただけでも、欠けたまま渡さず、一覧でも分かる。入れ直すと、直る
+    install(&l);
+    let whole = handed(&start(&l, "claude", "lead").1);
+    let one = whole[0].join("skills").join(&written_for(Role::Lead)[0]).join("SKILL.md");
+    std::fs::remove_file(&one).unwrap();
+    let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("欠けている"), "{o:?}");
+    assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
+    install(&l);
+    assert!(one.is_file());
     // 壊れた記録も、入れていないことにしない
     std::fs::write(l.core.data().join("skills.json"), r#"{"v":1,"version":"../../x","at_ms":1}"#).unwrap();
     let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);

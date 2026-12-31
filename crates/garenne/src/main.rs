@@ -2334,7 +2334,10 @@ fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
         Some(SkillCmd::Install) => {
             human()?;
             let p = skills::install(data, &exe)?;
-            println!("skill を入れた(バージョン {})。次に始める Claude Code のセッションから渡る", p.version);
+            println!(
+                "skill を入れた(バージョン {})。次に始める Claude Code のセッションから渡る(アプリを更新したばかりなら、開き直してから)",
+                p.version
+            );
         }
         Some(SkillCmd::Remove) => {
             human()?;
