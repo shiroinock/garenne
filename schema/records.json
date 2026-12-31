@@ -8220,6 +8220,41 @@
         "uniqueItems": true
       },
       "rewritten": true
+    },
+    {
+      "label": "決まった時刻に動くワークフローの、最後に見た回",
+      "light": [],
+      "line": 0,
+      "name": "runs-seen.json",
+      "on_unknown": "halt",
+      "reads": {
+        "$defs": {
+          "Looked": {
+            "properties": {
+              "at_ms": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/Looked"
+        },
+        "type": "object"
+      },
+      "rewritten": true
     }
   ]
 }
