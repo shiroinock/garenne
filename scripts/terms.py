@@ -18,6 +18,8 @@ TABLE = pathlib.Path(__file__).resolve().parent.parent / "docs/terms.toml"
 KATAKANA = "[ァ-ヴー]"
 # 数える所を絞る言葉の、前に来てはいけない文字と、後ろに来てよい助詞(文字でないものと、行の終わりもよい)。crates/garenne/src/terms.rs と同じ
 JOINED = "[一-龠々ァ-ヶー]"
+# 1文字目だけでは見分けられない助詞
+PARTICLES = ("まで", "しか", "より", "ごと", "くらい")
 KINDS = {None: ("", ""), "alone": (JOINED, "のをがにはでともへやかよだな"), "noun": ("", "をがはのにでともへ")}
 HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -81,7 +83,7 @@ def find(text, terms):
             if before and re.fullmatch(before, text[a - 1 : a]):
                 continue
             c = text[b : b + 1]
-            if after and c not in after and (c.isalnum() or re.fullmatch(JOINED, c)):
+            if after and c not in after and not text.startswith(PARTICLES, b) and (c.isalnum() or re.fullmatch(JOINED, c)):
                 continue
             n += 1
         if n:
@@ -107,7 +109,7 @@ def changed(base):
     start = git("merge-base", commit, "HEAD").decode().strip()
     diff = git(
         "-C", str(top), "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
-        "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", start, "--",
+        "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--inter-hunk-context=0", "-M", start, "--",
     )  # fmt: skip
     path, old, new, at = b"", 0, 0, 0
     gone, came = [], []

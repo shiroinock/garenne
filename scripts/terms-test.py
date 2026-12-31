@@ -100,6 +100,20 @@ class Terms(unittest.TestCase):
         self.write("a.md", f"前からあった行\nふつうの行\n{BRANCH}を足す\n")
         self.assertEqual(self.terms("--base", "main")[0], 1)
 
+    def test_the_git_settings_of_the_user_do_not_hide_a_change(self):
+        # 近い変更をまとめる設定でも、間の変えていない行で読み違えない
+        lines = [f"行 {n}" for n in range(9)]
+        self.write("b.md", "\n".join(lines) + "\n")
+        self.commit()
+        self.git("branch", "-f", "main")
+        self.git("config", "diff.interHunkContext", "8")
+        self.git("config", "diff.context", "5")
+        lines[1], lines[5] = "変えた行", f"{BRANCH}を足す"
+        self.write("b.md", "\n".join(lines) + "\n")
+        code, out, _ = self.terms("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("b.md:6:", out)
+
     def test_the_table_itself_is_not_checked(self):
         self.write("docs/terms.toml", (ROOT / "docs/terms.toml").read_text(encoding="utf-8"))
         at = str(self.repo / "docs/terms.toml")
@@ -120,7 +134,7 @@ class Terms(unittest.TestCase):
 
     def test_a_narrowed_term_is_found_only_where_it_stands_as_a_word(self):
         version, fix = "\u7248", "\u76f4\u3057"
-        for text in (f"前の{version}に戻す", f"新しい{version}", f"{fix}を頼む", f"どの{version}?", f"古い{version} ", f"この{version}から", f"古い{version}\r"):
+        for text in (f"前の{version}に戻す", f"新しい{version}", f"{fix}を頼む", f"どの{version}?", f"古い{version} ", f"この{version}から", f"前の{version}まで戻す", f"この{version}しか無い", f"古い{version}\r"):
             self.assertEqual(self.terms("--text", "-", text=text)[0], 1, text)
         for text in (f"出{version}の話", f"{version}権の話", f"{fix}て送る", f"やり{fix}を頼む", f"{fix}ながら", f"{fix}やすい"):
             self.assertEqual(self.terms("--text", "-", text=text), (0, "", ""), text)

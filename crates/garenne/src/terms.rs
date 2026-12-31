@@ -56,6 +56,9 @@ fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = (usize, usiz
     text.char_indices().map(|(i, _)| i).filter(move |i| text[*i..].starts_with(word)).map(move |i| (i, i + word.len()))
 }
 
+/// 1文字目だけでは見分けられない助詞。scripts/terms.py と同じ
+const PARTICLES: [&str; 5] = ["まで", "しか", "より", "ごと", "くらい"];
+
 /// 漢字かカタカナ(前にあれば、別の言葉の途中)
 fn joined(c: char) -> bool {
     matches!(c, '一'..='龠' | '々' | 'ァ'..='ヶ' | 'ー')
@@ -74,7 +77,11 @@ impl Term {
             let part = whole && (text[..a].ends_with(katakana) || text[b..].starts_with(katakana));
             // 後ろに来てよい、ひらがなの助詞。文字でないもの(句読点・空白・行の終わり)は、どれもよい
             let next = |particles: &str| {
-                text[b..].chars().next().is_none_or(|c| !c.is_alphanumeric() && !joined(c) || particles.contains(c))
+                PARTICLES.iter().any(|p| text[b..].starts_with(p))
+                    || text[b..]
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_alphanumeric() && !joined(c) || particles.contains(c))
             };
             let used = match self.kind {
                 None => true,
@@ -201,6 +208,8 @@ mod tests {
             format!("どの{version}?"),
             format!("古い{version} "),
             format!("この{version}から"),
+            format!("前の{version}まで戻す"),
+            format!("この{version}しか無い"),
             format!("古い{version}\r\n"),
         ] {
             assert!(bad(&text), "{text}");
