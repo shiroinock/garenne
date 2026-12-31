@@ -699,8 +699,7 @@ mod tests {
             }
         }
         // データの置き場のものでない
-        const OTHERS: &[&str] =
-            &["start.json", "schema.json", "credentials.json", "records.json", "package.json", "settings.json"];
+        const OTHERS: &[&str] = &["start.json", "schema.json", "credentials.json", "records.json", "package.json"];
         let known: Vec<String> = shapes().records.into_iter().map(|r| r.name).collect();
         let covered = |n: &str| known.iter().any(|k| k == n) || COUNTED.contains(&n) || OTHERS.contains(&n);
         let mut files = Vec::new();

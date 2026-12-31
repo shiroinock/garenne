@@ -160,7 +160,8 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     let cwd = l.core.dir.to_string_lossy().into_owned();
     let r = s.ask(serde_json::json!({
         "op": "start", "agent": "claude", "cwd": cwd, "cols": 80, "rows": 24,
-        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
+        // 人の設定を読まない
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default(), "XDG_CONFIG_HOME": l.core.dir.join("config")},
     }));
     assert_eq!(r["ok"], true, "{r} {}", l.log());
     assert_eq!(r["role"], "desk", "{r}");

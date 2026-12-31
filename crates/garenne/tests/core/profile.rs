@@ -260,6 +260,9 @@ fn the_start_model_comes_from_the_callers_profile() {
     let id =
         ok(&l.cli_with(None, &["start", "claude", "--role", "desk"], &[("XDG_CONFIG_HOME", mine.to_str().unwrap())]));
     assert!(has(&l.out_of("claude", id.trim()), &["--model", "fable"]));
+    // 呼んだ人が XDG_CONFIG_HOME を指していなければ、サーバーのものでなく、呼んだ人の ~/.config を見る
+    let env = std::collections::BTreeMap::from([("HOME".to_string(), "/x".to_string())]);
+    assert_eq!(garenne::config_dir_of(&env), Some("/x/.config/garenne".into()));
 }
 
 /// Codex も、ターンの終わりの hook に書いてある、実際のモデルを残す
@@ -287,7 +290,8 @@ fn a_session_started_from_the_app_shows_its_model() {
     let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
     let r = screen.ask(serde_json::json!({
         "op": "start", "agent": "claude", "cwd": l.core.dir, "cols": 80, "rows": 24,
-        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
+        // 人の設定を読まない
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default(), "XDG_CONFIG_HOME": l.core.dir.join("config")},
     }));
     assert_eq!(r["ok"], true, "{r}");
     screen.snapshot_until("説明に出る既定のモデル", |s| {

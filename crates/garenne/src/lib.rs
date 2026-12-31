@@ -147,11 +147,10 @@ pub fn config_dir() -> Option<PathBuf> {
         .map(|d| d.join("garenne"))
 }
 
-/// 呼んだ人の環境 `env` での、人が書く設定の置き場。`env` に書いてなければ、自分の環境と同じ
+/// 呼んだ人の環境 `env` での、人が書く設定の置き場(`config_dir` と同じ決め方)。どちらの変数も `env` に無ければ、自分の環境で決める
 pub fn config_dir_of(env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
     let dir = |k: &str| env.get(k).map(PathBuf::from).filter(|p| p.is_absolute());
-    let home = dir("HOME").filter(|h| absolute_env("HOME").is_none_or(|own| own != *h));
-    let theirs = dir("XDG_CONFIG_HOME").or_else(|| home.map(|h| h.join(".config")));
+    let theirs = dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|h| h.join(".config")));
     theirs.map(|d| d.join("garenne")).or_else(config_dir)
 }
 

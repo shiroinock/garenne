@@ -349,10 +349,10 @@ impl Records {
         })
     }
 
-    /// セッション `id` が `at` に使っていたモデル。最初のターンの途中なら、そのターンの終わりに届いたもの
-    fn ran(&self, id: &str, at: u64) -> Option<String> {
+    /// セッション `id` が `at` に使っていたモデル。まだ届いていなければ(最初のターンの途中)、`later` なら、そのあとに届いたもの
+    fn ran(&self, id: &str, at: u64, later: bool) -> Option<String> {
         let (_, l) = self.models.get(id)?;
-        l.iter().rev().find(|(t, _)| *t <= at).or(l.first()).map(|(_, m)| m.clone())
+        l.iter().rev().find(|(t, _)| *t <= at).or(l.first().filter(|_| later)).map(|(_, m)| m.clone())
     }
 
     /// 期間の数字。長さのあるものは、終わった時刻で期間に入れる
@@ -503,10 +503,14 @@ impl Records {
             // 見る段では、どのモデルになったかが、結果のほうにだけ入っていることがある
             let seen = r.ran().cloned();
             // エージェントの段は、進めたセッションの記録にある(段の記録は、最初のターンが終わる前に書かれることがある)
-            let of = |id: &String| self.ran(id, r.ended_ms.unwrap_or(u64::MAX));
+            // 段の記録にバージョン付きの ID があれば、あとから届いたもの(始め直して替えたのかもしれない)より、そちらを使う
+            let own = m.pick.as_ref().and_then(|p| p.real());
+            let later = own.is_none_or(|m| crate::models::is_family(m));
+            let of = |id: &String| self.ran(id, r.ended_ms.unwrap_or(u64::MAX), later);
             let seen = seen.or_else(|| m.session.as_ref().and_then(of));
-            let model = seen.or_else(|| m.pick.as_ref().and_then(|p| p.real().cloned()));
-            Some((m.agent.name(), model, m.pick.is_none(), m.session.is_none()))
+            // 選んだものの記録が無くても、実際のモデルが届いていれば、分かっているものとして数える
+            let unknown = m.pick.is_none() && seen.is_none();
+            Some((m.agent.name(), seen.or_else(|| own.cloned()), unknown, m.session.is_none()))
         };
         let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
         for (_, task) in &self.tasks {
@@ -1558,9 +1562,9 @@ mod tests {
     #[test]
     fn a_step_is_counted_under_the_model_its_session_used() {
         let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
-        let step = |at: u64, n: u32, id: &str| {
-            let made =
-                json!({ "session": id, "agent": "claude", "pick": { "model": "opus", "why": { "by": "named" } } });
+        let step = |at: u64, n: u32, id: &str, asked: Option<&str>| {
+            let pick = asked.map(|m| json!({ "model": m, "why": { "by": "named" } }));
+            let made = json!({ "session": id, "agent": "claude", "pick": pick });
             [
                 flow(at, json!({ "k": "run", "n": n, "head": "h" })),
                 flow(at + 2, json!({ "k": "made", "n": n, "made": made })),
@@ -1571,14 +1575,28 @@ mod tests {
             ]
         };
         let mut events = vec![flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" }))];
-        events.extend([step(T, 1, "a"), step(T + 20, 2, "a"), step(T + 40, 3, "b")].into_iter().flatten());
+        // c は、バージョン付きの ID で始めた段が済んだあとに、別のモデルで始め直した。d は、シェルで立てたので、選んだ記録が無い
+        let steps = [
+            step(T, 1, "a", Some("opus")),
+            step(T + 20, 2, "a", Some("opus")),
+            step(T + 40, 3, "b", Some("opus")),
+            step(T + 50, 4, "c", Some("claude-opus-5-5")),
+            step(T + 60, 5, "d", None),
+        ];
+        events.extend(steps.into_iter().flatten());
         // a は、最初の段が済んだあとに届き、あとで替わった。b の記録は無い
         let used = vec![(T + 5, "claude-opus-5-6".to_string()), (T + 15, "claude-opus-5-7".to_string())];
-        let sessions = crate::session::Models::from([("a".into(), (crate::session::Agent::Claude, used))]);
+        let of = |id: &str, l| (id.to_string(), (crate::session::Agent::Claude, l));
+        let sessions = crate::session::Models::from([
+            of("a", used),
+            of("c", vec![(T + 80, "claude-sonnet-5-6".into())]),
+            of("d", vec![(T + 55, "claude-opus-5-7".into())]),
+        ]);
         let r = Records { tasks: vec![("t-a".into(), events)], models: sessions, ..records() };
         let mut got: Vec<_> = r.period(T, T + 100).numbers.models.into_iter().filter_map(|m| m.model).collect();
         got.sort();
-        assert_eq!(got, ["claude-opus-5-6", "claude-opus-5-7", "opus"]);
+        // 選んだ記録の無い d も、同じモデルの行にまとまる
+        assert_eq!(got, ["claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-7", "opus"]);
     }
 
     #[test]
