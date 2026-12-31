@@ -10,13 +10,13 @@ let package = Package(
     products: [.library(name: "hush", type: .dynamic, targets: ["Hush"])],
     targets: [
         .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework"),
+        // 画面のうち、ウィンドウに触らずに決まるところ(判定・文の組み立て)。swift test で確かめる
+        .target(name: "GarenneLogic"),
+        .testTarget(name: "GarenneLogicTests", dependencies: ["GarenneLogic"]),
         // 自分の窓を画像にする部品。garenne のことは知らない。中身はデバッグのビルドにだけ入る
         .target(name: "WindowShot"),
         // 試しのアプリを、人の画面の裏だけで動かす部品。中身はデバッグのビルドにだけ入る
         .target(name: "Backstage"),
-        // 画面のロジックのうち、ウィンドウに触らないもの。単体テスト(swift test)で確かめられるように、アプリと分ける
-        .target(name: "GarenneLogic"),
-        .testTarget(name: "GarenneLogicTests", dependencies: ["GarenneLogic"]),
         // 裏にいるかを、外から見張る道具(scripts/verify.sh app が使う)
         .executableTarget(name: "trialwatch"),
         // 試しのアプリに、macOS の警告音を鳴らさせない部品
@@ -26,7 +26,7 @@ let package = Package(
         .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage", "hushcheck"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit", "WindowShot", "Backstage", "GarenneLogic"],
+            dependencies: ["GhosttyKit", "GarenneLogic", "WindowShot", "Backstage"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
