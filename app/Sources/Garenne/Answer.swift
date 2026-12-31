@@ -907,7 +907,7 @@ private struct AnswerQuestion: View {
 
     private var next: some View {
         Button(AnswerText.next) { state.next() }.buttonStyle(.borderedProminent)
-            .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+            .keyboardShortcut(state.typing ? nil : CommandKey.send.shortcut)
     }
 
     @ViewBuilder private var undo: some View {
@@ -917,7 +917,7 @@ private struct AnswerQuestion: View {
                 Spacer(minLength: 8)
                 Button(AnswerText.undo) { state.undo() }
                     // 書いている途中の ⌘Z は、書いた文を戻すほうに使う
-                    .keyboardShortcut(state.typing || field != nil ? nil : KeyboardShortcut("z"))
+                    .keyboardShortcut(state.typing || field != nil ? nil : CommandKey.undo.shortcut)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -987,7 +987,7 @@ private struct AnswerQuestion: View {
                     Spacer(minLength: 0)
                     Button(d.sending ? AnswerText.sending : AnswerText.send) { state.answer() }
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+                        .keyboardShortcut(state.typing ? nil : CommandKey.send.shortcut)
                         .disabled(!AnswerState.ready(a, d))
                         .modifier(SpotRing(on: state.column == .question && state.spot == .send, outside: 3))
                 }
@@ -1156,32 +1156,34 @@ struct AnswerKeys: NSViewRepresentable {
         /// 扱ったら true
         private func handle(_ event: NSEvent) -> Bool {
             guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
-            let state = AnswerState.shared, code = event.keyCode
+            let state = AnswerState.shared, chars = event.charactersIgnoringModifiers, shift = event.modifierFlags.contains(.shift)
+            let key = AnswerKey(code: event.keyCode, chars: chars, shift: shift)
             // 選んだ文を伸び縮みさせるキーは、奪わない
-            if event.modifierFlags.contains(.shift), (123...126).contains(code) { return false }
+            if key == nil, shift, (123...126).contains(event.keyCode) { return false }
             // 押し続けて、何段も進まないように
-            if [36, 76, 49].contains(code) {
+            if key == .press {
                 if event.isARepeat { return true }
-                HeldKey.hold(code)
+                HeldKey.hold(event.keyCode)
             }
             // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
             if state.narrow, state.talking {
-                if event.keyCode == 53 { state.toQuestion() }
+                if key == .close { state.toQuestion() }
                 return true
             }
-            switch event.keyCode {
-            case 53: state.close()
-            case 125: state.column == .list ? state.move(1) : state.step(1)
-            case 126: state.column == .list ? state.move(-1) : state.step(-1)
+            switch key {
+            case .close: state.close()
+            case .down: state.column == .list ? state.move(1) : state.step(1)
+            case .up: state.column == .list ? state.move(-1) : state.step(-1)
             // 一覧が出ていなければ、← と → で前後の質問へ
-            case 123: state.listShown ? state.toList() : state.move(-1)
+            case .left: state.listShown ? state.toList() : state.move(-1)
             // 一覧からは、→ か return で質問に入る
-            case 124: if state.column == .list { state.toQuestion(keepTalking: true) } else if !state.listShown { state.move(1) }
-            case 36, 76, 49: state.column == .list ? state.toQuestion(keepTalking: true) : state.press()
-            case 48: state.tab(event.modifierFlags.contains(.shift) ? -1 : 1)
-            default:
-                guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
-                if n == 0 { state.unfold() } else { state.choose(n) }
+            case .right: if state.column == .list { state.toQuestion(keepTalking: true) } else if !state.listShown { state.move(1) }
+            case .press: state.column == .list ? state.toQuestion(keepTalking: true) : state.press()
+            case .nextStop: state.tab(1)
+            case .previousStop: state.tab(-1)
+            case .detail: state.unfold()
+            case .choose: chars.flatMap { Int($0) }.map(state.choose)
+            case nil: return false
             }
             return true
         }

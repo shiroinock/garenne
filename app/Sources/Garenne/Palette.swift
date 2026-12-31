@@ -16,18 +16,15 @@ final class PaletteState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    /// 開く前にキーを受けていたもの
-    private weak var before: NSResponder?
+    private let keys = KeyReturn()
 
     /// 後ろの画面(答えるモード・看板・ワークスペースの一覧)は閉じずに、上に重ねる。使った操作が、メニューから使ったのと
     /// 同じところで、同じように動くように(⌘P は、移る先を選ぶ画面なので閉じる)
     func open() {
         guard !isOpen else { return }
         SwitcherState.shared.close()
-        let r = window?.firstResponder
-        // 書く欄は、打つあいだだけ窓の共用の欄を借りているので、欄そのものを覚える
-        before = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate as? NSResponder : nil } ?? r
-        Quote.shared.hold()
+        SheetState.shared.close()
+        keys.hold()
         (query, selected, isOpen) = ("", nil, true)
         SwitcherState.releaseKeys()
     }
@@ -35,19 +32,8 @@ final class PaletteState: ObservableObject {
     func close() {
         guard isOpen else { return }
         (isOpen, query) = (false, "")
-        // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
-        if let v = before as? NSView, let w = v.window, w === window, !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
-        } else if SwitcherState.takesKeys {
-            window?.makeFirstResponder(nil)
-        } else {
-            Workspace.shared.refocus()
-        }
-        before = nil
-        // 選んであった文は、この回に使う分だけ(`run` は、このあとすぐに動かす)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { if !self.isOpen { Quote.shared.release() } } }
+        keys.giveBack()
     }
-
-    private var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
 
     /// 閉じて、元のところにキーが戻ってから動かす
     func run(_ c: AppCommand, _ openWindow: OpenWindowAction) {
@@ -61,9 +47,40 @@ final class PaletteState: ObservableObject {
     private func whenFocused(_ tries: Int = 10, _ f: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
             MainActor.assumeIsolated {
-                let w = self.window
+                let w = KeyReturn.window
                 if tries == 0 || !(w?.firstResponder == nil || w?.firstResponder === w) { f() } else { self.whenFocused(tries - 1, f) }
             }
+        }
+    }
+}
+
+/// 窓に重ねて出すあいだ、キーを受けていたものと選んであった文を覚えておき、閉じたら戻す(コマンドパレットとショートカットの一覧)
+@MainActor
+final class KeyReturn {
+    private weak var before: NSResponder?
+    static var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
+
+    func hold() {
+        let r = Self.window?.firstResponder
+        // 書く欄は、打つあいだだけ窓の共用の欄を借りているので、欄そのものを覚える
+        before = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate as? NSResponder : nil } ?? r
+        Quote.shared.hold()
+    }
+
+    /// 閉じたことにしてから呼ぶ
+    func giveBack() {
+        let window = Self.window
+        // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
+        if let v = before as? NSView, let w = v.window, w === window, !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
+        } else if SwitcherState.takesKeys {
+            window?.makeFirstResponder(nil)
+        } else {
+            Workspace.shared.refocus()
+        }
+        before = nil
+        // 選んであった文は、この回に使う分だけ(選んだ操作は、このあとすぐに動く)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            MainActor.assumeIsolated { if !PaletteState.shared.isOpen, !SheetState.shared.isOpen { Quote.shared.release() } }
         }
     }
 }

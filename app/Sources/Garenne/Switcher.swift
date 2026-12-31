@@ -32,12 +32,13 @@ final class SwitcherState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    /// 探して選ぶ画面(切り替えの画面・コマンドパレット)のどちらかが、ほかの画面の手前に出ているか
-    static var searching: Bool { shared.isOpen || PaletteState.shared.isOpen }
+    /// どの画面の上にも重ねるもの(切り替えの画面・コマンドパレット・ショートカットの一覧)のどれかが、ほかの画面の手前に出ているか
+    static var searching: Bool { shared.isOpen || PaletteState.shared.isOpen || SheetState.shared.isOpen }
 
     static func closeSearch() {
         shared.close()
         PaletteState.shared.close()
+        SheetState.shared.close()
     }
 
     /// 窓に重ねた画面(切り替えの画面・コマンドパレット・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
@@ -63,6 +64,7 @@ final class SwitcherState: ObservableObject {
     func open() {
         guard !isOpen else { return }
         PaletteState.shared.close()
+        SheetState.shared.close()
         OverviewState.shared.close()
         Overlays.yield()
         view = .agents
@@ -77,7 +79,7 @@ final class SwitcherState: ObservableObject {
         if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
             // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
             if w.sheetParent == nil { w.performClose(nil) }
-        } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() }
+        } else if SheetState.shared.isOpen { SheetState.shared.close() } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() }
         else { command(f) }
     }
 

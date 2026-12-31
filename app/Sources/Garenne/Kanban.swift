@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import GarenneLogic
 import SwiftUI
 
 // 看板(設計の文書(非公開)の「5. 画面」):チケットを、窓いっぱいに重ねた5列で見る。⌘⇧J で開く。札を押すと、同じ画面の中で
@@ -813,11 +814,11 @@ private struct KanbanKeys: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
-            switch event.keyCode {
-            case 53: KanbanState.shared.escape()
-            case 125: KanbanState.shared.move(1)
-            case 126: KanbanState.shared.move(-1)
-            default: break
+            switch KanbanKey(code: event.keyCode) {
+            case .close: KanbanState.shared.escape()
+            case .down: KanbanState.shared.move(1)
+            case .up: KanbanState.shared.move(-1)
+            case nil: break
             }
         }
     }
