@@ -16,7 +16,9 @@ public enum PictureFit {
 
     /// `count` 枚を、横に何枚ずつ並べるか
     public static func columns(_ count: Int, width: CGFloat) -> Int {
-        max(1, min(count, Int((width + gap) / (narrowest + gap))))
+        // SwiftUI は、無限の幅でも聞く(整数に直せない)
+        guard width.isFinite else { return max(1, count) }
+        return max(1, min(count, Int((width + gap) / (narrowest + gap))))
     }
 
     /// 並べた画像の全部を囲む画素の数。これで縮める率を決めると、どの画像も同じ率になり、見比べられる

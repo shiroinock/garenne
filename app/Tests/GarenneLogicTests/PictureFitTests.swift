@@ -58,5 +58,8 @@ struct PictureFitTests {
         }
         #expect(height(800) == 100)
         #expect(height(400) == 208)
+        // SwiftUI は、広げられる幅を知るために、無限の幅や 0 でも聞く
+        #expect(height(.infinity) == 100)
+        #expect(height(0) == 208)
     }
 }
