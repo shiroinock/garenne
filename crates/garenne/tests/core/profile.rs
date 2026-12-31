@@ -242,3 +242,26 @@ fn the_resolved_model_is_recorded() {
     assert_eq!(changes.len(), 2, "{now}");
     assert!(changes[1]["at_ms"].as_u64().is_some_and(|t| t > 0) && changes[1]["model"] == "claude-opus-5-7");
 }
+
+/// アプリから始めると、どの既定のモデルになったかの文は届かない。実際のモデルは、セッションの説明に出る
+#[test]
+fn a_session_started_from_the_app_shows_its_model() {
+    let l = Launcher::new();
+    let mut screen = Screen::subscribed(&l.core.dir);
+    let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+    let r = screen.ask(serde_json::json!({
+        "op": "start", "agent": "claude", "cwd": l.core.dir, "cols": 80, "rows": 24,
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
+    }));
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["session"].as_str().unwrap().to_string();
+    let input = l.core.dir.join("hook.json");
+    std::fs::write(&input, r#"{"model": "claude-fable-5-2"}"#).unwrap();
+    let mut c = clean(env!("CARGO_BIN_EXE_garenne"));
+    c.arg("model").env("GARENNE_SESSION_ID", &id);
+    c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
+    ok(&c.stdin(std::fs::File::open(&input).unwrap()).output().unwrap());
+    screen.snapshot_until("説明に出る実際のモデル", |s| {
+        s.iter().any(|s| s["id"] == id.as_str() && s["picked"].as_str().is_some_and(|p| p.contains("claude-fable-5-2")))
+    });
+}
