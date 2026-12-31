@@ -31,6 +31,7 @@ mod scope;
 mod sessions;
 mod setup;
 mod tasks;
+mod test_gate;
 mod tickets;
 mod usage;
 mod windows;
