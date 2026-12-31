@@ -164,7 +164,7 @@ pub fn seen(data: &Path) -> Vec<(Agent, String)> {
     let sessions = std::fs::read(data.join("sessions.jsonl")).unwrap_or_default();
     let mut all: Vec<_> = crate::session::models(&sessions)
         .into_values()
-        .flat_map(|(a, l)| l.into_iter().map(move |(_, m)| (a, m)))
+        .flat_map(|(a, l)| l.into_iter().filter_map(move |(_, m)| Some((a, m?))))
         .collect();
     let tasks = std::fs::read_dir(data.join("tasks")).into_iter().flatten().flatten();
     for text in tasks.filter_map(|d| std::fs::read(d.path().join("events.jsonl")).ok()) {
@@ -233,6 +233,8 @@ mod tests {
             assert!(e.contains("models_cache.json"), "{name}: {e}");
         }
         assert!(resolve(Agent::Codex, "sol", &|_| None).is_err());
+        let relative = |k: &str| (k == "CODEX_HOME").then(|| ".codex".to_string());
+        assert!(format!("{:#}", resolve(Agent::Codex, "sol", &relative).unwrap_err()).contains("絶対パス"));
     }
 
     #[test]

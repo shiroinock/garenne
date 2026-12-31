@@ -277,14 +277,17 @@ pub fn kind(cmd: &str) -> String {
     [name].into_iter().chain(sub).collect::<Vec<_>>().join(" ")
 }
 
+/// 無ければ空。読めなければ、空とはみなさない
+fn bytes(p: &Path) -> Result<Vec<u8>> {
+    match std::fs::read(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        got => got.with_context(|| format!("{} が読めない", p.display())),
+    }
+}
+
 /// 記録の行。途中まで書かれた最後の行や、読めない行は飛ばす
 fn lines(p: &Path) -> Result<Vec<Value>> {
-    let text = match std::fs::read(p) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e).with_context(|| format!("{} が読めない", p.display())),
-    };
-    Ok(text.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect())
+    Ok(bytes(p)?.split(|&c| c == b'\n').filter_map(|l| serde_json::from_slice(l).ok()).collect())
 }
 
 /// 記録の全部
@@ -344,15 +347,18 @@ impl Records {
             routines: read("routines.jsonl")?,
             starts: read("starts.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
             waits: read("waits.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
-            models: crate::session::models(&std::fs::read(data.join("sessions.jsonl")).unwrap_or_default()),
+            models: crate::session::models(&bytes(&data.join("sessions.jsonl"))?),
             tasks,
         })
     }
 
-    /// セッション `id` が `at` に使っていたモデル。まだ届いていなければ(最初のターンの途中)、`later` なら、そのあとに届いたもの
+    /// セッション `id` が `at` に使っていたモデル。その起動でまだ届いていなければ(最初のターンの途中)、`later` なら、
+    /// 始め直す前に届いたもの
     fn ran(&self, id: &str, at: u64, later: bool) -> Option<String> {
         let (_, l) = self.models.get(id)?;
-        l.iter().rev().find(|(t, _)| *t <= at).or(l.first().filter(|_| later)).map(|(_, m)| m.clone())
+        let (before, after) = l.split_at(l.partition_point(|(t, _)| *t <= at));
+        let told = before.last().and_then(|(_, m)| m.clone());
+        told.or_else(|| after.first().filter(|_| later).and_then(|(_, m)| m.clone()))
     }
 
     /// 期間の数字。長さのあるものは、終わった時刻で期間に入れる
@@ -1582,21 +1588,24 @@ mod tests {
             step(T + 40, 3, "b", Some("opus")),
             step(T + 50, 4, "c", Some("claude-opus-5-5")),
             step(T + 60, 5, "d", None),
+            step(T + 70, 6, "e", Some("sonnet")),
         ];
         events.extend(steps.into_iter().flatten());
         // a は、最初の段が済んだあとに届き、あとで替わった。b の記録は無い
-        let used = vec![(T + 5, "claude-opus-5-6".to_string()), (T + 15, "claude-opus-5-7".to_string())];
+        let used = vec![(T + 5, Some("claude-opus-5-6".to_string())), (T + 15, Some("claude-opus-5-7".to_string()))];
         let of = |id: &str, l| (id.to_string(), (crate::session::Agent::Claude, l));
         let sessions = crate::session::Models::from([
             of("a", used),
-            of("c", vec![(T + 80, "claude-sonnet-5-6".into())]),
-            of("d", vec![(T + 55, "claude-opus-5-7".into())]),
+            of("c", vec![(T + 80, Some("claude-sonnet-5-6".into()))]),
+            // 段のあとで、始め直してから届いた
+            of("e", vec![(T + 65, None), (T + 75, None), (T + 85, Some("claude-fable-5-2".into()))]),
+            of("d", vec![(T + 55, Some("claude-opus-5-7".into()))]),
         ]);
         let r = Records { tasks: vec![("t-a".into(), events)], models: sessions, ..records() };
         let mut got: Vec<_> = r.period(T, T + 100).numbers.models.into_iter().filter_map(|m| m.model).collect();
         got.sort();
         // 選んだ記録の無い d も、同じモデルの行にまとまる
-        assert_eq!(got, ["claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-7", "opus"]);
+        assert_eq!(got, ["claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-7", "opus", "sonnet"]);
     }
 
     #[test]

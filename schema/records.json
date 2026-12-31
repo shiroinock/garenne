@@ -4,7 +4,14 @@
   "records": [
     {
       "label": "タスク",
-      "light": [],
+      "light": [
+        "flow の flow の made の made の pick の ran",
+        "flow の flow の made の made の pick の why の start",
+        "flow の flow の reviewed の review の pick の ran",
+        "flow の flow の reviewed の review の pick の why の start",
+        "flow の flow の ended の verify の pick の ran",
+        "flow の flow の ended の verify の pick の why の start"
+      ],
       "line": 1,
       "name": "events.jsonl",
       "on_unknown": "skip",
@@ -4861,7 +4868,9 @@
       "label": "セッション",
       "light": [
         "model",
-        "started の model"
+        "started の model",
+        "started の pick の ran",
+        "started の pick の why の start"
       ],
       "line": 1,
       "name": "sessions.jsonl",

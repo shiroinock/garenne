@@ -1,7 +1,7 @@
 //! Codex のモデルについて、garenne が知っていること。Codex の仕様が変わったら、直すのはここ(0.180.0 で確かめた)。
 
 use super::{Env, Maker, var};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 
 pub struct Codex;
@@ -11,7 +11,12 @@ fn home(env: Env) -> Option<PathBuf> {
 }
 
 fn read(env: Env) -> Result<Vec<String>> {
-    let at = home(env).context("Codex の設定の場所が決まらない(HOME か CODEX_HOME が要る)")?.join("models_cache.json");
+    let home = home(env).context("Codex の設定の場所が決まらない(HOME か CODEX_HOME が要る)")?;
+    // 作業フォルダによって違う所を指すので、Codex が見るものと同じか分からない
+    if !home.is_absolute() {
+        bail!("CODEX_HOME が絶対パスでないので、Codex のモデルの一覧を読めない: {}", home.display());
+    }
+    let at = home.join("models_cache.json");
     let what = || {
         format!(
             "Codex のモデルの一覧 {} を読めない(`codex` を1度開くと新しくなる。すぐに始めるなら、バージョン付きの ID を書く)",
