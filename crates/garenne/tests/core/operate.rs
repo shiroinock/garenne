@@ -47,10 +47,20 @@ fn dial(site: &Site, token: &str, more: &[(&'static str, &str)]) -> Result<WebSo
     }
 }
 
+/// 1通読む。シグナルで割り込まれただけなら、読み直す
+fn read(ws: &mut WebSocket<TcpStream>) -> Result<Message, Error> {
+    loop {
+        match ws.read() {
+            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            m => return m,
+        }
+    }
+}
+
 /// 次に届いた1通。切れたなら、わけ
 fn next(ws: &mut WebSocket<TcpStream>) -> Result<Value, String> {
     loop {
-        match ws.read() {
+        match read(ws) {
             Ok(Message::Text(t)) => return Ok(serde_json::from_str(&t).unwrap()),
             Ok(Message::Close(f)) => return Err(f.map(|f| f.reason.to_string()).unwrap_or_default()),
             Ok(_) => {}
@@ -208,7 +218,7 @@ fn a_challenge_and_an_untouched_session_run_out() {
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(50))).unwrap();
     let why = loop {
         let _ = ws.send(Message::Ping(Vec::new().into()));
-        match ws.read() {
+        match read(&mut ws) {
             Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
             Ok(_) => {}
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -289,7 +299,7 @@ fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) -> String {
     let (mut all, end) = (Vec::new(), Instant::now() + Duration::from_secs(30));
     while !String::from_utf8_lossy(&all).contains(want) {
         assert!(Instant::now() < end, "{want} が出ない: {:?}", String::from_utf8_lossy(&all));
-        match ws.read().unwrap() {
+        match read(ws).unwrap() {
             Message::Binary(b) => all.extend_from_slice(&b),
             m => assert!(!m.is_close(), "{m:?}"),
         }
@@ -301,7 +311,7 @@ fn until_shown(ws: &mut WebSocket<TcpStream>, want: &str) -> String {
 fn answer(ws: &mut WebSocket<TcpStream>, t: &str) -> Value {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
-        match ws.read().unwrap() {
+        match read(ws).unwrap() {
             Message::Text(m) => {
                 let m: Value = serde_json::from_str(&m).unwrap();
                 if m["t"] == t {
@@ -473,7 +483,7 @@ fn only_touching_keeps_it_open() {
         let _ = ws.send(Message::text(json!({"t": "resize", "cols": 41, "rows": 20}).to_string()));
         let _ =
             ws.send(Message::text(json!({"t": "open", "session": "claude-none", "cols": 40, "rows": 20}).to_string()));
-        match ws.read() {
+        match read(&mut ws) {
             Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             Ok(_) => {}
@@ -508,7 +518,7 @@ fn a_silent_phone_is_let_go() {
     ws.get_ref().set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     let from = Instant::now();
     while from.elapsed() < Duration::from_secs(3) {
-        match ws.read() {
+        match read(&mut ws) {
             Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
             m => assert!(!m.unwrap().is_close()),
         }
