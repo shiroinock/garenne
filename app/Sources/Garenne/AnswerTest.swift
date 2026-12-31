@@ -532,7 +532,10 @@ extension SelfTest {
             model.error = nil
             click(w, at(4, box.bounds.height - 6))
             await rest(0.6)
-            // 「どれでもない」を数字で選ぶと、そのまま書ける
+            // 「どれでもない」を数字で選ぶと、そのまま書ける(頭に戻して選択肢が隠れたので、1回目は見せるだけ)
+            key("\(ask.choices.count)", 18)
+            await rest(0.6)
+            check("reveal-again", model.drafts[ask.id]?.choice == ask.choices[0].key)
             key("\(ask.choices.count)", 18)
             await rest(0.6)
             check("write-other", model.drafts[ask.id]?.choice == AskDraft.other && (w.firstResponder as? NSTextView)?.isEditable == true)
