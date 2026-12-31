@@ -328,6 +328,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Routine { .. }
         | Op::Start { .. }
         | Op::StartIn { .. }
+        | Op::Environments
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }

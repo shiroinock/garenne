@@ -61,10 +61,13 @@ fn a_place_file_with_a_mistake_is_reported_not_ignored() {
 fn an_unknown_place_name_starts_nothing() {
     let l = Launcher::new();
     write(&l, &cloud());
-    assert!(err(&l, None, &["start", "--in", "nai", "直して"]).contains("here・box"));
+    assert!(err(&l, None, &["start", "--in", "nai", "--", "直して"]).contains("here・box"));
     // 環境に合わない頼みも、別の形で立てずに断る
     assert!(err(&l, None, &["start", "claude", "--in", "box"]).contains("codex だけ"));
-    assert!(err(&l, None, &["start", "--in", "here", "直して"]).contains("エージェント"));
+    assert!(err(&l, None, &["start", "--in", "here", "--", "直して"]).contains("エージェント"));
+    // エージェントの名前の書き間違いは、頼みの一部にしない
+    assert!(err(&l, None, &["start", "cluade", "--in", "box", "直して"]).contains("知らないエージェント"));
+    assert!(err(&l, None, &["start", "--in", "box", "--effort", "low"]).contains("effort"));
     for role in ["desk", "lead", "implement"] {
         assert!(err(&l, None, &["start", "--in", "box", "--role", role]).contains("ロール"));
     }
@@ -76,7 +79,7 @@ fn a_session_started_in_a_place_shows_that_place() {
     let l = Launcher::new();
     write(&l, &cloud());
     assert_eq!(ok(&l.cli(&["env", "list"])), "here\tこの Mac\t-\nbox\tCodex のクラウド\tme/tool\n");
-    let there = start(&l, &["--in", "box", "直して", "ください"]);
+    let there = start(&l, &["--in", "box", "--", "直して", "ください"]);
     assert!(there.starts_with("codex-"));
     // ID は1つの引数のまま渡り、この Mac の hook や MCP は渡さない
     assert_eq!(args_of(&l, "codex", &there), ["--cloud", "--env", ID, "--", "直して ください"]);
@@ -123,4 +126,30 @@ fn this_mac_starts_the_same_way_as_before() {
     };
     same("claude", &["--model", "sonnet"]);
     same("codex", &["--model", "gpt-x", "--effort", "low"]);
+}
+
+/// 状態の届かないクラウドの画面が開いたままでも、終わったタスクは自動で片付く
+#[test]
+fn an_open_cloud_screen_does_not_keep_its_task() {
+    let l = Launcher::with_env(&[("GARENNE_FAKE_IDLE", "1"), ("GARENNE_TASK_POLL_MS", "100")]);
+    write(&l, &cloud());
+    // クラウドの画面の振りは、状態を送らない(本物と同じ)
+    let codex = l.core.dir.join("bin/codex");
+    let fake = std::fs::read_to_string(&codex).unwrap();
+    std::fs::write(&codex, fake.replace("garenne turn begun; garenne status idle", ":")).unwrap();
+    let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
+    let env = [("GARENNE_FAKE_IDLE", "1")];
+    let o = l.cli_with(None, &["task", "new", "--cwd", repo.to_str().unwrap(), "図"], &env);
+    let task = ok(&o).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    let there = ok(&l.cli_with(Some(&lead), &["start", "--in", "box", "--", "直して"], &env)).trim().to_string();
+    assert!(task_json(&l, &task)["sessions"].to_string().contains(&there));
+    ok(&l.cli_as(Some(&lead), &["task", "done", &task]));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while task_json(&l, &task)["closed"] != true {
+        assert!(std::time::Instant::now() < deadline, "片付かない: {}", l.log());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let all = l.sessions();
+    assert_eq!(all.iter().find(|s| s["id"] == there.as_str()).unwrap()["stopped"], true);
 }

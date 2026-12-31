@@ -517,6 +517,7 @@
           ]
         },
         "effort": {
+          "description": "この Mac の環境だけで使える",
           "type": [
             "string",
             "null"

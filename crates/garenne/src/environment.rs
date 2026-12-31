@@ -32,6 +32,13 @@ enum Kind {
 
 const LOCAL: &str = "local";
 const CODEX_CLOUD: &str = "codex-cloud";
+/// Codex の画面を、クラウドにつなぐ指定
+const CLOUD: &str = "--cloud";
+
+/// 人がペインで打ったコマンドの引数 `args` が、この Mac の外で動くセッションを開くか(garenne の hook と MCP は、そこでは動かない)
+pub fn elsewhere(agent: Agent, args: &[String]) -> bool {
+    agent == Agent::Codex && args.iter().take_while(|a| *a != "--").any(|a| a == CLOUD)
+}
 
 /// 作業環境の1件
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,17 +80,31 @@ impl Environment {
     }
 
     /// ペインで起動するコマンド。None なら、この Mac のふつうの始め方([`crate::session::argv`])
-    pub fn command(&self, model: Option<&str>, effort: Option<&str>, prompt: Option<&str>) -> Option<Vec<String>> {
-        let Kind::CodexCloud { id } = &self.kind else { return None };
+    pub fn command(
+        &self,
+        model: Option<&str>,
+        effort: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<Option<Vec<String>>> {
+        let Kind::CodexCloud { id } = &self.kind else { return Ok(None) };
+        // Codex は、--cloud と一緒に渡した `-c` の上書きの多くを断って終わる(0.180.0 で、model_provider と
+        // model_reasoning_effort を確かめた)。effort を渡す指定はほかに無い。プロバイダーも `-c` で固定しない
+        if effort.is_some() {
+            bail!("作業環境 {} では effort を指せない(ペインの中で変える)", self.name);
+        }
         let codex = Adapter::of(Agent::Codex);
         // garenne の hook と MCP は渡さない(この Mac の場所を指すので、クラウドの中では動かない)
         let mut v = codex.command.clone();
-        v.extend(["--cloud".into(), "--env".into(), id.clone()]);
+        v.extend([CLOUD.into(), "--env".into(), id.clone()]);
         v.extend(model.map(|m| codex.model_args(m)).unwrap_or_default());
-        v.extend(effort.map(|e| codex.effort_args(e)).unwrap_or_default());
         // 最初の頼みは `--` のあとに置く(- で始まる文がオプションと読まれないように)
         v.extend(prompt.into_iter().flat_map(|p| ["--".into(), p.into()]));
-        Some(v)
+        Ok(Some(v))
+    }
+
+    /// 一覧に出すもの
+    pub fn view(&self) -> View {
+        View { name: self.name.clone(), kind: self.label().into(), repo: self.repo.clone() }
     }
 
     /// セッションの記録に残すもの
@@ -98,6 +119,16 @@ pub struct Mark {
     pub name: String,
     /// garenne とつながるか([`Environment::connected`])
     pub connected: bool,
+}
+
+/// 一覧の1行(環境の ID は出さない)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub name: String,
+    /// 人に見せる、種類の名前
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// 一覧(この Mac が先頭で、あとは名前の順)
@@ -294,7 +325,7 @@ mod tests {
     }
 
     fn command(id: &str) -> Vec<String> {
-        parse(&cloud(id)).unwrap().get("box").unwrap().command(None, None, None).unwrap()
+        parse(&cloud(id)).unwrap().get("box").unwrap().command(None, None, None).unwrap().unwrap()
     }
 
     #[test]
@@ -303,20 +334,10 @@ mod tests {
         let all = parse(&cloud("dummy")).unwrap();
         let e = all.get("box").unwrap();
         assert_eq!(
-            e.command(Some("gpt-x"), Some("high"), Some("-v を直して; ls")).unwrap(),
-            [
-                "codex",
-                "--cloud",
-                "--env",
-                "dummy",
-                "-m",
-                "gpt-x",
-                "-c",
-                "model_reasoning_effort=\"high\"",
-                "--",
-                "-v を直して; ls"
-            ]
+            e.command(Some("gpt-x"), None, Some("-v を直して; ls")).unwrap().unwrap(),
+            ["codex", "--cloud", "--env", "dummy", "-m", "gpt-x", "--", "-v を直して; ls"]
         );
+        assert!(e.command(None, Some("high"), None).unwrap_err().to_string().contains("effort"));
         assert_eq!(e.agent(None).unwrap(), Agent::Codex);
         assert!(e.agent(Some(Agent::Claude)).is_err() && !e.connected());
     }
@@ -329,6 +350,14 @@ mod tests {
             let e = parse(&cloud(bad)).unwrap_err().to_string();
             assert!(e.contains("environment.box.id") && !e.contains("secret"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_cloud_screen_opened_by_hand_is_not_ours() {
+        let at = |agent, args: &[&str]| elsewhere(agent, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert!(at(Agent::Codex, &["--cloud"]) && at(Agent::Codex, &["resume", "--cloud", "--last"]));
+        assert!(!at(Agent::Codex, &["resume"]) && !at(Agent::Codex, &["--", "--cloud"]));
+        assert!(!at(Agent::Claude, &["--cloud"]));
     }
 
     #[test]

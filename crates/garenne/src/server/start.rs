@@ -4,11 +4,20 @@ use super::*;
 
 /// 作業環境を指して、セッションを立てる(`Op::StartIn`)
 pub(super) async fn start_in(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
-    let Op::StartIn { environment, agent, model, effort, prompt, cwd, env, cols, rows, role, no_role } = op else {
+    let Op::StartIn { environment, env_partial, agent, model, effort, prompt, cwd, mut env, cols, rows, role, no_role } =
+        op
+    else {
         unreachable!()
     };
+    if env_partial {
+        for (k, v) in std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
+            env.entry(k).or_insert(v);
+        }
+    }
     let all = tokio::task::spawn_blocking(crate::environment::load).await??;
     let environment = all.get(&environment)?.clone();
+    // この環境に渡せない頼みは、何も始めずに断る
+    environment.command(model.as_deref(), effort.as_deref(), None)?;
     let op = Op::Start {
         agent: environment.agent(agent)?,
         model,
@@ -257,7 +266,10 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         read_only,
     };
     let spawned = async {
-        let there = environment.as_ref().and_then(|e| e.command(l.model, l.effort, l.prompt));
+        let there = match &environment {
+            Some(e) => e.command(l.model, l.effort, l.prompt)?,
+            None => None,
+        };
         let cmd = there.map_or_else(|| session::argv(&l), Ok)?;
         let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
         let mut env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);

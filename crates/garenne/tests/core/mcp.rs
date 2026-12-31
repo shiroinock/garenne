@@ -362,6 +362,7 @@ fn a_session_starts_in_an_environment() {
     let res = success(call(&l, Some(me), "start_session", json!({"environment":"box", "prompt":"直して"})));
     let id = res["session"].as_str().unwrap();
     let out = l.out_of("codex", id);
-    assert_eq!(out[..5], ["--cloud", "--env", "dummy", "--", "直して"]);
+    assert_eq!(out[..3], ["--cloud", "--env", "dummy"]);
+    assert_eq!((&res["tool_recorded"], &res["hint"]), (&json!(true), &Value::Null), "{res}");
     assert_eq!(l.sessions().len(), 2);
 }

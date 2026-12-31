@@ -185,6 +185,11 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
     match op {
         op @ Op::Start { .. } => start(core, op, from, exe).await,
         op @ Op::StartIn { .. } => start_in(core, op, from, exe).await,
+        Op::Environments => {
+            let all = tokio::task::spawn_blocking(crate::environment::load).await??;
+            let list = all.all().iter().map(|e| e.view()).collect();
+            Ok(Response { ok: true, environments: Some(list), ..Default::default() })
+        }
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Conversation { conversation } => {
             let id = from.context("会話の ID は、セッションからしか届けられない")?;

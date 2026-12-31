@@ -142,7 +142,8 @@ enum Cmd {
         /// 使うプロファイル(既定は profiles.toml の default)
         #[arg(long, requires = "tier")]
         profile: Option<String>,
-        /// 動かす作業環境(名前は `garenne env list`)。エージェントが環境で決まるなら、エージェントは書かなくてよい
+        /// 動かす作業環境(名前は `garenne env list`)。エージェントが環境で決まるなら、エージェントは書かず、`--` のあとに頼みだけを
+        /// 書いてよい
         #[arg(long = "in", value_name = "作業環境", conflicts_with = "tier")]
         environment: Option<String>,
         /// 作業フォルダ(既定は今のフォルダ)
@@ -1192,33 +1193,24 @@ enum ProfileCmd {
 
 #[derive(Subcommand)]
 enum EnvCmd {
-    /// 名前・種類・リポジトリを、1行に1つずつ出す。始めるのは `garenne start --in <名前>`
+    /// 名前・種類・リポジトリを、1行に1つずつ出す(本体が読む設定から)。始めるのは `garenne start --in <名前>`
     List,
     /// 設定のファイルを確かめる。指さなければ、自分の environments.toml。間違いがあれば 1 で終わる
     Check { file: Option<std::path::PathBuf> },
 }
 
-fn environment(cmd: &EnvCmd) -> Result<()> {
-    use garenne::environment::{load, read_file, user_file};
-    match cmd {
-        EnvCmd::List => {
-            for e in load()?.all() {
-                println!("{}\t{}\t{}", e.name, e.label(), e.repo.as_deref().unwrap_or("-"));
-            }
+fn check_environments(file: Option<&std::path::Path>) -> Result<()> {
+    use garenne::environment::{read_file, user_file};
+    let p = file.map(Into::into).or_else(user_file).context("設定のフォルダが分からない(HOME が無い)")?;
+    let at = visible_line(&p.display().to_string());
+    match read_file(&p)? {
+        Some(all) => {
+            let names: Vec<_> = all.all().iter().map(|e| e.name.as_str()).collect();
+            println!("ok\t{at}({})", names.join("・"));
         }
-        EnvCmd::Check { file } => {
-            let p = file.clone().or_else(user_file).context("設定のフォルダが分からない(HOME が無い)")?;
-            let at = visible_line(&p.display().to_string());
-            match read_file(&p)? {
-                Some(all) => {
-                    let names: Vec<_> = all.all().iter().map(|e| e.name.as_str()).collect();
-                    println!("ok\t{at}({})", names.join("・"));
-                }
-                // 指さなかったものは、無くてもよい
-                None if file.is_none() => println!("無い\t{at}"),
-                None => bail!("ファイルが無い: {}", p.display()),
-            }
-        }
+        // 指さなかったものは、無くてもよい
+        None if file.is_none() => println!("無い\t{at}"),
+        None => bail!("ファイルが無い: {}", p.display()),
     }
     Ok(())
 }
@@ -1337,14 +1329,18 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
 }
 
 /// 作業環境を指して立てる。エージェントは、書いてあれば読む(書かなくてよいかは、環境を読む本体が決める)
-fn start_in(words: &[String], model: Option<String>, effort: Option<String>) -> Starting {
+fn start_in(words: &[String], model: Option<String>, effort: Option<String>) -> Result<Starting> {
     use clap::ValueEnum;
     // `--` のあとの語は、エージェントの名前と同じでもプロンプト
     let after = std::env::args_os().skip_while(|a| a != "--").skip(1).count();
     let first = words.first().filter(|_| words.len() > after);
-    let agent = first.and_then(|w| garenne::session::Agent::from_str(w, false).ok());
+    // 名前の書き間違いを、頼みの一部にして始めない
+    let agent = first.map(|w| garenne::session::Agent::from_str(w, false)).transpose().map_err(|_| {
+        let name = first.map_or("", |w| w);
+        anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。書かずに頼むなら、頼みは `--` のあとに書く)")
+    })?;
     let prompt = joined(&words[usize::from(agent.is_some())..]);
-    Starting { agent, model, effort, tier: None, why: None, choices: Vec::new(), prompt }
+    Ok(Starting { agent, model, effort, tier: None, why: None, choices: Vec::new(), prompt })
 }
 
 /// 重さの段階と役から、プロファイルで引いて立てる。引くのは、頼んだ人の設定から
@@ -1696,7 +1692,7 @@ async fn run() -> Result<()> {
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
         Cmd::Profile { cmd } => return profile(cmd),
-        Cmd::Env { cmd } => return environment(cmd),
+        Cmd::Env { cmd: EnvCmd::Check { file } } => return check_environments(file.as_deref()),
         Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
             let done = client::restart_stale_server(&sock, &data, *newer_too).await;
@@ -1849,7 +1845,7 @@ async fn run() -> Result<()> {
     // 書き間違いは、本体を立てる前に断る
     let starting = match &cli.cmd {
         Cmd::Start { words, model, effort, environment: Some(_), .. } => {
-            Some(start_in(words, model.clone(), effort.clone()))
+            Some(start_in(words, model.clone(), effort.clone())?)
         }
         Cmd::Start { words, model, effort, tier: None, .. } => {
             Some(start_by_name(words, model.clone(), effort.clone())?)
@@ -1874,7 +1870,7 @@ async fn run() -> Result<()> {
         | Cmd::Workflow { .. }
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }
-        | Cmd::Env { .. }
+        | Cmd::Env { cmd: EnvCmd::Check { .. } }
         | Cmd::StepRun { .. }
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
@@ -2037,7 +2033,21 @@ async fn run() -> Result<()> {
             let role = role.and_then(role_of);
             let op = match environment {
                 Some(environment) => {
-                    Op::StartIn { environment, agent, model, effort, prompt, cwd, env, cols, rows, role, no_role }
+                    let env_partial = false;
+                    Op::StartIn {
+                        environment,
+                        env_partial,
+                        agent,
+                        model,
+                        effort,
+                        prompt,
+                        cwd,
+                        env,
+                        cols,
+                        rows,
+                        role,
+                        no_role,
+                    }
                 }
                 None => Op::Start {
                     agent: agent.context("エージェント(claude・codex)か、--tier を書く")?,
@@ -2269,6 +2279,13 @@ async fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             } else {
                 since::print(&s, task.as_deref(), open);
+            }
+            Ok(())
+        }
+        Cmd::Env { cmd: EnvCmd::List } => {
+            let (res, _) = client::request(&sock, Op::Environments).await?;
+            for e in res.environments.context("本体が一覧を返さなかった")? {
+                println!("{}\t{}\t{}", e.name, e.kind, e.repo.as_deref().unwrap_or("-"));
             }
             Ok(())
         }

@@ -322,10 +322,15 @@ pub enum Op {
         #[serde(skip)]
         environment: Option<crate::environment::Environment>,
     },
+    /// 作業環境の一覧(答えの `environments`)。始めるときに読むのと同じ設定を見せるため、本体が読む
+    Environments,
     // Start に項目を足すと、前の版の本体が読み飛ばして、この Mac で立ててしまうので、別の頼みにした
     /// 作業環境 `environment`(名前)を指して、セッションを立てる。環境の中身は、本体が自分の設定から読む。ほかは `Start` と同じ
     StartIn {
         environment: String,
+        /// `env` は一部だけ(MCP サーバーには、エージェントが環境の全部を渡さないことがある)。無い変数は、本体のもので埋める
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        env_partial: bool,
         /// 環境で決まるなら、無くてよい
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent: Option<crate::session::Agent>,
@@ -704,6 +709,9 @@ pub struct Response {
     pub notices: Option<Vec<Notice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// 作業環境の一覧(Environments の答え)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments: Option<Vec<crate::environment::View>>,
     /// 立てたセッションの ID(Start の答え)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,

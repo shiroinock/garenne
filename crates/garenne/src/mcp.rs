@@ -173,6 +173,7 @@ struct StartIn {
     /// この Mac の環境なら要る。クラウドの環境なら、環境で決まるので書かなくてよい
     agent: Option<Agent>,
     model: Option<String>,
+    /// この Mac の環境だけで使える
     effort: Option<String>,
 }
 
@@ -192,7 +193,6 @@ enum Query {
     Inbox(Inbox),
     Show(String),
     List(bool),
-    Environments,
 }
 
 struct Tool {
@@ -333,7 +333,7 @@ fn tools() -> Vec<Tool> {
             "list_environments",
             "セッションを動かせる作業環境(この Mac・クラウド)の、名前・種類・リポジトリを見る。",
             false,
-            |_: Empty| Ok(Query::Environments),
+            |_: Empty| Ok(send(Op::Environments)),
         ),
         tool(
             "start_session",
@@ -344,6 +344,7 @@ fn tools() -> Vec<Tool> {
                 let (cols, rows) = garenne_pty::client::terminal_size();
                 Ok(send(Op::StartIn {
                     environment: a.environment,
+                    env_partial: true,
                     agent: a.agent,
                     model: a.model,
                     effort: a.effort,
@@ -434,11 +435,6 @@ async fn call(sock: &Path, tools: &[Tool], params: &Value) -> Result<String> {
             return Ok(json!({"text":crate::visible(&text), "ask":ask, "hint":res.hint}).to_string());
         }
         Query::Inbox(args) => return inbox(sock, args).await,
-        Query::Environments => {
-            let all = crate::environment::load()?;
-            let row = |e: &crate::environment::Environment| json!({"name":e.name, "kind":e.label(), "repo":e.repo});
-            return Ok(json!({"environments":all.all().iter().map(row).collect::<Vec<_>>()}).to_string());
-        }
         _ => {}
     }
     let mut res = client::request_tool(sock, Op::Ticket { act: TicketAct::List }).await?;
