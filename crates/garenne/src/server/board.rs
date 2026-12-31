@@ -59,16 +59,16 @@ impl Names {
         }
         let role = self.roles.get(id);
         if role == Some(&Role::Desk) {
-            return "窓口".into();
+            return "メインエージェント".into();
         }
         let led = self.tasks.values().filter(|t| !t.closed && t.lead.as_deref() == Some(id));
         let led: Vec<_> = led.map(|t| format!("「{}」", self.name(t))).collect();
         if led.len() > 1 {
-            return format!("{}のリード", led.concat());
+            return format!("{}のタスクリード", led.concat());
         }
         let mine = self.tasks.values().filter(|t| t.sessions.iter().any(|s| s == id));
         match (mine.max_by_key(|t| (!t.closed, t.created_ms)), role) {
-            (Some(t), _) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", self.name(t)),
+            (Some(t), _) if t.lead.as_deref() == Some(id) => format!("「{}」のタスクリード", self.name(t)),
             (Some(t), Some(Role::Implement)) => format!("「{}」の実装", self.name(t)),
             (Some(t), Some(Role::Review)) => format!("「{}」のレビュー", self.name(t)),
             (Some(t), _) => format!("「{}」の中のセッション", self.name(t)),
@@ -79,7 +79,7 @@ impl Names {
     /// 仕事 `t` の中の人に見せる呼び名(題は、もう画面に出ているので付けない)
     pub(super) fn who_in(&self, t: &TaskRec, id: &str) -> String {
         if t.lead.as_deref() == Some(id) {
-            return "リード".into();
+            return "タスクリード".into();
         }
         match self.roles.get(id) {
             Some(Role::Implement) if t.sessions.iter().any(|s| s == id) => "実装".into(),

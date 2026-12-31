@@ -632,7 +632,7 @@ pub struct Notice {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[schemars(extend("x-record-only" = true))]
     pub wake: bool,
-    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// ほかが聞いたことに人が答えたのを、メインエージェントにも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
     /// 小さく出すことと件数から外す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub echo: bool,
@@ -646,7 +646,7 @@ pub struct Notice {
     pub cut: bool,
 }
 
-/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身をメインエージェントに渡し終えた数
 /// (済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Status {

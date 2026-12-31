@@ -51,7 +51,7 @@
           "type": "string"
         },
         "ticket": {
-          "description": "担当が複数ならチケット ID",
+          "description": "担当しているチケットが複数ならチケット ID",
           "type": [
             "string",
             "null"
@@ -145,7 +145,7 @@
           "type": "string"
         },
         "ticket": {
-          "description": "担当が複数ならチケット ID",
+          "description": "担当しているチケットが複数ならチケット ID",
           "type": [
             "string",
             "null"
@@ -172,7 +172,7 @@
     "_meta": {
       "anthropic/alwaysLoad": true
     },
-    "description": "上の担当（リードか窓口）に知らせる、報告する、質問する。",
+    "description": "上の相手（タスクリードかメインエージェント）に知らせる、報告する、質問する。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
@@ -191,7 +191,7 @@
           "type": "string"
         },
         "ticket": {
-          "description": "担当が複数ならチケット ID",
+          "description": "担当しているチケットが複数ならチケット ID",
           "type": [
             "string",
             "null"
@@ -253,7 +253,7 @@
     "name": "read_inbox"
   },
   {
-    "description": "タスク ID で担当や PR の予定、進み具合を見る。",
+    "description": "タスク ID でタスクリードや PR の予定、進み具合を見る。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

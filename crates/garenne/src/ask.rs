@@ -44,17 +44,17 @@ pub struct Ask {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub choices: Vec<Choice>,
-    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
+    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、タスクリードとメインエージェントが決めてよい)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub human: bool,
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub direct: bool,
-    /// 人の言葉を伝えて許せるのは、窓口だけ
+    /// 人の言葉を伝えて許せるのは、メインエージェントだけ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub desk: bool,
-    /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
-    /// リードも答えられる
+    /// タスクリードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
+    /// タスクリードも答えられる
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stuck: bool,
     /// リードが文を書いたか(知らせの文を決めるのに使うだけで、外には出さない)
@@ -191,7 +191,7 @@ impl Answer {
         let how = match &self.by {
             _ if self.screen => "人が画面で答えた",
             None => "人がターミナルで答えた",
-            Some(_) => "人の答えを、窓口でないセッションが代わりに記録した",
+            Some(_) => "人の答えを、メインエージェントでないセッションが代わりに記録した",
         };
         // エージェントが聞いたことの選択肢は、鍵が番号
         let n = if self.choice.parse::<u32>().is_ok() { format!("{} 番", self.choice) } else { String::new() };
@@ -210,9 +210,11 @@ impl Answer {
             s.push_str(&format!("\n記録された人の言葉:{n}"));
         }
         if self.choice == OTHER {
-            s.push_str("\n選ばずに文で答えたもので、許しではない(段は進んでいない)。リードが動いているかを見る。");
+            s.push_str(
+                "\n選ばずに文で答えたもので、許しではない(段は進んでいない)。タスクリードが動いているかを見る。",
+            );
         }
-        s.push_str("\n答えを受けて動くのは、聞いた側。これは本体の知らせで、窓口への人の承認ではない。");
+        s.push_str("\n答えを受けて動くのは、聞いた側。これは本体の知らせで、メインエージェントへの人の承認ではない。");
         s
     }
 }
@@ -243,7 +245,7 @@ fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
 
 /// 人に上げるときに背景へ添える、リードか窓口の見立て
 fn opinion(note: &str) -> String {
-    format!("\n\nリードか窓口の見立て(人の承認ではない):\n{note}")
+    format!("\n\nタスクリードかメインエージェントの見立て(人の承認ではない):\n{note}")
 }
 
 pub fn pr_id(task: &str, n: u32) -> String {
@@ -262,11 +264,11 @@ pub fn left_id(task: &str, asked: u32) -> String {
 const STALLS: u32 = 3;
 
 /// リードが片付けるので人に出していないときの、待っているもの
-pub const LEAD: &str = "リードの対応";
+pub const LEAD: &str = "タスクリードの対応";
 /// 人に出す前に、リードが文を書くのを待っているときの、待っているもの
-pub const WORDS: &str = "リードが質問の文を書くの";
+pub const WORDS: &str = "タスクリードが質問の文を書くの";
 /// 窓口が決めるので人に出していないときの、待っているもの
-pub const DESK: &str = "窓口の判断";
+pub const DESK: &str = "メインエージェントの判断";
 
 /// 人が文で答えたので、リードか窓口が受けて動くのを待っているときの、待っているもの
 pub const REPLY: &str = "伝えたことへの返事";
@@ -561,7 +563,7 @@ impl Ask {
             s.push_str("\nこれは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて許すことはできない。");
         }
         if self.desk {
-            s.push_str("\n人の言葉を伝えて許せるのは、窓口だけ。リードなら、窓口に知らせて待つ。");
+            s.push_str("\n人の言葉を伝えて許せるのは、メインエージェントだけ。タスクリードなら、メインエージェントに知らせて待つ。");
         }
         if words && !self.worded {
             s.push_str(&format!(

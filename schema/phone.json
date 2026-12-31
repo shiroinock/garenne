@@ -50,7 +50,7 @@
     "AskShown": {
       "properties": {
         "agent": {
-          "description": "ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)",
+          "description": "ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)",
           "type": "boolean"
         },
         "background": {
@@ -89,7 +89,7 @@
           "type": "array"
         },
         "mine": {
-          "description": "人の番(でなければ、リードが対応中)",
+          "description": "人の番(でなければ、タスクリードが対応中)",
           "type": "boolean"
         },
         "question": {
@@ -741,7 +741,7 @@
               "type": "null"
             }
           ],
-          "description": "窓口の様子(いなければ無し)"
+          "description": "メインエージェントの様子(いなければ無し)"
         },
         "leads": {
           "items": {
@@ -895,7 +895,7 @@
         },
         {
           "const": "todo",
-          "description": "未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)",
+          "description": "未着手。人が着手してよいと言ったもの(人が書いた・選んだ・メインエージェントが人の言葉を添えた・人がオンにした routine が書いた)",
           "type": "string"
         },
         {

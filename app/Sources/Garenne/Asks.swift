@@ -37,7 +37,7 @@ struct AskDraft: Equatable {
         if picked?.key == other { return picked?.text ?? "答え" }
         // 本体が聞いたもの(マージの許しなど)は、文だけでは進まない
         if picked == nil { return ask.from == nil ? "選ばずに書くと、文だけで伝える(許したことにはならない)" : "選ばずに書くと、文だけで答える" }
-        return ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)"
+        return ask.from == nil ? "タスクリードへのひとこと(任意)" : "ひとこと(任意)"
     }
 
     /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする
@@ -75,7 +75,7 @@ struct WaitingBadge: View {
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
         if n > 0 || !others.isEmpty || state.isOpen {
             Button { AnswerState.shared.toggle() } label: {
-                Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
+                Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "タスクリードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(n > 0 ? .orange : .secondary)

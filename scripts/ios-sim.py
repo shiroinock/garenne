@@ -214,7 +214,7 @@ def check_crash(udid, since, run=None):
         except subprocess.TimeoutExpired:
             pass
     why = "・".join(names)
-    die(f"端末の中で落ちたものがあり、人の画面に知らせが出たかもしれないので、端末を止めた({why})。流し直さず、窓口に上げる")
+    die(f"端末の中で落ちたものがあり、人の画面に知らせが出たかもしれないので、端末を止めた({why})。流し直さず、メインエージェントに上げる")
 
 
 def watched(udid, since, run):
@@ -286,7 +286,7 @@ def queued(what, argv):
     if what == "with" and (not said or said.isdigit() or said.lower() in ("true", "yes", "y", "on")):
         die(
             "シミュレーターは、ふだんの確かめに使わない(人の Mac が重くなり、中のものが落ちると窓が出る)。流れは scripts/ios.sh check の試験で、"
-            "見た目と動きは人の iPhone で確かめる。どうしても要るなら、窓口から人に聞き、よいと言われた言葉をそのまま GARENNE_IOS_SIM_SAID に入れる"
+            "見た目と動きは人の iPhone で確かめる。どうしても要るなら、メインエージェントから人に聞き、よいと言われた言葉をそのまま GARENNE_IOS_SIM_SAID に入れる"
         )
     garenne = shutil.which("garenne")
     if not garenne:

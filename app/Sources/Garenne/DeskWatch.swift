@@ -13,16 +13,16 @@ enum DeskTrouble: Equatable {
     /// 狭い窓でも切れないように、短くする
     func text(_ now: Date) -> String {
         switch self {
-        case .missing: "窓口がいない"
-        case .ended: "窓口が終わっている"
-        case .unread(let n, let at): "窓口の未読 \(n) 件(\(Self.minutes(at, now))分)"
+        case .missing: "メインがいない"
+        case .ended: "メインが終わっている"
+        case .unread(let n, let at): "メインの未読 \(n) 件(\(Self.minutes(at, now))分)"
         }
     }
 
     func help(_ now: Date) -> String {
         switch self {
         case .missing, .ended: "\(text(now))ので、届いた知らせが読まれない"
-        case .unread(let n, let at): "窓口が読んでいない知らせが \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた。話しかけると読む"
+        case .unread(let n, let at): "メインエージェントが読んでいない知らせが \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた。話しかけると読む"
         }
     }
 
@@ -122,7 +122,7 @@ final class DeskWatch: ObservableObject {
         guard model.desk == nil, let last = Self.desk(sessions) else { return model.showDesk() }
         // 画面の一覧からも外れたものは、出しても中身が無い
         if model.sessions.contains(where: { $0.id == last.id }) { model.show(last) } else {
-            model.error = "窓口は終わっていて、見られるペインはもう無い。新しく立てて、⌘P の切り替えの画面の右クリックで窓口の役を付ける"
+            model.error = "メインエージェントは終わっていて、見られるペインはもう無い。新しく立てて、⌘P の切り替えの画面の右クリックでメインエージェントの役を付ける"
         }
     }
 
@@ -182,7 +182,7 @@ struct DeskBadge: View {
                     .foregroundStyle(.orange).lineLimit(1).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("\(t.help(now))。押すと、窓口のペインに移る")
+            .help("\(t.help(now))。押すと、メインエージェントのペインに移る")
         }
     }
 }
