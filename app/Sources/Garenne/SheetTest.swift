@@ -39,6 +39,13 @@ enum SheetTest {
             await wait(600)
         }
 
+        func click(_ x: CGFloat, _ y: CGFloat) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window()?.windowNumber ?? 0,
+                                   context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0).map { NSApp.postEvent($0, atStart: false) }
+            }
+        }
+
         SelfTest.front(window())
         ws.focus(space: ws.current, pane: ws.panes.first { if case .shell = $0.content { true } else { false } }?.id ?? ws.focused)
         await wait(500)
@@ -56,6 +63,14 @@ enum SheetTest {
         await toggle()
         await toggle()
         check("toggled", !st.isOpen && window()?.firstResponder === terminal)
+        // 中を押しても閉じず、外を押すと閉じる
+        await toggle()
+        click(st.frame.midX, (window()?.contentView?.bounds.height ?? 0) - st.frame.midY)
+        await wait(500)
+        check("click-inside", st.isOpen)
+        click(40, 300)
+        await wait(500)
+        check("click-outside", !st.isOpen && window()?.firstResponder === terminal)
         // ⌘W は、後ろのペインでなく一覧を閉じる。ペインの操作は、閉じてから動く
         let panes = ws.panes.count
         await toggle()
@@ -125,6 +140,11 @@ enum SheetTest {
         shot("5-writing")
         await toggle()
         check("cursor-back", editor()?.string == "あいう" && editor()?.selectedRange() == NSRange(location: 2, length: 0) && form?.alphaValue == 1)
+        // 外を押して閉じても同じ
+        await toggle()
+        click(40, 300)
+        await wait(1200)
+        check("cursor-back-by-click", !st.isOpen && KanbanState.shared.writing && editor()?.selectedRange() == NSRange(location: 2, length: 0))
         editor()?.selectAll(nil)
         editor()?.insertText("", replacementRange: NSRange(location: NSNotFound, length: 0))
         KanbanState.shared.close()

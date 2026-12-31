@@ -33,7 +33,8 @@ final class PaletteState: ObservableObject {
     func close() {
         guard isOpen else { return }
         (isOpen, query) = (false, "")
-        keys.giveBack()
+        // `run` は、このあとすぐに動かす
+        keys.giveBack(keep: 0.5)
     }
 
     /// 閉じて、元のところにキーが戻ってから動かす
@@ -61,8 +62,6 @@ final class KeyReturn {
     private weak var before: NSResponder?
     /// 書く欄で選んでいたところ(カーソルの位置)
     private var selection: NSRange?
-    /// 見えなくしている、吹き出しのウィンドウ(看板の「TODO を書き足す」など)。重ねたものより手前に出るので
-    private var hidden: [NSWindow] = []
     static var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
 
     /// `from`:もう片方の重ねたものから、直に移ったか
@@ -73,18 +72,14 @@ final class KeyReturn {
         before = editor?.delegate as? NSResponder ?? r
         selection = editor?.selectedRange()
         Quote.shared.hold(keeping: other)
-        hidden = (Self.window?.childWindows ?? []).filter { $0.isVisible && $0.alphaValue > 0 }
-        hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (0, true) }
     }
 
     /// 作業の窓か、その吹き出しか
     static func covers(_ w: NSWindow?) -> Bool { w != nil && (w === window || w?.parent === window) }
 
-    /// 閉じたことにしてから呼ぶ
-    func giveBack() {
+    /// 閉じたことにしてから呼ぶ。選んであった文は、`keep` 秒だけ残す(選んだ操作が、あとから動くとき)
+    func giveBack(keep: Double) {
         let window = Self.window
-        hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (1, false) }
-        hidden = []
         // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
         if let v = before as? NSView, let w = v.window, Self.covers(w), !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
             // 欄に戻しただけだと、書いた文の全部が選ばれ、続けて打つと消える
@@ -95,8 +90,8 @@ final class KeyReturn {
             Workspace.shared.refocus()
         }
         (before, selection) = (nil, nil)
-        // 選んであった文は、この回に使う分だけ(選んだ操作は、このあとすぐに動く)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        // 選んであった文は、この回に使う分だけ
+        DispatchQueue.main.asyncAfter(deadline: .now() + keep) {
             MainActor.assumeIsolated { if !PaletteState.shared.isOpen, !SheetState.shared.isOpen { Quote.shared.release() } }
         }
     }

@@ -581,6 +581,7 @@ private struct KanbanColumnView: View {
 
 /// TODO を書き足すボタン
 private struct KanbanWriteButton: View {
+    @ObservedObject private var sheet = SheetState.shared
     @ObservedObject private var state = KanbanState.shared
     @ObservedObject private var board = BoardState.shared
 
@@ -588,6 +589,8 @@ private struct KanbanWriteButton: View {
         Button(KanbanText.write, systemImage: "plus") { state.writing = true }.labelStyle(.iconOnly).help(KanbanText.write)
             .popover(isPresented: $state.writing, arrowEdge: .bottom) {
                 TicketForm(repos: board.board?.repos ?? [], close: { state.writing = false }).padding(10).frame(width: 460)
+                    // ショートカットの一覧を、外を押して閉じたときに、書きかけまで閉じない
+                    .interactiveDismissDisabled(sheet.isOpen)
             }
     }
 }

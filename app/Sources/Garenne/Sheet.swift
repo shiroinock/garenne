@@ -11,7 +11,11 @@ final class SheetState: ObservableObject {
     @Published private(set) var isOpen = false
     /// 開いたときにいた所
     private(set) var here = AppSpot.terminal
+    /// 一覧の枠(窓の左上から)。この外を押したら閉じる
+    var frame = CGRect.zero
     private let keys = KeyReturn()
+    /// 見えなくしている、吹き出しのウィンドウ(看板の「TODO を書き足す」)。一覧より手前に出るので
+    private var hidden: [NSWindow] = []
 
     func toggle() { isOpen ? close() : open() }
 
@@ -22,6 +26,8 @@ final class SheetState: ObservableObject {
         SwitcherState.closeSearch()
         here = Self.spot
         keys.hold(from: from)
+        hidden = (KeyReturn.window?.childWindows ?? []).filter { $0.isVisible && String(describing: type(of: $0)).contains("Popover") }
+        hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (0, true) }
         isOpen = true
         SwitcherState.releaseKeys()
         ViewerLog.write("open", to: "shortcuts.jsonl", ["spot": here.rawValue])
@@ -30,7 +36,10 @@ final class SheetState: ObservableObject {
     func close() {
         guard isOpen else { return }
         isOpen = false
-        keys.giveBack()
+        hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (1, false) }
+        hidden = []
+        // 引用(⌘⇧C)は、閉じたその場で動く
+        keys.giveBack(keep: 0)
     }
 
     private static var spot: AppSpot {
@@ -62,12 +71,13 @@ struct SheetOverlay: View {
                 let plan = CheatSheet.plan(state.sections, in: CGSize(width: geo.size.width - (Self.margin + Self.padding) * 2,
                                                                       height: geo.size.height - Self.margin * 2 - Self.padding - Self.footer))
                 ZStack {
-                    // 外をクリックすると閉じる
-                    Color.black.opacity(0.15).contentShape(Rectangle()).onTapGesture { state.close() }
+                    // 外をクリックすると閉じる(`SheetKeys` が受ける)
+                    Color.black.opacity(0.15).contentShape(Rectangle())
                     SheetKeys().frame(width: 0, height: 0)
                     panel(plan)
                         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
+                        .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { state.frame = $0 }
                         .padding(Self.margin)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -131,10 +141,20 @@ private struct SheetKeys: NSViewRepresentable {
             watch = nil
             guard let window, SheetState.shared.isOpen else { return }
             window.makeFirstResponder(self)
-            // 後ろの画面のボタンに付いたキー(「答える」の ⌘↩ など)は、受け手に関わらず効くので、窓に届く前に受ける
-            watch = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
-                MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e
+            // 後ろの画面のボタンに付いたキー(「答える」の ⌘↩ など)は、受け手に関わらず効くので、窓に届く前に受ける。
+            // 外のクリックも、吹き出しがあると窓に届かないので、ここで受ける
+            watch = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] e in
+                MainActor.assumeIsolated { e.type == .keyDown ? self?.takes(e) : self?.closes(e) } ?? false ? nil : e
             }
+        }
+
+        private func closes(_ e: NSEvent) -> Bool {
+            // ツールバーのボタンは、そのまま効かせる
+            guard SheetState.shared.isOpen, let window, e.window === window, window.contentLayoutRect.contains(e.locationInWindow), let view = window.contentView else { return false }
+            let at = CGPoint(x: e.locationInWindow.x, y: view.bounds.height - e.locationInWindow.y)
+            guard !SheetState.shared.frame.contains(at) else { return false }
+            SheetState.shared.close()
+            return true
         }
 
         private func takes(_ e: NSEvent) -> Bool {
