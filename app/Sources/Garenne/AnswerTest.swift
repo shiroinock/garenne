@@ -60,6 +60,16 @@ extension SelfTest {
         toggle()
         await rest(1)
         check("open", st.isOpen && st.picked == asks[0].id && responder() == "KeyView")
+        check("the_answer_screen_shows_no_lead_pane_by_default", !st.talking && st.listShown && front() == nil && home?.superview === box)
+        shot("1-open")
+        // 聞き直すと、右にターミナルが出るだけで、一覧と質問の左の端は動かない。書きかけの答えも変わらない
+        let left = st.left
+        model.drafts[asks[0].id] = AskDraft(choice: asks[0].choices[1].key, note: "書きかけ")
+        func talks() -> [String] {
+            ((try? String(contentsOfFile: Launch.stateDir() + "/answer.jsonl", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.contains("\"ask-lead\"") }
+        }
+        let talked = talks().count
+        key("]", 30, .command)
         // Mac が混んでいると載るまで間があるので、載るまで待ち、かかった時間を書く
         var waited = 1.0
         while front()?.terminal !== home, waited < 4 {
@@ -67,7 +77,27 @@ extension SelfTest {
             waited += 0.1
         }
         check("borrow \(String(format: "%.1f", waited))s", home != nil && front()?.terminal === home && home?.superview !== box)
-        shot("1-open")
+        await rest(0.5)
+        check("asking_the_lead_shows_the_question_beside_its_pane", st.talking && st.typing && st.shown?.id == asks[0].id)
+        check("asking_the_lead_keeps_the_list_and_the_question_where_they_were \(Int(left)) \(Int(st.left))", left > 0 && st.left == left && st.listShown)
+        shot("1-asked")
+        let line = talks().last.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        check("the_switch_count_is_recorded_without_any_text", talks().count == talked + 1 && line.map { Set($0.keys) } == ["t", "at_ms"])
+        key("[", 33, .command)
+        await rest(0.6)
+        check("switching_keeps_the_draft_answer", !st.talking && front() == nil && st.left == left && model.drafts[asks[0].id]?.note == "書きかけ" && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+        // 出したまま質問に移っても、⌘[ で閉じる
+        key("]", 30, .command)
+        for _ in 0..<40 where !st.typing { await rest(0.1) }
+        st.toQuestion(keepTalking: true)
+        await rest(0.3)
+        let kept = st.talking && st.column == .question
+        key("[", 33, .command)
+        await rest(0.3)
+        check("close-from-question", kept && !st.talking && st.column == .question)
+        model.drafts[asks[0].id] = nil
+        st.go(.choice(0))
+        await rest(0.3)
         // いる列は、いつも1つだけ。開いたときは質問にいて、1つ目の選択肢に枠がある(選んだことにはならない)
         func at(_ c: AnswerState.Column, _ s: AnswerState.Spot) -> Bool { st.column == c && st.spot == s }
         check("spot", at(.question, .choice(0)) && model.drafts[asks[0].id]?.choice == nil)
@@ -126,7 +156,7 @@ extension SelfTest {
         check("choose", model.drafts[asks[0].id]?.choice == asks[0].choices[1].key && model.asks.count >= 3)
         // ターミナルに打つ・戻る。打っているあいだの esc と数字は、ターミナルのもの
         key("]", 30, .command)
-        await rest(0.5)
+        for _ in 0..<40 where !(st.typing && responder() == "TerminalNSView") { await rest(0.1) }
         check("terminal", st.typing && responder() == "TerminalNSView" && window()?.firstResponder === home)
         key("\u{1b}", 53); key("1", 18)
         await rest(0.3)
@@ -223,8 +253,25 @@ extension SelfTest {
                 return v.selectedText ?? ""
             }
             model.sessions[i].activity = AgentStatus(state: "blocked")
+            let asked = talks().count
             st.pick(id)
             await rest(0.3)
+            // 承認などを待っているものは、選ぶと右に出る。⌘[ で閉じられ、質問に移ると閉じる。聞き直した回数には数えない
+            let shown = st.talking
+            key("[", 33, .command)
+            await rest(0.3)
+            let closed = !st.talking
+            st.pick(id)
+            await rest(0.3)
+            model.sessions[i].activity = before
+            await rest(0.3)
+            let stays = st.talking
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            st.pick(asks[0].id)
+            await rest(0.3)
+            check("waiting-opens \(shown) \(closed) \(stays)", shown && closed && stays && !st.talking)
+            st.pick(id)
+            await rest(0.6)
             post(.keyDown, " ", 49)
             for _ in 0..<5 { await rest(0.1); post(.keyDown, "w", 49, again: true) }
             await rest(0.3)
@@ -233,6 +280,7 @@ extension SelfTest {
             post(.keyDown, "v", 9); post(.keyUp, "v", 9)
             await rest(0.4)
             let after = text()
+            check("waiting-not-counted", talks().count == asked)
             check("held keys=\(keys != nil) went=\(went) kept=\(!held.contains("w")) typed=\(after.contains("v"))", went && !held.contains("w") && after.contains("v"))
             // 選択肢の無いものを見ているときの ↑↓ は、前後のものへ
             st.pick(id)
@@ -458,6 +506,8 @@ extension SelfTest {
 
         // このモードだけのターミナルごと、ペインに移す
         st.open(ask.id)
+        await rest(0.3)
+        st.toTerminal()
         await until { st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }?.window != nil }
         let mine = st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }
         model.drafts[ask.id] = AskDraft(note: "書きかけ")
