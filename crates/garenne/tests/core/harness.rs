@@ -63,7 +63,7 @@ pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
 /// 見つけるのに使う
 fn slow() -> impl Drop {
     static MS: std::sync::LazyLock<u64> =
-        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(300, |v| v.parse().unwrap()));
+        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(0, |v| v.parse().unwrap()));
     struct After;
     impl Drop for After {
         fn drop(&mut self) {

@@ -578,39 +578,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// 試し(マージの前に消す):起動してすぐの引数が、空に見えることがあるか
-    #[test]
-    fn zz_arguments_right_after_a_spawn() {
-        let seen: Vec<(usize, usize, usize)> = std::thread::scope(|s| {
-            let all: Vec<_> = (0..8)
-                .map(|_| {
-                    s.spawn(|| {
-                        let (mut empty, mut other, mut late) = (0, 0, 0);
-                        for _ in 0..3000 {
-                            let kid = Kid::named("cargo", "mark-of-this-test");
-                            let pid = kid.0.id();
-                            let ok = || argv(pid).is_some_and(|a| a.iter().any(|x| x == "mark-of-this-test"));
-                            if !ok() {
-                                match argv(pid) {
-                                    Some(a) if !a.is_empty() => other += 1,
-                                    _ => empty += 1,
-                                }
-                                let from = std::time::Instant::now();
-                                while !ok() && from.elapsed() < Duration::from_secs(5) {}
-                                late += ok() as usize;
-                            }
-                        }
-                        (empty, other, late)
-                    })
-                })
-                .collect();
-            all.into_iter().map(|t| t.join().unwrap()).collect()
-        });
-        let sum = |f: fn(&(usize, usize, usize)) -> usize| seen.iter().map(f).sum::<usize>();
-        let bad = (sum(|x| x.0), sum(|x| x.1), sum(|x| x.2));
-        assert_eq!(bad, (0, 0, 0), "試し");
-    }
-
     fn sleep(mark: Option<&str>) -> Child {
         let mut c = Command::new("sleep");
         c.arg("60").env_remove(MARK_ENV);
