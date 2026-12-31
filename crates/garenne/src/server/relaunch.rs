@@ -89,7 +89,12 @@ pub(super) async fn relaunch_session(
     let begun = again(core, &now, &conv, ready).await?;
     drop(slots);
     let slow = begins(core, &begun).await.with_context(|| by_hand(&begun, &conv))?;
-    Ok(Response { ok: true, session: Some(id), role: begun.role, hint: slow, resumed: true, ..Default::default() })
+    let lost = (begun.role != now.role).then(|| {
+        "起動し直しているあいだに、ほかのセッションがメインエージェントになったので、このセッションにはロールが付いていない"
+            .to_string()
+    });
+    let hint = super::tickets::both(lost, slow);
+    Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
 
 /// 止める直前に見る:用意しているあいだに、作業が始まったり、ロールなどが変わったりしていないか
@@ -167,9 +172,13 @@ fn resumable(rec: &SessionRec, at: &Place) -> Result<String> {
             );
         }
     }
-    let env = |k: &str| match &wrapper {
-        Some(w) => w.env(k),
-        None => at.env.get(k).filter(|v| !v.is_empty()).map(PathBuf::from),
+    // 相対の場所は、エージェントの作業フォルダから
+    let env = |k: &str| {
+        let v = match &wrapper {
+            Some(w) => w.env(k),
+            None => at.env.get(k).filter(|v| !v.is_empty()).map(PathBuf::from),
+        };
+        v.map(|v| Path::new(&rec.cwd).join(v))
     };
     if rec.stage.is_some() || !crate::adapter::Adapter::of(rec.agent).has_talk(&conv, env) {
         bail!("会話の記録が見つからない(まだ1度もやり取りしていないと、残らない)ので、起動し直せない");
@@ -246,7 +255,8 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
     use garenne_pty::proto::Op as PtyOp;
     let id = was.id.clone();
     // 前のものが残っているか、ほかで始まっているなら、自分で続けるようには勧めない(同じ会話を、2つが同時に書かないように)
-    if agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await? {
+    let going = agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await;
+    if going.with_context(|| by_hand(was, conv))? {
         bail!("止めるよう頼んだが、前のプロセスがまだ終わらない。起動し直していない");
     }
     let (sid, started) = (id.clone(), was.started_ms);

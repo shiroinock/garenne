@@ -826,7 +826,7 @@ pub fn lost_args(args: &[String]) -> Vec<String> {
     let mut out: Vec<String> = named.filter(|n| !TALK.contains(&n.as_str())).collect();
     // 値を2つ以上並べられるものは、2つ目からが外れる
     for (i, a) in args.iter().enumerate().filter(|(_, a)| ["--add-dir", "--mcp-config"].contains(&a.as_str())) {
-        if args.get(i + 2).is_some_and(|v| !v.starts_with('-')) {
+        if args.get(i + 2).is_some_and(|v| !v.is_empty() && !v.starts_with('-')) {
             out.push(a.clone());
         }
     }
@@ -909,6 +909,8 @@ mod tests {
             lost(&["--disallowedTools", "Bash", "--tools=Read", "--new-flag"]),
             ["--disallowedTools", "--tools", "--new-flag"]
         );
+        // Linux では、読んだ引数の終わりに、空のものが1つ付く
+        assert_eq!(lost(&["--add-dir", "/a", ""]), Vec::<String>::new());
         assert_eq!(lost(&["--add-dir", "/a", "/b", "--mcp-config", "x"]), ["--add-dir"]);
         // 最初のプロンプトや、知らないオプションは引き継がない
         assert_eq!(kept_args(&v(&["直して", "--print-x", "-c"])), Vec::<String>::new());
