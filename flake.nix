@@ -93,6 +93,7 @@
             cp ${packages.garenne-unversioned}/bin/{garenne,garenne-pty,garenne-vt} $out/bin/
             cp -r ${packages.garenne}/share $out/share
             chmod -R u+w $out
+            cp ${./LICENSE} $out/share/garenne/LICENSE
             for f in $out/bin/*; do
               otool -L "$f" | awk '/^\t\/nix\/store\// { print $1 }' | while read -r lib; do
                 name="''${lib##*/}"
@@ -188,6 +189,12 @@
                 ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
                 # 自分の方針ファイルが読めることを、試験で見る
                 ./.garenne
+                # 検査とリリースが呼ぶものが、全部、守りのファイルに入っているかを、試験で見る
+                ./.github/workflows
+                ./flake.nix
+                ./licenses
+                ./scripts
+                ./spec/check.sh
                 ./mods/garenne-claude/.claude-plugin
                 ./mods/garenne-claude/.mcp.json
                 ./mods/garenne-claude/hooks

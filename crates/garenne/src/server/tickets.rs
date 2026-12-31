@@ -171,8 +171,16 @@ pub(super) async fn ticket_op(
     screen: bool,
 ) -> Result<Response> {
     if matches!(act, TicketAct::List | TicketAct::Leads) {
-        return change(core, act, from.clone(), caller(core, &from).await?, screen).await;
+        return change(core, act, from.clone(), caller(core, &from).await?, screen, Origin::default()).await;
     }
+    let act = match act {
+        TicketAct::CloudPrompt { id, said, again } => return ask_cloud(core, id, said, again, None, from).await,
+        TicketAct::CloudSent { id, session, branch, said } => {
+            let sent = (check_name(session, "セッションの番号")?, check_name(branch, "ブランチの名前")?);
+            return ask_cloud(core, id, said, false, Some(sent), from).await;
+        }
+        act => act,
+    };
     // 済みにするチケットは、いま渡されているタスクのもの
     if let TicketAct::Done { id, .. } | TicketAct::DoneByPr { id, .. } = &act
         && let Some(a) = get(core, id).await?.assignee()
@@ -204,31 +212,45 @@ pub(super) async fn ticket_op(
         (TicketAct::DoneByPr { id, .. }, Some(pr)) => TicketAct::DoneByPr { id, pr },
         (act, _) => act,
     };
+    let origin = github_for(core, &act, &from).await?;
     // 変える頼みは1つずつ(渡している途中のチケットを、直したり取りやめたりしないように)
     let _one = core.giving.lock().await;
-    ticket_change(core, act, from, screen).await
+    ticket_change(core, act, from, screen, origin).await
 }
 
-/// チケットを変える(`giving` の鍵を持って呼ぶ)
+/// 「どこでも」を付けるときに残す、origin の GitHub の名前と番号(分からなければ無し)
+pub(super) type Origin = (Option<String>, Option<u64>);
+
+/// チケットを変える(`giving` の鍵を持って呼ぶ)。`origin` は、鍵の外で先に聞いたもの([`github_for`])
 pub(super) async fn ticket_change(
     core: &Arc<Core>,
     act: TicketAct,
     from: Option<String>,
     screen: bool,
+    origin: Origin,
 ) -> Result<Response> {
     // 役は、待ったあとに見る(待つあいだに、窓口から外れたかもしれないので)
     let who = caller(core, &from).await?;
     let cause = match act {
         TicketAct::Add { .. } => Cause::Written,
         TicketAct::Pick { .. } => Cause::Picked,
-        TicketAct::Edit { .. } => Cause::Edited,
+        TicketAct::Edit { .. } | TicketAct::CloudBack { .. } => Cause::Edited,
         _ => Cause::Unblocked,
     };
     let done = matches!(act, TicketAct::Done { .. });
     // 人が自分で書いた・選んだものは、待っている場面なので、間を空けずに起こす
     let now = who.human() && matches!(act, TicketAct::Add { .. } | TicketAct::Pick { .. });
     let before = ready_ids(core).await?;
-    let res = change(core, act, from, who.clone(), screen).await;
+    let by = taker(&who, &from);
+    let res = change(core, act, from, who.clone(), screen, origin).await;
+    if res.is_ok() {
+        // 当てはまらなくなった未依頼のものを、窓口が出す前に取りやめる。新しく出すかは、裏で決める
+        if let Err(e) = with_tickets(core, move |ts| ts.drop_turns(&by, &Default::default(), None)).await {
+            eprintln!("garenne: クラウドに未依頼のチケットを見直せない: {e:#}");
+        }
+    }
+    // 直したあとの取りやめだけを記録できなかったときも、裏で取りやめる
+    core.wake.placing.notify_one();
     core.touch();
     let res = res?;
     // 窓口が自分で頼んだことでは、窓口を起こさない
@@ -238,12 +260,19 @@ pub(super) async fn ticket_change(
     Ok(res)
 }
 
+/// チケットを変えて、クラウドに頼むのを取りやめることになったときの、取りやめた者。窓口が変えたのでなければ、窓口に知らせる
+fn taker(who: &access::Caller, from: &Option<String>) -> String {
+    let desk = from.clone().filter(|_| who.role() == Some(crate::session::Role::Desk));
+    desk.unwrap_or_else(|| crate::TASK_SENDER.into())
+}
+
 async fn change(
     core: &Arc<Core>,
     act: TicketAct,
     from: Option<String>,
     who: access::Caller,
     screen: bool,
+    origin: Origin,
 ) -> Result<Response> {
     let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     match act {
@@ -251,7 +280,7 @@ async fn change(
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
         }
-        TicketAct::Order { .. } => unreachable!(),
+        TicketAct::Order { .. } | TicketAct::CloudPrompt { .. } | TicketAct::CloudSent { .. } => unreachable!(),
         TicketAct::Leads => {
             let l = leads(core).await?;
             // 窓口が、これを見て待つと決めることがある
@@ -262,9 +291,12 @@ async fn change(
             }
             Ok(Response { ok: true, leads: Some(l), ..Default::default() })
         }
-        TicketAct::Add { title, short, body, change, cwd, priority, after, said } => {
+        TicketAct::Add { title, short, body, change, cwd, priority, after, said, place } => {
             let said = crate::ask::check_note(said)?;
             let state = access::written(&who, said.as_deref())?;
+            if !place.undecided() {
+                access::place_ticket(&who, place)?;
+            }
             let title = check_title(&title, "チケットの題")?;
             let short = short.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             short.as_deref().map(crate::ticket::check_short).transpose()?;
@@ -273,6 +305,7 @@ async fn change(
                 bail!("作業フォルダが絶対パスでない: {cwd}");
             }
             let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(Path::new(&cwd))).await??;
+            let repo = repo.top.to_string_lossy().into_owned();
             let t = Ticket {
                 id: String::new(),
                 title,
@@ -280,7 +313,7 @@ async fn change(
                 short_auto: false,
                 body,
                 change,
-                repo: repo.top.to_string_lossy().into_owned(),
+                repo,
                 priority,
                 after,
                 by: from,
@@ -288,11 +321,18 @@ async fn change(
                 said,
                 routine: None,
                 spare: None,
+                place,
+                github: origin.0,
+                github_id: origin.1,
+                cloud: None,
+                stay: None,
+                returned: false,
                 state,
                 created_ms: 0,
                 moves: Vec::new(),
             };
-            with_tickets(core, move |ts| ts.add(t)).await.map(one)
+            let t = with_tickets(core, move |ts| ts.add(t)).await?;
+            Ok(Response { placed: Some(t.place), ..one(t) })
         }
         TicketAct::Edit { id, mut edit } => {
             edit.title = edit.title.map(|t| check_title(&t, "チケットの題")).transpose()?;
@@ -303,9 +343,12 @@ async fn change(
                 .change
                 .map(|c| if c.trim().is_empty() { Ok(String::new()) } else { check_title(&c, CHANGE) })
                 .transpose()?;
+            let taker = taker(&who, &from);
+            (edit.github, edit.github_id) = origin;
             let t = with_tickets(core, move |ts| {
                 access::edit_ticket(&who, ts.get(&id)?)?;
-                ts.edit(&id, edit)
+                edit.place.map(|p| access::place_ticket(&who, p)).transpose()?;
+                ts.edit(&taker, &id, edit)
             })
             .await?;
             tell_holder(
@@ -315,7 +358,7 @@ async fn change(
                 &format!("チケット {} が書き直された。`garenne ticket show {}` で読む。", t.id, t.id),
             )
             .await;
-            Ok(one(t))
+            Ok(Response { placed: Some(t.place), ..one(t) })
         }
         TicketAct::Pick { id, said, seen } => {
             let said = crate::ask::check_note(said)?;
@@ -411,6 +454,20 @@ async fn change(
             .await;
             Ok(one(t))
         }
+        TicketAct::CloudBack { id, why } => {
+            access::cloud_ticket(&who)?;
+            let why = crate::ask::check_note(Some(why))?.context("手元に戻すわけを、1行で書く(--why)")?;
+            let back = with_tickets(core, move |ts| {
+                let handed = ts.get(&id)?.asked();
+                ts.bring_back(&id, from, why).map(|(t, session)| (t, session, handed))
+            });
+            let (t, let_go, handed) = back.await?;
+            // 立てたあと、番号を書く前に戻すと、止めるものが分からないまま、手元でも始まる
+            let hint = (handed && let_go.is_none()).then(|| {
+                "頼む文は、もう渡してある。その文でクラウドのセッションを立てていれば、手元と二重になるので、先に止める".into()
+            });
+            Ok(Response { let_go, hint, ..one(t) })
+        }
         TicketAct::Give { id, task, why, said } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
             let (old, asked) = givable(core, &who, &id, said.as_deref()).await?;
@@ -487,6 +544,7 @@ async fn change(
                     if old.state == State::Todo { "、人の言葉が記録に無い" } else { old.state.label() }
                 );
             }
+            not_in_cloud(&old)?;
             if !waiting.is_empty() {
                 bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
             }
@@ -592,7 +650,45 @@ async fn change(
                 &format!("チケット {id} は、タスク {task} に移った。手を付けていれば、止めて様子を伝える。"),
             )
             .await;
-            Ok(Response { tickets: Some(vec![t]), ..res })
+            // 担当を記録する前に始まっていたら、そのときは頼んだ人を見つけられていないので、ここで知らせる
+            if let Some(lead) = res.session.clone() {
+                let id = lead.clone();
+                if with_sessions(core, move |s, _| Ok(s.get(&id).is_some_and(|r| r.stage.is_none()))).await? {
+                    tell_begun(core, &lead).await;
+                }
+            }
+            let stage = stage_of(core, res.session.as_deref()).await;
+            Ok(Response { tickets: Some(vec![t]), stage, ..res })
+        }
+    }
+}
+
+/// セッション `id` が動いていて、まだ最初の頼みを受け取っていないなら、その段
+pub(super) async fn stage_of(core: &Arc<Core>, id: Option<&str>) -> Option<crate::session::Stage> {
+    let id = id?.to_string();
+    let rec = with_sessions(core, move |s, _| Ok(s.get(&id).cloned())).await.ok()??;
+    let stage = rec.stage?;
+    // 始まる前に終わったものは、待っても始まらない
+    agent_running(core, &rec).await.unwrap_or(true).then_some(stage)
+}
+
+/// リード `lead` が最初の頼みを受け取ったことを、チケットを渡したセッションに、チケットごとに1回だけ知らせる(人が画面や外の
+/// ターミナルで始めたものは、一覧に出るので知らせない)
+pub(super) async fn tell_begun(core: &Arc<Core>, lead: &str) {
+    let me = lead.to_string();
+    let given = with_tickets(core, move |ts| {
+        let mine = |t: &&Ticket| t.assignee().is_some_and(|a| a.lead.as_ref() == Some(&me));
+        let by = |t: &Ticket| Some((t.moves.last()?.by.clone()?, t.id.clone(), t.title.clone()));
+        Ok(ts.all().into_iter().filter(mine).filter_map(by).collect::<Vec<_>>())
+    })
+    .await;
+    for (by, ticket, title) in given.unwrap_or_default() {
+        if by == lead || by == crate::TASK_SENDER {
+            continue;
+        }
+        let body = format!("「{title}」のリードが、最初の頼みを受け取って始まった。");
+        if let Err(e) = super::deliver::core_notify_once(core, &by, body, format!("begun:{lead}:{ticket}")).await {
+            eprintln!("garenne: リードが始まったことを {by} に知らせられない: {e:#}");
         }
     }
 }
@@ -656,6 +752,24 @@ async fn merged_pr(core: &Arc<Core>, id: &str, pr: String) -> Result<String> {
     .await?
 }
 
+/// 「どこでも」を付ける頼み `act` で、チケットに残す GitHub のリポジトリ(github.com のものでないか、聞けなければ無し。付け直すまで、クラウドには
+/// 頼まない)
+async fn github_for(core: &Arc<Core>, act: &TicketAct, from: &Option<String>) -> Result<Origin> {
+    use crate::cloud::Where::Anywhere;
+    let dir = match act {
+        TicketAct::Add { cwd, place: Anywhere, .. } => PathBuf::from(cwd),
+        TicketAct::Edit { id, edit } if edit.place == Some(Anywhere) => PathBuf::from(get(core, id).await?.repo),
+        _ => return Ok(Origin::default()),
+    };
+    access::place_ticket(&caller(core, from).await?, Anywhere)?;
+    let look = move || {
+        let name = crate::github::on_github(&dir).ok();
+        let id = name.as_deref().and_then(|n| Some(crate::github::identify(&dir, n).ok()?.0));
+        (name, id)
+    };
+    Ok(tokio::task::spawn_blocking(look).await?)
+}
+
 /// `Ticket::change` の、断るときの呼び名
 const CHANGE: &str = "人にとって何が変わるかの文";
 
@@ -668,6 +782,11 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
         Ok((t.clone(), ts.waiting(t)))
     })
     .await?;
+    // 終わったものに、クラウドから戻すことを案内しても、通らない
+    if t.state.closed() {
+        bail!("チケット {id} は、もう{}", t.state.label());
+    }
+    not_in_cloud(&t)?;
     let asked = !who.human() && scope_of(core, Kind::StartTodo, &t.repo).await? == Level::Ask;
     match t.state {
         State::Todo if asked => {
@@ -676,12 +795,35 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
         State::Todo => {}
         State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,
         State::Candidate => bail!("チケット {id} は候補。人が選ぶ(`garenne ticket pick`)まで渡せない"),
-        State::Done | State::Cancelled => bail!("チケット {id} は、もう{}", t.state.label()),
+        State::Done | State::Cancelled => unreachable!(),
     }
     if !waiting.is_empty() {
         bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
     }
     Ok((t, asked))
+}
+
+/// クラウドに未依頼か、出してあるものを、手元のリードに渡さない
+fn not_in_cloud(t: &Ticket) -> Result<()> {
+    let Some(o) = &t.cloud else { return Ok(()) };
+    let now = match &o.ran.sent {
+        _ if o.turn() => "クラウドに未依頼(これから頼む)な",
+        Some(_) => "クラウドに依頼済みな",
+        None => "クラウドに頼む文を渡した(セッションの番号は、まだ書かれていない)",
+    };
+    bail!(
+        "チケット {0} は、{now}ので、手元のリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
+        t.id
+    );
+}
+
+/// 外で付いた番号や名前。空白を含まない1行にする
+fn check_name(s: String, what: &str) -> Result<String> {
+    let s = check_title(&s, what)?;
+    if s.starts_with('-') || s.contains(char::is_whitespace) {
+        bail!("{what}に、空白は使えず、「-」で始められない");
+    }
+    Ok(s)
 }
 
 /// リードに渡す文
@@ -729,6 +871,7 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
     let mut tasks = Vec::new();
     for t in open_tasks(core).await? {
         let running = contact_lead(core, &t).await.is_some();
+        let stage = if running { stage_of(core, t.lead.as_deref()).await } else { None };
         let (c, lead) = (core.clone(), t.lead.clone());
         let (dir, start) = (t.worktree.clone(), t.start.clone());
         let (unread, files) = tokio::task::spawn_blocking(move || {
@@ -747,8 +890,9 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
         })
         .await?;
         tasks.push(LeadView {
-            free: running && !task_busy(core, &t).await,
+            free: running && stage.is_none() && !task_busy(core, &t).await,
             running,
+            stage,
             unread,
             tickets,
             files,
@@ -766,7 +910,8 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
             lead: t.lead,
         });
     }
-    let ready: Vec<Ticket> = with_tickets(core, |t| Ok(t.ready().into_iter().cloned().collect())).await?;
+    let list = |v: Vec<&Ticket>| v.into_iter().cloned().collect::<Vec<_>>();
+    let (ready, cloud) = with_tickets(core, move |t| Ok((list(t.ready()), list(t.unsent())))).await?;
     let mut overlaps = Vec::new();
     for r in &ready {
         let text = format!("{}\n{}", r.title, r.body.as_deref().unwrap_or(""));
@@ -782,7 +927,7 @@ async fn leads(core: &Arc<Core>) -> Result<Leads> {
     // タスクを2つ持つリードも、1人と数える
     let running = tasks.iter().filter(|t| t.running).filter_map(|t| t.lead.as_ref());
     let running = running.collect::<std::collections::BTreeSet<_>>().len() as u32;
-    Ok(Leads { max, running, tasks, ready, room, overlaps })
+    Ok(Leads { max, running, tasks, ready, room, overlaps, cloud })
 }
 
 /// 分けた元 `start` から、ブランチで変えているファイル

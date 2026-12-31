@@ -496,6 +496,9 @@ pub enum Op {
     // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
+    // Begun も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)が、最初の頼みを受け取った(Claude Code の mod と Codex の hook が送る。2回めからは何もしない)
+    Begun,
     // Subagents も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)の中で、いま動いている副エージェントの全部(Claude Code の mod が、変わるたびに送る)
     Subagents { report: crate::subagents::Report },
@@ -672,6 +675,9 @@ pub struct Response {
     /// SetRole と Start の答え:窓口を付けたときに、窓口から外れたセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unassigned: Option<String>,
+    /// 立てた・知らせを置いた相手が、まだ最初の頼みを受け取っていないなら、その段(Start・Ticket の Start・Notify の答え)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::session::Stage>,
     /// Adopt の答え:本物に付ける引数(mod や hook)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -726,6 +732,12 @@ pub struct Response {
     /// どのチケットのものとして記録したか(前の版の本体は返さないので、指したのに無ければ、記録されていない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// Ticket の Add・Edit の答え:どこでできるかを、こう記録した(前の版の本体は返さないので、指したのに違えば、記録されていない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<crate::cloud::Where>,
+    /// Ticket の CloudBack の答え:手放した、クラウドのセッションの番号(本体からは止められない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_go: Option<String>,
     /// 頼んだ人に見せる一言(タスクを2つ持つときの、どちらのこととして扱ったか・どのチケットのものかの付け方)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,

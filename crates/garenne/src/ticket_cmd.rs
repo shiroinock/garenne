@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
+use garenne::cloud::Where;
 use garenne::proto::{Op, Response};
 use garenne::ticket::{Edit, Leads, Priority, State, Ticket, TicketAct};
 use garenne::{client, visible, visible_line};
@@ -37,6 +38,10 @@ pub enum TicketCmd {
         /// 着手してよいと人が言った言葉(窓口が添える)。人が実際に言った言葉を写す。言われていないのに添えない
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
+        /// どこでできるか。mac:この Mac が要る(画面・Xcode・人のファイルなど)、anywhere:どこでもできる(Linux で試せる。付け
+        /// られるのは人と窓口だけ)。anywhere で、公開のリポジトリの未着手のものは、本体が「クラウドに未依頼」にし、窓口に知らせる
+        #[arg(long, value_enum, default_value = "undecided", hide_default_value = true, value_name = "どこ")]
+        place: Where,
     },
     /// 一覧(状態・優先度・リポジトリ・題と担当・ID)
     List {
@@ -74,6 +79,37 @@ pub enum TicketCmd {
         /// 先に済ませるチケットを無くす
         #[arg(long)]
         no_after: bool,
+        /// どこでできるか(`add` と同じ)。決まっていないに戻すなら undecided
+        #[arg(long, value_enum, value_name = "どこ")]
+        place: Option<Where>,
+    },
+    /// クラウドに未依頼のチケットを、クラウドのセッションに頼む文にして出す(セッションは立てない)
+    ///
+    /// 頼むかどうかは本体が決め、「クラウドに未依頼」にして窓口に知らせる。窓口は、この文でセッションを立て、--sent で番号と
+    /// ブランチを書く(「クラウドに依頼済み」になる)。どちらのときも、公開のリポジトリか・上限・任せる範囲の表を、その場で
+    /// 確かめ直す(文を渡したあとの --sent は、確かめられなくても書く)。頼まないなら --back で手元に戻す(どこでできるかを付け直すまで、また未依頼にはならない)。使えるのは人と窓口
+    #[command(verbatim_doc_comment)]
+    Cloud {
+        id: String,
+        /// 立てたセッションの番号を書く
+        #[arg(long, value_name = "番号", requires = "branch")]
+        sent: Option<String>,
+        /// そのセッションが使うブランチの名前
+        #[arg(long, value_name = "名前", requires = "sent")]
+        branch: Option<String>,
+        /// 始めてよいと人が言った言葉(任せる範囲の表で、始める前に人に聞くことにしてあるときに、頼む文を取るときと --sent のときに
+        /// 要る)
+        #[arg(long, value_name = "言われたこと", conflicts_with = "back")]
+        human: Option<String>,
+        /// 前に渡した頼む文を、もう一度出す(前の文でセッションを立てていないと分かっているときだけ)
+        #[arg(long, conflicts_with_all = ["sent", "back"])]
+        again: bool,
+        /// 取りやめて、手元に戻す(もう立てたセッションは止まらないので、別に止める)
+        #[arg(long, conflicts_with = "sent", requires = "why")]
+        back: bool,
+        /// 手元に戻すわけ(1行。記録に残る)
+        #[arg(long, requires = "back")]
+        why: Option<String>,
     },
     /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
     /// 人が決める
@@ -188,25 +224,27 @@ fn first(res: Response) -> Result<Ticket> {
 
 pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     match cmd {
-        TicketCmd::Add { title, short, body, change, priority, after, cwd, human } => {
+        TicketCmd::Add { title, short, body, change, priority, after, cwd, human, place } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
-            let t = first(
-                ask(
-                    sock,
-                    TicketAct::Add {
-                        title,
-                        short,
-                        body: crate::description(body)?,
-                        change,
-                        cwd,
-                        priority,
-                        after,
-                        said: human,
-                    },
-                )
-                .await?,
-            )?;
+            let res = ask(
+                sock,
+                TicketAct::Add {
+                    title,
+                    short,
+                    body: crate::description(body)?,
+                    change,
+                    cwd,
+                    priority,
+                    after,
+                    said: human,
+                    place,
+                },
+            )
+            .await?;
+            // 付けなければ、前の版でも「決まっていない」になる
+            check_place(&res, Some(place).filter(|p| !p.undecided()));
+            let t = first(res)?;
             if t.state == State::Todo && t.by.is_some() && t.said.is_none() {
                 eprintln!(
                     "garenne: 本体が前の版なので、着手してよいという人の言葉を記録していない。新しい版の本体に替えると、\
@@ -242,13 +280,42 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 print_ticket(t, &waiting(t, &list), &Names::load(sock, Some(&list)).await?);
             }
         }
-        TicketCmd::Edit { id, title, short, body, change, priority, after, no_after } => {
+        TicketCmd::Edit { id, title, short, body, change, priority, after, no_after, place } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, short, body: crate::description(body)?, change, priority, after };
+            let edit = Edit {
+                title,
+                short,
+                body: crate::description(body)?,
+                change,
+                priority,
+                after,
+                place,
+                ..Default::default()
+            };
             if edit == Edit::default() {
-                bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after)");
+                bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after・--place)");
             }
-            ask(sock, TicketAct::Edit { id, edit }).await?;
+            check_place(&ask(sock, TicketAct::Edit { id, edit }).await?, place);
+        }
+        TicketCmd::Cloud { id, sent, branch, human, again, back, why } => {
+            match (sent.zip(branch), why.filter(|_| back)) {
+                (Some((session, branch)), _) => {
+                    ask(sock, TicketAct::CloudSent { id, session, branch, said: human }).await?;
+                }
+                (None, Some(why)) => {
+                    let res = ask(sock, TicketAct::CloudBack { id, why }).await?;
+                    tell_running(res.let_go);
+                    if let Some(h) = res.hint {
+                        eprintln!("garenne: {}", visible_line(&h));
+                    }
+                }
+                (None, None) => {
+                    let text = ask(sock, TicketAct::CloudPrompt { id, said: human, again }).await?.text;
+                    let text = text.context("本体が、頼む文を返さなかった")?;
+                    warn_local_paths(&text);
+                    print!("{}", visible(&text));
+                }
+            }
         }
         TicketCmd::Pick { id, human } => {
             let t = first(ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?)?;
@@ -313,7 +380,18 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 TicketAct::Start { id, why, said: human, base, name, agent, named, model, effort, env, cols, rows };
             let res = ask(sock, act).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
-            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {})", visible_line(&t.title), visible(&t.branch));
+            let at = match res.stage {
+                // 人には、知らせを置く先が無い
+                Some(s) if client::caller_session().is_none() => {
+                    format!("。{}。始まったかは `garenne ticket leads` で見る", s.text())
+                }
+                Some(s) => format!("。{}。始まったら知らせを置く(`garenne inbox` で読める)", s.text()),
+                None => String::new(),
+            };
+            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {}){at}", visible_line(&t.title), visible(&t.branch));
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible_line(h));
+            }
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {
@@ -324,10 +402,46 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             ask(sock, act).await?;
         }
         TicketCmd::Cancel { id, human } => {
-            ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?;
+            let t = first(ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?)?;
+            tell_running(t.cloud.and_then(|o| o.ran.sent));
         }
     }
     Ok(())
+}
+
+/// どこでできるかを `want` にと頼んだのに、そう記録したと答えていなければ、言う(前の版の本体は、読み飛ばして成功を返す)
+fn check_place(res: &Response, want: Option<Where>) {
+    if want.is_some() && res.placed != want {
+        eprintln!("garenne: 本体が前の版なので、どこでできるかを記録していない。新しい版の本体に替えてから付け直す");
+    }
+}
+
+/// 立てたセッションは、本体からは止められない
+fn tell_running(session: Option<String>) {
+    if let Some(s) = session {
+        eprintln!("garenne: クラウドのセッション {} は止めていない。動いていれば、別に止める", visible_line(&s));
+    }
+}
+
+/// 頼む文に、クラウドには無い手元のパスがあれば、そう言う
+fn warn_local_paths(text: &str) {
+    let paths: Vec<_> = garenne::cloud::local_paths(text).into_iter().map(visible_line).collect();
+    if !paths.is_empty() {
+        eprintln!(
+            "garenne: 手元のパスが入っている。クラウドには無いので、要る中身を説明に書くか、手元に戻す: {}",
+            paths.join("・")
+        );
+    }
+}
+
+/// クラウドに未依頼か、依頼済みかの一言
+fn cloud_note(t: &Ticket) -> Option<String> {
+    let o = t.cloud.as_ref()?;
+    Some(match &o.ran.sent {
+        None if o.handed_ms.is_some() => "クラウドに未依頼(頼む文は渡した)".into(),
+        None => "クラウドに未依頼".into(),
+        Some(s) => format!("クラウドに依頼済み:{}", visible_line(s)),
+    })
 }
 
 /// 先に済ませるもののうち、残っているもの
@@ -406,6 +520,13 @@ fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
     if let Some(a) = t.spare {
         notes.push(format!("{} の余った枠で", a.name()));
     }
+    if !t.state.closed() {
+        notes.push(match t.place {
+            Where::Undecided => "どこでできるかは決まっていない".into(),
+            p => p.label().into(),
+        });
+        notes.extend(cloud_note(t));
+    }
     let notes = if notes.is_empty() { String::new() } else { format!("({})", notes.join("、")) };
     println!(
         "{}\t{}\t{}\t{}{notes}\t{}",
@@ -434,6 +555,16 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
     }
     if let Some(a) = t.spare {
         println!("枠: {} の週の枠が余りそうなので書いた(新しいリードは {} で立てる)", a.name(), a.name());
+    }
+    println!("どこでできるか: {}", t.place.label());
+    if let Some(o) = &t.cloud {
+        println!("クラウド: {}", cloud_note(t).unwrap_or_default());
+        if let Some(b) = &o.branch {
+            println!("  ブランチ: {}", visible_line(b));
+        }
+        println!("  理由: {}", visible_line(&o.ran.why));
+    } else if let Some(s) = t.stay.as_ref().filter(|_| t.state == State::Todo) {
+        println!("クラウド: 出さない({})", visible_line(&s.why));
     }
     if !t.after.is_empty() {
         let left =
@@ -476,9 +607,10 @@ fn print_leads(l: &Leads, names: &Names) {
         }
     }
     for t in &l.tasks {
-        let state = match (t.running, t.free) {
-            (false, _) => "動いていない",
-            (_, true) => "手が空いている",
+        let state = match (t.running, t.stage, t.free) {
+            (false, _, _) => "動いていない",
+            (_, Some(s), _) => s.text(),
+            (_, _, true) => "手が空いている",
             _ => "作業中",
         };
         // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
@@ -509,5 +641,12 @@ fn print_leads(l: &Leads, names: &Names) {
             let files: Vec<_> = o.files.iter().map(|f| visible_line(f)).collect();
             println!("  重なりそう: {}のリードが {} を変えている", names.task(&o.task), files.join("・"));
         }
+    }
+    if !l.cloud.is_empty() {
+        println!(
+            "\nクラウドに未依頼のチケット: {} 件(手元のリードには渡さない。`garenne ticket cloud <ID>`)",
+            l.cloud.len()
+        );
+        l.cloud.iter().for_each(|t| print_line(t, &[], names));
     }
 }

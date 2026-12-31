@@ -20,6 +20,7 @@ fn codex_session_gets_queued_nudges() {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -162,6 +163,77 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     assert_eq!(codex_log(&dir, 2).len(), 2);
 }
 
+fn session(l: &Launcher, id: &str) -> serde_json::Value {
+    l.sessions().into_iter().find(|s| s["id"] == id).unwrap()
+}
+
+/// `garenne sessions` の、`id` の様子の列
+fn shown_state(l: &Launcher, id: &str) -> String {
+    let list = ok(&l.cli(&["sessions"]));
+    let line = list.lines().find(|l| l.starts_with(id)).unwrap().to_string();
+    line.split('\t').nth(3).unwrap().to_string()
+}
+
+#[test]
+fn a_session_is_not_running_before_its_first_prompt() {
+    let mut l = Launcher::with_codex_queue();
+    let id = ok(&l.cli(&["start", "codex", "--role", "implement"])).trim().to_string();
+    let hook = |l: &Launcher, args: &[&str], input: &str| {
+        let f = l.core.dir.join("hook.json");
+        std::fs::write(&f, input).unwrap();
+        ok(&l.cli_from(Some(&id), args, std::fs::File::open(&f).unwrap()));
+    };
+    // プロセスはあるが、エージェントが始まったかは分からない
+    assert_eq!(shown_state(&l, &id), "not-begun");
+    assert_eq!(session(&l, &id)["stage"], "spawned");
+    // エージェントが始まっても、最初の頼みを受け取るまでは、まだ
+    hook(&l, &["codex", "session-start"], r#"{"session_id":"t-b","source":"startup"}"#);
+    assert_eq!(session(&l, &id)["stage"], "ready");
+    assert_eq!(shown_state(&l, &id), "not-begun");
+    // 本体が起動し直しても、同じ
+    l.crash_and_restart();
+    assert_eq!(session(&l, &id)["stage"], "ready");
+    // 最初の頼みの hook が届かなかった(本体が立て直し中だった、など)ときも、次の hook で始まったと分かる
+    hook(&l, &["codex", "hook", "post-tool-use"], "{}");
+    assert_eq!(shown_state(&l, &id), "running");
+    hook(&l, &["codex", "hook", "user-prompt-submit"], r#"{"prompt":"やあ"}"#);
+    assert_eq!(shown_state(&l, &id), "running");
+    // 会話が始まり直しても、本体が起動し直しても、戻らない
+    hook(&l, &["codex", "session-start"], r#"{"session_id":"t-c","source":"clear"}"#);
+    l.crash_and_restart();
+    assert_eq!(shown_state(&l, &id), "running");
+    assert!(session(&l, &id)["stage"].is_null());
+}
+
+#[test]
+fn a_notice_to_a_session_that_has_not_begun_says_so() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let send = || {
+        let o = l.cli_as(Some("lead"), &["notify", "--to", &id, "x"]);
+        ok(&o);
+        String::from_utf8(o.stderr).unwrap()
+    };
+    let said = send();
+    assert!(said.contains("まだ始まっていない"), "{said}");
+    // 知らせは置いてある
+    assert_eq!(session(&l, &id)["status"]["arrived"], 1);
+    ok(&l.cli_as(Some(&id), &["turn", "begun"]));
+    let said = send();
+    assert!(!said.contains("まだ始まっていない"), "{said}");
+    // 始まる前に終わったものは、待っても始まらないので、そうは言わない
+    let dead = ok(&l.cli(&["start", "claude", "--role", "implement", "exit-soon"])).trim().to_string();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while session(&l, &dead)["state"] == "running" {
+        assert!(Instant::now() < deadline, "終わらない");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(session(&l, &dead)["stage"], "spawned");
+    let o = l.cli_as(Some("lead"), &["notify", "--to", &dead, "x"]);
+    ok(&o);
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("まだ始まっていない"), "{o:?}");
+}
+
 /// 権限の要る操作の hook が、道具 `tools` の順に来たあと、セッションの様子が `want` になるのを待って返す。`reviewer` は、Codex が会話の記録に書く、審査する側
 fn after_requests_reviewed_by(reviewer: &str, tools: &[&str], want: &str) -> serde_json::Value {
     let l = Launcher::new();
@@ -207,4 +279,119 @@ fn a_request_a_person_reviews_is_waiting() {
     let a = after_requests_reviewed_by("user", &["Bash"], "blocked");
     assert_eq!(a["kind"], "permission", "{a}");
     assert_eq!(a["msg"], "Bash: gh pr checks --watch");
+}
+
+/// Codex の設定を `config` にした本体と、中のリポジトリと、Codex を立てる頼み方
+struct Trust {
+    l: Launcher,
+    home: std::path::PathBuf,
+    repo: std::path::PathBuf,
+}
+
+impl Trust {
+    fn new(name: &str, config: &str) -> Self {
+        let home = std::env::temp_dir().join(format!("garenne-codex-home-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let l = Launcher::with_env(&[("CODEX_HOME", home.to_str().unwrap())]);
+        let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
+        Trust { l, home, repo }
+    }
+
+    fn start(&self, who: Option<&str>) -> Output {
+        let env = [("CODEX_HOME", self.home.to_str().unwrap())];
+        self.l.cli_at(&self.repo, who, &["start", "codex", "--role", "implement"], &env)
+    }
+
+    fn asks(&self) -> Vec<serde_json::Value> {
+        serde_json::from_str(&ok(&self.l.cli(&["asks", "--json"]))).unwrap()
+    }
+
+    fn codexes(&self) -> usize {
+        self.l.sessions().iter().filter(|s| s["agent"] == "codex").count()
+    }
+}
+
+impl Drop for Trust {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+#[test]
+fn an_untrusted_folder_is_asked_before_starting_codex() {
+    let t = Trust::new("asked", "[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n");
+    let desk = ok(&t.l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let refused = |o: Output| {
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(!o.status.success() && err.contains("まだ信用していない"), "{err}");
+    };
+    // エージェントが立てるものは、立てずに人に聞く。もう一度頼んでも、質問は増えない
+    refused(t.start(desk_));
+    refused(t.start(desk_));
+    let asks = t.asks();
+    assert_eq!((asks.len(), t.codexes()), (1, 0), "{asks:?}");
+    let q = asks[0]["question"].as_str().unwrap();
+    assert!(q.contains(t.repo.to_str().unwrap()), "{q}");
+    // 人が信用するコマンドは、立てる Codex と同じ設定に書くもの
+    let how = format!("CODEX_HOME='{}' codex -C '{}'", t.home.display(), t.repo.display());
+    assert!(asks[0]["background"].as_str().unwrap().contains(&how), "{asks:?}");
+    // チケットから始めるときも同じ。タスクも枠も作らない
+    let repo = t.repo.to_str().unwrap();
+    let ticket = ok(&t.l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
+    let env = [("CODEX_HOME", t.home.to_str().unwrap())];
+    let begin = ["ticket", "start", &ticket, "--agent", "codex", "--why", "x"];
+    refused(t.l.cli_with(desk_, &begin, &env));
+    assert_eq!((t.asks().len(), ok(&t.l.cli(&["task", "list"]))), (1, String::new()));
+    // 人が立てるものは止めず、画面に答えるよう言う
+    let o = t.start(None);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("立てた画面を開いて答える"), "{o:?}");
+    // 人が信用したら、聞かずに立てる
+    let trusted = format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", t.repo.display());
+    std::fs::write(t.home.join("config.toml"), trusted).unwrap();
+    ok(&t.start(desk_));
+    assert_eq!((t.codexes(), t.asks().len()), (2, 0));
+    // 共有の git の置き場所の名前が .git でなくても、元のフォルダを信用していれば聞かない
+    let bare = t.repo.parent().unwrap().join("bare");
+    std::fs::create_dir(&bare).unwrap();
+    let (from, to) = (t.repo.to_str().unwrap(), bare.join(".bare"));
+    git_in(&bare, &["clone", "--quiet", "--bare", from, to.to_str().unwrap()]);
+    std::fs::write(bare.join(".git"), "gitdir: ./.bare\n").unwrap();
+    git_in(&bare, &["worktree", "add", "--quiet", "--detach", "main"]);
+    let begin = ["start", "codex", "--role", "implement"];
+    refused(t.l.cli_at(&bare.join("main"), desk_, &begin, &env));
+    let trusted = format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", bare.display());
+    std::fs::write(t.home.join("config.toml"), trusted).unwrap();
+    ok(&t.l.cli_at(&bare.join("main"), desk_, &begin, &env));
+}
+
+#[test]
+fn the_core_never_writes_the_codex_trust() {
+    let config = "# 人の設定\n[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n";
+    let t = Trust::new("kept", config);
+    let desk = ok(&t.l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let answer = |choice: &str| {
+        let id = t.asks()[0]["id"].as_str().unwrap().to_string();
+        ok(&t.l.cli_as(desk_, &["answer", &id, choice, "--human", "いいよ"]));
+    };
+    // 「信用した」と答えたら、人の言葉どおりに立てる。設定が変わっていなくても、代わりには書かない
+    assert!(!t.start(desk_).status.success());
+    answer("1");
+    let o = t.start(desk_);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Codex の設定では見つからない"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (0, 1));
+    // ほかのセッションには、その答えは届いていないので、別に聞く。断られたら、聞き直さない
+    let other = ok(&t.l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    assert!(!t.start(Some(&other)).status.success());
+    answer("2");
+    let o = t.start(Some(&other));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Codex では始めない"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (0, 1));
+    assert_eq!(std::fs::read_to_string(t.home.join("config.toml")).unwrap(), config);
+    let files: Vec<_> = std::fs::read_dir(&t.home).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, ["config.toml"]);
 }

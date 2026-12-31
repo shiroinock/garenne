@@ -258,6 +258,9 @@ enum Cmd {
     Records {
         #[arg(long, value_name = "前の版の garenne")]
         compare: Option<std::path::PathBuf>,
+        /// 比べる相手が、前の版でなく新しい版(その版が足したものは言わない)
+        #[arg(long, requires = "compare")]
+        ahead: bool,
         #[arg(long, requires = "compare")]
         json: bool,
     },
@@ -401,7 +404,11 @@ enum Cmd {
     /// 動いている本体が、画面が決めた今の garenne と違う garenne で動いていれば、止めて今の garenne で立て直す
     /// (包んだ画面が、立ち上げたときに呼ぶ)
     #[command(hide = true)]
-    RestartStaleCore,
+    RestartStaleCore {
+        /// 口の版が、この garenne より新しい本体も止める(アプリを前の版に戻すとき)
+        #[arg(long)]
+        newer_too: bool,
+    },
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
@@ -997,6 +1004,8 @@ enum TurnEvent {
     Interrupted,
     /// 人が1行送った(割り込みの待ちを解く)
     HumanLine,
+    /// 最初の頼みを受け取った
+    Begun,
 }
 
 fn main() {
@@ -1446,7 +1455,10 @@ async fn run() -> Result<()> {
                 let all = serde_json::json!({"look": look, "used": look.used(), "limits": limits, "free": free});
                 println!("{}", serde_json::to_string_pretty(&all)?);
             } else {
-                print!("{}", disk::text(&look, &limits, free, garenne::routine::now()));
+                let now = garenne::routine::now();
+                print!("{}", disk::text(&look, &limits, free, now));
+                let (n, ms) = disk::waits_since(&data, now.saturating_sub(14 * 86_400_000));
+                println!("空きが足りずに、重い処理を待たせた(この14日): {n} 回・合わせて {} 分", ms / 60_000);
             }
             return Ok(());
         }
@@ -1472,8 +1484,8 @@ async fn run() -> Result<()> {
             println!("{}", serde_json::to_string(&garenne::records::shapes())?);
             return Ok(());
         }
-        Cmd::Records { compare: Some(old), json } => {
-            let a = garenne::records::ask(old);
+        Cmd::Records { compare: Some(old), ahead, json } => {
+            let a = garenne::records::ask(old, *ahead);
             // 読み手が途中で閉じても(`| head -1` など)、「戻せる」の 0 で終わらない
             if a.verdict.code() != 0 {
                 garenne_pty::fail_if_stdout_closes();
@@ -1481,7 +1493,7 @@ async fn run() -> Result<()> {
             if *json {
                 println!("{}", serde_json::to_string_pretty(&a)?);
             } else {
-                garenne::records::print(&a);
+                garenne::records::print(&a, *ahead);
             }
             std::process::exit(a.verdict.code());
         }
@@ -1581,9 +1593,15 @@ async fn run() -> Result<()> {
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
         Cmd::Profile { cmd } => return profile(cmd),
-        Cmd::RestartStaleCore => {
+        Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
-            return match client::restart_stale_server(&sock, &data).await {
+            let done = client::restart_stale_server(&sock, &data, *newer_too).await;
+            // 前の版に戻すときは、黙って何もしないで終わると、戻したつもりで元の本体が動き続ける
+            let done = match done {
+                Ok(false) if *newer_too => client::runs_current(&sock, &data).await.map(|_| false),
+                d => d,
+            };
+            return match done {
                 Ok(true) => {
                     println!("立て直した");
                     Ok(())
@@ -1668,6 +1686,15 @@ async fn run() -> Result<()> {
                 CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
             };
             garenne::status::send(st).await;
+            // 最初の頼みを受け取った(2回めからは、本体が何もしない)。頼みが1つだけのセッションでも届くように、道具が
+            // 済んだとき・ターンが終わったときにも送る
+            let begun =
+                matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
+            if begun && client::caller_session().is_some() {
+                let begun = client::request(&sock, Op::Begun);
+                // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;
+            }
             // 窓口なら、人の送信に、本体が作った要約(送り手・種類・件数。本文は入れない)を添える。窓口かと、前に
             // 添えたあと新しく届いたかは、本体が決める。聞けなければ添えない(hook の失敗で Codex を止めないように)
             if matches!(event, CodexHookEvent::UserPromptSubmit)
@@ -1736,7 +1763,7 @@ async fn run() -> Result<()> {
         | Cmd::PtyServe
         | Cmd::Far { .. }
         | Cmd::ShellSetup { .. }
-        | Cmd::RestartStaleCore
+        | Cmd::RestartStaleCore { .. }
         | Cmd::Workflow { .. }
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }
@@ -1770,6 +1797,9 @@ async fn run() -> Result<()> {
             };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
+            if let Some(s) = res.stage {
+                eprintln!("garenne: 知らせは置いたが、相手は{}。読まれるのは、始まってから", s.text());
+            }
             // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
                 println!("{id}");
@@ -1877,6 +1907,7 @@ async fn run() -> Result<()> {
             let op = match event {
                 TurnEvent::Interrupted => Op::Interrupted,
                 TurnEvent::HumanLine => Op::HumanLine,
+                TurnEvent::Begun => Op::Begun,
             };
             client::request(&sock, op).await?;
             Ok(())
@@ -2074,6 +2105,7 @@ async fn run() -> Result<()> {
                     let state = match (s.rec.stopped, s.state.as_str(), s.exit) {
                         (_, "exited", Some(c)) => format!("exited({c})"),
                         (true, "running", _) => "stopping".into(),
+                        (_, "running", _) if s.rec.stage.is_some() => "not-begun".into(),
                         (_, st, _) => st.into(),
                     };
                     let role = s.rec.role.map_or("-", |r| r.name());
@@ -2218,6 +2250,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 visible(&t.branch)
             );
             eprintln!("garenne: リードは {lead}");
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible(h));
+            }
             if !attach {
                 println!("{}", t.id);
                 return Ok(());
@@ -2241,13 +2276,20 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Show { id, json } => {
             let (res, _) = client::request(sock, Op::Task { id }).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            let (res, _) = client::request(sock, Op::Sessions).await?;
+            let lead = res.sessions.unwrap_or_default().into_iter().find(|s| Some(&s.rec.id) == t.lead.as_ref());
+            let stage = lead.filter(|s| s.state == "running").and_then(|s| s.rec.stage);
             if json {
-                println!("{}", serde_json::to_string_pretty(&t)?);
+                let mut v = serde_json::to_value(&t)?;
+                if let (Some(s), Some(o)) = (stage, v.as_object_mut()) {
+                    o.insert("lead_stage".into(), serde_json::to_value(s)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
             }
             // 人に出しているかは、本体が決める(知らせる先がいるかも見るので)
             let (res, _) = client::request(sock, Op::Asks).await?;
-            print_task(&t, &res.quiet.unwrap_or_default());
+            print_task(&t, &res.quiet.unwrap_or_default(), stage);
             Ok(())
         }
         TaskCmd::Pr { cmd } => {
@@ -2496,7 +2538,7 @@ async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskA
     res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
 }
 
-fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
+fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet], stage: Option<garenne::session::Stage>) {
     println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
     println!("題: {}", visible(&t.title));
     if let Some(b) = &t.body {
@@ -2511,7 +2553,8 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
     if let Some(p) = &t.parent {
         println!("親のタスク: {p}");
     }
-    println!("リード: {}", t.lead.as_deref().unwrap_or("-"));
+    let at = stage.map_or(String::new(), |s| format!("({})", s.text()));
+    println!("リード: {}{at}", t.lead.as_deref().unwrap_or("-"));
     if !t.sessions.is_empty() {
         println!("セッション: {}", t.sessions.join(" "));
     }
@@ -2678,18 +2721,16 @@ fn print_flow(t: &garenne::task::TaskRec) {
         println!("  今の段: 役 {}、重さ {}", role.name(), tier.name());
     }
     for r in &f.runs {
-        let what = match r.result {
+        let what = r.on_ci_text().unwrap_or_else(|| match r.result {
             None if f.judging().is_some_and(|(n, _)| n == r.n) => "指摘の判定を待っている",
             None => "動かしている",
-            Some(RunResult::Passed) if !r.on_ci.is_empty() => "手元の分は通った。GitHub でも見る",
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
             Some(RunResult::Void) => "数えない",
-            Some(RunResult::Skipped) if !r.on_ci.is_empty() => "GitHub で見る",
             Some(RunResult::Skipped) => "流さずに通した",
             Some(RunResult::Waived) => "人が進めると決めた",
-        };
+        });
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);

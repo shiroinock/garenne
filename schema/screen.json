@@ -1775,6 +1775,13 @@
           ],
           "description": "まだ終わっていなければ無し"
         },
+        "result_text": {
+          "description": "`result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "started_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -2573,6 +2580,17 @@
           ],
           "description": "人が付けた役"
         },
+        "stage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Stage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない\nので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める"
+        },
         "started_ms": {
           "format": "uint64",
           "minimum": 0,
@@ -2755,6 +2773,21 @@
         "tasks"
       ],
       "type": "object"
+    },
+    "Stage": {
+      "description": "最初の頼みを受け取るまでの段",
+      "oneOf": [
+        {
+          "const": "spawned",
+          "description": "プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある。Codex は、最初の頼みを受け取るまで\n何も届けないので、入力欄が開いて待っていても、これのまま)",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "エージェントが始まり、最初の頼みを待っている",
+          "type": "string"
+        }
+      ]
     },
     "Status": {
       "description": "宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数\n(済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち",

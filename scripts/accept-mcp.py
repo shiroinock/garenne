@@ -4,9 +4,9 @@
 import json, os, subprocess, sys, tempfile
 
 BIN = sys.argv[1]
-ALWAYS = {"ask_human", "notify_desk"}
+ALWAYS = {"ask_human", "ask_permission", "notify_desk"}
 LATER = {"read_inbox", "show_task", "plan_pr", "show_ticket", "list_tickets", "add_ticket", "finish_ticket", "finish_step", "show_scope"}
-REQUIRED = {"ask_human": {"question", "choices", "background", "blocks"}, "notify_desk": {"kind", "body"}}
+REQUIRED = {"ask_human": {"question", "choices", "background", "blocks"}, "ask_permission": {"target", "what", "reasons", "if_yes", "if_no", "silence", "change", "harm"}, "notify_desk": {"kind", "body"}}
 KINDS = {"info", "report", "question"}
 # 人だけの操作・長く動くもの。道具の名前にも、入力の欄の名前にも出さない
 FORBIDDEN_TOOLS = ("answer", "routine", "queue", "scope_set", "set_scope", "merge", "permit_grant")
@@ -61,7 +61,7 @@ check("tools" in r.get(1, {}).get("result", {}).get("capabilities", {}), "initia
 tools = {t["name"]: t for t in r.get(2, {}).get("result", {}).get("tools", [])}
 check(ALWAYS | LATER <= set(tools), f"決めた道具が全部ある(無いもの: {sorted((ALWAYS | LATER) - set(tools))})")
 always = {n for n, t in tools.items() if (t.get("_meta") or {}).get("anthropic/alwaysLoad") is True}
-check(always - {"ask_permission"} == ALWAYS, f"いつも読み込むのは {sorted(ALWAYS)}(と、あとで足す ask_permission)だけ(いま: {sorted(always)})")
+check(always == ALWAYS, f"いつも読み込むのは {sorted(ALWAYS)} だけ(いま: {sorted(always)})")
 size = sum(len(json.dumps({k: tools[n].get(k) for k in ("name", "description", "inputSchema")}, ensure_ascii=False)) for n in always)
 check(bool(always) and size <= LIMIT, f"いつも読み込む分が {LIMIT} 字以内(いま {size})")
 check(bool(tools) and not [n for n in tools if any(w in n for w in FORBIDDEN_TOOLS)], "人だけの操作と、長く動くものが、道具に無い")
@@ -73,7 +73,7 @@ for n, want in REQUIRED.items():
 kind = tools.get("notify_desk", {}).get("inputSchema", {}).get("properties", {}).get("kind", {})
 check(set(kind.get("enum") or []) == KINDS, f"notify_desk の kind は {sorted(KINDS)} から選ぶ")
 
-full = {"ask_human": {"question": "どちらにするか", "choices": ["左", "右"], "background": "理由", "blocks": "見た目"}, "notify_desk": {"kind": "report", "body": "x"}}
+full = {"ask_human": {"question": "どちらにするか", "choices": ["左", "右"], "background": "理由", "blocks": "見た目"}, "ask_permission": {"target": "古いフォルダ", "what": "消す", "reasons": ["消すこと"], "if_yes": "消す", "if_no": "残す", "silence": "wait", "change": "空きが増える", "harm": "無い"}, "notify_desk": {"kind": "report", "body": "x"}}
 calls, want = [], {}
 i = 10
 for n, args in full.items():

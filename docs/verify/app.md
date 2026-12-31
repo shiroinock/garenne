@@ -21,7 +21,8 @@ GhosttyKit は、元のチェックアウトにあるものを使う(git は無�
 デバッグのビルドには、自分で操作して窓を撮る試しの手順(`app/Sources/Garenne/Panes.swift` の `SelfTest`)が入っている。
 
 - 画面は自分の窓を自分で撮る(`app/Sources/WindowShot`)ので、画面収録の許可は要らない。許可を求める窓が出たら、許可せずに、何が求めたかを note に書く。
-- **試しは、人の画面に1度も出さない。** 窓は作ったときから壁紙の後ろに置かれ、アプリは手前に来られず、キー・カーソル・音・クリップボードも人から取らない(`app/Sources/Backstage`)。見えないところにあっても、窓は撮れる。`GARENNE_SELFTEST` を付け忘れても、エージェントが立てたデバッグのビルドは、同じように裏で動く。
+- **試しは、人の画面に1度も出さない。** 窓は作ったときから壁紙の後ろに置かれ、アプリは手前に来られず、キー・カーソル・音・クリップボードも人から取らない(`app/Sources/Backstage`)。見えないところにあっても、窓は撮れる。`GARENNE_SELFTEST` を付け忘れても、エージェントが立てたデバッグのビルドは、同じように裏で動こうとし、音を止める部品が無いので、窓を作る前に終わる。
+- **音も鳴らさない。** macOS の警告音は、AppKit のいろいろな所(受け手のいないキー・使えない状態のメニューのキーなど)から鳴るので、最後に通る関数を差し替える部品(`app/Sources/Hush`)を、`verify.sh app` がアプリに読み込ませる。鳴らそうとしたところは、記録に `BACKSTAGE 止めた 音 …` と、どこから呼んだかを付けて残り、`verify.sh app` の終わりに出る。だれも受けないキーを試しが送っている手がかりになる。人が使う Garenne.app には入らない
 - `verify.sh app` は、裏にいるかを外から見張る(`trialwatch`。10ms ごと)。窓が壁紙より前に来るか、手前のアプリになると、その場で試しを止め、`WATCH BAD` を出して落ちる。**落ちたら流し直さず、窓口に上げる。** 前に出るところを足したときは、`Backstage` で止める。`BACKSTAGE 止めた <道>` は、止めたところの記録で、不具合ではない。
 - 動かす Mac の違いで結果が変わらないように、窓は、画面より大きくても頼んだ大きさにし、動きは減らさない(`Backstage` の `machine`)。もとの値は、記録の `BACKSTAGE この Mac:` に出る。
 - ものを引く動きは、試しのあいだ、始まらない(`Backstage` の `holdDrags`)。引き始めは `Backstage.onDrag` で受け取る。`SELFTEST BAD 本物の引く動きが始まるところだった` が出たら、止める道が足りない(窓は出ていない)ので、`holdDrags` に足す。引く動きの通り道は macOS の版で変わるので、まだ見ていない版の Mac では、引かずに落ちる。GitHub の Mac で `kanban` が通ったら、`Backstage` の `seen` に版を足す。
@@ -64,7 +65,7 @@ scripts/verify.sh app <置き場> asks 16
 | `image` | ビューワーの画像の拡大・縮小(見本は自分で作る) | `SELFTEST done`。`SELFTEST BAD` が無い。ピンチは合成した出来事で確かめ、窓をマウスの下に動かす。`SELFTEST skip` ならピンチは確かめられていない |
 | `viewer` | ビューワーのツリーと、種類ごとの表示 | `SELFTEST done`。先に、見るファイル(`a.swift` を含む)を `$G/files/` に置く。秒は 80 |
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
-| `detach` | デタッチして戻す | コードの `detach()` を見る |
+| `detach` | デタッチして戻す | コードの `detach()` を見る。並びが読めないときにシェルを止めないことは、1回流したあとで、置き場の `layout.json` を読めない中身に書き替えて、もう1回流し、`kept mark=still-here` が出るのを見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
 
 上の試しは、GitHub の Mac でもまとめて流せる(`kanban-speed` と `prompt` のほか。GitHub の画面の Actions から「App trial」を手で始め、1つか `all` を選ぶ。`scripts/verify-all.sh`)。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。

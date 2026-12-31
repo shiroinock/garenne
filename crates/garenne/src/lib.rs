@@ -13,6 +13,7 @@ pub mod auth;
 pub mod blob;
 mod claude_tmp;
 pub mod client;
+pub mod cloud;
 pub mod codex;
 pub mod codex_gate;
 mod discard;
