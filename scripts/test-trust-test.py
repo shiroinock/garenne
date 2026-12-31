@@ -62,7 +62,7 @@ def ran(i, how, at="2026-12-30T00:00:00Z"):
 
 def job(i, how, name="nix(x86_64-linux)", minutes=10):
     times = {"started_at": "2026-12-30T00:00:00Z", "completed_at": f"2026-12-30T{minutes // 60:02}:{minutes % 60:02}:00Z"}
-    return {"id": i, "conclusion": how, "name": name, **times}
+    return {"id": i, "conclusion": how, "name": name, "runner_name": "r", **times}
 
 
 class Trust(unittest.TestCase):
@@ -139,9 +139,9 @@ class Trust(unittest.TestCase):
         # 自分が落ちて切れたのなら、読めていない。待っていたものが作れなかったことや、取り直して済んだ通信の失敗は、わけにならない
         waited = "error: Cannot build '/nix/store/abc-garenne-portable.drv'.\n       Reason: 1 dependency failed.\n"
         retried = "warning: error: unable to download 'https://x': HTTP error 502; retrying in 300 ms\n"
-        for text in [own, own + waited, retried + own]:
+        resumed = retried.replace("retrying in", "retrying from offset 1048576 in")
+        for text in [own, own + waited, retried + own, retried, resumed]:
             self.assertIsNotNone(trust.read_log(text, "failure").why, text)
-        self.assertIsNotNone(trust.read_log(retried, "failure").why)
         other = trust.read_log(retried + "error: Cannot build '/nix/store/abc-garenne-spec.drv'.\n", "failure")
         self.assertEqual((other.failed_as, other.why), ("other", None))
 
@@ -270,6 +270,11 @@ class Trust(unittest.TestCase):
                 self.assertEqual(sum("/jobs?" in p for p in asked), 2)
                 self.assertEqual(sum(p.endswith("/logs") for p in asked), 1)
                 self.assertEqual(len(trust.load_runs([d])), 2)
+                # やり直している最中の回は、まだ増えるので、毎回聞く
+                rows[0] |= {"conclusion": None, "run_attempt": 2}
+                again()
+                again()
+                self.assertEqual(sum("/jobs?" in p for p in asked), 1)
         finally:
             trust.gh = old
 
@@ -277,13 +282,18 @@ class Trust(unittest.TestCase):
         def lost(_):
             raise subprocess.CalledProcessError(1, "gh", stderr=b"HTTP 410")
 
-        main, good = [ran(1, "success", FIRST)], job(11, "success")
+        lost_of = lambda i: lambda path: lost(path) if f"/{i}/" in path else ci_log(a="ok")  # noqa: E731
+        main, good, stop = [ran(1, "success", FIRST)], job(11, "success"), job(21, "cancelled", minutes=5)
+        # 動かす機械が決まる前に止められたジョブには、ログが無くてよい
+        n = self.fetched(main, [ran(2, "cancelled")], {1: [good], 2: [stop | {"runner_name": ""}]}, lost_of(21))["numbers"]
+        self.assertEqual((n["unread_logs"]["value"], n["main_failed_rate"]["value"]), (0, 0))
         many = [ran(100 + n, "success") for n in range(trust.MOST)]
         for name, args in [
             ("main で止められた(時間切れかもしれない)", (main, [], {1: [good, job(12, "cancelled", minutes=5)]})),
             ("PR で、上限より長く動いて止められた", (main, [ran(2, "cancelled")], {1: [good], 2: [job(21, "cancelled", minutes=60)]})),
             ("知らない名前のジョブが落ちた", (main, [], {1: [good, job(12, "failure", "new")]})),
             ("ログを取れない", (main, [], {1: [good]}, lost)),
+            ("止められた PR のジョブのログを取れない", (main, [ran(2, "cancelled")], {1: [good], 2: [stop]}, lost_of(21))),
             ("一覧が、期間の頭まで届かない", (main, many, {1: [good]})),
         ]:
             with self.subTest(name):

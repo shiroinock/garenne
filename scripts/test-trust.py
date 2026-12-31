@@ -12,8 +12,8 @@ fetch は、100 回分で GitHub の API を約 3000 回使う(上限は、人�
 
 渡すもの(どれも無くてよい。無いものの数は「分からない」になる)
 - --runs:fetch か repeat が作ったフォルダ。中の runs.json は
-  {"runs": [{"id", "kind": "main|pr|repeat", "label", "system", "tree", "conclusion": "success|failure", "log", "at"}]}
-  (テストの結果を読まないジョブは "only_result": true、取れなかったものは "why" にわけ)
+  {"runs": [{"id", "kind": "main|pr|repeat", "label", "system", "tree", "conclusion": "success|failure|cancelled", "log", "at"}]}
+  (時間切れで止まったものは cancelled にせず、"why" を付ける。テストの結果を読まないジョブは "only_result": true、取れなかったものは "why" にわけ)
   なので、よそで取ったログからも作れる(log は、フォルダからの場所。tree は、テストした commit の tree)
 - --mutants:cargo-mutants の出力のフォルダ(mutants.out)。同じ間違いを2度測ったら、気付いたほうを数える
 - --escapes:main に入ったあとで見つかった不具合を、人が拾った一覧。
@@ -29,7 +29,8 @@ fetch は、100 回分で GitHub の API を約 3000 回使う(上限は、人�
 - 中身が変わってから落ちて、同じ中身で通ったことの無いもの(直す前の不具合かもしれないもの)は、揺れと言わず別に数える
 - 流さなかったテスト(ignored)は、通ったとも落ちたとも数えない
 - 読めないログが1つでもあれば、揺れの数は「分からない」。見えた分だけを、途中の数として添える
-- 落ちた回のログは、落ちたわけが読めたときだけ、読めたとする。途中で切れてよいのは、別のパッケージが落ちて止められたときだけ
+- 落ちた回のログは、落ちたわけが読めたときだけ、読めたとする。途中で切れてよいのは、別のパッケージが落ちて止められたときと、
+  次の push などで止められた PR のジョブ(cancelled。落ちたテストが見えているものだけを、fetch が残す)だけ
 - 1つのログの中で、同じテストの結果が食い違ったら、読めないログとする(くり返すなら、1回を1つのログにする)
 - アプリのジョブ(apps)は、テストごとの結果を読まない。落ちたかどうかだけを数える
 - CI の失敗の種類は、1つのログから読めることだけで分ける。リリース用のビルドで止まると、テスト用のビルドは動かないので、
@@ -99,7 +100,7 @@ FAILURES = {
 
 def gone_wrong_outside(text):
     """通信などの失敗で落ちたか。取り直すと言っている行は、そのあと済んだかもしれないので数えない"""
-    return any(OUTSIDE.search(line) and "retrying in" not in line for line in text.splitlines())
+    return any(OUTSIDE.search(line) and "retrying" not in line for line in text.splitlines())
 
 
 def unbuilt(text):
@@ -654,14 +655,15 @@ def fetch(folder, repo, workflow, last):
     def jobs(item):
         kind, r = item
         # やり直して通ったジョブの、前の失敗も取る(filter=all)
-        keep = ("id", "name", "conclusion", "started_at", "completed_at")
+        keep = ("id", "name", "conclusion", "started_at", "completed_at", "runner_name")
         take = lambda: [  # noqa: E731
             {k: j.get(k) for k in keep} for j in pages(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all", "jobs")
         ]
         # やり直せば updated_at が変わるので、取り直す
         listed = known_jobs.get(f"{r['id']} {r.get('updated_at')}", take) if r["conclusion"] else take()
         done = lambda j: j["conclusion"] in ("success", "failure") and (SYSTEM.match(j["name"]) or APPS.match(j["name"]))  # noqa: E731
-        read = lambda j: SYSTEM.match(j["name"]) and stopped(kind, j) and j.get("started_at")  # noqa: E731
+        # 動かす機械(runner)が決まる前に止められたものは、始まっていないので、ログも無い
+        read = lambda j: SYSTEM.match(j["name"]) and stopped(kind, j) and j.get("runner_name")  # noqa: E731
         return [(kind, r, j) for j in listed if done(j) or unsure(kind, j) or read(j)]
 
     def take(item):
@@ -683,7 +685,8 @@ def fetch(folder, repo, workflow, last):
             part = old.with_suffix(f".{r['id']}.part")
             part.write_text(text)
             part.replace(old)
-        if stopped(kind, j) and "fail" not in read_log(text, "cancelled").tests.values():
+        # ログを取れなかったのなら、失敗があったか分からないので残す(空のログは、読めないログになる)
+        if text and stopped(kind, j) and "fail" not in read_log(text, "cancelled").tests.values():
             return None
         m = TESTED.search(text)
         commit = m and m.group(1)
