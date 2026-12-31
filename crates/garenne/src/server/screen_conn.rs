@@ -93,7 +93,7 @@ enum SkillsAct {
 
 async fn skills_op(core: &Core, act: SkillsAct) -> Result<crate::skills_view::SkillsView> {
     let data = core.data_dir.clone();
-    tokio::task::spawn_blocking(move || {
+    let done = tokio::task::spawn_blocking(move || {
         let exe = std::env::current_exe()?;
         match act {
             SkillsAct::Show => {}
@@ -103,7 +103,12 @@ async fn skills_op(core: &Core, act: SkillsAct) -> Result<crate::skills_view::Sk
         let view = crate::skills_view::view(&data, &exe);
         if let SkillsAct::Show = act { view } else { view.context("変えたが、いまの様子を読めない") }
     })
-    .await?
+    .await?;
+    // 使うバージョンが変わると、前のバージョンで動いているセッションも変わる
+    if !matches!(act, SkillsAct::Show) {
+        core.touch();
+    }
+    done
 }
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
@@ -207,6 +212,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 })
             }
             ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
+            ScreenOp::Relaunch { session, env, cols, rows } => {
+                Ask::Op(Op::RelaunchSession { id: session, env, cols, rows })
+            }
             ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),
             ScreenOp::Peek { session } => Ask::Op(Op::Peek { session }),
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
@@ -328,6 +336,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ok(r) if r.ok => Reply {
                     id,
                     ok: true,
+                    hint: r.hint,
                     session: r.session,
                     role: r.role,
                     unassigned: r.unassigned,

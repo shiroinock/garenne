@@ -1,4 +1,5 @@
 import Foundation
+import GarenneLogic
 import SwiftUI
 
 // SessionView・Notice などの型は、画面用の口の Schema から書き出したもの(ScreenProtocol.swift)
@@ -22,6 +23,11 @@ extension Notice: Identifiable {
 
 /// garenne の CLI を呼ぶ
 enum GarenneCLI {
+    /// 始めるセッションやコマンドに渡す環境。画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
+    static var env: [String: String] {
+        ProcessInfo.processInfo.environment.filter { !["GARENNE_SESSION_ID", "GARENNE_AGENT", "GARENNE_STATUS_TOKEN"].contains($0.key) }
+    }
+
     static let terrierKey = "GARENNE_TERRIER_BIN"
     /// 走らせて、標準出力を返す。失敗したら標準エラーを投げる。`program` が garenne-pty か terrier なら、そちらを呼ぶ。
     /// `env` は足す環境変数
@@ -40,9 +46,7 @@ enum GarenneCLI {
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: bin)
                 p.arguments = args
-                // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
-                var env = ProcessInfo.processInfo.environment
-                for k in ["GARENNE_SESSION_ID", "GARENNE_AGENT", "GARENNE_STATUS_TOKEN"] { env.removeValue(forKey: k) }
+                var env = Self.env
                 env.merge(extra) { _, new in new }
                 p.environment = env
                 let out = Pipe(), err = Pipe()
@@ -376,17 +380,22 @@ final class SessionsModel: ObservableObject {
         show(d)
     }
 
+    /// 前のバージョンの skill で動いているもの
+    var oldSkills: [SkillRelaunch] {
+        sessions.compactMap {
+            SkillRelaunch(id: $0.id, name: fullName(of: $0.id), old: $0.oldSkills ?? false, activity: $0.activity?.state,
+                          subagents: $0.subagents?.count ?? 0, relaunching: $0.relaunching ?? false)
+        }
+    }
+
     func start(_ agent: Agent) {
         // 立てたものは後ろのペインに出るので、重ねた画面(答えるモード・看板・ワークスペースの一覧)は、頼んだときに閉じる
         SwitcherState.command {}
         Task {
             do {
-                // 画面は人の入り口なので、セッションの印を受け継がない(画面をエージェントの中から立てても、人の頼みとして届くように)
-                var env = ProcessInfo.processInfo.environment
-                for k in ["GARENNE_SESSION_ID", "GARENNE_AGENT", "GARENNE_STATUS_TOKEN"] { env.removeValue(forKey: k) }
                 // 本体が持ち手を立てるところから始まることがあるので、期限は長めにする
                 let r = try await screen.ask(
-                    .start(ScreenRequestStart(agent: agent, cols: 80, cwd: NSHomeDirectory(), env: env, rows: 24)),
+                    .start(ScreenRequestStart(agent: agent, cols: 80, cwd: NSHomeDirectory(), env: GarenneCLI.env, rows: 24)),
                     timeout: 60)
                 error = nil
                 guard let id = r.session else { return }

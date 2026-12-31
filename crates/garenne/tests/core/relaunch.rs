@@ -1,0 +1,518 @@
+//! 動いているセッションを、同じ ID・同じ会話・同じロールのまま起動し直す(`garenne relaunch` と、画面のボタン)
+
+use crate::harness::*;
+use crate::tickets::refused;
+use garenne::proto::{Op, Request};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+const IDLE: (&str, &str) = ("GARENNE_FAKE_IDLE", "1");
+
+/// 手の空いた振りと、会話の記録の場所(人のものを見ないように)
+fn env(l: &Launcher) -> [(&'static str, String); 2] {
+    [(IDLE.0, IDLE.1.into()), ("CLAUDE_CONFIG_DIR", l.core.dir.join("claude-home").to_str().unwrap().into())]
+}
+
+fn cli(l: &Launcher, session: Option<&str>, args: &[&str]) -> std::process::Output {
+    let env = env(l);
+    l.cli_with(session, args, &env.each_ref().map(|(k, v)| (*k, v.as_str())))
+}
+
+fn view(l: &Launcher, id: &str) -> serde_json::Value {
+    l.sessions().into_iter().find(|s| s["id"] == id).unwrap()
+}
+
+fn until(what: &str, mut ok: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !ok() {
+        assert!(Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 会話の ID まで届き、手の空いた Claude Code の振り
+fn idle(l: &Launcher, role: &str) -> String {
+    let id = ok(&cli(l, None, &["start", "claude", "--role", role, "最初の頼み"])).trim().to_string();
+    ready(l, &id);
+    id
+}
+
+fn ready(l: &Launcher, id: &str) {
+    ok(&l.cli_as(Some(id), &["conversation", &format!("conv-{id}")]));
+    let talks = l.core.dir.join("claude-home/projects/work");
+    std::fs::create_dir_all(&talks).unwrap();
+    std::fs::write(talks.join(format!("conv-{id}.jsonl")), "").unwrap();
+    until("手が空かない", || view(l, id)["activity"]["state"] == "idle");
+}
+
+/// 起動した回数を数えるため、振りが書いたものを消す
+fn forget(l: &Launcher, id: &str) -> PathBuf {
+    l.out_of("claude", id);
+    let p = l.core.dir.join(format!("claude.out.{id}"));
+    std::fs::remove_file(&p).unwrap();
+    p
+}
+
+fn relaunch(l: &Launcher, id: &str) -> std::process::Output {
+    cli(l, None, &["relaunch", id])
+}
+
+/// 入れてある skill を、別のバージョンに替える(アプリを更新して、入れ直した形)
+fn update_skills(l: &Launcher, version: &str) {
+    let data = l.core.data();
+    let record = data.join("skills.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let old = serde_json::from_str::<serde_json::Value>(&text).unwrap()["version"].as_str().unwrap().to_string();
+    let (from, to) = (data.join("presets").join(&old), data.join("presets").join(version));
+    assert!(std::process::Command::new("cp").arg("-R").args([&from, &to]).status().unwrap().success());
+    let list = to.join("preset.json");
+    std::fs::write(&list, std::fs::read_to_string(&list).unwrap().replace(&old, version)).unwrap();
+    std::fs::write(&record, text.replace(&old, version)).unwrap();
+}
+
+#[test]
+fn a_relaunched_session_keeps_its_id_conversation_role_and_task() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&l.cli_with(None, &["task", "new", "--cwd", repo.to_str().unwrap(), "Relaunch"], &[IDLE]));
+    let task = task.trim();
+    let id = task_json(&l, task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    // 読んでいない通知も残る
+    ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &id, "--kind", "report", "まだ読んでいない"]));
+    let (was, tasks) = (view(&l, &id), task_json(&l, task));
+    forget(&l, &id);
+    ok(&relaunch(&l, &id));
+    let out = l.out_of("claude", &id);
+    let at = out.iter().position(|a| a == "--resume").expect("続きから始めていない");
+    assert_eq!(out[at + 1], format!("conv-{id}"));
+    // 最初の頼みは、もう一度渡さない。タスクの ID は渡る
+    assert!(!out.iter().any(|a| a.contains("Relaunch")), "{out:?}");
+    assert!(out.contains(&format!("ENV GARENNE_TASK_ID={task}")), "{out:?}");
+    let now = view(&l, &id);
+    for k in ["conversation", "role", "cwd", "picked"] {
+        assert_eq!(now[k], was[k], "{k}");
+    }
+    assert_eq!((now["state"].as_str(), now["role"].as_str()), (Some("running"), Some("lead")));
+    assert_ne!(now["pty"], was["pty"]);
+    let t = task_json(&l, task);
+    assert_eq!((&t["lead"], &t["sessions"]), (&tasks["lead"], &tasks["sessions"]));
+    let peek = ok(&l.cli(&["inbox", "--peek", "--session", &id, "--json"]));
+    assert!(peek.contains("まだ読んでいない"), "{peek}");
+}
+
+#[test]
+fn a_relaunched_session_gets_the_installed_skill_version() {
+    let l = Launcher::new();
+    ok(&l.cli(&["skill", "install"]));
+    let id = idle(&l, "lead");
+    update_skills(&l, "aaaaaaaaaaaa");
+    forget(&l, &id);
+    ok(&relaunch(&l, &id));
+    let out = l.out_of("claude", &id);
+    assert!(out.iter().any(|a| a.contains("/presets/aaaaaaaaaaaa/") && a.ends_with("/lead")), "{out:?}");
+    assert!(view(&l, &id)["old_skills"].is_null());
+    // 渡せないときは、止める前に断る
+    std::fs::remove_dir_all(l.core.data().join("presets/aaaaaaaaaaaa")).unwrap();
+    until("手が空かない", || view(&l, &id)["activity"]["state"] == "idle");
+    let pty = view(&l, &id)["pty"].clone();
+    refused(relaunch(&l, &id), "起動し直していない");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+#[test]
+fn relaunch_is_refused_while_the_session_is_working_and_nothing_is_stopped() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pty = view(&l, &id)["pty"].clone();
+    let same = || {
+        let v = view(&l, &id);
+        assert_eq!((&v["pty"], v["state"].as_str(), v["role"].as_str()), (&pty, Some("running"), Some("lead")));
+    };
+    // 手は空いていても、サブエージェントが動いている
+    let sub = r#"{"running":[{"id":"x","title":"調べる","kind":"Explore","started_ms":1}]}"#;
+    ok(&cli_at(&l.core.dir, Some(&id), &["subagents"], Some(sub)));
+    refused(relaunch(&l, &id), "手が空いていると確かめられない");
+    same();
+    // 答えを待っている(振りは、環境が無ければ許可を待つ)
+    let asking = ok(&l.cli(&["start", "claude", "--role", "implement", "x"])).trim().to_string();
+    ok(&l.cli_as(Some(&asking), &["conversation", "conv-asking"]));
+    ok(&l.cli_as(Some(&asking), &["turn", "begun"]));
+    std::fs::write(l.core.dir.join("claude-home/projects/work/conv-asking.jsonl"), "").unwrap();
+    until("待たない", || view(&l, &asking)["activity"]["state"] == "blocked");
+    refused(relaunch(&l, &asking), "手が空いていると確かめられない");
+    assert_eq!(view(&l, &asking)["state"], "running");
+}
+
+#[test]
+fn relaunch_is_refused_without_a_conversation_id_and_nothing_is_stopped() {
+    let l = Launcher::new();
+    let id = ok(&l.cli_with(None, &["start", "claude", "--role", "lead", "x"], &[IDLE])).trim().to_string();
+    until("手が空かない", || view(&l, &id)["activity"]["state"] == "idle");
+    let pty = view(&l, &id)["pty"].clone();
+    refused(relaunch(&l, &id), "会話の ID が届いていない");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+/// 続きから始めると、すぐ終わるようにする。返すのは、試した回数を書くファイル
+fn fail_to_resume(l: &Launcher) -> PathBuf {
+    let (bin, tries) = (l.core.dir.join("bin/claude"), l.core.dir.join("tries"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    let fail = format!("#!/bin/sh\ncase \"$*\" in *--resume*) echo x >> '{}'; exit 1;; esac\n", tries.display());
+    // 動いているシェルが読んでいるファイルを書き換えないように、別のファイルにしてから替える
+    let new = l.core.dir.join("claude.new");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replacen("#!/bin/sh\n", &fail, 1)).unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    tries
+}
+
+#[test]
+fn a_failed_relaunch_is_told_and_is_not_repeated() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let tries = fail_to_resume(&l);
+    let o = relaunch(&l, &id);
+    refused(o.clone(), "起動し直せなかった");
+    // 自分で続ける方法が分かる
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains(&format!("claude --resume conv-{id}")), "{err}");
+    let v = view(&l, &id);
+    assert!(v["state"] != "running" && v["stopped"] == true, "{v}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(std::fs::read_to_string(&tries).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn only_one_session_is_relaunched_per_request_and_none_automatically() {
+    let l = Launcher::new();
+    ok(&l.cli(&["skill", "install"]));
+    let (a, b) = (idle(&l, "lead"), idle(&l, "implement"));
+    let ptys = |l: &Launcher| (view(l, &a)["pty"].clone(), view(l, &b)["pty"].clone());
+    let was = ptys(&l);
+    // 更新しただけでは、どれも起動し直さない
+    update_skills(&l, "aaaaaaaaaaaa");
+    let mut s = Screen::subscribed(&l.core.dir);
+    assert_eq!(s.ask(serde_json::json!({"op": "skills"}))["ok"], true);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(ptys(&l), was);
+    ok(&relaunch(&l, &a));
+    let now = ptys(&l);
+    assert!(now.0 != was.0 && now.1 == was.1, "{now:?}");
+}
+
+#[test]
+fn only_the_human_can_ask_for_a_relaunch() {
+    let l = Launcher::new();
+    let (desk, id) = (idle(&l, "desk"), idle(&l, "lead"));
+    let pty = view(&l, &id)["pty"].clone();
+    for from in [&desk, &id] {
+        refused(cli(&l, Some(from), &["relaunch", &id]), "人だけ");
+    }
+    assert_eq!(view(&l, &id)["pty"], pty);
+    // 画面からの頼みは、人の頼み
+    let mut env: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
+    let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap());
+    for (k, v) in [("PATH", path), ("HOME", std::env::var("HOME").unwrap_or_default())].into_iter().chain(self::env(&l))
+    {
+        env.insert(k.into(), v.into());
+    }
+    let mut s = Screen::subscribed(&l.core.dir);
+    let r = s.ask(serde_json::json!({"op": "relaunch", "session": id, "env": env, "cols": 80, "rows": 24}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_ne!(view(&l, &id)["pty"], pty);
+}
+
+#[test]
+fn asking_twice_does_not_start_two() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    forget(&l, &id);
+    let (a, b) = std::thread::scope(|s| {
+        let (a, b) = (s.spawn(|| relaunch(&l, &id)), s.spawn(|| relaunch(&l, &id)));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert!(a.status.success() || b.status.success(), "{a:?} {b:?}");
+    // 同じ ID で動いているものは、1つだけ
+    let list = raw(
+        &l.core.dir.join("pty.sock"),
+        &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op: garenne_pty::proto::Op::List },
+    );
+    let going = list["sessions"].as_array().unwrap().iter().filter(|s| s["exit"].is_null()).count();
+    assert_eq!(going, 1, "{list}");
+    assert_eq!(l.sessions().iter().filter(|s| s["state"] == "running").count(), 1);
+}
+
+/// `dir` の PTY ホストに、コマンド `cmd` を動かすセッションを作る(シェルのペインの代わり)
+fn spawn(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
+    let dir = &l.core.dir;
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let home = std::env::var("HOME").unwrap_or_default();
+    let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
+    let env = [
+        ("PATH", path.as_str()),
+        ("HOME", home.as_str()),
+        ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
+        ("GARENNE_DATA_DIR", data.to_str().unwrap()),
+        IDLE,
+        ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
+    ];
+    let op = garenne_pty::proto::Op::Spawn {
+        cmd: [&[env!("CARGO_BIN_EXE_garenne")], cmd].concat().iter().map(|c| c.to_string()).collect(),
+        cwd: Some(dir.to_string_lossy().into()),
+        env: Some(env.map(|(k, v)| (k.to_string(), v.to_string())).into()),
+        cols: 80,
+        rows: 24,
+        status_token: None,
+    };
+    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
+    v["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_string()
+}
+
+/// PTY ホストの中のセッション `pty` の様子
+fn held(sock: &Path, pty: &str) -> serde_json::Value {
+    let op = garenne_pty::proto::Op::List;
+    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
+    v["sessions"].as_array().unwrap().iter().find(|s| s["id"] == pty).cloned().unwrap_or_default()
+}
+
+/// シェルのペインで始めたものは、ペインを残したまま、ラッパーが起動し直す
+#[test]
+fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
+    let l = Launcher::new();
+    ok(&l.cli(&["skill", "install"]));
+    let pane = Pane::new(&l.core.dir);
+    let pty = spawn(&l, &pane.1, &["wrap", "claude", "--model", "opus", "最初の頼み"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    ok(&l.cli(&["role", &id, "lead"]));
+    // 人が割り込んだままでも、起動し直すと、読んでいない通知をまた知らせる
+    ok(&l.cli_as(Some(&id), &["turn", "interrupted"]));
+    assert_eq!(view(&l, &id)["status"]["held"], true);
+    forget(&l, &id);
+    ok(&relaunch(&l, &id));
+    assert_eq!(view(&l, &id)["status"]["held"], false);
+    let out = l.out_of("claude", &id);
+    let has = |k: &str, v: &str| out.windows(2).any(|w| w[0] == k && w[1] == v);
+    assert!(has("--resume", &format!("conv-{id}")) && has("--model", "opus"), "{out:?}");
+    assert!(out.iter().any(|a| a.contains("/presets/") && a.ends_with("/lead")), "{out:?}");
+    let v = view(&l, &id);
+    assert_eq!(
+        (v["pty"].as_str(), v["role"].as_str(), v["state"].as_str()),
+        (Some(&*pty), Some("lead"), Some("running"))
+    );
+    // 渡したバージョンも、書き直される
+    update_skills(&l, "aaaaaaaaaaaa");
+    assert_eq!(view(&l, &id)["old_skills"], true);
+}
+
+/// ペインで始めたものが、起動し直してすぐ終わったら、わけと、自分で続ける方法が返る
+#[test]
+fn a_failed_relaunch_in_a_shell_pane_is_told() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    spawn(&l, &pane.1, &["wrap", "claude"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    fail_to_resume(&l);
+    let o = relaunch(&l, &id);
+    refused(o.clone(), "起動し直せなかった");
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("claude --resume conv-{id}")), "{o:?}");
+}
+
+/// 1度もやり取りしていない会話は、記録が無くて続きから始められないので、止めない
+#[test]
+fn a_session_with_nothing_said_is_not_stopped() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pty = view(&l, &id)["pty"].clone();
+    std::fs::remove_file(l.core.dir.join(format!("claude-home/projects/work/conv-{id}.jsonl"))).unwrap();
+    refused(relaunch(&l, &id), "会話の記録が見つからない");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+/// 人が付けた道具の制限などは、起動し直すと外れるので、止めずに断る
+#[test]
+fn a_pane_session_with_options_that_would_be_lost_is_not_stopped() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    spawn(&l, &pane.1, &["wrap", "claude", "--disallowedTools", "Bash"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let out = forget(&l, &id);
+    refused(relaunch(&l, &id), "--disallowedTools");
+    assert!(view(&l, &id)["state"] == "running" && !out.exists());
+}
+
+/// 用意しているあいだ(認証を確かめているあいだ)に始まった作業を、途中で切らない
+#[test]
+fn work_that_starts_while_getting_ready_is_not_cut() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pty = view(&l, &id)["pty"].clone();
+    let (asked, go) = (l.core.dir.join("asked"), l.core.dir.join("go"));
+    let wait = format!(": > '{}'; while [ ! -e '{}' ]; do sleep 0.05; done\n", asked.display(), go.display());
+    std::fs::write(l.core.dir.join("auth.sh"), wait).unwrap();
+    let sub = r#"{"running":[{"id":"x","title":"調べる","kind":"Explore","started_ms":1}]}"#;
+    let o = std::thread::scope(|s| {
+        let o = s.spawn(|| relaunch(&l, &id));
+        until("認証を聞かない", || asked.exists());
+        ok(&cli_at(&l.core.dir, Some(&id), &["subagents"], Some(sub)));
+        std::fs::write(&go, "").unwrap();
+        o.join().unwrap()
+    });
+    refused(o, "手が空いていると確かめられない");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+/// ソケットだけが消えて、エージェントは動いているなら、ID を引き継がない
+#[test]
+fn the_id_is_not_taken_over_while_the_agent_is_alive() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pane = Pane::new(&l.core.dir);
+    let (sock, away) = (l.core.dir.join("pty.sock"), l.core.dir.join("away.sock"));
+    std::fs::rename(&sock, &away).unwrap();
+    let v = pane.resume(&l, &format!("conv-{id}"));
+    std::fs::rename(&away, &sock).unwrap();
+    assert_ne!(v["session"].as_str(), Some(id.as_str()), "{v}");
+}
+
+/// 開いている画面(`garenne attach`)は、終わらずに、起動し直したほうにつなぎ直す
+#[test]
+fn an_attached_screen_follows_the_relaunched_session() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let (pane, sock) = (Pane::new(&l.core.dir), l.core.dir.join("pty.sock"));
+    let screen = spawn(&l, &pane.1, &["attach", &id]);
+    let shown = || held(&sock, view(&l, &id)["pty"].as_str().unwrap())["attached"] == 1;
+    until("つながらない", shown);
+    let was = view(&l, &id)["pty"].clone();
+    ok(&relaunch(&l, &id));
+    assert_ne!(view(&l, &id)["pty"], was);
+    until("つなぎ直さない", shown);
+    // 起動し直したのでなく終わったなら、画面も終わる
+    assert!(held(&pane.1, &screen)["exit"].is_null());
+    ok(&l.cli(&["stop", &id]));
+    until("終わらない", || !held(&pane.1, &screen)["exit"].is_null());
+}
+
+/// ペインのラッパーの届け出の振り。別の PTY ホストの中のシェルから、会話 `conv` を続きから始める
+struct Pane(std::process::Child, PathBuf);
+
+impl Pane {
+    fn new(dir: &Path) -> Pane {
+        let sock = dir.join("pane.sock");
+        let child = garenne().arg("pty-serve").env("GARENNE_PTY_SOCK", &sock).stderr(Stdio::null()).spawn().unwrap();
+        wait_sock(&sock);
+        Pane(child, sock)
+    }
+
+    fn resume(&self, l: &Launcher, conv: &str) -> serde_json::Value {
+        let dir = l.core.dir.to_string_lossy().into_owned();
+        let spawn = garenne_pty::proto::Op::Spawn {
+            cmd: vec!["sleep".into(), "600".into()],
+            cwd: Some(dir.clone()),
+            env: None,
+            cols: 80,
+            rows: 24,
+            status_token: None,
+        };
+        let v = raw(&self.1, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op: spawn });
+        let op = Op::Adopt {
+            agent: garenne::session::Agent::Claude,
+            pty: v["id"].as_str().unwrap().into(),
+            pty_sock: self.1.to_string_lossy().into(),
+            cwd: dir,
+            codex_home: None,
+            token: format!("{:032x}", 7),
+            wrapper_pid: Some(std::process::id()),
+            resume: Some(conv.into()),
+            relaunch: false,
+        };
+        let v = garenne::proto::VERSION;
+        let req = Request { v, from: None, data: None, from_dir: None, via: Default::default(), op };
+        let v = raw(&l.core.sock(), &req);
+        assert_eq!(v["ok"], true, "{v}");
+        v
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill").arg(self.0.id().to_string()).status();
+        let _ = self.0.wait();
+    }
+}
+
+fn signal(l: &Launcher, sig: &str) -> i64 {
+    let pid = std::fs::read_to_string(l.core.dir.join("pty.pid")).unwrap().trim().to_string();
+    assert!(std::process::Command::new("kill").args([sig, &pid]).status().unwrap().success());
+    pid.parse().unwrap()
+}
+
+#[test]
+fn a_session_whose_pty_host_is_gone_keeps_its_id_when_resumed() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pane = Pane::new(&l.core.dir);
+    // Mac の強制リセットの形:PTY ホストが、記録を残さずに消える
+    let agent = held(&l.core.dir.join("pty.sock"), view(&l, &id)["pty"].as_str().unwrap())["pid"].as_i64().unwrap();
+    wait_dead(signal(&l, "-KILL"));
+    wait_dead(agent);
+    let v = pane.resume(&l, &format!("conv-{id}"));
+    assert_eq!((v["session"].as_str(), v["role"].as_str()), (Some(id.as_str()), Some("lead")), "{v}");
+}
+
+#[test]
+fn the_id_is_not_taken_over_when_the_pty_host_cannot_be_asked() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pane = Pane::new(&l.core.dir);
+    // 動いているかもしれないが、答えない
+    signal(&l, "-STOP");
+    let v = pane.resume(&l, &format!("conv-{id}"));
+    signal(&l, "-CONT");
+    assert_ne!(v["session"].as_str(), Some(id.as_str()), "{v}");
+}
+
+#[test]
+fn a_session_is_not_started_in_a_folder_that_is_gone() {
+    let l = Launcher::new();
+    let at = l.core.dir.join("work");
+    std::fs::create_dir(&at).unwrap();
+    let id = ok(&l.cli_at(&at, None, &["start", "claude", "--role", "lead", "x"], &[IDLE])).trim().to_string();
+    ready(&l, &id);
+    let pty = view(&l, &id)["pty"].clone();
+    std::fs::remove_dir_all(&at).unwrap();
+    refused(relaunch(&l, &id), "作業フォルダが無い");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+#[test]
+fn sessions_on_an_older_skill_version_are_listed_and_others_are_not() {
+    let l = Launcher::new();
+    let before = idle(&l, "lead");
+    ok(&l.cli(&["skill", "install"]));
+    let (old, codex) = (idle(&l, "lead"), ok(&l.cli(&["start", "codex", "--role", "lead", "x"])));
+    let listed = || -> Vec<String> {
+        let all = l.sessions().into_iter().filter(|s| s["old_skills"] == true);
+        all.map(|s| s["id"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(listed().is_empty());
+    update_skills(&l, "aaaaaaaaaaaa");
+    let new = idle(&l, "implement");
+    // skill を渡さずに始めたもの・渡せないエージェント・いまのバージョンのものは出ない
+    assert_eq!(listed(), [old.as_str()], "{before} {codex} {new}");
+    ok(&relaunch(&l, &old));
+    assert!(listed().is_empty());
+    // 外したら、比べる相手が無いので出ない
+    update_skills(&l, "bbbbbbbbbbbb");
+    assert!(!listed().is_empty());
+    ok(&l.cli(&["skill", "remove"]));
+    assert!(listed().is_empty());
+}

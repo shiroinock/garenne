@@ -333,11 +333,25 @@ fn installed(data: &Path) -> Result<Option<(PathBuf, Preset, u64)>> {
     Ok(Some((dir, p, r.at_ms)))
 }
 
+/// いま使うバージョン(中身は確かめない)。インストールしていないか、記録が読めなければ `None`
+pub fn current(data: &Path) -> Option<String> {
+    record(data).ok().flatten().map(|r| r.version)
+}
+
 /// セッションを始めるときに渡す引数と、渡せなかったわけ
 #[derive(Debug, Default, PartialEq)]
 pub struct Handed {
     pub args: Vec<String>,
+    /// 渡したバージョン(渡すものが無ければ無い)
+    pub version: Option<String>,
     pub trouble: Option<String>,
+}
+
+impl Handed {
+    /// 渡さずに始めたときに、人に見せる文
+    pub fn note(&self) -> Option<String> {
+        self.trouble.as_ref().map(|t| format!("skill を渡さずに始めた:{t}"))
+    }
 }
 
 /// セッションに渡すもの。渡し方の無いエージェントと、ロールの無いセッションには、何も渡さない。渡せないときは、ほかのバージョンで代えずに、わけを返す(セッションは始められる)
@@ -348,14 +362,15 @@ pub fn hand(data: &Path, agent: Agent, role: Option<Role>) -> Handed {
         if !p.skills.iter().any(|s| s.roles.contains(&role)) {
             return Ok(None);
         }
-        Ok(Some(dir.join(place(agent, role))))
+        Ok(Some((dir.join(place(agent, role)), p.version)))
     });
     match found {
         Ok(None) => Handed::default(),
-        Ok(Some(d)) => Handed { args: pack.args(&d), trouble: None },
+        Ok(Some((d, version))) => Handed { args: pack.args(&d), version: Some(version), trouble: None },
         Err(e) => Handed {
             args: Vec::new(),
-            trouble: Some(format!("skill を渡さずに始めた:{e:#}。人が `garenne skill install` で入れ直せる")),
+            version: None,
+            trouble: Some(format!("{e:#}。人が `garenne skill install` で入れ直せる")),
         },
     }
 }
