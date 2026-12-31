@@ -437,6 +437,21 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     for pid in [&f["proc"]["pid"], &f["proc"]["cmd"][0]] {
         wait_dead_within(pid.as_i64().unwrap(), Duration::from_secs(30));
     }
+    // 終わったものを回収する親がいない所(コンテナなど)では、頭の番号が残る。ふつうは、すぐに回収されて消える。
+    // 時間で決めるわけ:回収されるかを、親(PID 1 など)に聞く方法が無い
+    let head = f["proc"]["cmd"][0].as_i64().unwrap() as i32;
+    let until = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(head, 0) } == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if unsafe { libc::kill(head, 0) } == 0 {
+        // 番号が残っているあいだは使い回されないので、同じグループの子も、流したものだと確かめられる。止めて、聞かずにやり直す
+        l.restart();
+        wait_flow(&l, &id, |f| f["status"]["state"] == "running" && f["status"]["run"] == 3);
+        assert!(!alive(child) && !alive(marked));
+        ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+        return;
+    }
     // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
     l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
     let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
