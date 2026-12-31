@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
 // 人がまだ読んでいない出来事を、紙芝居のように1枚ずつめくって見せる(⌘⇧U)。1枚は仕事1つ。答えを待っている質問と、失敗して
@@ -15,8 +16,7 @@ enum SlidesText {
     static let unread = "読んでいないに戻す", all = "残りも全部読んだ", undoAll = "全部読んだのを取り消す"
     static let toLead = "タスクリードのペインを開く", openPr = "PR を開く"
     static let none = "読んでいない出来事は無い", finished = "ここまで全部読んだ"
-    static let noRepo = "リポジトリの分からないもの", noWork = "チケットの無いもの"
-    static let answered = "この質問は、もう答えを待っていない"
+    static let answered = "この質問は、もう答えを待っていない", lost = "本体とつながっていないので、いまは答えられない(まだ待っているかも分からない)"
     static func more(_ n: Int) -> String { "読んでいるあいだに起きた \(n) 件を見る" }
     static func failed(_ e: String) -> String { "読んだことを記録できなかった(\(e))。次に開くと、また出る" }
     static func unreadable(_ n: Int) -> String { "読めない記録が \(n) つある。そこの出来事は、ここに出ていない" }
@@ -49,12 +49,8 @@ extension Slide {
     @Published private(set) var isOpen = false
     /// めくっている1組。開いているあいだは、届いたものを差し込まない(見ている1枚の位置が動かないように)
     @Published private(set) var deck: [Slide] = []
-    /// 何枚目か。`deck` の数と同じなら、終わりの1枚
-    @Published private(set) var at = 0
-    /// この回に読んだとした1枚
-    @Published private(set) var done: Set<String> = []
-    /// 1件ずつの記録を出しているか
-    @Published private(set) var detailed = false
+    /// 何枚目を見ていて、どれを読んだとしたか(めくり方の決まりは SlideDeck)
+    @Published private(set) var run = SlideDeck()
     /// 読んでいない出来事の数(ツールバー)
     @Published private(set) var count = 0
     @Published private(set) var loading = false
@@ -62,10 +58,6 @@ extension Slide {
     /// 読めなかった記録・出せないもの
     @Published private(set) var unknown: [String] = []
     @Published private(set) var missing = ""
-    /// 「全部読んだ」で読んだとしたもの(取り消せるように)
-    @Published private(set) var swept: [Slide] = []
-    /// めくった向き(動きの向き)
-    @Published private(set) var forward = true
     /// 中身を上下に送る頼み
     let scroll = PassthroughSubjectBox()
 
@@ -75,10 +67,15 @@ extension Slide {
     private var dirty = false, polling: Task<Void, Never>?
     /// 続けてめくったときに、答えの順が入れ替わらないように、1つずつ送る
     private var sending: Task<Void, Never>?
+    /// 送って、答えを待っている印の数
+    @Published private var waiting = 0
     /// 開き直すたびに増やす(前の回の答えを、いまの1組に当てないように)
     private var turn = 0
 
-    var slide: Slide? { deck.indices.contains(at) ? deck[at] : nil }
+    var slide: Slide? { run.page == nil ? nil : deck[run.at] }
+
+    /// 開いたあとに起きた、ここに無い出来事の数
+    var newer: Int { run.newer(count: count, settled: waiting == 0) }
 
     // MARK: 数
 
@@ -91,7 +88,8 @@ extension Slide {
         polling = Task {
             while dirty {
                 dirty = false
-                if !isOpen, let u = try? await ask(.unread).unread, !isOpen { count = Int(u.count) }
+                // 開いているあいだも、数だけは直す(終わりの1枚で、新しく起きたものを出せるように)。めくった印を送っている途中なら、その答えに任せる
+                if let u = try? await ask(.unread).unread, waiting == 0 { count = Int(u.count) }
                 try? await Task.sleep(for: .seconds(20))
             }
             polling = nil
@@ -124,7 +122,7 @@ extension Slide {
 
     /// esc:記録を出していればたたみ、でなければ閉じる
     func escape() {
-        if detailed { detailed = false } else { close() }
+        if run.escape() { close() }
     }
 
     /// 読んでいない最初の1枚から見せる
@@ -132,7 +130,7 @@ extension Slide {
         guard !held else { return }
         turn += 1
         let mine = turn
-        (loading, error, deck, at, done, detailed, swept) = (true, nil, [], 0, [], false, [])
+        (loading, error, deck, run) = (true, nil, [], SlideDeck())
         Task {
             // 前の回にめくった分を送り終えてから読む(読んだばかりの1枚が、また出ないように)
             await sending?.value
@@ -151,71 +149,32 @@ extension Slide {
 
     func show(_ u: Unread) {
         (deck, count, unknown, missing) = (u.slides, Int(u.count), u.unknown, u.missing)
+        run = SlideDeck(deck.map { .init(id: $0.id, keys: $0.keys) })
     }
 
     // MARK: めくる
 
-    /// 次へ。見ていた1枚を読んだとする
-    func next() {
-        guard let s = slide else { return }
-        read([s])
-        turn(to: at + 1)
-    }
+    func next(held: Bool = false) { send(run.next(held: held)) }
+    func previous() { run.previous() }
+    func readAll() { send(run.readAll()) }
+    func undoAll() { send(run.undoAll()) }
+    func putBack() { send(run.putBack()) }
 
-    /// 前へ。印は動かさない
-    func previous() {
-        if at > 0 { turn(to: at - 1) }
-    }
-
-    private func turn(to i: Int) {
-        (forward, at, detailed) = (i > at, i, false)
-    }
-
-    /// 残りも全部読んだ
-    func readAll() {
-        let rest = deck[min(at, deck.count)...].filter { !done.contains($0.id) }
-        guard !rest.isEmpty else { return }
-        swept = Array(rest)
-        read(swept)
-        turn(to: deck.count)
-    }
-
-    func undoAll() {
-        guard let first = swept.first, let i = deck.firstIndex(where: { $0.id == first.id }) else { return }
-        unread(swept)
-        swept = []
-        turn(to: i)
-    }
-
-    /// いまの1枚を、読んでいないに戻す
-    func putBack() {
-        if let s = slide, done.contains(s.id) { unread([s]) }
-    }
-
-    private func read(_ list: [Slide]) {
-        let new = list.filter { !done.contains($0.id) }
-        guard !new.isEmpty else { return }
-        done.formUnion(new.map(\.id))
-        send(.unreadRead(ScreenRequestUnreadRead(keys: new.flatMap(\.keys)))) { $0.done.subtract(new.map(\.id)) }
-    }
-
-    private func unread(_ list: [Slide]) {
-        done.subtract(list.map(\.id))
-        send(.unreadBack(ScreenRequestUnreadBack(keys: list.flatMap(\.keys)))) { $0.done.formUnion(list.map(\.id)) }
-    }
-
-    private func send(_ op: ScreenRequestOp, failed: @escaping @MainActor (SlidesState) -> Void) {
-        guard !held else { return }
+    private func send(_ m: SlideDeck.Mark?) {
+        guard let m, !held else { return }
         let before = sending, mine = turn
+        waiting += 1
         sending = Task {
             await before?.value
+            defer { waiting -= 1 }
             do {
                 guard let ask else { throw SlidesError.offline }
+                let op: ScreenRequestOp = m.read ? .unreadRead(ScreenRequestUnreadRead(keys: m.keys)) : .unreadBack(ScreenRequestUnreadBack(keys: m.keys))
                 if let u = try await ask(op).unread { count = Int(u.count) }
             } catch {
                 guard mine == turn else { return }
                 self.error = SlidesText.failed(error.localizedDescription)
-                failed(self)
+                run.revert(m)
             }
         }
     }
@@ -223,18 +182,13 @@ extension Slide {
     // MARK: 1枚の中
 
     /// ↓:1件ずつの記録を出す。出ていれば、下に送る
-    func down() {
-        guard slide != nil else { return }
-        if detailed { scroll.send(1) } else { detailed = true }
-    }
-
+    func down() { if run.down() { scroll.send(1) } }
     func up() { scroll.send(-1) }
-
-    func toggleDetail() { detailed.toggle() }
+    func toggleDetail() { run.toggleDetail() }
 
     #if DEBUG
     /// 試しで、頭の1枚に戻す
-    func rewind() { (at, done, detailed, swept, error) = (0, [], false, [], nil) }
+    func rewind() { (run, error) = (SlideDeck(run.pages), nil) }
     #endif
 }
 
@@ -296,7 +250,7 @@ struct SlidesView: View {
                 Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).textSelection(.enabled).padding(.top, 10).padding(.horizontal, 16)
             }
             HStack(spacing: 12) {
-                turner("chevron.left", SlidesText.previous + "(←)", state.at > 0) { state.previous() }
+                turner("chevron.left", SlidesText.previous + "(←)", state.run.canGoBack) { state.previous() }
                 ZStack {
                     if state.loading {
                         ProgressView().controlSize(.small)
@@ -307,7 +261,7 @@ struct SlidesView: View {
                     }
                 }
                 .frame(maxWidth: 960, maxHeight: .infinity)
-                .animation(KanbanState.motion, value: state.at)
+                .animation(KanbanState.motion, value: state.run.at)
                 turner("chevron.right", SlidesText.next + "(→)", state.slide != nil) { state.next() }
             }
             .padding(16)
@@ -322,13 +276,13 @@ struct SlidesView: View {
     }
 
     private var move: AnyTransition {
-        .asymmetric(insertion: .move(edge: state.forward ? .trailing : .leading).combined(with: .opacity), removal: .opacity)
+        .asymmetric(insertion: .move(edge: state.run.forward ? .trailing : .leading).combined(with: .opacity), removal: .opacity)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
             Text(SlidesText.title).font(.title3.bold())
-            if state.slide != nil { Text("\(state.at + 1) / \(state.deck.count) 枚").foregroundStyle(.secondary).monospacedDigit() }
+            if let n = SlideWords.position(state.run) { Text(n).foregroundStyle(.secondary).monospacedDigit() }
             if !state.unknown.isEmpty {
                 Label(SlidesText.unreadable(state.unknown.count), systemImage: "exclamationmark.triangle").foregroundStyle(.orange).lineLimit(1)
                     .help(state.unknown.joined(separator: "\n"))
@@ -351,7 +305,7 @@ private struct SlideCard: View {
     @ObservedObject var model: SessionsModel
     let slide: Slide
     @ObservedObject private var state = SlidesState.shared
-    @State private var place = ScrollPosition(edge: .top)
+    @State private var spot = ScrollPosition(edge: .top)
     @State private var offset: CGFloat = 0
 
     /// 答えを待っている質問(答えたら、本体の一覧から消える)
@@ -361,12 +315,13 @@ private struct SlideCard: View {
     }
 
     var body: some View {
+        let place = SlideWords.place(repo: slide.repo, work: slide.work)
         VStack(alignment: .leading, spacing: 12) {
             // どのリポジトリの、どの仕事の話か。どの1枚でも、同じ所に、同じ大きさで出す
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Label(slide.repo ?? SlidesText.noRepo, systemImage: "folder").foregroundStyle(.secondary).fixedSize()
+                Label(place.repo, systemImage: "folder").foregroundStyle(.secondary).fixedSize()
                 Text("›").foregroundStyle(.secondary)
-                Text(slide.work ?? SlidesText.noWork).fontWeight(.bold).foregroundStyle(slide.work == nil ? .secondary : .primary)
+                Text(place.work).fontWeight(.bold).foregroundStyle(slide.work == nil ? .secondary : .primary)
                     .lineLimit(2).textSelection(.enabled)
                 Spacer(minLength: 0)
             }
@@ -374,7 +329,7 @@ private struct SlideCard: View {
             HStack(spacing: 8) {
                 Text(SlidesText.stand(slide.stand)).font(.title3.bold()).foregroundStyle(SlidesText.color(slide.stand))
                 Spacer(minLength: 0)
-                if state.done.contains(slide.id) { Button(SlidesText.unread) { state.putBack() }.fixedSize() }
+                if state.run.isDone { Button(SlidesText.unread) { state.putBack() }.fixedSize() }
                 if let s = lead { Button(SlidesText.toLead) { state.close(); model.show(s) }.fixedSize() }
             }
             if ask == nil, let t = slide.title, !t.isEmpty {
@@ -382,19 +337,24 @@ private struct SlideCard: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if let ask { AskCard(model: model, ask: ask) } else if slide.ask != nil { Text(SlidesText.answered).foregroundStyle(.secondary) }
+                    switch SlideAsk.of(asks: slide.ask != nil, listed: ask != nil, linked: model.linked) {
+                    case .open: if let ask { AskCard(model: model, ask: ask) }
+                    case .gone: Text(SlidesText.answered).foregroundStyle(.secondary)
+                    case .unknown: Text(SlidesText.lost).foregroundStyle(.orange)
+                    case .none: EmptyView()
+                    }
                     // 質問そのものを出していれば、「人に聞いた」だけの行は要らない
-                    ForEach(ask != nil && !state.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: slide.title != nil, detailed: state.detailed) }
+                    ForEach(ask != nil && !state.run.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: slide.title != nil, detailed: state.run.detailed) }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .scrollPosition($place)
+            .scrollPosition($spot)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { offset = $1 }
             HStack(spacing: 16) {
                 hint("→", SlidesText.next)
                 hint("←", SlidesText.previous)
                 Spacer(minLength: 0)
-                Button { state.toggleDetail() } label: { state.detailed ? hint("esc", SlidesText.fewer) : hint("↓", SlidesText.events) }.buttonStyle(.plain)
+                Button { state.toggleDetail() } label: { state.run.detailed ? hint("esc", SlidesText.fewer) : hint("↓", SlidesText.events) }.buttonStyle(.plain)
             }
             .font(.callout)
         }
@@ -405,7 +365,7 @@ private struct SlideCard: View {
             NoticeText.open(url)
             return .handled
         })
-        .onAppear { state.scroll.take = { by in place.scrollTo(y: max(0, offset + CGFloat(by) * 120)) } }
+        .onAppear { state.scroll.take = { by in spot.scrollTo(y: max(0, offset + CGFloat(by) * 120)) } }
     }
 
     private func hint(_ key: String, _ what: String) -> some View {
@@ -445,22 +405,13 @@ private struct SlideItemView: View {
                     .padding(.leading, 16)
                 }
             } else {
-                Text(Self.trail(item)).foregroundStyle(.secondary).padding(.leading, 16)
+                Text(SlideWords.trail(item.events.map(\.text))).foregroundStyle(.secondary).padding(.leading, 16)
                 // 知らせと答えは、中身が無いと何のことか分からない
                 if let n = item.events.last?.note { Text(n).lineLimit(3).textSelection(.enabled).padding(.leading, 16) }
             }
         }
         // 1枚だけを大きく見せる画面なので、一覧より大きい字にする
         .font(.title3)
-    }
-
-    /// 起きたことの並び(「開いた → CI が通った」)。続けて同じなら、回数を添える
-    static func trail(_ item: SlideItem) -> String {
-        var out: [(String, Int)] = []
-        for e in item.events {
-            if out.last?.0 == e.text { out[out.count - 1].1 += 1 } else { out.append((e.text, 1)) }
-        }
-        return out.map { $1 > 1 ? "\($0)(\($1) 回)" : $0 }.joined(separator: " → ")
     }
 }
 
@@ -472,9 +423,8 @@ private struct SlidesEnd: View {
         VStack(spacing: 14) {
             Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
             Text(state.deck.isEmpty ? SlidesText.none : SlidesText.finished).font(.title2.bold())
-            if !state.swept.isEmpty { Button(SlidesText.undoAll) { state.undoAll() } }
-            // 読み終えたのに残っているのは、開いたあとに起きたもの
-            else if state.count > 0, !state.deck.isEmpty { Button(SlidesText.more(state.count)) { state.load() }.buttonStyle(.borderedProminent) }
+            if !state.run.swept.isEmpty { Button(SlidesText.undoAll) { state.undoAll() } }
+            if state.newer > 0 { Button(SlidesText.more(state.newer)) { state.load() }.buttonStyle(.borderedProminent) }
             if !state.missing.isEmpty { Text(state.missing).font(.callout).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -488,13 +438,30 @@ private struct SlidesKeys: NSViewRepresentable {
 
     final class KeyView: NSView {
         private var watch: NSKeyValueObservation?
+        private var keys: Any?
+        /// 載っていた窓
+        private weak var left: NSWindow?
         override var acceptsFirstResponder: Bool { true }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             watch = nil
-            guard let window, SlidesState.shared.isOpen else { return }
+            keys.map(NSEvent.removeMonitor)
+            keys = nil
+            guard let window else {
+                // 消えていく動きの終わりに、受け手のまま外れたら、ペインに受け直させる(ほかが受けていれば、奪わない)
+                DispatchQueue.main.async { [weak left] in
+                    if let left, left.firstResponder === left, !SwitcherState.takesKeys { Workspace.shared.refocus() }
+                }
+                return
+            }
+            left = window
+            guard SlidesState.shared.isOpen else { return }
             window.makeFirstResponder(self)
+            // 文を選んでいるあいだは、その文がキーを受けている。そのときも、めくるキーは効くようにする
+            keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                MainActor.assumeIsolated { self?.reading(e) ?? false } ? nil : e
+            }
             // 書いていた欄が消えたときと、Tab で後ろのペインに移ったときは、受け直す(見えないターミナルに字が入らないように)
             watch = window.observe(\.firstResponder) { [weak self] _, _ in
                 MainActor.assumeIsolated {
@@ -507,17 +474,29 @@ private struct SlidesKeys: NSViewRepresentable {
             }
         }
 
-        override func keyDown(with event: NSEvent) {
+        /// 書けない文を選んでいるあいだのキーか(⇧ と一緒なら、選ぶところを伸ばすので、文に任せる)
+        private func reading(_ e: NSEvent) -> Bool {
+            guard SlidesState.shared.isOpen, !SwitcherState.searching, let w = window, e.window === w,
+                  w.attachedSheet == nil, let r = w.firstResponder as? NSView, r !== self, !(r is TerminalNSView), !(r is NSControl),
+                  (r as? NSText)?.isEditable != true, !(r is NSTextInputClient && !(r is NSText)) else { return false }
+            return Self.take(e)
+        }
+
+        override func keyDown(with event: NSEvent) { _ = Self.take(event) }
+
+        /// 閉じていくあいだに届いたキーでは、めくらない
+        private static func take(_ e: NSEvent) -> Bool {
             let state = SlidesState.shared
-            switch event.keyCode {
-            case 53: state.escape()
-            // 押しっぱなしで、読んでいない何枚もを、読んだことにしない
-            case 124: if !event.isARepeat { state.next() }
-            case 123: state.previous()
-            case 125: state.down()
-            case 126: state.up()
-            default: break
+            let modified = !e.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
+            guard state.isOpen, let k = SlideKey(code: e.keyCode, held: e.isARepeat, modified: modified) else { return false }
+            switch k {
+            case .next(let held): state.next(held: held)
+            case .previous: state.previous()
+            case .down: state.down()
+            case .up: state.up()
+            case .escape: state.escape()
             }
+            return true
         }
     }
 }

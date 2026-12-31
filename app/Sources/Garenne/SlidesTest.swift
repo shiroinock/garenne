@@ -17,7 +17,7 @@ extension SelfTest {
             if flags.contains(.command) { _ = NSApp.mainMenu?.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
         }
         func check(_ name: String, _ ok: Bool) {
-            log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) at=\(st.at)/\(st.deck.count) done=\(st.done.count) responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) at=\(st.run.at)/\(st.deck.count) done=\(st.run.done.count) responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
         }
         let left: UInt16 = 123, right: UInt16 = 124, down: UInt16 = 125, esc: UInt16 = 53
 
@@ -66,39 +66,41 @@ extension SelfTest {
         st.open()
         st.show(Unread(count: 39, missing: "リリースと、クラウドに出した仕事は、本体に記録が無いので出ない", slides: deck, unknown: []))
         await rest(0.8)
-        check("first", st.slide?.id == "ask:q" && st.done.isEmpty)
+        check("first", st.slide?.id == "ask:q" && st.run.done.isEmpty)
         shot("1-question")
         // 開いただけ・前へ・下へ・押しっぱなしでは、読んだことにならない
         key(left)
         key(down)
         await rest(0.4)
         key(right, again: true)
+        key(right, [.option])
         await rest(0.4)
-        check("nothing-read", st.at == 0 && st.done.isEmpty && st.detailed)
+        check("nothing-read", st.run.at == 0 && st.run.done.isEmpty && st.run.detailed)
         key(esc)
         await rest(0.3)
-        check("esc-folds", st.isOpen && !st.detailed)
+        check("esc-folds", st.isOpen && !st.run.detailed)
         key(right)
         await rest(0.6)
-        check("next-reads-one", st.at == 1 && st.done == ["ask:q"])
+        check("next-reads-one", st.run.at == 1 && st.run.done == ["ask:q"])
         shot("2-failed")
         key(right)
         await rest(0.6)
         shot("3-work")
         key(down)
         await rest(0.6)
-        check("detail", st.detailed && st.at == 2)
+        check("detail", st.run.detailed && st.run.at == 2)
         shot("4-events")
         key(left)
         await rest(0.6)
-        check("back-keeps", st.at == 1 && st.done == ["ask:q", "pr:48"])
+        check("back-keeps", st.run.at == 1 && st.run.done == ["ask:q", "pr:48"])
         st.putBack()
-        check("put-back", st.done == ["ask:q"])
+        check("put-back", st.run.done == ["ask:q"])
         await rest(0.3)
         key(right)
         key(right)
         await rest(0.6)
-        check("long", st.at == 3 && st.done.count == 3)
+        // 戻した1枚は、通っても読んだことにならない
+        check("long", st.run.at == 3 && st.run.done == ["ask:q", "task:b"])
         shot("5-long")
         key(down)
         await rest(0.3)
@@ -111,7 +113,7 @@ extension SelfTest {
         size(1280, 820)
         key(right)
         await rest(0.6)
-        check("end", st.slide == nil && st.done.count == 4)
+        check("end", st.slide == nil && st.run.done.count == 3)
         shot("8-end")
         // 残りも全部読んだ・取り消す
         st.rewind()
@@ -119,16 +121,21 @@ extension SelfTest {
         await rest(0.4)
         st.readAll()
         await rest(0.5)
-        check("all", st.slide == nil && st.done.count == 4 && st.swept.count == 3)
+        check("all", st.slide == nil && st.run.done.count == 4 && st.run.swept.count == 3)
         shot("9-all")
         st.undoAll()
         await rest(0.5)
-        check("undo-all", st.at == 1 && st.done == ["ask:q"])
+        check("undo-all", st.run.at == 1 && st.run.done == ["ask:q"])
         // 答えたら、質問の1枚は「もう待っていない」になる
         model.asks = []
         st.rewind()
         await rest(0.5)
         shot("10-answered")
+        // 閉じたあとに届いたキーでは、めくらない。ペインの操作は、閉じてから動く
+        SwitcherState.command {}
+        key(right)
+        await rest(0.5)
+        check("command-closes", !st.isOpen && st.run.done.isEmpty)
         // ほかの全面の画面とは、同時に出さない
         KanbanState.shared.open()
         await rest(0.5)

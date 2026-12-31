@@ -86,6 +86,7 @@ final class SwitcherState: ObservableObject {
     static func command(_ f: () -> Void) {
         closeSearch()
         KanbanState.shared.close()
+        SlidesState.shared.close()
         AnswerState.shared.close()
         OverviewState.shared.leave(f)
     }
