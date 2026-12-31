@@ -18,6 +18,17 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum SkillCmd {
+    /// アプリに入っている skill を入れる(更新も同じ)。これから始める Claude Code のセッションに、ロールに合うものが渡る。人だけが使う
+    Install,
+    /// これから始めるセッションに渡さないようにする。人だけが使う
+    Remove,
+    /// skill のフォルダを、ロールごとの plugin にまとめる(ビルドが呼ぶ)
+    #[command(hide = true)]
+    Build { from: std::path::PathBuf, to: std::path::PathBuf },
+}
+
+#[derive(Subcommand)]
 enum SetupCmd {
     /// この Mac の設定のファイルと記録を消す。--yes を付けなければ、消すものを見せるだけ
     Remove {
@@ -287,6 +298,11 @@ enum Cmd {
         ahead: bool,
         #[arg(long, requires = "compare")]
         json: bool,
+    },
+    /// 場面ごとの手順(skill)の、入っているもの・場所・渡るロールを見る。入れる・更新する・外す
+    Skill {
+        #[command(subcommand)]
+        act: Option<SkillCmd>,
     },
     /// 人が手で作った設定(Apple の鍵・1Password のアイテム・設定のファイルなど)の様子と、片付け方
     Setup {
@@ -1540,6 +1556,7 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Cmd::Skill { act } => return skill(&data, act.as_ref()),
         // 機能をやめたあとに使うものなので、本体を立てない
         Cmd::Setup { act } => {
             let said = match act {
@@ -1809,6 +1826,7 @@ async fn run() -> Result<()> {
         | Cmd::Doctor { .. }
         | Cmd::Records { .. }
         | Cmd::Setup { .. }
+        | Cmd::Skill { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
         Cmd::ScreenSocket => {
@@ -2294,29 +2312,65 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     std::io::stdin().take(1 << 20).read_to_string(&mut raw)?;
     let input: serde_json::Value = serde_json::from_str(&raw).context("hook の入力が読めない")?;
     let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
-    let registered = async {
-        client::ensure_server(sock, data).await?;
-        client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await
-    }
-    .await;
-    // 続きから始めた会話の役は、本体が知っている。立てたばかりで、まだ役が付いていなければ、立てたときの印を見る。
-    // 本体とつながらなくても、手順は渡す
-    let known = async {
-        registered.as_ref().ok()?;
-        let ask = client::request(sock, Op::AskRules);
-        tokio::time::timeout(std::time::Duration::from_secs(3), ask).await.ok()?.ok()?.0.role
-    }
-    .await;
-    let told = || {
-        <garenne::session::Role as clap::ValueEnum>::from_str(&std::env::var(garenne::skills::ROLE_ENV).ok()?, false)
-            .ok()
-    };
-    let role = known.or_else(told);
-    if let Some(text) = std::env::current_exe().ok().zip(role).and_then(|(e, r)| garenne::skills::listing(&e, r)) {
-        println!("{}", visible(&text));
-    }
-    registered?;
+    client::ensure_server(sock, data).await?;
+    client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await?;
     remind(sock, &input).await;
+    Ok(())
+}
+
+fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
+    use garenne::skills;
+    let exe = std::env::current_exe()?;
+    // 何を入れるかは人が決める
+    let human = || match client::caller_session() {
+        Some(_) => bail!("skill を入れる・外すのは、人だけ。セッションからはできない"),
+        None => Ok(()),
+    };
+    match act {
+        Some(SkillCmd::Build { from, to }) => {
+            println!("{}", skills::build(from, to)?.version);
+            return Ok(());
+        }
+        Some(SkillCmd::Install) => {
+            human()?;
+            let p = skills::install(data, &exe)?;
+            println!("skill を入れた(バージョン {})。次に始める Claude Code のセッションから渡る", p.version);
+        }
+        Some(SkillCmd::Remove) => {
+            human()?;
+            let had = skills::remove(data)?;
+            println!(
+                "{}",
+                if had {
+                    "これから始めるセッションには渡さない。動いているセッションは、そのまま"
+                } else {
+                    "入っていない"
+                }
+            );
+            return Ok(());
+        }
+        None => {}
+    }
+    let s = skills::status(data, &exe)?;
+    match (&s.trouble, &s.installed) {
+        (Some(t), _) => println!("渡せない:{t}。`garenne skill install` で入れ直せる"),
+        (None, None) => println!("まだ入っていない。`garenne skill install` で、下のものが入る"),
+        (None, Some(i)) if s.outdated() => {
+            println!("更新がある({} → {})。`garenne skill install` で更新する", i.version, s.bundled.version)
+        }
+        (None, Some(i)) => println!("最新(バージョン {})", i.version),
+    }
+    if let Some(p) = &s.path {
+        println!("場所: {}", visible(&p.to_string_lossy()));
+    }
+    for k in &s.installed.as_ref().unwrap_or(&s.bundled).skills {
+        let roles = if k.roles.len() == <garenne::session::Role as clap::ValueEnum>::value_variants().len() {
+            "全部のロール".to_string()
+        } else {
+            k.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join("・")
+        };
+        println!("- {}({roles}):{}", visible(&k.name), visible(&k.description));
+    }
     Ok(())
 }
 

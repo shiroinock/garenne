@@ -7934,6 +7934,107 @@
       "rewritten": true
     },
     {
+      "label": "インストールした skill のバージョン",
+      "light": [],
+      "line": 1,
+      "name": "skills.json",
+      "on_unknown": "careful",
+      "reads": {
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "v",
+          "version",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "インストールした skill の一覧",
+      "light": [],
+      "line": 0,
+      "name": "preset.json",
+      "on_unknown": "careful",
+      "reads": {
+        "$defs": {
+          "Listed": {
+            "properties": {
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "roles": {
+                "items": {
+                  "$ref": "#/$defs/Role"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "description",
+              "roles"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "oneOf": [
+              {
+                "const": "desk",
+                "type": "string"
+              },
+              {
+                "const": "lead",
+                "type": "string"
+              },
+              {
+                "const": "implement",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "skills": {
+            "items": {
+              "$ref": "#/$defs/Listed"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "skills"
+        ],
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
       "label": "スマホの通知の届け先",
       "light": [],
       "line": 0,

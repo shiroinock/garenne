@@ -470,6 +470,9 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         old = block_signals();
         let got = rt.block_on(within(ADOPT_WAIT, async {
             let (res, _) = crate::client::request_as(sock, Some(id.clone()), Op::Relaunch).await?;
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", crate::visible(h));
+            }
             res.args.context("本体の答えに引数が無い")
         }));
         if let Some(sig) = pending_signal() {
@@ -548,6 +551,9 @@ async fn adopt(
         let role = res.role.map(|r| format!("、役 {}", r.name())).unwrap_or_default();
         eprintln!("garenne: 前の {id} を引き継いだ{role}");
     }
+    if let Some(h) = &res.hint {
+        eprintln!("garenne: {}", crate::visible(h));
+    }
     match (res.session, res.args) {
         (Some(id), Some(a)) => Ok((id, a)),
         _ => bail!("本体の答えが足りない"),
@@ -595,9 +601,7 @@ fn launch(
         .env(AGENT_ENV, "1")
         .env("GARENNE_BIN", exe)
         .env("GARENNE_CORE_SOCK", sock)
-        .env("GARENNE_DATA_DIR", data)
-        // ほかのセッションの役を受け継がない(続きから始めたものの役は、本体に聞く)
-        .env_remove(crate::skills::ROLE_ENV);
+        .env("GARENNE_DATA_DIR", data);
     // garenne が立てた会話の続きなら、同じ一時フォルダを使う。そうでなければ、ほかの会話のものを受け継いでいても渡さない
     // (エージェントが立てた画面のペインなど)
     match crate::claude_tmp::of(id, resume) {

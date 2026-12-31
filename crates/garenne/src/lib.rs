@@ -62,6 +62,7 @@ pub mod session;
 pub mod setup;
 mod shared;
 pub mod since;
+mod skill_pack;
 pub mod skills;
 pub mod spare;
 pub mod spent;

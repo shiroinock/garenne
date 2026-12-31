@@ -83,10 +83,7 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
         c.args(["codex", "session-start"]);
         hook(&l, c, Some(&lead), &format!(r#"{{"session_id":"t-1","source":"{source}"}}"#))
     };
-    // 立てたときは、決まりは足さず、場面ごとの手順の一覧だけを渡す
-    let first = codex("startup");
-    assert!(codex("compact").contains("役:タスクリード"));
-    assert!(!first.contains("役:") && first.contains("ask-human-to-choose"), "{first}");
+    assert!(codex("compact").contains("役:タスクリード") && codex("startup").is_empty());
 
     let log = std::fs::read_to_string(l.core.data().join("reminders.jsonl")).unwrap();
     let by = |id: &str| log.lines().filter(|l| l.contains(id)).count();

@@ -1,38 +1,69 @@
-//! 場面ごとの手順(skill)が、役に合うものだけ渡り、書いてあるコマンドとツールが実在するか
+//! 場面ごとの手順(skill)が、入れたときだけ、ロールに合うものだけ渡り、書いてあるコマンドとツールが実在するか
 
 use crate::harness::*;
-use garenne::skills::{Skill, read};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::tickets::refused;
+use garenne::session::Role;
+use garenne::skills::{self, Skill, load};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// 役と、読み込まれる skill の名前。足すときは、ここにも足す
-const TABLE: [(&str, &[&str]); 4] = [
-    ("desk", &["ask-permission", "hand-out-work", "queue-heavy-work"]),
-    ("lead", &["ask-human-to-choose", "fix-review-findings", "queue-heavy-work"]),
-    ("implement", &["queue-heavy-work"]),
-    ("review", &["queue-heavy-work"]),
-];
+const ROLES: [Role; 4] = [Role::Desk, Role::Lead, Role::Implement, Role::Review];
 
-fn mods() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods")
-}
-
-fn sorted(all: &[Skill]) -> Vec<&str> {
-    let mut v: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
-    v.sort_unstable();
-    v
+fn source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mods/skills")
 }
 
 /// リポジトリにある skill の全部
 fn all() -> Vec<Skill> {
-    let dirs = std::fs::read_dir(mods()).unwrap().map(|e| e.unwrap().path());
-    dirs.flat_map(|d| read(&d)).collect()
+    load(&source()).unwrap()
 }
 
-/// 立てたセッションの引数で渡った skill
-fn given(argv: &[String]) -> Vec<Skill> {
-    let dirs = argv.windows(2).filter(|w| w[0] == "--plugin-dir").map(|w| Path::new(&w[1]));
-    dirs.flat_map(read).collect()
+/// `roles` に、そのロールを書いた skill の名前
+fn written_for(role: Role) -> Vec<String> {
+    all().into_iter().filter(|s| s.roles.contains(&role)).map(|s| s.name).collect()
+}
+
+/// 引数で渡った plugin のうち、手順のもの
+fn handed(argv: &[String]) -> Vec<PathBuf> {
+    let dirs = argv.windows(2).filter(|w| w[0] == "--plugin-dir").map(|w| PathBuf::from(&w[1]));
+    dirs.filter(|d| d.join("skills").is_dir()).collect()
+}
+
+/// 引数で渡った skill の名前
+fn given(argv: &[String]) -> Vec<String> {
+    handed(argv).iter().flat_map(|d| load(&d.join("skills")).unwrap()).map(|s| s.name).collect()
+}
+
+/// 人が入れる
+fn install(l: &Launcher) {
+    assert!(ok(&l.cli(&["skill", "install"])).contains("入れた"));
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("garenne-skills-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// `dir` に、`roles` の行を持つ skill を1つ書く
+fn write(dir: &Path, name: &str, roles: &str) {
+    std::fs::create_dir_all(dir.join(name)).unwrap();
+    let text = format!("---\nname: {name}\ndescription: d\n{roles}---\n本文\n");
+    std::fs::write(dir.join(name).join("SKILL.md"), text).unwrap();
+}
+
+/// フォルダの中の、ファイルと中身
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            if e.is_dir() { dirs.push(e) } else { out.push((e.clone(), std::fs::read(&e).unwrap())) }
+        }
+    }
+    out.sort();
+    out
 }
 
 fn start(l: &Launcher, agent: &str, role: &str) -> (String, Vec<String>) {
@@ -42,76 +73,149 @@ fn start(l: &Launcher, agent: &str, role: &str) -> (String, Vec<String>) {
 }
 
 #[test]
-fn each_role_loads_exactly_its_own_skills() {
+fn no_skill_is_handed_out_without_an_install_record() {
     let l = Launcher::new();
-    for (role, want) in TABLE {
-        assert_eq!(sorted(&given(&start(&l, "claude", role).1)), want, "{role}");
+    for role in ROLES {
+        assert!(handed(&start(&l, "claude", role.name()).1).is_empty(), "{role:?}");
     }
-    assert!(given(&start(&l, "claude", "none").1).is_empty());
-    // Codex には、hook で同じものを渡す
-    for (role, want) in TABLE.iter().filter(|(r, _)| *r != "review") {
-        let (id, argv) = start(&l, "codex", role);
-        assert!(argv.contains(&format!("ENV GARENNE_SKILL_ROLE={role}")), "{argv:?}");
-        // 立てたときの印が無くても(続きから始めたときなど)、本体の知っている役で渡す
-        let mark = if *role == "lead" { "" } else { *role };
+    assert!(ok(&l.cli(&["skill"])).contains("まだ入っていない"));
+    // 入れたあとで外しても、渡らなくなる
+    install(&l);
+    assert!(!handed(&start(&l, "claude", "lead").1).is_empty());
+    ok(&l.cli(&["skill", "remove"]));
+    assert!(handed(&start(&l, "claude", "lead").1).is_empty());
+}
+
+#[test]
+fn a_skill_goes_only_to_the_roles_its_frontmatter_names() {
+    let l = Launcher::new();
+    install(&l);
+    for role in ROLES {
+        let argv = start(&l, "claude", role.name()).1;
+        assert_eq!(given(&argv), written_for(role), "{role:?}");
+        assert!(!given(&argv).is_empty() && handed(&argv).len() == 1);
+    }
+    assert!(handed(&start(&l, "claude", "none").1).is_empty());
+    // Codex には、まだ渡さない
+    let argv = start(&l, "codex", "lead").1;
+    let names = written_for(Role::Lead);
+    assert!(argv.iter().all(|a| names.iter().all(|n| !a.contains(n.as_str()))), "{argv:?}");
+    // 元の `roles` を書き換えて作ると、渡り先が変わる
+    let d = temp("roles");
+    let (from, to) = (d.join("from"), |n: u32| d.join(format!("to{n}")));
+    let has = |n: u32, role: &str| to(n).join(format!("claude/{role}/skills/one/SKILL.md")).is_file();
+    write(&from, "one", "roles: [lead]\n");
+    let first = skills::build(&from, &to(1)).unwrap();
+    assert!(has(1, "lead") && !to(1).join("claude/desk").exists());
+    write(&from, "one", "roles: [desk, review]\n");
+    let second = skills::build(&from, &to(2)).unwrap();
+    assert!(has(2, "desk") && has(2, "review") && !has(2, "lead") && !has(2, "implement"));
+    assert_ne!(first.version, second.version);
+    write(&from, "one", "roles: [all]\n");
+    skills::build(&from, &to(3)).unwrap();
+    assert!(ROLES.iter().all(|r| has(3, r.name())));
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_skill_with_no_roles_or_an_unknown_role_fails() {
+    let d = temp("bad");
+    for (n, roles) in
+        ["", "roles:\n", "roles: []\n", "roles: [leader]\n", "roles: [lead, x]\n", "roles: lead\n"].iter().enumerate()
+    {
+        let from = d.join(format!("from{n}"));
+        write(&from, "good", "roles: [lead]\n");
+        assert!(load(&from).is_ok());
+        write(&from, "bad", roles);
+        // ビルドが呼ぶコマンドも、失敗で終わる
+        let to = d.join(format!("to{n}"));
+        let o = garenne().args(["skill", "build"]).args([&from, &to]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && said.contains("bad/SKILL.md") && !to.exists(), "{roles:?}: {said}");
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// 入れたあとで、アプリの中の skill が変わっても、もう一度入れるまで、前のものを渡す
+#[test]
+fn the_recorded_version_is_handed_out_until_the_record_changes() {
+    let l = Launcher::new();
+    install(&l);
+    let argv = start(&l, "claude", "lead").1;
+    let bundled = handed(&argv);
+    // アプリの中のものが違うことを、記録のほうを別のバージョンにして作る
+    let d = temp("version");
+    write(&d.join("from"), "older", "roles: [lead]\n");
+    let older = skills::build(&d.join("from"), &d.join("to")).unwrap().version;
+    std::fs::rename(d.join("to"), l.core.data().join("presets").join(&older)).unwrap();
+    let record = l.core.data().join("skills.json");
+    let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    r["version"] = older.clone().into();
+    std::fs::write(&record, r.to_string()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(given(&start(&l, "claude", "lead").1), ["older"]);
+    }
+    assert!(ok(&l.cli(&["skill"])).contains("更新がある"));
+    install(&l);
+    assert_eq!(handed(&start(&l, "claude", "lead").1), bundled);
+    assert!(ok(&l.cli(&["skill"])).contains("最新"));
+    // 前のものは、動いているセッションが読むので残す
+    assert!(l.core.data().join("presets").join(older).join("claude/lead/skills/older/SKILL.md").is_file());
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_missing_recorded_version_is_told_not_replaced() {
+    let l = Launcher::new();
+    install(&l);
+    std::fs::remove_dir_all(l.core.data().join("presets")).unwrap();
+    let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);
+    let said = String::from_utf8_lossy(&o.stderr).to_string();
+    // セッションは始まり、渡せなかったことが、始めた人に分かる
+    let id = ok(&o).trim().to_string();
+    assert!(said.contains("skill を渡さずに始めた") && said.contains("garenne skill install"), "{said}");
+    assert!(handed(&l.out_of("claude", &id)).is_empty());
+    assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
+    // 壊れた記録も、入れていないことにしない
+    std::fs::write(l.core.data().join("skills.json"), r#"{"v":1,"version":"../../x","at_ms":1}"#).unwrap();
+    let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("skill を渡さずに始めた"), "{o:?}");
+    install(&l);
+    assert!(!handed(&start(&l, "claude", "lead").1).is_empty());
+}
+
+#[test]
+fn installing_never_writes_to_the_users_claude_or_codex_folders() {
+    let home = temp("home");
+    for d in [".claude/skills/mine", ".codex", ".agents/skills"] {
+        std::fs::create_dir_all(home.join(d)).unwrap();
+    }
+    std::fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+    std::fs::write(home.join(".codex/config.toml"), "model = \"x\"\n").unwrap();
+    let (before, data) = (tree(&home), temp("data"));
+    let run = |act: &str, session: Option<&str>| {
         let mut c = garenne();
-        c.args(["codex", "session-start"])
-            .env("GARENNE_CORE_SOCK", l.core.sock())
-            .env("GARENNE_DATA_DIR", l.core.data())
-            .env("GARENNE_SESSION_ID", &id)
-            .env("GARENNE_SKILL_ROLE", mark)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped());
-        let mut c = c.spawn().unwrap();
-        std::io::Write::write_all(&mut c.stdin.take().unwrap(), br#"{"session_id":"t-1","source":"startup"}"#).unwrap();
-        let out = ok(&c.wait_with_output().unwrap());
-        let got: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix("- ")?.split(':').next()).collect();
-        assert_eq!(got.iter().collect::<BTreeSet<_>>(), want.iter().collect(), "{role}: {out}");
-        let files = out.lines().filter_map(|l| l.split_once("(ファイル:")?.1.strip_suffix(')'));
-        assert_eq!(files.filter(|f| Path::new(f).is_file()).count(), want.len(), "{out}");
+        c.args(["skill", act]).env("HOME", &home).env("GARENNE_DATA_DIR", &data);
+        c.envs(session.map(|s| ("GARENNE_SESSION_ID", s))).output().unwrap()
+    };
+    // 入れる・もう一度入れる(更新)・外す
+    for act in ["install", "install", "remove"] {
+        ok(&run(act, None));
+        assert_eq!(tree(&home), before, "{act}");
     }
-}
-
-/// サーバーにつながらず、立てることもできなくても、立てたときの印のロールの手順は渡す
-#[test]
-fn codex_gets_its_skills_even_without_the_server() {
-    let l = Launcher::new();
-    // フォルダでないものの下なので、ソケットを作れない
-    let file = l.core.dir.join("not-a-folder");
-    std::fs::write(&file, "").unwrap();
-    let mut c = garenne();
-    c.args(["codex", "session-start"])
-        .env("GARENNE_CORE_SOCK", file.join("core.sock"))
-        .env("GARENNE_DATA_DIR", file.join("data"))
-        .env("GARENNE_SESSION_ID", "codex-aaaaaa")
-        .env("GARENNE_SKILL_ROLE", "lead")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut c = c.spawn().unwrap();
-    std::io::Write::write_all(&mut c.stdin.take().unwrap(), br#"{"session_id":"t-1","source":"startup"}"#).unwrap();
-    let o = c.wait_with_output().unwrap();
-    let out = String::from_utf8_lossy(&o.stdout);
-    // 会話は止めずに、届け出られなかったことを標準エラー出力に書く
-    assert!(out.contains("ask-human-to-choose") && o.status.success() && !o.stderr.is_empty(), "{o:?}");
+    // 決めるのは人だけ
+    for act in ["install", "remove"] {
+        refused(run(act, Some("claude-aaaaaa")), "人だけ");
+    }
+    assert!(!data.join("skills.json").exists());
+    [home, data].iter().for_each(|d| std::fs::remove_dir_all(d).unwrap());
 }
 
 #[test]
-fn the_first_five_skills_exist_for_their_roles() {
-    let of = |set: &str| read(&mods().join(format!("garenne-{set}")));
-    assert_eq!(sorted(&of("desk")), ["ask-permission", "hand-out-work"]);
-    assert_eq!(sorted(&of("lead")), ["ask-human-to-choose", "fix-review-findings"]);
-    assert_eq!(sorted(&of("all")), ["queue-heavy-work"]);
+fn every_skill_says_how_it_ends() {
     for s in all() {
-        assert_eq!(s.path.parent().unwrap().file_name().unwrap().to_str(), Some(&s.name[..]));
-        assert!(!s.description.is_empty() && s.body.contains("## 終わりの形"), "{}", s.name);
+        assert!(s.body.contains("## 終わりの形"), "{}", s.name);
     }
-    // 読めない SKILL.md を、無いものとして見落とさない
-    let mut n = 0;
-    for d in std::fs::read_dir(mods()).unwrap().map(|e| e.unwrap().path().join("skills")).filter(|d| d.is_dir()) {
-        n += std::fs::read_dir(d).unwrap().count();
-    }
-    assert_eq!(n, all().len());
 }
 
 /// `garenne <words>` の使い方。無いコマンドなら `None`
@@ -241,10 +345,10 @@ fn a_skill_naming_a_missing_command_fails_the_check() {
 
 #[test]
 fn skill_names_and_descriptions_fit_in_3000_characters_per_role() {
-    let by: BTreeMap<String, Skill> = all().into_iter().map(|s| (s.name.clone(), s)).collect();
-    for (role, names) in TABLE {
-        let n: usize = names.iter().map(|n| n.chars().count() + by[*n].description.chars().count()).sum();
-        assert!(n <= 3000, "{role}: {n}");
+    for role in ROLES {
+        let mine = all().into_iter().filter(|s| s.roles.contains(&role));
+        let n: usize = mine.map(|s| s.name.chars().count() + s.description.chars().count()).sum();
+        assert!(n <= 3000, "{role:?}: {n}");
     }
 }
 
