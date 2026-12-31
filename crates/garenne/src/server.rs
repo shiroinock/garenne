@@ -393,6 +393,15 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
     }
+    // 人が読んだ所は、だれかが初めて見たときでなく、ここから数え始める
+    let begin = core.clone();
+    let begun = tokio::task::spawn_blocking(move || {
+        let _one = begin.reading.lock().unwrap_or_else(|e| e.into_inner());
+        crate::since::look(&begin.data_dir).map(drop)
+    });
+    if let Err(e) = begun.await.map_err(Into::into).flatten() {
+        eprintln!("garenne: 読んだ所を用意できない: {e:#}");
+    }
     if let Some(every) = waits_poll_interval() {
         tokio::spawn(watch_waits(core.clone(), every));
     }

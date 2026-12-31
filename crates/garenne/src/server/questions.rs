@@ -74,8 +74,10 @@ pub(super) async fn since_op(
     act: Option<crate::since::MarkAct>,
     from: Option<String>,
 ) -> Result<Response> {
+    let who = caller(core, &from).await?;
+    access::see_unread(&who)?;
     if act.is_some() {
-        access::mark_read(&caller(core, &from).await?)?;
+        access::mark_read(&who)?;
     }
     let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
     let look = move || {

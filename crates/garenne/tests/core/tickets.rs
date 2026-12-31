@@ -1117,10 +1117,11 @@ fn one_act_marks_everything_up_to_now_as_read() {
     let l = Launcher::new();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let count = || ok(&l.cli(&["since", "--count"])).trim().to_string();
-    assert_eq!(count(), "0");
     for _ in 0..3 {
         ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
     }
+    // ほかのセッションには、メインエージェントに届いた知らせを見せない。使い始めるのは、だれかが見たときでなく、サーバーが立ったとき
+    refused(l.cli_as(Some("impl-a"), &["since", "--json"]), "だけ");
     assert_eq!(count(), "3");
     ok(&l.cli(&["since", "--read"]));
     assert_eq!(count(), "0");

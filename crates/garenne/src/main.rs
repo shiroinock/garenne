@@ -2131,6 +2131,9 @@ async fn run() -> Result<()> {
             let (res, _) = client::request(&sock, Op::Since { act }).await?;
             let s = res.since.context("本体が、読んでいない出来事を返さなかった")?;
             if count {
+                s.unknown
+                    .iter()
+                    .for_each(|u| eprintln!("garenne: 読めない記録(数に入っていない): {}", garenne::visible_line(u)));
                 println!("{}", s.unread.len());
             } else if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
