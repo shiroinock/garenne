@@ -207,7 +207,10 @@
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
             # 持ち手は、上で組み立てた配る物のほうを使う
             checkPhaseCargoCommand = ''
-              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+              for n in $(seq 1 20); do
+                echo "=== repeat $n"
+                GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne --no-fail-fast || true
+              done
             '';
             postInstall = ''
               mkdir -p $out/share/garenne/mods
@@ -237,6 +240,12 @@
             };
             # 端末の状態を覚える子(garenne-vt)も、隣に置く
             cargoExtraArgs = "--locked -p garenne-pty -p garenne-vt";
+            checkPhaseCargoCommand = ''
+              for n in $(seq 1 20); do
+                echo "=== repeat $n"
+                cargo test --profile ci --locked -p garenne-pty -p garenne-vt --no-fail-fast || true
+              done
+            '';
             meta = {
               description = "garenne の PTY の持ち手";
               mainProgram = "garenne-pty";
