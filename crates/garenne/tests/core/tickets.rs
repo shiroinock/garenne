@@ -1054,12 +1054,22 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
     // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
-    until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
-    let all = wakes(&l).join("\n");
-    assert!(all.contains(&format!("クラウドに未依頼のチケットが 1 件ある({a})")), "{all}");
-    assert!(all.contains(&format!("決まっていないチケットが 1 件ある({c})")), "{all}");
-    assert!(all.contains("始めない:5分の負荷"), "{all}");
-    ok(&l.cli_as(desk_, &["inbox"]));
+    // 書くのに時間がかかると、まとめきれずに何通かに分かれる。前のものを読むまで次は届かないので、読みながら、どれも知らされるまで待つ
+    let parts = [
+        format!("クラウドに未依頼のチケットが 1 件ある({a})"),
+        format!("決まっていないチケットが 1 件ある({c})"),
+        "始めない:5分の負荷".into(),
+        // 最後に書いたもの
+        e.clone(),
+    ];
+    let read = std::cell::RefCell::new(String::new());
+    until(&l, "起こさない", || {
+        if !wakes(&l).is_empty() {
+            read.borrow_mut().push_str(&ok(&l.cli_as(desk_, &["inbox"])));
+        }
+        parts.iter().all(|p| read.borrow().contains(p))
+    });
+    // 知らせたことを、重ねて知らせない
     std::thread::sleep(Duration::from_millis(1500));
     assert!(wakes(&l).is_empty(), "{:?}", wakes(&l));
 
