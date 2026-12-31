@@ -1,8 +1,8 @@
 name: App trial
 
 # Runs the screen trials of the macOS app (docs/verify/app.md) on a GitHub-hosted Mac, one after another.
-# Runs all of them every night on main. Can also be started by hand (needs write access to this repository). Never
-# started by a pull request or a push.
+# Every night, runs all of them on main, unless they already ran on the same commit. Can also be started by hand (needs
+# write access to this repository), and then always runs. Never started by a pull request or a push.
 # All data in the trial is made up. The pictures are public while they last, so they expire after a day.
 on:
   schedule:
@@ -48,9 +48,52 @@ permissions:
 cache-mode: read
 
 jobs:
-  trial:
+  # Decides by the commit, not by the time: a night is skipped only if all the trials already ran on this very commit,
+  # whether they passed or not. A run that was cancelled, that failed before the trials, or that ran only one of them does
+  # not count. If GitHub cannot be asked, this job fails, so that it does not look like a night without changes.
+  look:
     # Not in forks, neither every night nor when their owner starts it there.
     if: ${{ github.repository == 'shiroinock/garenne' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # To read the earlier runs of this workflow
+      actions: read
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - name: Look for a run on the same commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/app-trial.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq '.workflow_runs[].id')"
+          for id in $runs; do
+            [ "$id" != "$GITHUB_RUN_ID" ] || continue
+            # The names are those of the job and the step below.
+            ran="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "trial (all)") | .steps[]?
+                | select(.name == "Trials" and (.conclusion == "success" or .conclusion == "failure")) | .conclusion')"
+            if [ -n "$ran" ]; then
+              text="変更が無いので動かさない:main の最新のコミット $GITHUB_SHA では、もう画面テストを動かした($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id)"
+              echo "::notice title=変更が無いので動かさない::$text"
+              echo "$text" >> "$GITHUB_STEP_SUMMARY"
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+  trial:
+    # The nightly run has no inputs. "look" reads this name.
+    name: trial (${{ inputs.trial || 'all' }})
+    needs: look
+    if: ${{ needs.look.outputs.run == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 120
     env:
@@ -114,10 +157,9 @@ jobs:
           nix develop ${args[@]+"${args[@]}"} -c cargo build
           swift build --package-path app
 
-      # The table is on the summary page of the run. One failed trial does not stop the others.
+      # The table is on the summary page of the run. One failed trial does not stop the others. "look" reads this name.
       - name: Trials
         env:
-          # The nightly run has no inputs.
           TRIAL: ${{ inputs.trial || 'all' }}
         run: |
           git config --global user.name trial
