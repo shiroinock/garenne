@@ -424,11 +424,17 @@ fn the_screen_installs_updates_and_removes() {
     let v = ask("skills");
     assert_eq!((v["state"].as_str(), v["path"].as_str()), (Some("absent"), None));
     assert_eq!(v["skills"].as_array().unwrap().len(), all().len());
+    // ロールごとに並び、全部のロールのものは最後
+    let roles: Vec<&str> = v["skills"].as_array().unwrap().iter().map(|s| s["roles"].as_str().unwrap()).collect();
+    let mut once = roles.clone();
+    once.dedup();
+    assert!(once == ["メインエージェント", "タスクリード", "全部のロール"], "{roles:?}");
     // いつも入っているものは、どれも場所がある
     let always = v["always"].as_array().unwrap();
     assert!(always.len() == 3 && always.iter().all(|p| p["path"].as_str().unwrap().starts_with('/')), "{v}");
     let v = ask("skills_install");
     assert_eq!((v["state"].as_str(), &v["version"]), (Some("latest"), &v["bundled"]));
+    assert!(v["installed_ms"].as_u64().unwrap() > 0);
     assert!(!handed(&start(&l, "claude", "lead").1).is_empty());
     std::fs::remove_dir_all(v["path"].as_str().unwrap()).unwrap();
     let v = ask("skills");

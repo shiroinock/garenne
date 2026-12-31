@@ -12,20 +12,20 @@ public struct SkillPage: Equatable, Sendable {
     /// 場所の前に付ける文
     public let place: String
 
-    /// `count` は skill の数、`version` は入っているバージョン、`bundled` はアプリにあるバージョン、`trouble` は渡せないわけ
-    public init(_ state: State, count: Int, version: String?, bundled: String, trouble: String?) {
+    /// `count` は skill の数、`since` はインストールした日、`trouble` は渡せないわけ
+    public init(_ state: State, count: Int, since: String?, trouble: String?) {
         switch state {
         case .absent:
             (title, detail) = ("skill は、まだ入っていない", "インストールすると、下の \(count) つのうち、ロールに合うものが、次に始める Claude Code のセッションに渡る。")
             (button, act, badge, place) = ("インストール", .install, "skill をインストール", "入る場所")
         case .outdated:
-            (title, detail) = ("skill の更新がある", "いまは \(version ?? "前のバージョン")。更新すると、次に始めるセッションから \(bundled) が渡る。動いているセッションは変わらない。")
+            (title, detail) = ("skill の更新がある", "いま渡しているのは、\(since.map { "\($0)にインストールしたもの" } ?? "前のもの")。更新すると、次に始めるセッションから新しいものが渡る。動いているセッションは変わらない。")
             (button, act, badge, place) = ("更新", .install, "skill の更新がある", "入っている場所")
         case .latest:
-            (title, detail) = ("skill は最新(\(version ?? bundled))", "外すと、次に始めるセッションから渡らなくなる。動いているセッションは変わらない。")
+            (title, detail) = ("skill は最新", (since.map { "\($0)にインストールした。" } ?? "") + "外すと、次に始めるセッションから渡らなくなる。動いているセッションは変わらない。")
             (button, act, badge, place) = ("外す", .remove, nil, "入っている場所")
         case .broken:
-            (title, detail) = ("skill を渡せない", trouble ?? "入れたはずのものが読めない。")
+            (title, detail) = ("skill を渡せない", "入れたものが、無くなったか、変わっている。インストールし直すと直る。それまで、次に始めるセッションには渡らない。" + (trouble.map { "\n\($0)" } ?? ""))
             (button, act, badge, place) = ("インストールし直す", .install, "skill を渡せない", "入る場所")
         }
     }

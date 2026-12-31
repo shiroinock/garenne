@@ -13,8 +13,10 @@ final class SkillsState: ObservableObject {
     static let menuTitle = title + "…"
 
     @Published private(set) var view: SkillsView?
-    /// 頼んだことが断られた理由(次にうまくいくまで残す)
+    /// 入れる・外すのに失敗した理由(次に押すまで残す)
     @Published private(set) var error: String?
+    /// 様子を読めない理由(読めたら消える)
+    @Published private(set) var unread: String?
     @Published private(set) var busy = false
 
     /// サーバーに頼む方法(つながると渡される)
@@ -26,27 +28,47 @@ final class SkillsState: ObservableObject {
         refresh()
     }
 
-    func refresh() { send(.skills) }
-
-    func act(_ a: SkillPage.Act) { send(a == .install ? .skillsInstall : .skillsRemove) }
-
-    private func send(_ op: ScreenRequestOp) {
-        guard !busy, let ask else { return }
+    func refresh() {
+        guard !busy else { return }
         busy = true
         Task {
-            defer { busy = false }
-            do {
-                guard let got = try await ask(op, 20).skills else { return error = "サーバーが前のバージョン。アプリを終了して、開き直す" }
-                if view != got { view = got }
-                error = nil
-            } catch {
-                self.error = error.localizedDescription
-            }
+            unread = await send(.skills)
+            busy = false
+        }
+    }
+
+    func act(_ a: SkillPage.Act) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            error = await send(a == .install ? .skillsInstall : .skillsRemove)
+            // 変えたあとに様子を読めなかっただけのこともあるので、読み直す
+            if error != nil { unread = await send(.skills) }
+            busy = false
+        }
+    }
+
+    /// 頼んで、様子を受け取る。だめなら、そのわけを返す
+    private func send(_ op: ScreenRequestOp) async -> String? {
+        guard let ask else { return "サーバーにつながっていない" }
+        do {
+            guard let got = try await ask(op, 20).skills else { return "サーバーが前のバージョン。アプリを終了して、開き直す" }
+            if view != got { view = got }
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 }
 
 extension SkillsView {
+    /// 今年のものは、年を省く
+    private static func day(_ ms: UInt64) -> String {
+        let at = Date(timeIntervalSince1970: Double(ms) / 1000)
+        let this = Calendar.current.isDate(at, equalTo: .now, toGranularity: .year)
+        return at.formatted((this ? Date.FormatStyle.dateTime : .dateTime.year()).month().day().locale(Locale(identifier: "ja_JP")))
+    }
+
     var page: SkillPage {
         let s: SkillPage.State = switch state {
         case .absent: .absent
@@ -54,7 +76,7 @@ extension SkillsView {
         case .latest: .latest
         case .broken: .broken
         }
-        return SkillPage(s, count: skills.count, version: version, bundled: bundled, trouble: trouble)
+        return SkillPage(s, count: skills.count, since: installedMs.map(Self.day), trouble: trouble)
     }
 }
 
@@ -91,7 +113,7 @@ struct SkillsWindow: View {
                         Text(page.title).font(.title3.bold())
                         Text(page.detail).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     }
-                    if let e = state.error {
+                    if let e = state.error ?? state.unread {
                         Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -114,7 +136,7 @@ struct SkillsWindow: View {
                     Text("無いと garenne が動かないので、外せない。")
                 }
             } else {
-                Text(state.error ?? "サーバーにつながるのを待っている").foregroundStyle(.secondary)
+                Text(state.unread ?? "サーバーにつながるのを待っている").foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

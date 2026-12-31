@@ -298,6 +298,8 @@ pub struct Status {
     pub installed: Option<Preset>,
     /// 入れてあるものの場所
     pub path: Option<PathBuf>,
+    /// 入れた時刻
+    pub at_ms: Option<u64>,
     /// アプリに入っているもの
     pub bundled: Preset,
     /// 入れたはずのものを、渡せないわけ
@@ -319,7 +321,8 @@ pub fn status(data: &Path, exe: &Path) -> Result<Status> {
         Ok(None) => (None, None, None),
         Err(e) => (None, None, Some(format!("{e:#}"))),
     };
-    Ok(Status { installed, path, bundled, trouble })
+    let at_ms = record(data).ok().flatten().map(|r| r.at_ms);
+    Ok(Status { installed, path, at_ms, bundled, trouble })
 }
 
 /// 記録のバージョンの場所と中身。記録が無ければ `None`。1つでも欠けていれば、失敗する

@@ -1336,6 +1336,8 @@ struct SkillsView: Codable, Equatable, Sendable {
     var always: [Placed]
     /// アプリにあるバージョン
     var bundled: String
+    /// インストールした時刻
+    var installedMs: UInt64?
     /// 入っている場所
     var path: String?
     /// 入っている skill。入っていなければ、インストールすると入るもの
@@ -1344,6 +1346,17 @@ struct SkillsView: Codable, Equatable, Sendable {
     var trouble: String?
     /// 入っているバージョン
     var version: String?
+
+    enum CodingKeys: String, CodingKey {
+        case always
+        case bundled
+        case installedMs = "installed_ms"
+        case path
+        case skills
+        case state
+        case trouble
+        case version
+    }
 }
 
 struct Skipped: Codable, Equatable, Sendable {

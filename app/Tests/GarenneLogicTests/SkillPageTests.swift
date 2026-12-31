@@ -4,7 +4,7 @@ import Testing
 /// インストールの画面の、見出し・ボタン・ツールバーに出すか
 struct SkillPageTests {
     private func page(_ s: SkillPage.State, trouble: String? = nil) -> SkillPage {
-        SkillPage(s, count: 5, version: "aaa", bundled: "bbb", trouble: trouble)
+        SkillPage(s, count: 5, since: "12月31日", trouble: trouble)
     }
 
     @Test func the_toolbar_shows_only_when_there_is_something_to_do() {
@@ -15,13 +15,15 @@ struct SkillPageTests {
         #expect(SkillPage.State.allCases.filter { page($0).act == .remove } == [.latest])
     }
 
-    @Test func an_update_names_both_versions() {
-        let d = page(.outdated).detail
-        #expect(d.contains("aaa") && d.contains("bbb"))
+    @Test func the_day_it_was_installed_is_shown() {
+        #expect(page(.outdated).detail.contains("12月31日") && page(.latest).detail.contains("12月31日"))
+        #expect(SkillPage(.latest, count: 5, since: nil, trouble: nil).detail.hasPrefix("外すと"))
     }
 
     @Test func a_broken_one_says_why() {
-        #expect(page(.broken, trouble: "場所が無い").detail == "場所が無い")
-        #expect(!page(.broken).detail.isEmpty)
+        // 何をすれば直るかを先に、わけを後に
+        let d = page(.broken, trouble: "場所が無い").detail
+        #expect(d.contains("インストールし直すと直る") && d.hasSuffix("\n場所が無い"))
+        #expect(!page(.broken).detail.hasSuffix("\n"))
     }
 }

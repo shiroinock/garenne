@@ -28,6 +28,9 @@ pub struct SkillsView {
     pub version: Option<String>,
     /// アプリにあるバージョン
     pub bundled: String,
+    /// インストールした時刻
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_ms: Option<u64>,
     /// 入っている場所
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
@@ -95,11 +98,15 @@ pub fn view(data: &Path, exe: &Path) -> Result<SkillsView> {
         "ペインで打った claude と codex を、garenne につなぐ",
         &data.join("wrap/bin"),
     ));
+    // ロールごとに並べる。全部のロールのものは、最後
+    let mut list: Vec<&skills::Listed> = s.installed.as_ref().unwrap_or(&s.bundled).skills.iter().collect();
+    list.sort_by_key(|l| (l.for_all(), l.roles.first().map(|r| *r as u8)));
     Ok(SkillsView {
         state,
         version: s.installed.as_ref().map(|i| i.version.clone()),
         path: s.path.as_deref().map(text),
-        skills: s.installed.as_ref().unwrap_or(&s.bundled).skills.iter().map(item).collect(),
+        installed_ms: s.at_ms,
+        skills: list.into_iter().map(item).collect(),
         bundled: s.bundled.version,
         trouble: s.trouble,
         always,

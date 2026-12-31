@@ -2838,6 +2838,15 @@
           "description": "アプリにあるバージョン",
           "type": "string"
         },
+        "installed_ms": {
+          "description": "インストールした時刻",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "path": {
           "description": "入っている場所",
           "type": [
