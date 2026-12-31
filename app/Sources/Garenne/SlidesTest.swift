@@ -298,9 +298,10 @@ extension SelfTest {
             } else { check("note-focus", false) }
             await rest(0.4)
             key("\r", 36, .command)
-            for _ in 0..<50 where model.asks.contains(where: { $0.id == next.id }) { await rest(0.1) }
+            // 質問が一覧から消えるのと、答えの記録が入るのは、どちらが先になることもある
+            for _ in 0..<50 where model.asks.contains(where: { $0.id == next.id }) || model.answered.first?.ask != next.id { await rest(0.1) }
             // 書く欄にいるままでも、ひとことごと送られる
-            check("cmd-return-answers", model.answered.first?.ask == next.id && model.answered.first?.key == next.choices[1].key && model.answered.first?.said == "急ぎません")
+            check("cmd-return-answers \(model.answered.first?.choice ?? "-") \(model.answered.first?.said ?? "-")", model.answered.first?.ask == next.id && model.answered.first?.key == next.choices[1].key && model.answered.first?.said == "急ぎません")
             // 「くわしく」を開いたまま閉じても、次に開いたときは閉じている
             let left = st.unfolded == next.id
             st.close()
