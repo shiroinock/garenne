@@ -554,6 +554,12 @@ pub fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
     serde_json::from_slice(&ok(&l.cli(&["task", "show", id, "--json"])).into_bytes()).unwrap()
 }
 
+/// 実行ファイルを写す。自分で写すと、並んで立った別のテストの子が、書き込み用に開いたものを受け継いでいるあいだ、起こせない
+/// (Text file busy)ので、別のプロセスに写させる
+pub fn copy_exe(from: &Path, to: &Path) {
+    assert!(Command::new("cp").arg(from).arg(to).status().unwrap().success());
+}
+
 pub fn git_in(dir: &Path, args: &[&str]) -> String {
     let o = Command::new("git").arg("-C").arg(dir).args(args).envs(LOCAL_GIT).output().unwrap();
     assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));

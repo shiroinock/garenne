@@ -38,6 +38,8 @@ on:
 
 permissions:
   contents: read
+  # To check where the GhosttyKit in the cache was built
+  attestations: read
 
 cache-mode: read
 
@@ -56,11 +58,32 @@ jobs:
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      - name: Metal toolchain
-        run: xcodebuild -downloadComponent MetalToolchain
+      # GhosttyKit as built on main (cache.yml), if it was built from the same inputs. This workflow only reads it.
+      - name: Key of GhosttyKit
+        id: ghostty-key
+        run: |
+          key="$(scripts/ghosttykit.sh key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
 
-      - name: GhosttyKit
-        run: scripts/ghosttykit.sh
+      - name: Read GhosttyKit from the cache
+        id: ghostty
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-ghostty
+          key: ${{ steps.ghostty-key.outputs.key }}
+
+      # Checked before it is unpacked. If the check fails, the run fails: it does not go on to build.
+      - name: Take GhosttyKit
+        if: ${{ steps.ghostty.outputs.cache-hit == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ghosttykit.sh take /tmp/garenne-ghostty/ghostty.tar.gz
+
+      - name: Build GhosttyKit
+        if: ${{ steps.ghostty.outputs.cache-hit != 'true' }}
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          scripts/ghosttykit.sh
 
       # The same parts as in ci.yml, made and signed on main (cache.yml). This workflow only reads them.
       # Exact key only: no restore-keys, so parts made from other inputs are never picked up.
