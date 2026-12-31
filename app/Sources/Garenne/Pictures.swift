@@ -14,7 +14,18 @@ struct Picture: Identifiable {
     let name: String
     /// まだ読んでいなければ nil(場所だけを取っておく)
     let thumbnail: CGImage?
+    /// 元の画像の、縦横の画素の数。並べた画像を同じ率で縮めるのに使う(縮めて読んだものの数では、率がずれる)
+    var pixels: CGSize?
     var id: String { path }
+
+    /// 元の画像の、見せる向きでの画素の数
+    static func pixels(_ path: String) -> CGSize? {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? CGFloat, let h = p[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        // 5〜8 は、横倒しで入っている
+        return (p[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+    }
 
     /// `side` は、長い辺の画素の数。読めなければ nil(主スレッドの外で呼ぶ)
     static func thumbnail(_ path: String, side: Int = 800) -> CGImage? {
@@ -82,7 +93,7 @@ struct PicturedText {
                 let key = "\(row.count > 1) \(one.path)"
                 let image = large[key] ?? Picture.thumbnail(one.path, side: row.count > 1 ? 1600 : 2400)
                 large[key] = image
-                return Picture(path: one.path, name: one.name, thumbnail: image ?? one.thumbnail)
+                return Picture(path: one.path, name: one.name, thumbnail: image ?? one.thumbnail, pixels: Picture.pixels(one.path))
             })
         }, names: made.names)
     }
@@ -163,7 +174,7 @@ struct PictureRow: View {
 
     /// 読めるまでは、ウィンドウを撮ったものに近い形で場所を取っておく
     private func pixels(_ p: Picture) -> CGSize {
-        p.thumbnail.map { CGSize(width: $0.width, height: $0.height) } ?? CGSize(width: 1600, height: 1000)
+        p.pixels ?? p.thumbnail.map { CGSize(width: $0.width, height: $0.height) } ?? CGSize(width: 1600, height: 1000)
     }
 
     private func sized(_ p: Picture) -> some View {

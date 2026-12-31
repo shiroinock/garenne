@@ -6,15 +6,17 @@ public enum AskLine {
         return known.isEmpty ? from ?? "" : known.joined(separator: " · ")
     }
 
-    /// 答えたものの2行め(例:「いいよ · 8:45」)。選んだものは名前だけにし、「:」の後ろの説明は出さない
-    public static func answered(_ choice: String?, at: String) -> String {
-        let name = choice?.split(whereSeparator: { $0 == ":" || $0 == "\u{ff1a}" }).first.map { $0.trimmed }
-        return "\(name.flatMap { $0.isEmpty ? nil : $0 } ?? "文で答えた") · \(at)"
-    }
-}
-
-private extension Substring {
-    var trimmed: String {
-        String(drop { $0.isWhitespace }.reversed().drop { $0.isWhitespace }.reversed())
+    /// 答えたものの2行めに出す、選んだものの名前。名前のあとに「:」で説明まで書かれていれば、説明は出さない。
+    /// 「16:9 で撮る」のように、数字の間の「:」では切らない
+    public static func answer(_ choice: String?) -> String {
+        guard let choice else { return "文で答えた" }
+        var end = choice.endIndex
+        for i in choice.indices where choice[i] == ":" || choice[i] == "\u{ff1a}" {
+            if i > choice.startIndex, choice[choice.index(before: i)].isNumber { continue }
+            end = i
+            break
+        }
+        let name = choice[..<end]
+        return name.allSatisfy(\.isWhitespace) ? choice : String(name)
     }
 }

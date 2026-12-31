@@ -127,7 +127,12 @@ private struct AskImage: View {
             if let shown {
                 Image(uiImage: shown).resizable().scaledToFit()
             } else if let failed {
-                Label("\(failed)。押すと読み直す", systemImage: "photo.badge.exclamationmark").font(.footnote).padding()
+                // 小さい画像では文が入らないので、アイコンだけにする
+                let label = Label("\(failed)。押すと読み直す", systemImage: "photo.badge.exclamationmark").font(.footnote)
+                ViewThatFits {
+                    label.padding()
+                    label.labelStyle(.iconOnly)
+                }
             } else {
                 ProgressView()
             }

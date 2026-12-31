@@ -797,7 +797,9 @@ private struct AnsweredList: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(a.question).lineLimit(2)
                     HStack(spacing: 4) {
-                        Text(AskLine.answered(a.choice, at: ShortTime.text(a.atMs))).lineLimit(1)
+                        Text(AskLine.answer(a.choice)).lineLimit(1).help(a.choice ?? "")
+                        // 名前が長くても、時刻は隠さない
+                        Text("· \(ShortTime.text(a.atMs))").fixedSize()
                         // 添えた文があるものだけ。文は、上に載せると出る
                         if let s = a.said { Image(systemName: "text.bubble").help(s).accessibilityLabel("ひとこと:\(s)") }
                     }

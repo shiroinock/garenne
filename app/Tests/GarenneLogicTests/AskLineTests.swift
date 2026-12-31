@@ -13,11 +13,16 @@ struct AskLineTests {
 
     /// 答えは、選んだものの名前だけ
     @Test func an_answer_is_shown_by_its_name_only() {
-        #expect(AskLine.answered("いいよ:警告音が鳴るなどの不具合を、マージの前に見つける", at: "8:45") == "いいよ · 8:45")
-        #expect(AskLine.answered("1列: 下まで送って探す", at: "8:45") == "1列 · 8:45")
-        #expect(AskLine.answered("だめ\u{ff1a}いまのまま", at: "8:45") == "だめ · 8:45")
-        #expect(AskLine.answered("左に分類", at: "12/30 8:45") == "左に分類 · 12/30 8:45")
-        #expect(AskLine.answered(nil, at: "8:45") == "文で答えた · 8:45")
-        #expect(AskLine.answered(":", at: "8:45") == "文で答えた · 8:45")
+        #expect(AskLine.answer("いいよ:警告音が鳴るなどの不具合を、マージの前に見つける") == "いいよ")
+        #expect(AskLine.answer("だめ\u{ff1a}いまのまま") == "だめ")
+        #expect(AskLine.answer("左に分類") == "左に分類")
+        #expect(AskLine.answer(nil) == "文で答えた")
+        #expect(AskLine.answer(":") == ":")
+    }
+
+    /// 時刻や比の「:」では切らない
+    @Test func a_time_or_a_ratio_in_the_name_is_kept() {
+        #expect(AskLine.answer("16:9 で撮る") == "16:9 で撮る")
+        #expect(AskLine.answer("9:30 に始める:朝の会のあと") == "9:30 に始める")
     }
 }
