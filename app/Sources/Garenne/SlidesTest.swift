@@ -266,6 +266,7 @@ extension SelfTest {
             check("number-picks", model.drafts[next.id]?.choice == next.choices[1].key && model.asks.contains { $0.id == next.id })
             shot("6-keys")
             key("0", 29)
+            await rest(0.4)
             let unfolded = st.unfolded == next.id
             // 手前にパレットが重なっているあいだは、後ろの質問に答えない
             PaletteState.shared.open()
@@ -290,12 +291,16 @@ extension SelfTest {
                 key("\r", 36, .command)
                 await rest(0.8)
                 check("not-while-composing", model.asks.contains { $0.id == next.id } && model.drafts[next.id]?.sending != true)
-                t.unmarkText()
+                // 日本語入力が確定するときと同じに、文を入れて変換を終える
+                t.insertText("急ぎません", replacementRange: NSRange(location: NSNotFound, length: 0))
+                await rest(0.4)
+                check("composed \(t.hasMarkedText()) \(model.drafts[next.id]?.note ?? "-")", !t.hasMarkedText() && model.drafts[next.id]?.note == "急ぎません")
             } else { check("note-focus", false) }
             await rest(0.4)
             key("\r", 36, .command)
             for _ in 0..<50 where model.asks.contains(where: { $0.id == next.id }) { await rest(0.1) }
-            check("cmd-return-answers", model.answered.first?.ask == next.id && model.answered.first?.key == next.choices[1].key)
+            // 書く欄にいるままでも、ひとことごと送られる
+            check("cmd-return-answers", model.answered.first?.ask == next.id && model.answered.first?.key == next.choices[1].key && model.answered.first?.said == "急ぎません")
             // 「くわしく」を開いたまま閉じても、次に開いたときは閉じている
             let left = st.unfolded == next.id
             st.close()
