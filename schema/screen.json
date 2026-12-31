@@ -1775,6 +1775,13 @@
           ],
           "description": "まだ終わっていなければ無し"
         },
+        "result_text": {
+          "description": "`result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "started_ms": {
           "format": "uint64",
           "minimum": 0,

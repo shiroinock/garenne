@@ -263,17 +263,101 @@ has terminal-zshrc "$(ps -E -o command= -p "$(core_pid)")" "FROM_ZSHRC=1"
 [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'garenne-env.*' -newer "$g/home/.zshrc" 2>/dev/null)" ] && ok env-gone || bad env-gone
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1
 
-# 本体を版のフォルダに持つアプリ(リリースで配る形。Info.plist に本体の場所が無い)を、広げた所から置く・戻す
+# GitHub のリリース(Info.plist に本体の場所が無く、隣に core がある形)を、入れるコマンドで入れる。gh は偽物で、落とすものと答えを
+# フォルダから出す
 make g 20260107.80000
 /usr/libexec/PlistBuddy -c "Delete :GarenneGARENNE_BIN" "$g/g/Garenne.app/Contents/Info.plist"
+# 本物のアプリと同じ口(--print-program-path)。版のフォルダを見る
+cat > "$g/g/Garenne.app/Contents/MacOS/Garenne" <<'APP'
+#!/bin/bash
+c="$(dirname "$(dirname "$0")")"
+[ "$1" = --print-program-path ] || exit 9
+core="$GARENNE_DATA_DIR/apps/20260107.80000-$(cat "$c/Info.plist" "$0" | shasum -a 256 | cut -c1-6)/core/bin/$2"
+[ -x "$core" ] && echo "$core"
+APP
 codesign --force --sign - --timestamp=none "$g/g/Garenne.app" 2>/dev/null
 key="20260107.80000-$(cat "$g/g/Garenne.app/Contents/Info.plist" "$g/g/Garenne.app/Contents/MacOS/Garenne" | shasum -a 256 | cut -c1-6)"
 ours="$g/data/apps/$key"
-mkdir -p "$ours/core/share/mods"
-cp -R "$g/g/bin" "$ours/core/bin"
-cp -R "$g/g/Garenne.app" "$ours/Garenne.app"
-has release-check "$("$swap" check "$ours/core/bin/garenne" "$app")" "前の版に戻せる"
-"$swap" install "$ours/Garenne.app" "$app"
+rel="$g/rel/garenne-20260107.80000"
+mkdir -p "$rel/core/share/garenne" "$rel/core/share/mods" "$g/gh" "$g/fake"
+cp -R "$g/g/bin" "$rel/core/bin"
+cp "$root/target/debug/garenne-vt" "$rel/core/bin/"
+echo 20260107.80000 > "$rel/core/share/garenne/build"
+cp -R "$g/g/Garenne.app" "$rel/Garenne.app"
+sha=0123456789abcdef0123456789abcdef01234567
+pack() { tar -C "$g/rel" -czf "$g/fake/garenne-20260107.80000-01234567-arm64.tar.gz" garenne-20260107.80000; }
+pack
+echo behind > "$g/fake/state"
+echo 0 > "$g/fake/attested"
+cat > "$g/gh/gh" <<GH
+#!/bin/bash
+f="$g/fake"
+case "\$1 \$2" in
+"api repos/shiroinock/garenne/releases/latest") echo build-20260107.80000 ;;
+"api repos/shiroinock/garenne/releases/tags/build-20260107.80000") [ ! -e "\$f/draft" ] || exit 1; echo x ;;
+"api repos/shiroinock/garenne/commits/build-20260107.80000") echo $sha ;;
+"api repos/shiroinock/garenne/compare/main...$sha") cat "\$f/state" ;;
+"release download") while [ "\$1" != --dir ]; do shift; done; cp "\$f"/*.tar.gz "\$2/" ;;
+"attestation verify") case "\$*" in *"--source-digest $sha"*) exit "\$(cat "\$f/attested")" ;; *) exit 1 ;; esac ;;
+*) echo "知らない頼み: \$*" >&2; exit 1 ;;
+esac
+GH
+chmod 755 "$g/gh/gh"
+release() { PATH="$g/gh:$PATH" "$root/scripts/app-release.sh" "${1:-}" "$app"; }
+refuses() { # <名前> <わけ>
+  if release > "$g/out" 2>&1; then bad "$1"; fi
+  has "$1" "$(cat "$g/out")" "$2"
+  is "$1-stays" "$(now)" "見本 b"
+  [ -z "$(find "$g/data/apps" -maxdepth 1 -name '20260107.*')" ] && ok "$1-nothing" || bad "$1-nothing"
+}
+echo 1 > "$g/fake/attested"; refuses unattested "作られたと確かめられない"; echo 0 > "$g/fake/attested"
+echo diverged > "$g/fake/state"; refuses not-on-main "main に入っていない"; echo behind > "$g/fake/state"
+echo 20260106.1 > "$rel/core/share/garenne/build"; pack; refuses other-core "版が違う"
+echo 20260107.80000 > "$rel/core/share/garenne/build"
+echo x > "$rel/Garenne.app/Contents/余分"; pack; refuses broken-app "署名が合わない"
+rm "$rel/Garenne.app/Contents/余分"; pack
+# このターミナルだけで置き場を変えていると、Finder から開いたアプリからは見えない
+if (unset GARENNE_DATA_DIR; XDG_DATA_HOME="$g/only-here" release) > "$g/out" 2>&1; then bad only-here; fi
+has only-here "$(cat "$g/out")" "自分の本体を見つけられない"
+touch "$g/fake/draft"; refuses draft "公開されていない版"; rm "$g/fake/draft"
+# 入れた形で、自分の本体を見つけられない版(20261231.81122 まで)
+cp -R "$rel" "$g/rel-ok"
+printf '#!/bin/sh\n[ "$1" = --print-program-path ] && exit 1\nexit 9\n' > "$rel/Garenne.app/Contents/MacOS/Garenne"
+codesign --force --sign - --timestamp=none "$rel/Garenne.app" 2>/dev/null; pack; refuses lost-core "自分の本体を見つけられない"
+rm -rf "$rel"; mv "$g/rel-ok" "$rel"; pack
+# 戻せるか分からないとき(いまの版の garenne が比べられない)も、候補を残さない
+mv "$g/b/bin/garenne" "$g/b/bin/garenne.real"
+printf '#!/bin/sh\n[ "$1" = records ] && exit 2\nexec "%s" "$@"\n' "$g/b/bin/garenne.real" > "$g/b/bin/garenne"
+chmod 755 "$g/b/bin/garenne"
+refuses unsure-release "分からない"
+mv "$g/b/bin/garenne.real" "$g/b/bin/garenne"
+# いまのアプリより古い版は、入れない
+make newer 20260108.80000
+"$swap" install "$g/newer/Garenne.app" "$app"
+if release > "$g/out" 2>&1; then bad older; fi
+has older "$(cat "$g/out")" "より古い版"
+"$swap" install "$g/b/Garenne.app" "$app"
+rm -rf "$g"/data/apps/20260108.*
+release > "$g/out" 2>&1 || bad release-install "$(cat "$g/out")"
+has release-check "$(cat "$g/out")" "前の版に戻せる"
+is release-kept "$(cat "$ours/core/share/garenne/build")" 20260107.80000
+[ -z "$(find "$g/home/Applications" -mindepth 1 -maxdepth 1 ! -name Garenne.app)" ] && ok release-alone || bad release-alone
+# 置く場所のフォルダが無くても入る
+PATH="$g/gh:$PATH" "$root/scripts/app-release.sh" "" "$g/home/無い/Garenne.app" > "$g/out" 2>&1 || bad no-folder "$(cat "$g/out")"
+[ -d "$g/home/無い/Garenne.app" ] && ok no-folder || bad no-folder
+printf '%s\n' "$app" > "$g/data/apps/where"
+# 戻すほうで置いた場所も、覚えている
+"$back" 20260107 --yes --no-open --app "$g/home/Applications/ほか.app" < /dev/null > "$g/out" 2>&1 || bad back-place "$(cat "$g/out")"
+grep -qxF "$g/home/Applications/ほか.app" "$g/data/apps/places" && ok back-place || bad back-place
+rm -rf "$g/home/Applications/ほか.app"
+# もう一度入れても、同じ版のフォルダをそのまま使う
+release 20260107.80000 > "$g/out" 2>&1 || bad release-again "$(cat "$g/out")"
+# アプリが開いたときにすること(本体を決めて、立て直す)で、サーバーと、打つ garenne が、入れた版になる
+"$ours/core/bin/garenne" shell-setup --current > /dev/null
+"$ours/core/bin/garenne" restart-stale-core > /dev/null
+is release-server "$(runs)" "$ours/core/bin/garenne"
+is release-cli "$(sed -n 2p "$g/data/current-garenne")" "$ours/core/bin/garenne"
+is release-agent "$(ps -o ppid= -p "$agent" | tr -d ' ')" "$holder"
 is release "$(now)" "見本 g"
 "$back" --no-open < /dev/null > /dev/null 2>&1
 is release-back "$(now)" "見本 b"
@@ -293,6 +377,13 @@ is linked-core "$(runs)" "$ours/core/bin/garenne"
 stop_core
 "$ours/core/bin/garenne" ticket list > /dev/null
 
+# 展開したまま、隣の core で使っていたリリースからも、本体ごと残して替え、戻せる
+cp -R "$rel" "$g/home/展開"
+rm -rf "$ours"
+"$swap" install "$g/e/Garenne.app" "$g/home/展開/Garenne.app" 2> "$g/out" || bad beside "$(cat "$g/out")"
+[ -x "$ours/core/bin/garenne" ] && ok beside || bad beside
+printf '%s\n' "$app" > "$g/data/apps/where"
+
 # 動いているものが使っている版は、数を超えても消さない。使い終われば消える
 /bin/bash -c 'exec -a "$0" /bin/sleep 300' "$ours/core/share/mods" > /dev/null &
 using=$!
@@ -304,6 +395,10 @@ core_was="$(core_pid)"
 "$g/b/bin/garenne" shell-setup --current > /dev/null
 "$g/b/bin/garenne" restart-stale-core > /dev/null 2>&1
 [ "$(core_pid)" != "$core_was" ] || bad core-left
+# ほかの場所にも置いてあれば、使っていなくても消さない(その本体は、ここにしか無い)。無くなれば消える
+"$swap" install "$g/b/Garenne.app" "$app"
+[ -x "$ours/core/bin/garenne" ] && ok placed-stays || bad placed-stays
+rm -rf "$g/home/無い/Garenne.app" "$g/home/展開/Garenne.app"
 "$swap" install "$g/b/Garenne.app" "$app"
 [ -d "$ours" ] && bad unused-goes || ok unused-goes
 
