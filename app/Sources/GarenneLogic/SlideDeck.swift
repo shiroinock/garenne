@@ -115,7 +115,7 @@ public struct SlideDeck: Equatable, Sendable {
 }
 
 /// 紙芝居のキー
-public enum SlideKey: Equatable, Sendable {
+public enum SlideKey: CaseIterable, Hashable, Sendable {
     case next(held: Bool), previous, down, up, escape
 
     /// 修飾キーを押しているものは、ほかの操作のつもりなので受けない
@@ -128,6 +128,19 @@ public enum SlideKey: Equatable, Sendable {
         case 126: self = .up
         case 53: self = .escape
         default: return nil
+        }
+    }
+
+    /// ショートカットの一覧に出す順
+    public static let allCases: [SlideKey] = [.next(held: false), .previous, .down, .up, .escape]
+
+    public var line: KeyLine {
+        switch self {
+        case .next: KeyLine("次へ(見ていた1枚を読んだ)", "→")
+        case .previous: KeyLine("前へ", "←")
+        case .down: KeyLine("1件ずつの記録を出す・下に送る", "↓")
+        case .up: KeyLine("上に送る", "↑")
+        case .escape: KeyLine("記録をたたむ・閉じる", "esc")
         }
     }
 }

@@ -98,7 +98,11 @@ extension Slide {
 
     // MARK: 開け閉め
 
-    func toggle() { isOpen ? close() : open() }
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
+    func toggle() {
+        SwitcherState.closeSearch()
+        isOpen ? close() : open()
+    }
 
     func open() {
         guard !isOpen else { return }

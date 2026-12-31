@@ -44,6 +44,7 @@ scripts/verify.sh app <置き場> asks 16
 |---|---|---|
 | `switcher` | 切り替えの画面(⌘P) | `SELFTEST done`。`SELFTEST BAD` が無く、`desk` の行の `focused` がメインエージェントの ID |
 | `palette` | コマンドパレット(⌘⇧P)と、メニューとの揃い | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもので、キーが右に揃い、使えないものが薄い。`layout.json` の無い、チケットと、メインエージェントが聞いている質問が1つずつはある置き場で流す(ペインが1枚のところから始め、チケットの詳細の上でも見るため) |
+| `shortcuts` | ショートカットの一覧(⌘/)。どこで開いたか・後ろにキーが届かない・閉じたらキーが戻る | `SELFTEST done`。`SELFTEST BAD` が無い。用意は `palette` と同じで、`palette` の終わりにも同じものが動く。秒は 60。撮ったもの(`sheet-*`)で、文が切れず、いまいる所のキーが左上にある。`sheet-4-narrow` では、ほかの所のキーが無く、箱が窓からはみ出さない |
 | `views` | 切り替えの画面の2つのビュー(エージェント・ターミナル)の行き来と大きさ、⌘W・⌘⇧W・ワークスペースを閉じるとき | `SELFTEST done`。`SELFTEST BAD` が無い。秒は 200。`5-narrow` と `5-narrow-palette` で、箱が窓からはみ出さない。その幅でも、止めて閉じる札と名前の札が出る(`narrow-asks`・`narrow-rename`)。デタッチの無い置き場で、実装の役のセッションを1つ立ててから流す。⌘W の動きを変えたら、次の全部で、閉じても止まらず ⌘P に出ることを見る:本体が立てたエージェント(`agent-kept`)、シェルで立てたエージェント(`shell-agent-kept`)、待っているだけのシェルと何かを動かしているシェル(`detached`・`infos`)、ワークスペースの最後のペイン(`last-pane`・`last-alive`)、ワークスペースごと(`space-kept`)。`picked` は、エージェントの行にポインタを置いたときの説明に、選んだものとわけが入っているか(説明の窓そのものは、裏では出せないので、文を記録に出す)。止めるほうは、`exec` で置き換わったシェル(`exec-asks`)とデタッチしたもの(`detached-asks`・`detached-shell-asks`)でも、先に聞くことを見る |
 | `asks` | 人が決める質問に、選ばずに文だけで答える(断られる文・欄の説明・引っ込むこと・答えた跡) | `SELFTEST answered` の `asks` が空。`SELFTEST BAD` が無い(自動入力の候補の窓も出ていない)。先に、本体の手順の「止まったワークフローを作る」で、人に上げるところまで流す。そのあと `$GARENNE_BIN task show <タスク>` の「答えたこと」に「人の画面」と出て、ワークフローは止まったまま |
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、メインエージェントから `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
@@ -70,7 +71,7 @@ scripts/verify.sh app <置き場> asks 16
 | `detach` | デタッチして戻す | コードの `detach()` を見る。並びが読めないときにシェルを止めないことは、1回流したあとで、置き場の `layout.json` を読めない中身に書き替えて、もう1回流し、`kept mark=still-here` が出るのを見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
 
-上の試しは、GitHub の Mac でもまとめて流せる(`kanban-speed` と `prompt` のほか。GitHub の画面の Actions から「App trial」を手で始め、1つか `all` を選ぶ。`scripts/verify-all.sh`)。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
+上のテストは、`kanban-speed` と `prompt` のほかの全部が、毎晩、日本時間の午前4時17分ごろに、GitHub の Mac で main に対して動く(`.github/workflows/app-trial.yml` と `scripts/verify-all.sh`)。main の最新のコミットで、もう全部を動かしていれば(成功でも失敗でも)、その夜は動かさず、実行の記録に「変更が無いので動かさない」と出す。手で動かすときは(いつでも動く)、GitHub の画面の Actions から「App trial」を始め、1つか `all` を選ぶ。撮った画像と記録は1日で消えるので、失敗を調べるなら、その日のうちに取り出す。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
 
 `keys` は届いた文字を、`detach` は切り替えの試し(`switcher`)のあとに流したときの結果を、当てにしない(届いた文字は残らず、画面の並びは前の試しから残る)。
 

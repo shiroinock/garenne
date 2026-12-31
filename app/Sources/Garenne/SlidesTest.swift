@@ -177,7 +177,14 @@ extension SelfTest {
             let r = v.convert(v.bounds, to: nil), clip = v.enclosingScrollView.map { $0.convert($0.bounds, to: nil) }
             let p = CGPoint(x: r.minX + off.x, y: r.midY - off.y)
             guard clip?.contains(p) == true else { return false }
-            await DragTest.click(w, CGPoint(x: p.x, y: w.frame.height - p.y))
+            // 文の欄は、押すと離されるまで待つので、離したことを先に並べておく
+            func mouse(_ t: NSEvent.EventType) -> NSEvent? {
+                NSEvent.mouseEvent(with: t, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                   windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseUp ? 0 : 1)
+            }
+            guard let down = mouse(.leftMouseDown), let up = mouse(.leftMouseUp) else { return false }
+            NSApp.postEvent(up, atStart: false)
+            w.sendEvent(down)
             await rest(0.6)
             return true
         }
@@ -230,7 +237,7 @@ extension SelfTest {
         check("click-picks", picked && model.drafts[ask.id]?.choice == choice.key)
         shot("4-picked")
         // 「答える」は、ひとことの欄のすぐ右
-        let sent = await click(note(), CGPoint(x: (note()?.bounds.width ?? 0) + 54, y: 0))
+        let sent = await click(note(), CGPoint(x: (note()?.bounds.width ?? 0) + 38, y: 0))
         for _ in 0..<50 where model.asks.contains(where: { $0.id == ask.id }) { await rest(0.1) }
         await rest(0.5)
         check("answered", sent && !model.asks.contains { $0.id == ask.id } && model.answered.first?.ask == ask.id && model.answered.first?.key == choice.key)
