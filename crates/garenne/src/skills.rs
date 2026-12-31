@@ -316,22 +316,21 @@ impl Status {
 pub fn status(data: &Path, exe: &Path) -> Result<Status> {
     let tmp = Made::new(&std::env::temp_dir(), "garenne-preset")?;
     let bundled = put(exe, &tmp.path().join("preset"))?;
-    let (installed, path, trouble) = match installed(data) {
-        Ok(Some((dir, p))) => (Some(p), Some(dir), None),
-        Ok(None) => (None, None, None),
-        Err(e) => (None, None, Some(format!("{e:#}"))),
+    let (installed, path, at_ms, trouble) = match installed(data) {
+        Ok(Some((dir, p, at_ms))) => (Some(p), Some(dir), Some(at_ms), None),
+        Ok(None) => (None, None, None, None),
+        Err(e) => (None, None, None, Some(format!("{e:#}"))),
     };
-    let at_ms = record(data).ok().flatten().map(|r| r.at_ms);
     Ok(Status { installed, path, at_ms, bundled, trouble })
 }
 
-/// 記録のバージョンの場所と中身。記録が無ければ `None`。1つでも欠けていれば、失敗する
-fn installed(data: &Path) -> Result<Option<(PathBuf, Preset)>> {
+/// 記録のバージョンの場所・中身・入れた時刻。記録が無ければ `None`。1つでも欠けていれば、失敗する
+fn installed(data: &Path) -> Result<Option<(PathBuf, Preset, u64)>> {
     let Some(r) = record(data)? else { return Ok(None) };
     let dir = data.join(PRESETS).join(&r.dir);
     let p = list(&dir).with_context(|| format!("入れたはずの skill(バージョン {})が無い", r.version))?;
     whole(&dir, &p)?;
-    Ok(Some((dir, p)))
+    Ok(Some((dir, p, r.at_ms)))
 }
 
 /// セッションを始めるときに渡す引数と、渡せなかったわけ
@@ -345,7 +344,7 @@ pub struct Handed {
 pub fn hand(data: &Path, agent: Agent, role: Option<Role>) -> Handed {
     let Some((pack, role)) = skill_pack::of(agent).zip(role) else { return Handed::default() };
     let found = installed(data).and_then(|i| {
-        let Some((dir, p)) = i else { return Ok(None) };
+        let Some((dir, p, _)) = i else { return Ok(None) };
         if !p.skills.iter().any(|s| s.roles.contains(&role)) {
             return Ok(None);
         }

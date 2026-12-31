@@ -13,7 +13,7 @@ final class SkillsState: ObservableObject {
     static let menuTitle = title + "…"
 
     @Published private(set) var view: SkillsView?
-    /// 入れる・外すのに失敗した理由(次に押すまで残す)
+    /// 入れる・外すのに失敗した理由(次に押すか、様子が変わるか、ウィンドウを閉じるまで残す)
     @Published private(set) var error: String?
     /// 様子を読めない理由(読めたら消える)
     @Published private(set) var unread: String?
@@ -28,11 +28,16 @@ final class SkillsState: ObservableObject {
         refresh()
     }
 
+    func closed() { error = nil }
+
     func refresh() {
         guard !busy else { return }
         busy = true
         Task {
+            let before = view
             unread = await send(.skills)
+            // 様子が変わったら、前の失敗の理由は、もう当たらない
+            if view != before { error = nil }
             busy = false
         }
     }
@@ -43,7 +48,7 @@ final class SkillsState: ObservableObject {
         Task {
             error = await send(a == .install ? .skillsInstall : .skillsRemove)
             // 変えたあとに様子を読めなかっただけのこともあるので、読み直す
-            if error != nil { unread = await send(.skills) }
+            unread = error == nil ? nil : await send(.skills)
             busy = false
         }
     }
@@ -141,6 +146,7 @@ struct SkillsWindow: View {
         .frame(width: 640)
         .frame(minHeight: 720)
         .task { state.refresh() }
+        .onDisappear { state.closed() }
     }
 }
 

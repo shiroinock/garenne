@@ -54,7 +54,7 @@ public struct SkillList: Equatable, Sendable {
     public init(version: String?, bundled: String, path: String?, skills: [Row], always: [Row]) {
         var place: [Row] = []
         if let version, let path {
-            let new = version == bundled ? "" : "。アプリにある新しいものは、バージョン \(bundled)"
+            let new = version == bundled ? "" : "。アプリにあるものは、バージョン \(bundled)"
             place = [Row(title: "入っている場所", about: "バージョン \(version)\(new)", path: path)]
         }
         (self.skills, self.always) = (place + skills, always)
