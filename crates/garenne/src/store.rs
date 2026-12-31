@@ -198,9 +198,14 @@ impl Store {
         self.put(to, Notice { once, ..draft(from, kind, body) })
     }
 
-    /// 窓口 `to` を起こす知らせを置く
-    pub fn wake(&mut self, to: &str, from: &str, body: String) -> Result<Status> {
-        self.put(to, Notice { wake: true, ..draft(from, Kind::Info, body) })
+    /// 窓口 `to` を起こす知らせを置く。`once` は、1回の知らせごとの印([`Notice::once`])
+    pub fn wake(&mut self, to: &str, from: &str, body: String, once: Option<String>) -> Result<Status> {
+        self.put(to, Notice { wake: true, once, ..draft(from, Kind::Info, body) })
+    }
+
+    /// 印 `once` の知らせを、もう置いてあるか
+    pub fn has_once(&mut self, to: &str, once: &str) -> Result<bool> {
+        Ok(self.inbox(to)?.notices.iter().any(|n| n.once.as_deref() == Some(once)))
     }
 
     /// ほかが聞いたことに人が答えたのを、窓口 `to` にも伝える(起こさない)
@@ -657,10 +662,10 @@ mod tests {
         let mut s = Store::new(dir.clone()).unwrap();
         s.notify("desk", "claude-a", Kind::Report, "報告".into(), None, None, None).unwrap();
         s.notify("desk", "claude-a", Kind::Info, "知らせ".into(), None, None, None).unwrap();
-        s.notify("desk", "human", Kind::Info, "リードの代わりに受けた答え".into(), None, None, None).unwrap();
+        s.notify("desk", "human", Kind::Info, "タスクリードの代わりに受けた答え".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "答え".into(), Some("q-1".into()), None, None).unwrap();
-        s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into()).unwrap();
-        s.wake("desk", crate::TASK_SENDER, REPORTED.into()).unwrap();
+        s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into(), None).unwrap();
+        s.wake("desk", crate::TASK_SENDER, REPORTED.into(), None).unwrap();
         s.echo("desk", crate::TASK_SENDER, "答えの写し".into()).unwrap();
         s.notify("desk", crate::TASK_SENDER, Kind::Info, "gh のログインを確かめる".into(), None, None, None).unwrap();
         let marks = |s: &mut Store| s.peek_unread("desk").unwrap().0.iter().map(|n| n.pending).collect::<Vec<_>>();
@@ -689,7 +694,7 @@ mod tests {
         // 1件だけで上限を超えても、その1件は返す
         assert_eq!(got(&mut s, 10, 1), [(3, false)]);
         // 窓口を起こすためだけの知らせは、入れない
-        s.wake("desk", "garenne:task", REPORTED.into()).unwrap();
+        s.wake("desk", "garenne:task", REPORTED.into(), None).unwrap();
         assert_eq!(got(&mut s, 2, 1000), [(3, false), (2, false)]);
         // 見ても、済んだことにはならない
         assert_eq!(s.status("desk").unwrap().read, 2);

@@ -20,6 +20,7 @@ fn codex_session_gets_queued_nudges() {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -130,7 +131,7 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     ok(&hook(&["codex", "session-start"], r#"{"session_id":"t-d","source":"startup"}"#));
     ok(&l.cli_as(Some("lead"), &["notify", "--to", &desk, "--kind", "question", "どうする"]));
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!dir.join("codex.log").exists(), "窓口に積んだ");
+    assert!(!dir.join("codex.log").exists(), "メインエージェントに積んだ");
     // 人の送信の hook で、要約を添える。本文は入れない
     let out = submit();
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -364,6 +365,33 @@ fn an_untrusted_folder_is_asked_before_starting_codex() {
     let trusted = format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", bare.display());
     std::fs::write(t.home.join("config.toml"), trusted).unwrap();
     ok(&t.l.cli_at(&bare.join("main"), desk_, &begin, &env));
+}
+
+#[test]
+fn a_free_text_answer_does_not_block_the_trust_question_forever() {
+    let t = Trust::new("words", "");
+    let desk = ok(&t.l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let id = || t.asks()[0]["id"].as_str().unwrap().to_string();
+    // 答えの中身を見ずに立て直させると、文で断った人に、また聞くことになる
+    let o = t.start(desk_);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success() && said.contains("文で断られたなら、立てない"), "{said}");
+    let first = id();
+    // 選ばずに文だけで答えたのは、許したのでも断ったのでもない。もう1度立てると、人の言葉を添えて聞き直す
+    ok(&t.l.cli_as(desk_, &["answer", &first, "other", "どの仕事のため?", "--human", "どの仕事のため?"]));
+    assert_eq!(t.asks().len(), 0);
+    let o = t.start(desk_);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("人に聞いた"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (1, 0));
+    assert!(id() != first && t.asks()[0]["background"].as_str().unwrap().contains("どの仕事のため?"), "{:?}", t.asks());
+    // 答えを待つあいだは、増やさない。選んで断られたら、もう聞き直さない
+    assert!(!t.start(desk_).status.success());
+    assert_eq!(t.asks().len(), 1);
+    ok(&t.l.cli_as(desk_, &["answer", &id(), "2", "--human", "だめ"]));
+    let o = t.start(desk_);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Codex では始めない"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (0, 0));
 }
 
 #[test]

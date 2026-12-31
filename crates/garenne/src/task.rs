@@ -745,14 +745,14 @@ impl Tasks {
             bail!("{lead} は、もうタスクを {} つ持っている", held.len());
         }
         if held.is_empty() || held.iter().any(|t| t.lead.as_deref() != Some(lead)) {
-            bail!("{lead} は、開いているタスクのリードでない");
+            bail!("{lead} は、開いているタスクのタスクリードでない");
         }
         let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
         if t.closed {
             bail!("タスク {id} はもう終わっている");
         }
         if let Some(other) = &t.lead {
-            bail!("タスク {id} には、もうリード {other} がいる");
+            bail!("タスク {id} には、もうタスクリード {other} がいる");
         }
         self.record(id, Event::Joined { session: lead.to_string(), lead: true })
     }
@@ -2084,7 +2084,7 @@ mod tests {
         t.create(&b, created("2")).unwrap();
         // 1つのセッションは1つのタスクにだけ入る
         assert!(t.join(&b, "claude-bbbbbb", false).is_err());
-        t.close(&b, "リードを立てられなかった").unwrap();
+        t.close(&b, "タスクリードを立てられなかった").unwrap();
         assert_eq!(t.used_worktrees(), [PathBuf::from("/w/slot-1")].into());
 
         // 途中で切れた最後の行は捨てて読み直す
@@ -2110,7 +2110,7 @@ mod tests {
         assert_eq!(again.here("claude-bbbbbb", None).unwrap().map(|t| t.id.as_str()), Some(a.as_str()));
         let rb = again.get(&b).unwrap();
         assert!(rb.closed);
-        assert_eq!(rb.closed_reason.as_deref(), Some("リードを立てられなかった"));
+        assert_eq!(rb.closed_reason.as_deref(), Some("タスクリードを立てられなかった"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2261,7 +2261,7 @@ mod tests {
         t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
         t.discard(&a, "one", to(4)).unwrap();
         t.found_left(&a, "two", vec!["変更: z2".into()], false).unwrap();
-        assert!(ids(&t) == left(5) && quiet(&t, 5), "変わったものは、まずリードが見直す");
+        assert!(ids(&t) == left(5) && quiet(&t, 5), "変わったものは、まずタスクリードが見直す");
         assert_eq!(t.keep(&a, me()).unwrap().discarded, None);
         t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
         assert_eq!(ids(&t), left(6));
@@ -2487,7 +2487,7 @@ mod tests {
             ),
             ("マージを許さなかった", Some("merge"), "flow-1", json!({"choice": "stop"}), true),
             (
-                "窓口が、人の言葉なしでやり直した",
+                "メインエージェントが、人の言葉なしでやり直した",
                 Some("merge"),
                 "flow-1",
                 json!({"choice": "retry", "by": "s-1"}),

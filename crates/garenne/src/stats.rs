@@ -9,7 +9,7 @@ use crate::store::{append_json, read_repaired};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// 集計のしかたの版。数え方を変えたら上げる(前の週の行と、そのまま比べてよいかが分かるように)
@@ -21,7 +21,7 @@ const DAY: u64 = 24 * 3_600_000;
 const LOAD: &str = "5分の負荷";
 const FREE: &str = "空きメモリ(%)";
 const SWAP: &str = "スワップ(GB)";
-const LEADS: &str = "作業中のリード";
+const LEADS: &str = "作業中のタスクリード";
 const WAITING: &str = "待っている重い処理";
 
 /// かかった長さの並び
@@ -145,6 +145,9 @@ pub struct Numbers {
     /// 人に聞いた数と、答えが出るまでの長さ
     pub asked: usize,
     pub answered: Span,
+    /// 許しを聞いた数。聞いた理由(任せる範囲の表の決まりの名前)ごと。理由が2つあれば、両方に数える
+    #[serde(default)]
+    pub permits: BTreeMap<String, usize>,
     /// そのうち、人へのレビュー依頼の数と、答えの数(うち、直してほしいと言われた数)・欠けがあって断った数
     #[serde(default)]
     pub reviews: usize,
@@ -616,13 +619,16 @@ impl Records {
     fn questions(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
         let mut asked: BTreeMap<&str, u64> = BTreeMap::new();
         let mut took = Vec::new();
-        let mut reviews = std::collections::BTreeSet::new();
+        let mut reviews = BTreeSet::new();
         n.reviews_refused = self.questions.iter().filter(|e| e["t"] == "refused" && within(at(e))).count();
         for e in &self.questions {
             let (at, Some(id)) = (at(e), e["id"].as_str()) else { continue };
             match e["t"].as_str() {
                 Some("asked" | "asked_permit") => {
                     n.asked += within(at) as usize;
+                    let why = e["permit"]["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    let why: BTreeSet<&str> = why.filter(|_| within(at)).collect();
+                    why.into_iter().for_each(|k| *n.permits.entry(k.into()).or_default() += 1);
                     asked.insert(id, at);
                     if e["review"].is_object() {
                         n.reviews += within(at) as usize;
@@ -815,7 +821,7 @@ impl Records {
 
 /// `held` のあいだに結び付けた PR が、はじめにマージされた時刻
 fn first_merge<'a>(events: impl Iterator<Item = &'a Value>, held: std::ops::Range<u64>) -> Option<u64> {
-    let mut linked = std::collections::BTreeSet::new();
+    let mut linked = BTreeSet::new();
     for e in events {
         let Some(pr) = e["n"].as_u64() else { continue };
         if e["t"] == "pr_linked" && held.contains(&at(e)) {
@@ -899,7 +905,7 @@ const NOTES: [&str; 9] = [
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
     "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
     "モデルごとの数字には、だれが進めたかの記録が無い段は入っていない",
-    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
+    "タスクリードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
@@ -1066,6 +1072,13 @@ pub fn print(r: &Report) {
     }
     println!("  止められた・失敗した副エージェントの数\t{}({})", n.subagents_cut, b.subagents_cut);
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
+    let count = |m: &BTreeMap<String, usize>, k: &str| m.get(k).copied().unwrap_or(0);
+    let mut why: Vec<&String> = n.permits.keys().chain(b.permits.keys()).collect::<BTreeSet<_>>().into_iter().collect();
+    why.sort_by_key(|k| std::cmp::Reverse(count(&n.permits, k)));
+    for k in why {
+        let rule = crate::scope::RULES.iter().find(|r| r.kind.name() == *k).map_or(k.as_str(), |r| r.name);
+        println!("    うち、許し「{}」\t{}({})", crate::visible_line(rule), count(&n.permits, k), count(&b.permits, k));
+    }
     println!(
         "  レビューを頼んだ数\t{}({})\t答え {}({})\t直してほしい {}({})\t欠けがあって断った {}({})",
         n.reviews,
@@ -1077,11 +1090,11 @@ pub fn print(r: &Report) {
         n.reviews_refused,
         b.reviews_refused
     );
-    println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
+    println!("  メインエージェントを起こした数\t{}({})", n.woke, b.woke);
     let did = |n: &Numbers, k: &[&str]| k.iter().filter_map(|k| n.ask_stops.get(*k)).sum::<usize>();
     let both = |k: &[&str]| format!("{}({})", did(n, k), did(b, k));
     println!(
-        "  窓口の返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t読めずに通した {}\t本体に聞けずに通した(窓口でないものも入る) {}",
+        "  メインエージェントの返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t読めずに通した {}\t本体に聞けずに通した(メインエージェントでないものも入る) {}",
         both(&["plain", "fine", "stopped", "fixed", "let_go"]),
         both(&["fine"]),
         both(&["stopped"]),
@@ -1093,7 +1106,7 @@ pub fn print(r: &Report) {
     let (w, old) = (&n.waits, &b.waits);
     // 測っていない期間を、待ちが無かったように見せない
     let time = |w: &Waits, ms: u64| if w.lines == 0 { "-".into() } else { length(ms) };
-    println!("\nリードの待ち(タスクごとの合計。重なった待ちは、どれにも入る)");
+    println!("\nタスクリードの待ち(タスクごとの合計。重なった待ちは、どれにも入る)");
     println!("  手を止めていた\t{}({})", time(w, w.total_ms), time(old, old.total_ms));
     let on: std::collections::BTreeSet<_> = w.on.keys().chain(old.on.keys()).collect();
     for o in on {
@@ -1136,7 +1149,7 @@ pub fn print(r: &Report) {
     }
     let (s, old) = (&n.starts, &b.starts);
     println!(
-        "\n新しいリード\t始めた {}({})\t(人が始めた {}({}))\t見送った {}({})\t余裕のあった回数 {}/{}({}/{})",
+        "\n新しいタスクリード\t始めた {}({})\t(人が始めた {}({}))\t見送った {}({})\t余裕のあった回数 {}/{}({}/{})",
         s.started, old.started, s.by_human, old.by_human, s.passed, old.passed, s.open, s.looked, old.open, old.looked
     );
     println!(
@@ -1231,7 +1244,7 @@ mod tests {
             starts: Vec::new(),
             waits: Vec::new(),
             questions: vec![
-                json!({ "t": "asked_permit", "at_ms": T, "id": "q-a" }),
+                json!({ "t": "asked_permit", "at_ms": T, "id": "q-a", "permit": { "reasons": ["swap", "merge"] } }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
                 json!({ "t": "asked", "at_ms": T + 1, "id": "q-b", "review": { "head": "h" } }),
                 json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
@@ -1294,6 +1307,7 @@ mod tests {
         let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        assert_eq!(n.permits, [("merge".to_string(), 1), ("swap".to_string(), 1)].into());
         assert_eq!(n.ask_stops, BTreeMap::from([("stopped".into(), 1)]));
         assert_eq!((n.reviews, n.reviews_fix, n.reviews_refused), (1, 0, 1));
         let next = r.period(T + 100, T + 200).numbers;
