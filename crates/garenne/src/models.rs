@@ -6,6 +6,12 @@
 //!
 //! エージェントごとに違うこと(ID の形・一覧の取り方・答えの形)は、`models/claude.rs` と `models/codex.rs`
 //! だけに書く。ここと呼ぶ側は、どのエージェントかで分けない。
+//!
+//! # モデルの選択
+//! 系列名から ID を引くには `resolve`、応答から使用モデルを読むには `used`。
+//!
+//! - `claude` — Claude Code の系列名をそのまま渡し、応答の modelUsage から使用モデルを読む
+//! - `codex` — Codex の models_cache.json からモデル一覧を読む
 
 mod claude;
 mod codex;

@@ -1,8 +1,132 @@
-//! garenne の本体。
+//! garenne は、Claude Code や Codex のセッションを管理する常駐サーバーです。
+//! CLI、Mac の画面、スマホから依頼を受け、チケットからタスクを開始します。
+//! タスクごとに作業場所を用意し、検査やレビューから PR のマージまでを進めます。
+//! 途中の決定や成果物を記録し、人への質問やセッション間の通知を届けます。
 //!
-//! 今はセッションどうしの知らせの配達だけを持つ(設計の文書の「6. エージェントの持ち込み」の
-//! 「本体とエージェントのつなぎ方」)。知らせは宛て先のセッションごとに JSONL に追記し、
-//! そのセッションが `garenne inbox` で読んだところまでを済んだとする。
+//! # 目的から探す
+//! - 一時フォルダを作って終了時に消す → `discard::Made::new`。場所は `Made::path`、残すなら `Made::keep`
+//! - 自分で書いたファイルを消す → `discard::file`
+//! - 管理下のフォルダを消す → `discard::own`。作業を含み得る場合は `discard::work`
+//! - git を実行する → `worktree::git`。待ち時間に上限を設けるなら `worktree::git_within`
+//! - gh で PR の状態を読む → `github::see`。ブランチから探すなら `github::prs_of`
+//! - エージェントの CLI を起動する → `server::start::start`。引数は `session::argv`
+//! - モデル名を解決する → `models::resolve`
+//! - JSONL に1件追記する → `store::append_json`
+//! - 末尾の不完全な行を切り詰めて記録を読む → `store::read_repaired`。変更せず読むなら `store::read_only`
+//! - 通知の JSONL に追記する → `store::Store::notify`
+//! - 未読の通知を既読にせず読む → `store::Store::peek_unread`
+//! - 人に質問を出す → `server::questions::question_op`。記録は `question::Questions::add`
+//! - サーバーからセッションに通知を送る → `server::deliver::core_notify`
+//! - 設定ファイルを読む → `crate::read_setting`。プロファイルなら `profile::load`
+//! - ワークフローを名前で読み込む → `workflow::load`
+//! - 現在時刻をミリ秒で得る → `store::now_ms`
+//! - 外部コマンドにタイムアウトを指定する → `worktree::run`
+//!
+//! # セッションと PTY
+//! - `session` — セッションを記録し、起動引数と環境変数を用意する
+//! - `wrap` — シェルから起動したエージェントをセッションとして登録する
+//! - `status` — hook から PTY にエージェントの状態を送る
+//! - `subagents` — セッション内で動くサブエージェントを追う
+//! - `duties` — ロールに応じた最初の依頼文と再開時の説明を作る
+//! - `process` — プロセスの起動時刻や生存を調べる
+//! - `leftover` — 終了したセッションが残したプロセスを見つけて止める
+//! - `windows` — アプリが人の画面を奪うのを防ぐ。ブラウザの設定は windows.rs を見る
+//!
+//! # チケットとタスク
+//! - `ticket` — チケットの変更を記録し、現在の状態を読む
+//! - `naming` — 短い名前のないチケットに Haiku で名前を付ける
+//! - `task` — タスクを作成し、参加者や予定の PR、決定を記録する
+//! - `access` — 呼び出し元がそのタスクに対して何を頼めるか判定する
+//! - `cloud` — チケットをクラウドに出せるか判定し、依頼文を作る
+//! - `routine` — 定刻にチケットを作る条件を設定する
+//! - `room` — この Mac と利用枠の空きからタスクリードを増やせるか判断する
+//!
+//! # 人への質問と承認
+//! - `ask` — タスクの記録から人の回答を待つ項目を拾う
+//! - `ask_words` — 作業の状況と判断してほしいことを質問文にする
+//! - `ask_stop` — 通常の返事で許可を求めていないか検出する
+//! - `question` — 質問と回答を保存する。期限の判定は question.rs を見る
+//! - `permission` — 操作の許可を求める質問の項目をそろえる
+//! - `scope` — 人に聞く操作と任せる操作を区別する
+//! - `terms` — 質問文に避けたい言葉がないか term-check で調べる
+//! - `request` — 人にレビューを依頼するときの項目をそろえる
+//! - `permit` — マージの許可がどの PR と変更に対するものか確かめる
+//! - `recall` — 操作後にマージの許可を取り消すべきか判定する
+//!
+//! # ワークフローとレビュー
+//! - `workflow` — ワークフローの定義を探し、読み込んで検査する
+//! - `policy` — リポジトリと変更ファイルに適用する方針を引く
+//! - `flow` — タスクの履歴から次に進める工程を決める
+//! - `runner` — 工程のコマンドを起動し、終了を管理する
+//! - `review` — 読み取り専用のレビューを依頼し、回答を解釈する
+//! - `review_cmd` — コミット済みの変更を CLI から一度だけレビューさせる
+//! - `verify` — 動作確認を依頼し、結果と証拠を受け取る
+//! - `gate` — PR を進めるか、待つか、戻すか、人に聞くかを判定する
+//! - `merge` — マージの設定を読み、小さな指摘を issue に残す文を作る
+//!
+//! # Git と GitHub
+//! - `worktree` — タスクの作業場所を用意し、git で差分や履歴を調べる
+//! - `git_gate` — エージェントによる Git の共用設定への書き込みを防ぐ
+//! - `shared` — 工程の前後で共用設定や既定ブランチの位置を比べる
+//! - `github` — gh で PR を作成し、状態やチェック結果を取得する
+//! - `runs` — 定期実行の GitHub Actions で通知する回を選ぶ
+//!
+//! # エージェントと設定
+//! - `adapter` — エージェントに合わせてモデルや会話再開の引数を選ぶ
+//! - `auth` — 起動前に認証の種類を確かめる
+//! - `codex` — Codex の実行ファイルを探し、hook を設定する
+//! - `codex_gate` — 一度限りの codex 実行を人の履歴に残さない
+//! - `environment` — セッションをこの Mac とクラウドのどちらで動かすか指定する
+//! - `profile` — 仕事の重さとロールに合うエージェントとモデルを引く
+//! - `models` — 系列名からモデル ID を引く。製品ごとの差は models.rs を見る
+//! - `pick` — エージェントとモデルを選んだ理由を記録する
+//! - `setup` — 人が用意する鍵や設定と、不要になったときの消し方を調べる
+//! - `skills` — ロールに合う skill を選んでセッションに渡す
+//! - `skill_pack` — skill を渡す形式を選ぶ。製品ごとの形式は skill_pack.rs を見る
+//!
+//! # ファイルの保存と削除
+//! - `discard` — 一時フォルダを作り、終了時に消す。削除の可否の確認と削除はここだけ
+//! - `claude_tmp` — Claude Code の一時フォルダの場所を決める
+//! - `blob` — 成果物を保存し、内容の SHA-256 で引く
+//! - `disk` — 作業で使うディスク容量と空きを調べる
+//! - `target` — 作業場所ごとの Cargo のビルド結果を減らす
+//! - `trial` — 動作確認用に作った場所を片付ける
+//!
+//! # 通知と記録
+//! - `store` — セッション宛ての通知を保存し、未読を取得して既読にする
+//! - `since` — 人が前回読んだ位置から後の出来事を集める
+//! - `records` — 記録の形式を比較し、旧版で読めなくなる項目を探す
+//! - `doctor` — 記録の破損や残ったプロセス、未使用の設定を探す
+//! - `stats` — 記録から期間ごとの実績を集計する
+//! - `waits` — タスクリードが何を待っていたか記録する
+//! - `spent` — Claude の出力から動作確認の時間の内訳を読む
+//!
+//! # 負荷と実行先
+//! - `queue` — 重い処理の同時実行数を制限し、順番を決める
+//! - `places` — 検査などの処理を実行する場所を選ぶ
+//! - `far` — 別の Mac に検査を依頼する
+//! - `far_serve` — 別の Mac から依頼された検査を実行する
+//! - `load` — この Mac の負荷を測り、仕事ごとに記録する
+//! - `usage` — Claude と Codex の利用量を公式 CLI に問い合わせる
+//! - `pace` — 週の利用枠を使う速度と週末の使用率を見積もる
+//! - `spare` — 定期作業に回せる利用枠が余りそうか判断する
+//! - `split` — 利用枠の余りに応じて仕事を渡す候補を選ぶ
+//!
+//! # サーバーと CLI
+//! - `server` — CLI や画面の依頼を受けて処理する。server の下は server.rs を見る
+//! - `client` — サーバーに依頼し、停止中なら起動する
+//! - `proto` — CLI とサーバーでやり取りする要求と応答の型を探す
+//! - `mcp` — 標準入出力で MCP ツールを提供する
+//!
+//! # 画面とスマホ
+//! - `screen` — 画面と交換するデータの型を探す。Swift への変換は screen.rs を見る
+//! - `page` — 仕事の詳細画面に依頼、PR、決定、報告をまとめる
+//! - `monitor` — 負荷の履歴と待ち行列をリソースモニターに表示する
+//! - `skills_view` — skill のインストール状況を画面に一覧表示する
+//! - `phone` — 登録端末やスマホからの回答を記録する
+//! - `operate` — スマホからのターミナル操作を許可できるか確かめる
+//! - `tailscale` — この Mac の tailnet アドレスを調べる
+//! - `push` — 回答待ちの件数を APNs で iPhone に通知する
 
 mod access;
 pub mod adapter;
@@ -255,6 +379,39 @@ pub(crate) fn state_home() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_module_is_in_the_map() {
+        let mut missing = Vec::new();
+        for (file, source) in [
+            ("lib.rs", include_str!("lib.rs")),
+            ("server.rs", include_str!("server.rs")),
+            ("models.rs", include_str!("models.rs")),
+            ("question.rs", include_str!("question.rs")),
+            ("screen.rs", include_str!("screen.rs")),
+            ("skill_pack.rs", include_str!("skill_pack.rs")),
+            ("windows.rs", include_str!("windows.rs")),
+        ] {
+            let names: Vec<_> = source
+                .lines()
+                .take_while(|line| line.starts_with("//!"))
+                .filter_map(|line| line.strip_prefix("//! - `")?.split_once("` — ").map(|(name, _)| name))
+                .collect();
+            for line in source.lines() {
+                let code = line.split("//").next().unwrap_or_default().trim_end();
+                let Some(declaration) = code.strip_suffix(';') else {
+                    continue;
+                };
+                let mut words = declaration.split_whitespace().rev();
+                if let (Some(name), Some("mod")) = (words.next(), words.next())
+                    && !names.contains(&name)
+                {
+                    missing.push(format!("{file}: {name}"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "一覧にないモジュール: {}", missing.join(", "));
+    }
+
     #[test]
     fn output_keeps_words_but_not_terminal_controls() {
         let out = b"\x1b[1;31merror\x1b[0m: a\r\n\x1b[2Jb\x07\xff\x1b[38:5:1mc\x1b[";
