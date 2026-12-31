@@ -77,6 +77,13 @@
     "Ask": {
       "description": "答えを待っていること",
       "properties": {
+        "about": {
+          "description": "何の話か:チケットの題。チケットが無ければ、聞いた側が書いた「止まるもの」。タスクがはじめに受けた仕事の題では代えない",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "background": {
           "type": [
             "string",
@@ -128,6 +135,13 @@
         },
         "question": {
           "type": "string"
+        },
+        "repo": {
+          "description": "どのリポジトリの話か(名前だけ。分からなければ無し)",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "stuck": {
           "description": "タスクリードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら\nタスクリードも答えられる",

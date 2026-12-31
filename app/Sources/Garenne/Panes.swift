@@ -1247,6 +1247,10 @@ enum SelfTest {
             Task { await phoneOperate() }
             return
         }
+        if mode == "answer-list" {
+            Task { await answerList() }
+            return
+        }
         if mode == "answer-out" {
             Task { await answerOut() }
             return

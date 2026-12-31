@@ -288,3 +288,29 @@ fn a_question_says_what_it_holds_up() {
     let o = l.cli_as(Some(&id), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
 }
+
+/// 質問には、リポジトリと、関係するチケットの題が付く。タスクがはじめに受けた仕事の題では代えない
+#[test]
+fn the_header_names_the_ticket_the_question_is_about() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let name = repo.file_name().unwrap().to_str().unwrap();
+    let add = |t: &str| ok(&l.cli(&["ticket", "add", t, "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let (first, second) = (add("はじめの仕事"), add("値段の並べ方"));
+    let task = ok(&l.cli(&["ticket", "start", &first, "--why", "x"])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &second, "--to", &task, "--why", "x"]));
+    let show: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["task", "show", &task, "--json"]))).unwrap();
+    let own = std::path::PathBuf::from(show["worktree"].as_str().unwrap());
+    let id = show["lead"].as_str().unwrap().to_string();
+    let ask = |cwd: &std::path::Path, more: &[&str]| {
+        let base = ["ask", "並びは", "--option", "安い順", "安い順になる", "--option", "名前順", "名前順になる"];
+        let q = ok(&l.cli_at(cwd, Some(&id), &[&base[..], more].concat(), &[])).trim().to_string();
+        let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
+        (q["repo"].clone(), q["about"].clone())
+    };
+    assert_eq!(ask(&own, &["--ticket", &second]), (name.into(), "値段の並べ方".into()));
+    // どのチケットか分からなければ、止まるもの。それも無ければ、リポジトリだけ
+    assert_eq!(ask(&own, &["--blocks", "一覧の画面"]), (name.into(), "一覧の画面".into()));
+    assert_eq!(ask(&own, &[]), (name.into(), serde_json::Value::Null));
+}

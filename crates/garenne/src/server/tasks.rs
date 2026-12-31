@@ -471,7 +471,28 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     }
     // エージェントが聞いたものは、聞いた側が今要ると決めて出し、要らなくなれば取り下げる
     shown.extend(open_questions(core).await?.iter().map(|q| q.ask()));
-    Ok((shown, quiet))
+    Ok((named(core, shown).await?, quiet))
+}
+
+/// どのリポジトリの、何のチケットの話かを付ける
+async fn named(core: &Arc<Core>, asks: Vec<crate::ask::Ask>) -> Result<Vec<crate::ask::Ask>> {
+    let repos = with_tasks(core, |t| {
+        Ok(t.all().map(|t| (t.id.clone(), t.repo.clone())).collect::<std::collections::HashMap<_, _>>())
+    })
+    .await?;
+    super::tickets::with_tickets(core, move |tickets| {
+        Ok(asks
+            .into_iter()
+            .map(|mut a| {
+                let ticket = a.ticket.as_ref().and_then(|id| tickets.get(id).ok());
+                let repo = ticket.map(|t| t.repo.clone()).or_else(|| repos.get(a.task.as_ref()?).cloned());
+                a.repo = repo.and_then(|r| Some(Path::new(&r).file_name()?.to_str()?.to_string()));
+                a.about = ticket.map(|t| t.title.clone()).or(a.about);
+                a
+            })
+            .collect())
+    })
+    .await
 }
 
 /// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
