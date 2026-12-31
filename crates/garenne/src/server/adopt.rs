@@ -35,7 +35,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         let mine = session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok())
             .map(|h| std::path::absolute(&h).map(|p| p.to_string_lossy().into_owned()).unwrap_or(h));
         if codex_home != mine {
-            bail!("CODEX_HOME が本体({mine:?})と違う({codex_home:?})。声かけが届かないので、garenne につながない");
+            bail!("CODEX_HOME が本体({mine:?})と違う({codex_home:?})。リマインドが届かないので、garenne につながない");
         }
     }
     // resume なら、その会話を最後に持っていた、止まったセッションの ID と、終わって外れた役を引き継ぐ

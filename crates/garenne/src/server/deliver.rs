@@ -337,7 +337,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     if let Some((session, thread)) = queue {
         match &core.codex {
             Some(bin) => core.queue.push(bin.clone(), session, thread),
-            None => eprintln!("garenne: 本体の PATH に codex が無いので、声かけを積めない({session})"),
+            None => eprintln!("garenne: 本体の PATH に codex が無いので、リマインドを積めない({session})"),
         }
     }
     Ok(Response { ok: true, status: Some(status), notices, role: peek_role, summary, ..Default::default() })

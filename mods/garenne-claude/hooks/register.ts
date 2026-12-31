@@ -425,7 +425,7 @@ async function tryNudge($: Ctx): Promise<void> {
       // 渡せなかったら、次の機会にまた声をかけられるよう戻す。すぐには繰り返さず、間を置く
       if (gen === s.generation) s.nudgedUpto = before
       cool($, gen)
-      $.ui.log(`声かけを渡せなかった: ${String(err)}`, { to: 'debug' })
+      $.ui.log(`リマインドを渡せなかった: ${String(err)}`, { to: 'debug' })
     }
   } finally {
     if (gen === s.generation) s.nudging = false

@@ -1010,7 +1010,7 @@ fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum TurnEvent {
-    /// 人がターンを割り込みで止めた(人の次の1行まで声かけを待たせる)
+    /// 人がターンを割り込みで止めた(人の次の1行までリマインドを待たせる)
     Interrupted,
     /// 人が1行送った(割り込みの待ちを解く)
     HumanLine,

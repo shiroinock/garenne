@@ -370,7 +370,7 @@ test('割り込みのあと、本体が受ける前の古い状態で待ちを�
   expect(core.submitted).toEqual([])
 })
 
-test('入力欄を読んでいるあいだに状態が続けて届いても、声かけは1回', async ($, on) => {
+test('入力欄を読んでいるあいだに状態が続けて届いても、リマインドは1回', async ($, on) => {
   const clock = mock.clock(on)
   // 本物と同じく、声かけを渡すとそのターンが始まる
   const core = fakeCore(on, {
@@ -386,7 +386,7 @@ test('入力欄を読んでいるあいだに状態が続けて届いても、�
   expect(core.submitted).toEqual([NUDGE])
 })
 
-test('/clear のあとも配達を続け、まだ読まれていない通知に声をかけ直す', async ($, on) => {
+test('/clear のあとも配達を続け、まだ読まれていない通知を読むよう、もう一度促す', async ($, on) => {
   const clock = mock.clock(on)
   const core = fakeCore(on, { session: 'lead' })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -655,7 +655,7 @@ const notice = (seq: number, body: string, from = 'claude-impl01'): Notice => ({
   at_ms: Date.UTC(2026, 11, 13, 1, 2, 3),
 })
 
-test('レビューの役には、声かけの代わりに中身を引用で渡し、送信のあとに済ませる', async ($, on) => {
+test('レビューの役には、リマインドの代わりに中身を引用で渡し、送信のあとに済ませる', async ($, on) => {
   const clock = mock.clock(on)
   const core = fakeCore(on, {
     session: 'rev-1',

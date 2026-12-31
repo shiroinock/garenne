@@ -1,5 +1,5 @@
 {
   "name": "garenne-claude",
   "version": "0.1.0",
-  "description": "garenne の配達:本体に届いた通知を、空いているときだけ決まった文面で声かけする"
+  "description": "garenne の配達:本体に届いた通知を、空いているときだけ決まった文面で読むよう促す"
 }
