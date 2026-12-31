@@ -42,7 +42,7 @@ final class PaletteState: ObservableObject {
         guard c.isReady(), !c.isMissing() else { return }
         close()
         recent = [c.id] + recent.filter { $0 != c.id }
-        PaletteLog.ran(c)
+        if !c.unlogged { PaletteLog.ran(c) }
         whenFocused { c.run(openWindow) }
     }
 

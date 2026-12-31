@@ -27,6 +27,8 @@ struct AppCommand: Identifiable {
     let words: String
     /// 題の横に添える、いまの様子(ワークスペースの名前など)
     var detail: () -> String? = { nil }
+    /// 使った時刻を、記録に残さない(読んでいない出来事:人がいつ席にいたかの記録になるので)
+    var unlogged = false
     /// 入り切りするものの、いまの様子
     var isOn: (() -> Bool)?
     /// ショートカットの一覧で、同じ名前のものを1行にまとめる
@@ -57,7 +59,7 @@ enum Commands {
         AppCommand(id: "kanban", title: KanbanText.title, about: "チケットを5列に並べて、窓いっぱいに出す", group: .session, place: .sessions, key: CommandKey("j", [.command, .shift]),
                    words: "かんばん kanban") { _ in KanbanState.shared.toggle() },
         AppCommand(id: "slides", title: SlidesText.title, about: "最後に読んだ所から後に起きたことを、仕事ごとに1枚ずつめくる", group: .session, place: .sessions, key: CommandKey("u", [.command, .shift]),
-                   words: "よんでいないできごと かみしばい slides unread catch up") { _ in SlidesState.shared.toggle() },
+                   words: "よんでいないできごと かみしばい slides unread catch up", unlogged: true) { _ in SlidesState.shared.toggle() },
         AppCommand(id: "routines", title: RoutineText.title, about: "決めた時刻にチケットを書く作業を、看板で見る。オン・オフもここで", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
                    words: "ていきのさぎょう るーちん routines schedule recurring") { _ in KanbanState.shared.toggleRoutines() },
         AppCommand(id: "desk", title: "メインエージェントに戻る", about: "メインエージェントのセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),

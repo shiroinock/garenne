@@ -64,6 +64,23 @@ private func deck(_ n: Int = 3) -> SlideDeck {
     #expect(d.done == ["p0", "p1"] && d.at == 2)
 }
 
+@Test func undoingReadAllKeepsWhatWasPutBack() {
+    var d = deck(3)
+    _ = d.next()
+    d.previous()
+    _ = d.putBack()
+    _ = d.readAll()
+    #expect(d.left == 0)
+    _ = d.undoAll()
+    #expect(d.at == 0 && d.left == 3)
+    // 「読んでいない」に戻した1枚は、もう1度めくって通っても、読んだとしない
+    #expect(d.next() == nil && d.done.isEmpty)
+    _ = d.next()
+    _ = d.next()
+    // 終わりまで来ても、残っている
+    #expect(d.page == nil && d.left == 1)
+}
+
 @Test func aMarkThatWasNotSavedIsTakenBack() {
     var d = deck()
     let read = d.next()!

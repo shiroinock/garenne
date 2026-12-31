@@ -22,6 +22,8 @@ public struct SlideDeck: Equatable, Sendable {
     public private(set) var done: Set<String> = []
     /// 「全部読んだ」で読んだとしたもの(取り消せるように)
     public private(set) var swept: [Page] = []
+    /// そのうち、人が「読んでいない」に戻してあったもの
+    private var sweptKept: Set<String> = []
     /// 人が「読んでいない」に戻したもの。もう1度めくって通っても、読んだとしない
     public private(set) var kept: Set<String> = []
     /// 1件ずつの記録を出しているか
@@ -32,6 +34,8 @@ public struct SlideDeck: Equatable, Sendable {
     public init(_ pages: [Page] = []) { self.pages = pages }
 
     public var page: Page? { pages.indices.contains(at) ? pages[at] : nil }
+    /// まだ読んだとしていない枚数
+    public var left: Int { pages.filter { !done.contains($0.id) }.count }
     public var canGoBack: Bool { at > 0 }
     /// いまの1枚を、読んだとしてあるか
     public var isDone: Bool { page.map { done.contains($0.id) } ?? false }
@@ -51,7 +55,8 @@ public struct SlideDeck: Equatable, Sendable {
         let rest = pages.dropFirst(at).filter { !done.contains($0.id) }
         guard !rest.isEmpty else { return nil }
         swept = rest
-        kept.subtract(rest.map(\.id))
+        sweptKept = kept.intersection(rest.map(\.id))
+        kept.subtract(sweptKept)
         turn(to: pages.count)
         return read(rest)
     }
@@ -61,6 +66,7 @@ public struct SlideDeck: Equatable, Sendable {
         guard let first = swept.first, let i = pages.firstIndex(of: first) else { return nil }
         let back = swept
         swept = []
+        kept.formUnion(sweptKept)
         turn(to: i)
         return unread(back)
     }

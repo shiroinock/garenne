@@ -19,6 +19,7 @@ enum SlidesText {
     static let toLead = "タスクリードのペインを開く", openPr = "PR を開く"
     static let none = "読んでいない出来事は無い", finished = "ここまで全部読んだ"
     static let answered = "この質問は、もう答えを待っていない", lost = "本体とつながっていないので、いまは答えられない(まだ待っているかも分からない)"
+    static func left(_ n: Int) -> String { "ここまで。読んでいないものが \(n) 枚残っている" }
     static func more(_ n: Int) -> String { "読んでいるあいだに起きた \(n) 件を見る" }
     static func failed(_ e: String) -> String { "読んだことを記録できなかった(\(e))。次に開くと、また出る" }
     static func unreadable(_ n: Int) -> String { "読めない記録が \(n) つある。そこの出来事は、ここに出ていない" }
@@ -228,7 +229,15 @@ extension Slide {
     func answer() {
         let model = SessionsModel.shared
         guard let a = model.asks.first(where: { $0.id == slide?.ask }), AnswerState.ready(a, model.drafts[a.id]) else { return }
-        model.answer(a)
+        answer(a)
+    }
+    /// 答える。通らなかったときに、その質問の1枚が見えていなければ、ここか、窓の下に出す(1枚の中には、質問のほうが出す)
+    func answer(_ a: Ask) {
+        let model = SessionsModel.shared
+        model.answer(a) { [weak self] why in
+            guard let self, !(isOpen && slide?.ask == a.id) else { return }
+            if isOpen { error = AnswerText.again(why) } else { model.error = AnswerText.again(why) }
+        }
     }
     /// 見ている1枚の質問の「くわしく」を、開く・閉じる
     func toggleUnfolded() {
@@ -398,7 +407,7 @@ private struct SlideCard: View {
             ScrollViewReader { proxy in ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     switch asking {
-                    case .open: if let ask { AskCard(model: model, ask: ask, memory: state.memories[ask.id], writes: state.memories[ask.id]?.writes ?? 0, large: true,
+                    case .open: if let ask { AskCard(model: model, ask: ask, memory: state.memories[ask.id], writes: state.memories[ask.id]?.writes ?? 0, send: { state.answer(ask) }, large: true,
                                                              unfolded: Binding(get: { state.unfolded == ask.id }, set: { state.unfolded = $0 ? ask.id : nil })) }
                     case .gone:
                         if let past {
@@ -505,7 +514,7 @@ private struct SlidesEnd: View {
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "tray").font(.largeTitle).foregroundStyle(.secondary)
-            Text(state.deck.isEmpty ? SlidesText.none : SlidesText.finished).font(.title2.bold())
+            Text(state.deck.isEmpty ? SlidesText.none : state.run.left > 0 ? SlidesText.left(state.run.left) : SlidesText.finished).font(.title2.bold())
             if !state.run.swept.isEmpty { Button(SlidesText.undoAll) { state.undoAll() } }
             if state.newer > 0 { Button(SlidesText.more(state.newer)) { state.load() }.buttonStyle(.borderedProminent) }
             if !state.missing.isEmpty { Text(state.missing).font(.callout).foregroundStyle(.secondary) }

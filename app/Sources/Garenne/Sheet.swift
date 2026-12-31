@@ -30,7 +30,8 @@ final class SheetState: ObservableObject {
         hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (0, true) }
         isOpen = true
         SwitcherState.releaseKeys()
-        ViewerLog.write("open", to: "shortcuts.jsonl", ["spot": here.rawValue])
+        // 読んでいない出来事を、いつ開いていたかは残さない
+        if here != .slides { ViewerLog.write("open", to: "shortcuts.jsonl", ["spot": here.rawValue]) }
     }
 
     func close() {

@@ -476,6 +476,8 @@ impl Since {
         if let Some(t) = task {
             self.unread.retain(|e| e.task.as_deref() == Some(t));
             self.tasks.retain(|id, _| id == t);
+            let mine: BTreeSet<_> = self.unread.iter().filter_map(|e| e.ticket.as_ref()).collect();
+            self.tickets.retain(|id, _| mine.contains(id));
         }
     }
 
@@ -1601,6 +1603,22 @@ mod tests {
         let work = |title: &str| Work { title: title.into(), repo: "app".into() };
         let tasks = [("t-1".to_string(), work("検索")), ("t-2".into(), work("片付け"))];
         Since { unread, tasks: tasks.into(), tickets: BTreeMap::new(), list: None, undo: None, unknown: Vec::new() }
+    }
+
+    #[test]
+    fn one_task_carries_no_ticket_of_another() {
+        let of = |i, t: &str, k: &str| Event {
+            task: Some(t.into()),
+            ticket: Some(k.into()),
+            ..ev(i, Thing::Pr(k.into()), Did::PrOpened)
+        };
+        let mut s = since(vec![of(1, "t-1", "tk-1"), of(2, "t-2", "tk-2")]);
+        let work = |title: &str| Work { title: title.into(), repo: "app".into() };
+        s.tickets = [("tk-1".to_string(), work("検索")), ("tk-2".into(), work("片付け"))].into();
+        s.only(Some("t-1"));
+        assert_eq!(s.tickets.keys().collect::<Vec<_>>(), ["tk-1"]);
+        assert_eq!(s.tasks.keys().collect::<Vec<_>>(), ["t-1"]);
+        assert_eq!(s.unread.len(), 1);
     }
 
     /// 2つのタスクと、どのタスクのものでもない通知
