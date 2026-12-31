@@ -62,10 +62,6 @@ pub struct Pick {
     /// 実際のモデルの ID(前の版の記録と、まだ分からないものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<String>,
-    /// モデルを指さずに始めたときに、CLI の設定ファイルに書いてあった既定のモデル。ほかの設定が優先されることがあるので、
-    /// 実際に使ったものとはしない
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub set: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// 頼んだ重さ(名指しなら無し)
@@ -87,10 +83,10 @@ impl Pick {
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();
         // 指していなければ、CLI の既定(わけの「名指し」は、エージェントのこと)
-        let model = match (&self.model, &self.ran, &self.set) {
-            (None, None, Some(s)) => format!("、既定のモデル(設定には {s})"),
-            (None, ran, _) => of("既定のモデル", ran.as_deref()),
-            (asked, ran, _) => of("モデル", model_text(asked.as_deref(), ran.as_deref()).as_deref()),
+        let model = match (&self.model, &self.ran) {
+            (None, None) => "、既定のモデル".into(),
+            (None, ran) => of("既定のモデル", ran.as_deref()),
+            (asked, ran) => of("モデル", model_text(asked.as_deref(), ran.as_deref()).as_deref()),
         };
         let effort = of("effort", self.effort.as_deref());
         let rooms = crate::split::text(&self.rooms);
@@ -142,7 +138,6 @@ mod tests {
         let p = Pick {
             model: None,
             ran: None,
-            set: None,
             effort: None,
             tier: None,
             why: Why::First { profile: "pace".into() },

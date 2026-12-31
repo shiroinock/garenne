@@ -468,7 +468,6 @@ impl Reviewer {
         crate::pick::Pick {
             model,
             ran: self.ran.clone(),
-            set: None,
             effort,
             tier: Some(tier),
             why: self.why.clone(),

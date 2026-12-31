@@ -188,18 +188,13 @@ fn an_explicit_model_wins() {
 }
 
 #[test]
-fn a_lead_without_any_model_says_which_default_it_got() {
+fn a_lead_without_any_model_is_told_it_uses_the_default() {
     let l = Launcher::new();
-    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
-    let conf = dir.join("claude-config");
-    std::fs::create_dir_all(&conf).unwrap();
-    std::fs::write(conf.join("settings.json"), r#"{"model": "fable"}"#).unwrap();
-    let repo = repo_with_origin(&dir);
-    let env = [("CLAUDE_CONFIG_DIR", conf.to_str().unwrap()), ("ANTHROPIC_MODEL", "")];
-    let o = l.cli_with(None, &["task", "new", "題", "--cwd", repo.to_str().unwrap()], &env);
+    let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
+    let o = l.cli(&["task", "new", "題", "--cwd", repo.to_str().unwrap()]);
     ok(&o);
     let e = String::from_utf8_lossy(&o.stderr);
-    assert!(e.contains("claude の既定のモデル fable") && e.contains("settings.json"), "{e}");
+    assert!(e.contains("claude の既定のモデルで始める") && e.contains("start"), "{e}");
 }
 
 #[test]
@@ -284,7 +279,7 @@ fn the_model_codex_reports_is_recorded() {
     }
 }
 
-/// アプリから始めると、どの既定のモデルになったかの文は届かない。実際のモデルは、セッションの説明に出る
+/// モデルを指さずにアプリから始めたときも、実際のモデルが、届いたあとでセッションの説明に出る
 #[test]
 fn a_session_started_from_the_app_shows_its_model() {
     let l = Launcher::new();
@@ -292,11 +287,11 @@ fn a_session_started_from_the_app_shows_its_model() {
     let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
     let r = screen.ask(serde_json::json!({
         "op": "start", "agent": "claude", "cwd": l.core.dir, "cols": 80, "rows": 24,
-        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default(), "ANTHROPIC_MODEL": "fable"},
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
     }));
     assert_eq!(r["ok"], true, "{r}");
     screen.snapshot_until("説明に出る既定のモデル", |s| {
-        s.iter().any(|s| s["picked"].as_str().is_some_and(|p| p.contains("既定のモデル(設定には fable)")))
+        s.iter().any(|s| s["picked"].as_str().is_some_and(|p| p.contains("既定のモデル") && !p.contains("fable")))
     });
     // 説明に出すだけで、指したことにはしない
     let id = r["session"].as_str().unwrap().to_string();

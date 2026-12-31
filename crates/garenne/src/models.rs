@@ -4,7 +4,7 @@
 //! 始めるたびに行う(新しいモデルが出ても、設定を書き直さずに済むように)。一覧を読めなければ始めない(古いモデルで黙って
 //! 始めない)。系列の名前の一覧は持たない(新しい系列が出るたびに、書き足すことになるので)。
 //!
-//! エージェントごとに違うこと(ID の形・一覧の取り方・設定ファイルの形・答えの形)は、`models/claude.rs` と `models/codex.rs`
+//! エージェントごとに違うこと(ID の形・一覧の取り方・答えの形)は、`models/claude.rs` と `models/codex.rs`
 //! だけに書く。ここと呼ぶ側は、どのエージェントかで分けない。
 
 mod claude;
@@ -35,8 +35,6 @@ trait Maker: Sync {
     fn prefix(&self) -> &'static str;
     /// いま使えるモデルの ID の一覧。CLI が系列の名前をそのまま受け付け、一覧を出さないなら None
     fn list(&self, env: Env) -> Option<Result<Vec<String>>>;
-    /// モデルを指さないときに使われるものと、それを決めている場所
-    fn default_model(&self, env: Env, cwd: &Path) -> Option<(String, String)>;
     /// 答えに書いてある、実際に使ったモデル
     fn used(&self, answer: &serde_json::Value, asked: Option<&str>) -> Option<String>;
 }
@@ -109,23 +107,6 @@ pub fn resolve(agent: Agent, model: &str, env: Env) -> Result<Option<String>> {
 /// 答え `answer` に書いてある、実際に使ったモデル
 pub fn used(agent: Agent, answer: &serde_json::Value, asked: Option<&str>) -> Option<String> {
     maker(agent).used(answer, asked).filter(|id| crate::adapter::usable_value(id))
-}
-
-/// モデルを指さずに始めたときに使われる、CLI の既定のモデルと、それを決めている場所
-pub fn default_model(agent: Agent, env: Env, cwd: &Path) -> Option<(String, String)> {
-    maker(agent).default_model(env, cwd).filter(|(m, _)| crate::adapter::usable_value(m))
-}
-
-/// `default_model` を、人に見せる文にする
-pub fn default_text(agent: Agent, found: Option<&(String, String)>) -> String {
-    match found {
-        Some((m, at)) => format!(
-            "{} の既定のモデル {}({at} に書いてある。ほかの設定が優先されることがある)",
-            agent.name(),
-            crate::visible_line(m)
-        ),
-        None => format!("{} の既定のモデル(設定に書いていないので、どれかは分からない)", agent.name()),
-    }
 }
 
 /// バージョン付きの ID で固定したもののうち、同じ系列に、もっと新しいものがあるもの(人に見せる文)
@@ -388,42 +369,5 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         assert_eq!(used(Agent::Claude, &v, Some("claude-opus-5-6")).as_deref(), Some("claude-opus-5-6"));
         assert_eq!(used(Agent::Claude, &v, None).as_deref(), Some("claude-haiku-5-5"));
         assert_eq!(used(Agent::Claude, &serde_json::json!({}), Some("opus")), None);
-    }
-
-    #[test]
-    fn the_default_is_told_with_the_place_it_is_written() {
-        let h = home("default", None);
-        std::fs::create_dir_all(h.join(".claude")).unwrap();
-        std::fs::write(h.join(".claude/settings.json"), r#"{"model": "fable"}"#).unwrap();
-        std::fs::create_dir_all(h.join(".codex")).unwrap();
-        std::fs::write(h.join(".codex/config.toml"), "model = \"gpt-6.3-astra\"\n").unwrap();
-        let env = |k: &str| (k == "HOME").then(|| h.display().to_string());
-        let cwd = h.join("repo");
-        let default_text = |a: Agent, env: Env, cwd: &Path| default_text(a, default_model(a, env, cwd).as_ref());
-        let t = default_text(Agent::Claude, &env, &cwd);
-        assert!(t.contains("fable") && t.contains(".claude/settings.json"), "{t}");
-        assert!(default_text(Agent::Codex, &env, &cwd).contains("gpt-6.3-astra"));
-        let with = |k: &str| if k == "ANTHROPIC_MODEL" { Some("opus".into()) } else { env(k) };
-        assert!(default_text(Agent::Claude, &with, &cwd).contains("ANTHROPIC_MODEL"));
-        assert!(default_text(Agent::Claude, &|_| None, &cwd).contains("分からない"));
-        // worktree から始めても、元のチェックアウトのローカルの設定が効く(本物の 2.1.358 で確かめた)
-        let (main, tree) = (h.join("main"), h.join("tree"));
-        std::fs::create_dir_all(main.join(".claude")).unwrap();
-        std::fs::create_dir_all(&tree).unwrap();
-        std::fs::write(main.join(".claude/settings.local.json"), r#"{"model": "haiku"}"#).unwrap();
-        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
-        assert!(default_text(Agent::Claude, &env, &tree).contains("haiku"));
-        // リポジトリの中のフォルダから始めても、根の設定が効く
-        std::fs::create_dir_all(main.join(".git")).unwrap();
-        std::fs::create_dir_all(main.join("sub")).unwrap();
-        assert!(default_text(Agent::Claude, &env, &main.join("sub")).contains("haiku"));
-        // Codex のプロファイル
-        let conf = "model = \"gpt-6.3-astra\"\nprofile = \"x\"\n[profiles.x]\nmodel = \"gpt-6.2-sol\"\n";
-        std::fs::write(h.join(".codex/config.toml"), conf).unwrap();
-        assert!(default_text(Agent::Codex, &env, &cwd).contains("gpt-6.2-sol"));
-        // 作業フォルダの設定があれば、そちら
-        std::fs::create_dir_all(tree.join(".codex")).unwrap();
-        std::fs::write(tree.join(".codex/config.toml"), "model = \"gpt-6-luna\"\n").unwrap();
-        assert!(default_text(Agent::Codex, &env, &tree).contains("gpt-6-luna"));
     }
 }
