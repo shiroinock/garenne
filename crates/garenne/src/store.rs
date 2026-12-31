@@ -66,7 +66,15 @@ pub(crate) fn facts(to: &str, raw: &[u8], copies: &crate::since::Copies) -> Vec<
         };
         // 1行めだけを見せる(全文は、知らせの一覧で読める)
         let note = Some(format!("{}: {}", n.from, n.body.lines().next().unwrap_or_default()));
-        out.push(Fact { line, at_ms: n.at_ms, thing, did: Did::Noticed, title: String::new(), note });
+        out.push(Fact {
+            line,
+            at_ms: n.at_ms,
+            thing,
+            did: Did::Noticed,
+            title: String::new(),
+            note,
+            within: Default::default(),
+        });
     }
     out
 }

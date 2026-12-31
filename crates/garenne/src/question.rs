@@ -185,7 +185,7 @@ pub(crate) fn shape() -> crate::records::Form {
 /// 記録から、質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(聞き直しで取り下げたものは、行に
 /// 書かれないので)
 pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate::since::Fact> {
-    use crate::since::{Did, Fact, Thing};
+    use crate::since::{Did, Fact, Thing, Within};
     let mut q = Questions { path: PathBuf::new(), list: BTreeMap::new() };
     let mut out = Vec::new();
     for (line, l) in crate::since::rows::<Line>("questions", raw, LINE_VERSION, &mut out) {
@@ -203,7 +203,12 @@ pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate:
                 None => (Did::AskGone, one.lapsed.clone()),
             };
             let (thing, title) = (Thing::Ask(id.clone()), one.question.clone());
-            out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note });
+            let within = match (&one.task, &one.ticket) {
+                (Some(t), _) => Within::Task(t.clone()),
+                (None, Some(t)) => Within::Ticket(t.clone()),
+                (None, None) => Within::Unknown,
+            };
+            out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note, within });
         }
     }
     copies.extend(q.list.values().filter_map(|q| Some(q.notice(q.answer.as_ref()?))));

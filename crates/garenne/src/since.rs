@@ -20,6 +20,8 @@ pub enum Thing {
     Pr(String),
     Ticket(String),
     Ask(String),
+    /// ワークフローの段(`<タスク>/<段>`。何度流しても同じもの)
+    Step(String),
     /// どれのことか分からない知らせ(宛て先の箱と通し番号)
     Notice(String),
     /// 記録の、この版では読めない行
@@ -46,6 +48,8 @@ pub enum Did {
     TicketPicked,
     /// 候補に戻した
     TicketBack,
+    /// 担当か済みから、未着手に戻った(人が新しく決めたのではない)
+    TicketReturned,
     /// 担当に渡した
     TicketGiven,
     TicketDone,
@@ -57,6 +61,13 @@ pub enum Did {
     Answered,
     /// 答えが要らなくなった(取り下げた・古くなった)
     AskGone,
+    StepStarted,
+    StepPassed,
+    StepFailed,
+    /// 流さずに進めた
+    StepSkipped,
+    /// 途中で止まったか、結果が使えなかった
+    StepCut,
     Noticed,
     /// この版では読めない(新しい版が書いた、壊れている)。何が起きたかは分からないが、黙って抜かさない
     Unreadable,
@@ -69,6 +80,7 @@ impl Thing {
             Thing::Pr(_) => "PR",
             Thing::Ticket(_) => "チケット",
             Thing::Ask(_) => "質問",
+            Thing::Step(_) => "ステップ",
             Thing::Notice(_) => "知らせ",
             Thing::Row(_) => "記録",
         }
@@ -89,6 +101,7 @@ impl Did {
             Did::TicketEdited => "書き直した",
             Did::TicketPicked => "着手してよいと決めた",
             Did::TicketBack => "候補に戻した",
+            Did::TicketReturned => "未着手に戻った",
             Did::TicketGiven => "担当に渡した",
             Did::TicketDone => "済んだ",
             Did::TicketCancelled => "取りやめた",
@@ -96,10 +109,25 @@ impl Did {
             Did::AskedAgent => "エージェントに聞いた",
             Did::Answered => "答えた",
             Did::AskGone => "答えが要らなくなった",
+            Did::StepStarted => "始めた",
+            Did::StepPassed => "通った",
+            Did::StepFailed => "落ちた",
+            Did::StepSkipped => "流さずに進めた",
+            Did::StepCut => "結果が出なかった",
             Did::Noticed => "知らせが届いた",
             Did::Unreadable => "この版では読めない行がある",
         }
     }
+}
+
+/// 出来事が、どの仕事のものか
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Within {
+    #[default]
+    Unknown,
+    Task(String),
+    /// このチケットを渡したタスク
+    Ticket(String),
 }
 
 /// 記録の1つから読み出した出来事
@@ -114,6 +142,7 @@ pub struct Fact {
     pub title: String,
     /// 添えること(答え・移った先・落ちたわけなど)
     pub note: Option<String>,
+    pub within: Within,
 }
 
 /// 出来事を指す名前:どの記録の、何行目の、何番目か。記録は後ろに足すだけなので、変わらない
@@ -152,6 +181,11 @@ pub struct Event {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// どのタスクのものか(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// そのものの、いまの様子(もう読んだ出来事も入れて決める)
+    pub stand: Stand,
 }
 
 /// まだ読んでいない出来事
@@ -159,6 +193,9 @@ pub struct Event {
 pub struct Since {
     /// 起きた順
     pub unread: Vec<Event>,
+    /// `unread` に出るタスクの題
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tasks: BTreeMap<String, String>,
     /// 読めなかった記録(ここの出来事は、数に入っていない)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
@@ -188,12 +225,13 @@ impl Stand {
     }
 
     /// いちばん新しい出来事から決める。届いた知らせと書き直しは、様子を変えないので見ない(済んだものに報告が届いても、済んだまま)
-    fn of(events: &[Event]) -> Stand {
-        let changes = |d: &Did| !matches!(d, Did::Noticed | Did::TicketEdited);
-        let Some(last) = events.iter().rev().map(|e| e.did).find(changes) else { return Stand::Going };
+    fn of(dids: &[Did]) -> Stand {
+        let changes = |d: &&Did| !matches!(d, Did::Noticed | Did::TicketEdited);
+        let Some(last) = dids.iter().rev().find(changes) else { return Stand::Going };
         match last {
             Did::Asked => Stand::Waiting,
             Did::CiFailed | Did::PrClosed => Stand::Failed,
+            Did::StepPassed | Did::StepSkipped => Stand::Done,
             Did::PrMerged | Did::PrDropped | Did::TicketDone | Did::TicketCancelled | Did::Answered | Did::AskGone => {
                 Stand::Done
             }
@@ -204,8 +242,13 @@ impl Stand {
             | Did::TicketEdited
             | Did::TicketPicked
             | Did::TicketBack
+            | Did::TicketReturned
             | Did::TicketGiven
             | Did::AskedAgent
+            // 段が落ちても、直してまた流す。人が決めないと進まなくなったときは、質問が出る
+            | Did::StepStarted
+            | Did::StepFailed
+            | Did::StepCut
             | Did::Noticed
             | Did::Unreadable => Stand::Going,
         }
@@ -229,6 +272,7 @@ impl Row {
             Thing::Pr(id) => format!("pr:{id}"),
             Thing::Ticket(id) => format!("ticket:{id}"),
             Thing::Ask(id) => format!("ask:{id}"),
+            Thing::Step(id) => format!("step:{id}"),
             Thing::Notice(id) => format!("notice:{id}"),
             Thing::Row(id) => format!("row:{id}"),
         }
@@ -248,28 +292,123 @@ pub fn fold(unread: &[Event]) -> Vec<Row> {
         // 題は、直されていれば新しいほう
         let title = events.iter().rev().map(|(_, e)| &e.title).find(|t| !t.is_empty()).cloned().unwrap_or_default();
         let events: Vec<Event> = events.into_iter().map(|(_, e)| e.clone()).collect();
-        let stand = Stand::of(&events);
+        let stand = events.last().map_or(Stand::Going, |e| e.stand);
         rows.push((at, Row { thing: thing.clone(), title, stand, events }));
     }
     rows.sort_by_key(|(at, r)| (r.stand, *at));
     rows.into_iter().map(|(_, r)| r).collect()
 }
 
-/// 指した行(か出来事)を読んだとする頼み。出来事の名前が合っているかは、本体が確かめる
-pub fn read(rows: &[Row], names: &[String]) -> MarkAct {
-    let keys = |name: &String| match rows.iter().find(|r| r.name() == *name) {
-        Some(r) => r.events.iter().map(|e| e.key.clone()).collect(),
-        None => vec![name.clone()],
-    };
-    MarkAct::Read { keys: names.iter().flat_map(keys).collect() }
+/// いちばん上の深さの1行:タスク1つか、まとめない行1つ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+pub struct Group {
+    /// まとめたタスク(まとめない行なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub title: String,
+    pub stand: Stand,
+    /// まとめない行なら、1つだけ
+    pub rows: Vec<Row>,
 }
 
-/// 指した行までを、出している順に、全部読んだとする頼み。出来事の名前なら、起きた順にそこまで
-pub fn read_to(rows: &[Row], name: String) -> MarkAct {
-    match rows.iter().position(|r| r.name() == name) {
-        Some(at) => MarkAct::Read { keys: rows[..=at].iter().flat_map(|r| &r.events).map(|e| e.key.clone()).collect() },
-        None => MarkAct::ReadTo { key: name },
+impl Group {
+    pub fn name(&self) -> String {
+        match (&self.task, self.rows.first()) {
+            (Some(t), _) => format!("task:{t}"),
+            (None, r) => r.map(Row::name).unwrap_or_default(),
+        }
     }
+
+    pub fn events(&self) -> impl Iterator<Item = &Event> {
+        self.rows.iter().flat_map(|r| &r.events)
+    }
+
+    /// 中にあるものの数と、いちばん新しい段の様子(「PR 2・質問 1・レビュー:始めた」)
+    pub fn summary(&self) -> String {
+        let mut n: BTreeMap<&str, usize> = BTreeMap::new();
+        for r in self.rows.iter().filter(|r| !matches!(r.thing, Thing::Step(_))) {
+            *n.entry(r.thing.label()).or_default() += 1;
+        }
+        let step = |r: &&Row| matches!(r.thing, Thing::Step(_));
+        let step = self.rows.iter().filter(step).max_by_key(|r| r.events.last().map(|e| e.at_ms));
+        let step = step.and_then(|r| Some(format!("{}:{}", r.title, r.events.last()?.did.label())));
+        n.into_iter().map(|(k, n)| format!("{k} {n}")).chain(step).collect::<Vec<_>>().join("・")
+    }
+}
+
+/// まとめ。全体(`task` 無し)では、タスク1つを1行にする。答えを待っているものと、失敗して止まっているものは、タスクの行に入れず、いつも
+/// 別の行にする(タスクの行を読んだとしても残るように)。`task` があれば、そのタスクの行を開いたもの(どれもまとめない)
+pub fn digest(s: &Since, task: Option<&str>) -> Vec<Group> {
+    let mine: Vec<Event> = s.unread.iter().filter(|e| task.is_none() || e.task.as_deref() == task).cloned().collect();
+    let mut out: Vec<Group> = Vec::new();
+    let mut tasks: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for r in fold(&mine) {
+        let of = r.events.iter().rev().find_map(|e| e.task.clone());
+        match of.filter(|_| task.is_none() && matches!(r.stand, Stand::Done | Stand::Going)) {
+            Some(t) => tasks.entry(t).or_default().push(r),
+            None => out.push(Group { task: None, title: r.title.clone(), stand: r.stand, rows: vec![r] }),
+        }
+    }
+    for (t, mut rows) in tasks {
+        // 中は、起きた順
+        rows.sort_by_key(|r| r.events.last().map(|e| e.at_ms));
+        let stand = if rows.iter().all(|r| r.stand == Stand::Done) { Stand::Done } else { Stand::Going };
+        let title = s.tasks.get(&t).cloned().unwrap_or_default();
+        out.push(Group { task: Some(t), title, stand, rows });
+    }
+    out.sort_by_key(|g| (g.stand, g.events().map(|e| e.at_ms).max(), g.name()));
+    out
+}
+
+fn keys<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
+    events.into_iter().map(|e| e.key.clone()).collect()
+}
+
+impl Since {
+    /// 時刻 `ms` までの出来事だけ
+    fn until(&self, ms: u64) -> Since {
+        Since { unread: self.unread.iter().filter(|e| e.at_ms <= ms).cloned().collect(), ..self.clone() }
+    }
+
+    /// 人に見せる行の名前の終わりに付ける、一覧を出したときのしるし(いちばん新しい出来事の時刻)
+    fn shown(&self) -> u64 {
+        self.unread.iter().map(|e| e.at_ms).max().unwrap_or(0)
+    }
+}
+
+/// 一覧に出した名前 `<行の名前>@<しるし>` を分ける。しるしの無いものは断る(見せたあとに起きたことまで、読んだとしないように)
+fn split(name: &str) -> Result<(&str, u64)> {
+    name.rsplit_once('@')
+        .and_then(|(n, at)| Some((n, at.parse().ok()?)))
+        .with_context(|| format!("一覧の行の終わりに出た名前を、@ の後ろまで、そのまま書く: {name}"))
+}
+
+/// 指した行(まとめた行か、中の行)を読んだとする頼み。名前を出した一覧に無かった出来事は入れない
+pub fn read(s: &Since, task: Option<&str>, names: &[String]) -> Result<MarkAct> {
+    let mut out = Vec::new();
+    for name in names {
+        let (name, at) = split(name)?;
+        let groups = digest(&s.until(at), task);
+        if let Some(g) = groups.iter().find(|g| g.name() == name) {
+            out.extend(keys(g.events()));
+            continue;
+        }
+        let row = groups.iter().flat_map(|g| &g.rows).find(|r| r.name() == name);
+        out.extend(keys(&row.with_context(|| format!("その行は、もう無い: {name}"))?.events));
+    }
+    Ok(MarkAct::Read { keys: out })
+}
+
+/// 指した行までを、出した順に、全部読んだとする頼み。名前を出した一覧に無かった出来事は入れない
+pub fn read_to(s: &Since, task: Option<&str>, name: &str) -> Result<MarkAct> {
+    let (name, at) = split(name)?;
+    let groups = digest(&s.until(at), task);
+    if let Some(at) = groups.iter().position(|g| g.name() == name) {
+        return Ok(MarkAct::Read { keys: keys(groups[..=at].iter().flat_map(Group::events)) });
+    }
+    let rows: Vec<&Row> = groups.iter().flat_map(|g| &g.rows).collect();
+    let at = rows.iter().position(|r| r.name() == name).with_context(|| format!("その行は、もう無い: {name}"))?;
+    Ok(MarkAct::Read { keys: keys(rows[..=at].iter().flat_map(|r| &r.events)) })
 }
 
 /// 記録に無いので、まだ出せないもの
@@ -394,6 +533,10 @@ pub struct All {
     list: Vec<(Key, Fact)>,
     /// 記録の名前と、読めないわけ
     unknown: Vec<(String, String)>,
+    /// ものごとの、どのタスクのものか
+    within: BTreeMap<Thing, String>,
+    /// タスクの題
+    names: BTreeMap<String, String>,
 }
 
 impl All {
@@ -416,13 +559,13 @@ impl All {
             Ok(raw)
         };
         let mut titles = Titles::default();
-        let mut copies = Copies::new();
+        let (mut copies, mut tasks) = (Copies::new(), BTreeMap::new());
         match names(&data.join("tasks"), "") {
             Ok(ids) => {
                 for id in ids.into_iter().filter(|n| crate::task::valid_task_id(n)) {
                     let file = format!("tasks/{id}");
                     let raw = read(&format!("{file}/events.jsonl"));
-                    let got = raw.and_then(|raw| crate::task::facts(&id, &raw, &mut copies));
+                    let got = raw.and_then(|raw| crate::task::facts(&id, &raw, &mut copies, &mut tasks));
                     titles.learn(got.as_deref().unwrap_or_default());
                     add(file, got);
                 }
@@ -451,7 +594,7 @@ impl All {
         }
         // 同じ時刻のものは、記録の名前と行の順(読むたびに並びが変わらないように)
         list.sort_by(|(a, x), (b, y)| (x.at_ms, a).cmp(&(y.at_ms, b)));
-        All { list, unknown }
+        All { within: within(&list), names: tasks, list, unknown }
     }
 
     fn keys(&self) -> Vec<Key> {
@@ -459,6 +602,11 @@ impl All {
     }
 
     pub fn since(&self, m: &Marks) -> Since {
+        let mut dids: BTreeMap<&Thing, Vec<Did>> = BTreeMap::new();
+        for (_, f) in &self.list {
+            dids.entry(&f.thing).or_default().push(f.did);
+        }
+        let stands: BTreeMap<&Thing, Stand> = dids.into_iter().map(|(t, d)| (t, Stand::of(&d))).collect();
         let unread = self.list.iter().filter(|(k, _)| !m.has(k)).map(|(k, f)| Event {
             key: k.to_string(),
             at_ms: f.at_ms,
@@ -466,8 +614,13 @@ impl All {
             did: f.did,
             title: f.title.clone(),
             note: f.note.clone(),
+            task: self.within.get(&f.thing).cloned(),
+            stand: stands[&f.thing],
         });
-        Since { unread: unread.collect(), unknown: self.unknown.iter().map(|(f, e)| format!("{f}: {e}")).collect() }
+        let unread: Vec<Event> = unread.collect();
+        let of = |e: &Event| Some((e.task.clone()?, self.names.get(e.task.as_ref()?)?.clone()));
+        let tasks = unread.iter().filter_map(of).collect();
+        Since { unread, tasks, unknown: self.unknown.iter().map(|(f, e)| format!("{f}: {e}")).collect() }
     }
 }
 
@@ -483,6 +636,24 @@ impl Titles {
 
 /// 人の答えを知らせる文(答えた出来事と同じことなので、知らせとしては数えない)
 pub(crate) type Copies = BTreeSet<String>;
+
+/// ものごとの、どのタスクのものか
+fn within(list: &[(Key, Fact)]) -> BTreeMap<Thing, String> {
+    let mut out = BTreeMap::new();
+    for (_, f) in list {
+        if let Within::Task(t) = &f.within {
+            out.insert(f.thing.clone(), t.clone());
+        }
+    }
+    for (_, f) in list {
+        if let Within::Ticket(t) = &f.within
+            && let Some(task) = out.get(&Thing::Ticket(t.clone())).cloned()
+        {
+            out.insert(f.thing.clone(), task);
+        }
+    }
+    out
+}
 
 /// フォルダの中のものの名前(`end` で終わるものから、`end` を取る)
 fn names(dir: &Path, end: &str) -> Result<BTreeSet<String>> {
@@ -516,6 +687,7 @@ pub(crate) fn rows<T: serde::de::DeserializeOwned>(
                 did: Did::Unreadable,
                 title: String::new(),
                 note: None,
+                within: Within::Unknown,
             }),
         }
     }
@@ -581,30 +753,48 @@ fn keep(data: &Path, all: &All, old: Marks, now: Marks) -> Result<Since> {
     Ok(all.since(&now))
 }
 
-/// 人に見せる。同じものは1行にまとめ、`open` なら、行ごとに、もとの出来事の全部を下に出す
-pub fn print(s: &Since, open: bool) {
+/// 人に見せる。`task` があれば、そのタスクのものだけを出す。`open` なら、まとめた行の中と、もとの出来事の全部も出す
+pub fn print(s: &Since, task: Option<&str>, open: bool) {
     use crate::visible_line;
-    let rows = fold(&s.unread);
-    println!("読んでいない出来事: {} 件({} 行にまとめた)", s.unread.len(), rows.len());
+    let (groups, at) = (digest(s, task), s.shown());
+    let all: usize = groups.iter().map(|g| g.events().count()).sum();
+    println!("読んでいない出来事: {all} 件({} 行にまとめた)", groups.len());
+    let quoted = |t: &str| if t.is_empty() { String::new() } else { format!("「{}」", visible_line(t)) };
+    let named = |n: String| format!("{n}@{at}");
     let line = |e: &Event| {
         let note = e.note.as_ref().map(|n| format!(" — {}", visible_line(n))).unwrap_or_default();
-        format!("{} {}{note}", crate::routine::clock(e.at_ms), e.did.label())
+        // 出来事の名前は、--unread-from で戻すときに使う
+        let key = if open { format!("\t{}", e.key) } else { String::new() };
+        format!("{} {}{note}{key}", crate::routine::clock(e.at_ms), e.did.label())
     };
-    let mut stand = None;
-    for r in &rows {
-        if stand != Some(r.stand) {
-            println!("\n{}", r.stand.label());
-            stand = Some(r.stand);
-        }
-        let title = if r.title.is_empty() { String::new() } else { format!("「{}」", visible_line(&r.title)) };
-        println!("- {}{title}\t{}", r.thing.label(), r.name());
+    let row = |r: &Row, pad: &str, of: Option<&String>| {
+        let of = of.map(|t| format!("({} の中)", quoted(t))).unwrap_or_default();
+        println!("{pad}- {}{}{of}\t{}", r.thing.label(), quoted(&r.title), named(r.name()));
         let (n, last) = (r.events.len(), r.events.last());
         if open || n == 1 {
-            r.events.iter().for_each(|e| println!("    {}", line(e)));
+            r.events.iter().for_each(|e| println!("{pad}    {}", line(e)));
         } else if let Some(last) = last {
             // 起きたことは、数でなく並びで見せる
             let did: Vec<_> = r.events.iter().map(|e| e.did.label()).collect();
-            println!("    {} 件: {}\n    いちばん新しい: {}", n, did.join(" → "), line(last));
+            println!("{pad}    {n} 件: {}\n{pad}    いちばん新しい: {}", did.join(" → "), line(last));
+        }
+    };
+    let mut stand = None;
+    for g in &groups {
+        if stand != Some(g.stand) {
+            println!("\n{}", g.stand.label());
+            stand = Some(g.stand);
+        }
+        if g.task.is_none() {
+            // まとめたタスクから出してある行は、どの仕事のものかを添える
+            let of = g.events().find_map(|e| s.tasks.get(e.task.as_ref()?)).filter(|_| task.is_none());
+            g.rows.iter().for_each(|r| row(r, "", of));
+            continue;
+        }
+        println!("- 仕事{}\t{}", quoted(&g.title), named(g.name()));
+        println!("    {} 件: {}", g.events().count(), visible_line(&g.summary()));
+        if open {
+            g.rows.iter().for_each(|r| row(r, "    ", None));
         }
     }
     println!();
@@ -882,7 +1072,16 @@ mod tests {
     }
 
     fn ev(i: usize, thing: Thing, did: Did) -> Event {
-        Event { key: format!("f:{i}.0"), at_ms: i as u64, thing, did, title: format!("題 {i}"), note: None }
+        Event {
+            key: format!("f:{i}.0"),
+            at_ms: i as u64,
+            thing,
+            did,
+            title: format!("題 {i}"),
+            note: None,
+            task: None,
+            stand: Stand::Going,
+        }
     }
 
     /// 決まった並びで、ものと起きたことを混ぜた出来事
@@ -900,6 +1099,7 @@ mod tests {
             TicketEdited,
             TicketPicked,
             TicketBack,
+            TicketReturned,
             TicketGiven,
             TicketDone,
             TicketCancelled,
@@ -907,6 +1107,11 @@ mod tests {
             AskedAgent,
             Answered,
             AskGone,
+            StepStarted,
+            StepPassed,
+            StepFailed,
+            StepSkipped,
+            StepCut,
             Noticed,
             Unreadable,
         ];
@@ -917,7 +1122,7 @@ mod tests {
             3 => Thing::Notice(n.to_string()),
             _ => Thing::Row(n.to_string()),
         };
-        (0..400).map(|i| ev(i, thing(i * 7 + i / 11), all[(i * 13 + i / 7) % all.len()])).collect()
+        stood((0..400).map(|i| ev(i, thing(i * 7 + i / 11), all[(i * 13 + i / 7) % all.len()])).collect())
     }
 
     #[test]
@@ -944,7 +1149,7 @@ mod tests {
             ev(3, pr.clone(), CiFailed),
             ev(4, pr.clone(), CiPassed),
         ];
-        let rows = fold(&all);
+        let rows = fold(&stood(all.into()));
         let row = rows.iter().find(|r| r.thing == pr).unwrap();
         assert_eq!(row.events.iter().map(|e| e.did).collect::<Vec<_>>(), [PrOpened, CiFailed, CiPassed]);
         // 題は新しいほう。落ちたあとに通っていれば、失敗とは言わない
@@ -954,19 +1159,60 @@ mod tests {
     #[test]
     fn a_folded_row_opens_to_every_original_event() {
         let all = mixed();
-        let rows = fold(&all);
-        for r in &rows {
+        let s = since(all.clone());
+        let at = |name: String| format!("{name}@{}", s.shown());
+        for r in &fold(&all) {
             let mine: Vec<Event> = all.iter().filter(|e| e.thing == r.thing).cloned().collect();
             assert_eq!(r.events, mine);
-            let keys: Vec<String> = mine.iter().map(|e| e.key.clone()).collect();
-            assert_eq!(read(&rows, &[r.name()]), MarkAct::Read { keys });
+            assert_eq!(read(&s, None, &[at(r.name())]).unwrap(), MarkAct::Read { keys: keys(&mine) });
         }
-        // 「ここまで」は、出している順
-        let upto = rows[..3].iter().flat_map(|r| &r.events).map(|e| e.key.clone()).collect();
-        assert_eq!(read_to(&rows, rows[2].name()), MarkAct::Read { keys: upto });
-        // 出来事の名前なら、そのまま渡す
-        assert_eq!(read_to(&rows, "waits:3.0".into()), MarkAct::ReadTo { key: "waits:3.0".into() });
-        assert_eq!(read(&rows, &["waits:3.0".into()]), MarkAct::Read { keys: vec!["waits:3.0".into()] });
+        // 「ここまで」は、出した順
+        let groups = digest(&s, None);
+        let upto = keys(groups[..3].iter().flat_map(Group::events));
+        assert_eq!(read_to(&s, None, &at(groups[2].name())).unwrap(), MarkAct::Read { keys: upto });
+        assert!(read(&s, None, &[at("pr:無い".into())]).is_err());
+    }
+
+    #[test]
+    fn what_happened_after_the_list_was_shown_stays_unread() {
+        use Did::*;
+        let (x, y) = (Thing::Pr("x".into()), Thing::Pr("y".into()));
+        let mut all = vec![ev(1, x.clone(), PrOpened), ev(2, x.clone(), PrMerged), ev(3, y.clone(), PrOpened)];
+        let name = format!("pr:y@{}", since(all.clone()).shown());
+        // 一覧を見せたあとに、上に出る質問と、指した行の失敗が起きた
+        all.extend([ev(4, Thing::Ask("q".into()), Asked), ev(5, y, CiFailed)]);
+        let s = since(all);
+        assert_eq!(read(&s, None, &[name.clone()]).unwrap(), MarkAct::Read { keys: vec!["f:3.0".into()] });
+        let MarkAct::Read { keys } = read_to(&s, None, &name).unwrap() else { panic!() };
+        assert!(!keys.contains(&"f:4.0".to_string()) && !keys.contains(&"f:5.0".to_string()), "{keys:?}");
+        // しるしの無い名前は、いつの一覧のことか分からないので断る
+        assert!(read(&s, None, &["pr:y".into()]).is_err());
+    }
+
+    #[test]
+    fn a_finished_thing_stays_finished_after_its_end_is_read() {
+        let d = tmp("ended");
+        std::fs::create_dir_all(d.join("inbox")).unwrap();
+        add(&d, "sessions.jsonl", &[role(1, "a", json!("desk"))]);
+        let ticket = json!({"id": "tk-1", "title": "題", "repo": "/r", "state": "todo", "by": "a", "priority": "normal", "at_ms": 2, "created_ms": 2});
+        let moved = |at: u64, to: &str| json!({"v": 1, "at_ms": at, "t": "moved", "id": "tk-1", "moved": {"to": to, "at_ms": at}});
+        let rows = [
+            json!({"v": 1, "at_ms": 2, "t": "created", "ticket": ticket}),
+            moved(3, "assigned"),
+            moved(4, "todo"),
+            moved(5, "done"),
+        ];
+        add(&d, "tickets.jsonl", &rows);
+        let all = All::load(&d).since(&Marks::default());
+        // 担当から戻ったものを、人が決めたことにしない
+        assert_eq!(seen(&all)[1..], [(3, Did::TicketGiven), (4, Did::TicketReturned), (5, Did::TicketDone)]);
+        look(&d).unwrap();
+        let mut report = notice(0, 6, "claude-b", "済んだ");
+        report["ticket"] = json!("tk-1");
+        add(&d, "inbox/a.jsonl", &[report]);
+        let s = look(&d).unwrap();
+        assert_eq!((seen(&s), s.unread[0].stand), (vec![(6, Did::Noticed)], Stand::Done));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -981,12 +1227,122 @@ mod tests {
             ev(5, t("済み2"), PrMerged),
             ev(6, t("待ち2"), Asked),
         ];
-        let order: Vec<Thing> = fold(&all).into_iter().map(|r| r.thing).collect();
+        let order: Vec<Thing> = fold(&stood(all.into())).into_iter().map(|r| r.thing).collect();
         assert_eq!(order, ["待ち", "待ち2", "失敗", "済み", "済み2", "進む"].map(t));
         // 済んだものにあとから報告が届いても、済んだまま
         let done = [ev(1, t("a"), TicketDone), ev(2, t("a"), Noticed), ev(3, t("b"), Noticed)];
-        assert_eq!(fold(&done).iter().map(|r| r.stand).collect::<Vec<_>>(), [Stand::Done, Stand::Going]);
+        assert_eq!(fold(&stood(done.into())).iter().map(|r| r.stand).collect::<Vec<_>>(), [Stand::Done, Stand::Going]);
         let mixed = fold(&mixed());
         assert!(mixed.is_sorted_by_key(|r| r.stand));
+    }
+
+    /// いまの様子を、本体と同じに、起きた全部から付ける
+    fn stood(mut all: Vec<Event>) -> Vec<Event> {
+        for i in 0..all.len() {
+            let dids: Vec<Did> = all.iter().filter(|e| e.thing == all[i].thing).map(|e| e.did).collect();
+            all[i].stand = Stand::of(&dids);
+        }
+        all
+    }
+
+    fn since(unread: Vec<Event>) -> Since {
+        let unread = stood(unread);
+        let tasks = [("t-1".to_string(), "検索".to_string()), ("t-2".into(), "片付け".into())];
+        Since { unread, tasks: tasks.into(), unknown: Vec::new() }
+    }
+
+    /// 2つのタスクと、どのタスクのものでもない知らせ
+    fn two_tasks() -> Since {
+        use Did::*;
+        let of = |i, thing, did, t: &str| Event { task: Some(t.into()), ..ev(i, thing, did) };
+        let (pr, step, ask) =
+            (|n: &str| Thing::Pr(n.into()), |n: &str| Thing::Step(n.into()), |n: &str| Thing::Ask(n.into()));
+        since(vec![
+            of(1, pr("ok"), PrOpened, "t-1"),
+            of(2, step("t-1/impl"), StepPassed, "t-1"),
+            of(3, pr("bad"), PrOpened, "t-1"),
+            of(4, pr("bad"), CiFailed, "t-1"),
+            of(5, ask("q"), Asked, "t-1"),
+            of(6, pr("ok"), PrMerged, "t-1"),
+            of(7, pr("other"), PrMerged, "t-2"),
+            ev(8, Thing::Notice("n".into()), Noticed),
+            of(9, step("t-1/review"), StepStarted, "t-1"),
+        ])
+    }
+
+    #[test]
+    fn a_task_is_one_row_at_the_top_level() {
+        let s = two_tasks();
+        let g = digest(&s, None);
+        let names: Vec<String> = g.iter().map(Group::name).collect();
+        assert_eq!(names, ["ask:q", "pr:bad", "task:t-2", "notice:n", "task:t-1"]);
+        assert_eq!((g[4].title.as_str(), g[4].summary().as_str()), ("検索", "PR 1・題 9:始めた"));
+        // どの出来事も、ちょうど1つの行にある
+        let mut at: Vec<u64> = g.iter().flat_map(Group::events).map(|e| e.at_ms).collect();
+        at.sort();
+        assert_eq!(at, (1..=9).collect::<Vec<_>>());
+        // タスクだけを見るときは、開いたものと同じ行が並ぶ
+        let one = digest(&s, Some("t-1"));
+        assert!(one.iter().all(|g| g.task.is_none() && g.rows.len() == 1));
+        let names: Vec<String> = one.iter().map(Group::name).collect();
+        assert_eq!(names, ["ask:q", "pr:bad", "step:t-1/impl", "pr:ok", "step:t-1/review"]);
+    }
+
+    #[test]
+    fn waiting_and_failed_events_are_never_inside_a_folded_row() {
+        for g in digest(&two_tasks(), None).iter().filter(|g| g.task.is_some()) {
+            assert!(g.rows.iter().all(|r| matches!(r.stand, Stand::Done | Stand::Going)), "{g:?}");
+        }
+        // タスクの数を変えても、答えを待つものと失敗は、必ず別の行で、いちばん上
+        let mut all = mixed();
+        all.iter_mut().enumerate().for_each(|(i, e)| e.task = (i % 4 > 0).then(|| format!("t-{}", i % 4)));
+        let g = digest(&since(all.clone()), None);
+        assert_eq!(g.iter().map(|g| g.events().count()).sum::<usize>(), all.len());
+        assert!(g.is_sorted_by_key(|g| g.stand));
+        assert!(g.iter().all(|g| g.task.is_none() || g.stand > Stand::Failed));
+    }
+
+    #[test]
+    fn marking_a_folded_row_marks_its_events() {
+        let s = two_tasks();
+        let MarkAct::Read { mut keys } = read(&s, None, &["task:t-1@9".into()]).unwrap() else { panic!() };
+        keys.sort();
+        assert_eq!(keys, ["f:1.0", "f:2.0", "f:6.0", "f:9.0"]);
+        // 中の1行だけを指すこともできる
+        assert_eq!(read(&s, None, &["step:t-1/impl@9".into()]).unwrap(), MarkAct::Read { keys: vec!["f:2.0".into()] });
+    }
+
+    #[test]
+    fn marking_a_task_row_leaves_its_waiting_events_unread() {
+        let mut s = two_tasks();
+        let MarkAct::Read { keys } = read(&s, None, &["task:t-1@9".into()]).unwrap() else { panic!() };
+        s.unread.retain(|e| !keys.contains(&e.key));
+        let left: Vec<String> = digest(&s, None).iter().map(Group::name).collect();
+        assert_eq!(left, ["ask:q", "pr:bad", "task:t-2", "notice:n"]);
+    }
+
+    #[test]
+    fn the_steps_of_a_task_and_its_ticket_belong_to_it() {
+        let d = tmp("steps");
+        sample(&d);
+        let def = "[[step]]\nid = \"impl\"\nkind = \"agent\"\nrole = \"implement\"\ntier = \"light\"\n";
+        let flow = |at: u64, flow: serde_json::Value| json!({"v": 1, "at_ms": at, "t": "flow", "flow": flow});
+        let next = json!({"to": "finish"});
+        let rows = [
+            flow(20, json!({"k": "started", "name": "w", "def": def, "first": "impl"})),
+            flow(21, json!({"k": "run", "n": 1, "head": "a"})),
+            flow(22, json!({"k": "ended", "n": 1, "result": "passed", "next": next})),
+        ];
+        add(&d, "tasks/t-1/events.jsonl", &rows);
+        let s = All::load(&d).since(&Marks::default());
+        let steps: Vec<&Event> = s.unread.iter().filter(|e| matches!(e.thing, Thing::Step(_))).collect();
+        assert_eq!(
+            steps.iter().map(|e| (e.at_ms, e.did)).collect::<Vec<_>>(),
+            [(21, Did::StepStarted), (22, Did::StepPassed)]
+        );
+        assert_eq!(s.tasks.get("t-1").map(String::as_str), Some("仕事"));
+        // CI の終わりの行には無いが、PR から分かる
+        assert!(s.unread.iter().all(|e| e.task.as_deref() == Some("t-1")), "{:?}", s.unread);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }

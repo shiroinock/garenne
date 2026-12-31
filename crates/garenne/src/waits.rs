@@ -118,7 +118,15 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
             CiEnd::Blocked => Did::CiBlocked,
             CiEnd::Failed => Did::CiFailed,
         };
-        out.push(Fact { line, at_ms: l.at_ms, thing: Thing::Pr(url), did, title: String::new(), note: None });
+        out.push(Fact {
+            line,
+            at_ms: l.at_ms,
+            thing: Thing::Pr(url),
+            did,
+            title: String::new(),
+            note: None,
+            within: Default::default(),
+        });
     }
     out
 }

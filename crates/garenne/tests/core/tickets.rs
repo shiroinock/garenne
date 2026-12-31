@@ -1035,6 +1035,13 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }
 
+/// `garenne since` の、`what` のある行の終わりに出た名前
+fn since_row(l: &Launcher, what: &str) -> String {
+    let shown = ok(&l.cli(&["since"]));
+    let line = shown.lines().find(|l| l.starts_with("- ") && l.contains(what));
+    line.unwrap_or_else(|| panic!("{what} が無い: {shown}")).rsplit('\t').next().unwrap().to_string()
+}
+
 #[test]
 fn the_mark_survives_a_restart_of_the_server() {
     let mut l = Launcher::new();
@@ -1056,11 +1063,12 @@ fn the_mark_survives_a_restart_of_the_server() {
     assert_eq!(dids(&all), ["ticket_written", "ticket_written", "asked", "asked", "noticed"], "{all:#}");
     // エージェントは、見られるが、印は動かせない
     let key = |v: &Value, i: usize| v["unread"][i]["key"].as_str().unwrap().to_string();
-    refused(l.cli_as(Some(&desk), &["since", "--read-to", &key(&all, 4)]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--read-to", &since_row(&l, "いつ")]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--unread-from", &key(&all, 0)]), "人だけ");
     refused(l.cli_as(Some(&desk), &["since", "--read"]), "人だけ");
     assert_eq!(ok(&l.cli_as(Some(&desk), &["since", "--count"])).trim(), "5");
-    ok(&l.cli(&["since", "--read-to", &key(&all, 1)]));
-    ok(&l.cli(&["since", "--read", &key(&all, 3)]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "Alpha"), &since_row(&l, "Beta")]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "いつ")]));
     let left = since(&l);
     assert_eq!(dids(&left), ["asked", "noticed"]);
     l.crash_and_restart();
@@ -1081,11 +1089,6 @@ fn answering_a_question_marks_that_question_as_read() {
         let say = |e: &Value| (e["did"].as_str().unwrap().to_string(), e["title"].as_str().unwrap().to_string());
         v["unread"].as_array().unwrap().iter().map(say).collect()
     };
-    let key = |title: &str, n: usize| -> String {
-        let v: Value = serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap();
-        let mine = v["unread"].as_array().unwrap().iter().filter(|e| e["title"] == title).nth(n);
-        mine.unwrap()["key"].as_str().unwrap().to_string()
-    };
     assert_eq!(left(), []);
     let ask = |q: &str| ok(&l.cli_as(desk_, &["ask", q, "--choice", "あ", "--choice", "い"])).trim().to_string();
     let (first, _second) = (ask("どちら"), ask("いつ"));
@@ -1102,7 +1105,7 @@ fn answering_a_question_marks_that_question_as_read() {
     ok(&l.cli_as(desk_, &["answer", &third, "1", "--human", "いいよ"]));
     let relayed = [("asked".into(), "だれ".into()), ("answered".into(), "だれ".into())];
     assert_eq!(left()[2..], relayed);
-    ok(&l.cli(&["since", "--read", &key("だれ", 0), &key("だれ", 1)]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "だれ")]));
     assert_eq!(left(), two);
     // エージェントが変えたことは、また読んでいないものになる
     ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 2"]));
@@ -1116,7 +1119,7 @@ fn answering_a_question_marks_that_question_as_read() {
         place("あなたの答えを待っている") < place("「いつ」") && place("「いつ」") < place("「Alpha 3」"),
         "{shown}"
     );
-    ok(&l.cli(&["since", "--read", &format!("ticket:{a}")]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "Alpha 3")]));
     assert_eq!(left(), two);
     // 1回で、いまの所まで読んだことにできる
     ok(&l.cli(&["since", "--read"]));

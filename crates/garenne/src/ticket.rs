@@ -597,13 +597,16 @@ pub(crate) fn shape() -> crate::records::Form {
 
 /// 記録から、チケットの出来事を読み出す([`crate::since`])
 pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
-    use crate::since::{Did, Fact, Thing};
+    use crate::since::{Did, Fact, Thing, Within};
     let mut titles: BTreeMap<String, String> = BTreeMap::new();
+    let mut states: BTreeMap<String, State> = BTreeMap::new();
     let mut out = Vec::new();
     for (line, l) in crate::since::rows::<Line>("tickets", raw, LINE_VERSION, &mut out) {
+        let mut within = Within::Unknown;
         let (id, did, note) = match l.ev {
             Event::Created { ticket: t } => {
                 titles.insert(t.id.clone(), t.title);
+                states.insert(t.id.clone(), t.state);
                 (t.id, Did::TicketWritten, Some(t.state.label().to_string()))
             }
             Event::Edited { id, edit } => {
@@ -613,9 +616,13 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
                 (id, Did::TicketEdited, None)
             }
             Event::Moved { id, moved } => {
+                within = moved.assignee.map_or(Within::Unknown, |a| Within::Task(a.task));
                 let why = moved.said.or(moved.why);
+                let was = states.insert(id.clone(), moved.to);
                 let did = match moved.to {
                     State::Candidate => Did::TicketBack,
+                    // 担当が終わらずに戻ったもの・済みを開き直したものは、人が選んだのとは違う
+                    State::Todo if was.is_some_and(|w| w != State::Candidate) => Did::TicketReturned,
                     State::Todo => Did::TicketPicked,
                     State::Assigned => Did::TicketGiven,
                     State::Done => Did::TicketDone,
@@ -627,7 +634,7 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
             Event::Named { .. } | Event::Ordered { .. } | Event::Swept { .. } | Event::Woke { .. } => continue,
         };
         let title = titles.get(&id).cloned().unwrap_or_default();
-        out.push(Fact { line, at_ms: l.at_ms, thing: Thing::Ticket(id), did, title, note });
+        out.push(Fact { line, at_ms: l.at_ms, thing: Thing::Ticket(id), did, title, note, within });
     }
     out
 }
