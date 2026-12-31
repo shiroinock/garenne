@@ -788,6 +788,8 @@ private struct AnswerQuestion: View {
     @ObservedObject private var state = AnswerState.shared
     private enum Field { case text, note }
     @FocusState private var field: Field?
+    /// 質問を出しているところの高さ
+    @State private var height: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -810,6 +812,9 @@ private struct AnswerQuestion: View {
                         .onChange(of: state.tops) { proxy.scrollTo("top", anchor: .top) }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    // 画像は、選ぶところも少し見えるくらいまでにする
+                    .environment(\.pictureCap, height * 0.7)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
                     // 別の質問に移ったら、上から見せる
                     .id(a.id)
                 } else if !model.linked {
