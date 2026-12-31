@@ -57,13 +57,17 @@ final class SheetState: ObservableObject {
     /// 一覧に出す中身
     var sections: [SheetSection] {
         CheatSheet.sections(at: here, commands: Commands.all.compactMap { c in
-            c.key.map { SheetCommand(title: c.title, keys: $0.label, group: c.group.rawValue, spots: c.spots, isReady: c.isReady() && !c.isMissing(), series: c.series) }
+            c.key.map { SheetCommand(title: here == .answer ? c.inAnswer() ?? c.title : c.title, keys: $0.label, group: c.group.rawValue, spots: c.spots, isReady: c.isReady() && !c.isMissing(), series: c.series) }
         })
     }
 }
 
 struct SheetOverlay: View {
     @ObservedObject private var state = SheetState.shared
+    // 開いているあいだに、キーの名前や、使えるかが変わったら、描き直す(見ている質問に、スマホから答えたときなど)
+    @ObservedObject private var answer = AnswerState.shared
+    @ObservedObject private var model = SessionsModel.shared
+    @ObservedObject private var ws = Workspace.shared
     private static let padding: CGFloat = 20, margin: CGFloat = 16, footer: CGFloat = 36
 
     var body: some View {
