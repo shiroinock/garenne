@@ -373,7 +373,10 @@ fn a_free_text_answer_does_not_block_the_trust_question_forever() {
     let desk = ok(&t.l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let desk_ = Some(desk.as_str());
     let id = || t.asks()[0]["id"].as_str().unwrap().to_string();
-    assert!(!t.start(desk_).status.success());
+    // 答えの中身を見ずに立て直させると、文で断った人に、また聞くことになる
+    let o = t.start(desk_);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success() && said.contains("文で断られたなら、立てない"), "{said}");
     let first = id();
     // 選ばずに文だけで答えたのは、許したのでも断ったのでもない。もう1度立てると、人の言葉を添えて聞き直す
     ok(&t.l.cli_as(desk_, &["answer", &first, "other", "どの仕事のため?", "--human", "どの仕事のため?"]));
