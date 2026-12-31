@@ -62,12 +62,16 @@ final class AnswerState: ObservableObject {
     private var place = 0
     /// 選んでいる質問の、最後に見えた中身(閉じたあとも、次へ進むまでは出しておく)
     @Published private(set) var shown: Ask?
+    /// 読み返している、答えたもの(読むだけ)
+    @Published private(set) var past: AnsweredAsk?
     @Published private(set) var skipped: Set<String> = []
     @Published private(set) var pending: Pending?
     /// 質問の右に、ターミナルを出しているか。答えるときは質問に集中できるように、聞き直すときだけ出す。
     /// 3列は入らない幅では、一覧の代わりに出す
     var talking: Bool { terminal.isOpen }
     @Published private var terminal = TerminalColumn()
+    /// 「答えたもの」を開いているか(読み返すときだけ開く)
+    @Published var answeredOpen = false
     /// 開いたばかりで、まだ幅が分からないか
     private var unsized = false
     /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
@@ -133,7 +137,7 @@ final class AnswerState: ObservableObject {
     private func isSent(_ a: Ask) -> Bool { model.drafts[a.id].map { $0.sent || $0.sending } ?? false }
 
     /// 選んでいる質問が、まだ答えを待っているか
-    var stillAsked: Bool { shown.map { a in model.asks.contains { $0.id == a.id } } ?? false }
+    var stillAsked: Bool { past == nil && shown.map { a in model.asks.contains { $0.id == a.id } } ?? false }
 
     // MARK: 開け閉め
 
@@ -221,12 +225,21 @@ final class AnswerState: ObservableObject {
     func pick(_ id: String?, in column: Column = .question) {
         if let at = order.firstIndex(where: { $0 == id }) { place = at }
         picked = id
+        past = nil
         shown = model.asks.first { $0.id == id }
         if let id { skipped.remove(id) }
         spot = home
         toQuestion(keepTalking: true)
         follow()
         if column == .list, listShown { self.column = .list }
+    }
+
+    /// 答えたものを、読むだけの形で出す
+    func read(_ a: AnsweredAsk) {
+        pick(nil)
+        (past, shown) = (a, a.full)
+        // 同じ ID で聞き直されていても、読んでいるのは前に答えたほう
+        ViewerLog.write("read", to: "answer.jsonl", [:])
     }
 
     func move(_ step: Int) {
@@ -269,7 +282,8 @@ final class AnswerState: ObservableObject {
         guard model.linked else { return }
         skipped.formIntersection(model.asks.map(\.id))
         if let now = model.asks.first(where: { $0.id == picked }) { if now != shown { shown = now } }
-        else if picked == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
+        // 答えたものを読み返しているあいだは、新しい質問が届いても移らない
+        else if picked == nil, past == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
     }
 
     /// 「くわしく」を開いている質問
@@ -759,7 +773,7 @@ private struct AnswerList: View {
         let on = state.picked == id
         return Button { state.pick(id, in: .list) } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(.medium).lineLimit(3)
+                Text(title).fontWeight(.medium).lineLimit(2)
                 if let from, !from.isEmpty { Text(from).font(.callout).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary)).lineLimit(1) }
                 if error { Label("答えが通らなかった", systemImage: "exclamationmark.triangle").font(.callout) }
             }
@@ -778,23 +792,40 @@ private struct AnswerList: View {
 /// 答えた跡(読むだけ。文を選べると、質問の文を押したのと区別がつかない)
 private struct AnsweredList: View {
     let answered: [AnsweredAsk]
+    @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
         if !answered.isEmpty {
-            Text(AnswerText.answered).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
+            DisclosureGroup(isExpanded: $state.answeredOpen) { rows } label: {
+                Text("\(AnswerText.answered)(\(answered.count))").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            // 中の行は、選んだ色の端が切れないように、見出しより外まで使う
+            .padding(.top, 10)
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 2) {
             ForEach(answered) { a in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").fontWeight(.medium)
-                        Spacer(minLength: 0)
-                        Text(ShortTime.text(a.atMs)).font(.callout).fixedSize()
+                let on = state.past?.id == a.id
+                Button { state.read(a) } label: { VStack(alignment: .leading, spacing: 2) {
+                    Text(a.question).lineLimit(2)
+                    HStack(spacing: 4) {
+                        Text(AskLine.answer(a.choice)).lineLimit(1).help(a.choice ?? "")
+                        // 名前が長くても、時刻は隠さない
+                        Text("· \(ShortTime.text(a.atMs))").fixedSize()
+                        // 添えた文があるものだけ。文は、上に載せると出る
+                        if let s = a.said { Image(systemName: "text.bubble").help(s).accessibilityLabel("ひとこと:\(s)") }
                     }
-                    Text(a.question).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    if let s = a.said { Text(s).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                    .font(.callout).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
                 }
-                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 7)
+                .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help("押すと、質問とほかの選択肢を読み返せる")
                 .accessibilityElement(children: .combine)
             }
         }
@@ -895,6 +926,23 @@ private struct AnswerQuestion: View {
         }
     }
 
+    /// 答えたものを読み返すときの、選んだものと、ほかの選択肢
+    private func answered(_ r: AnsweredAsk) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(r.full.choices, id: \.key) { c in
+                let mine = c.key == r.key
+                Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
+                    .foregroundStyle(mine ? .primary : .secondary)
+                    .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)
+            }
+            if let s = r.said {
+                Text("あなたのひとこと").font(.callout).foregroundStyle(.secondary).padding(.top, 4)
+                Text(s).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("\(ShortTime.text(r.atMs)) に答えた").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder private func question(_ a: Ask) -> some View {
         let draft = Binding(get: { model.drafts[a.id] ?? AskDraft() }, set: { model.drafts[a.id] = $0 })
         let d = draft.wrappedValue
@@ -944,6 +992,8 @@ private struct AnswerQuestion: View {
                         .modifier(SpotRing(on: state.column == .question && state.spot == .send, outside: 3))
                 }
                 .id("send")
+            } else if let r = state.past {
+                answered(r)
             } else if !model.linked {
                 Label(AnswerText.offline, systemImage: "bolt.horizontal.circle").foregroundStyle(.secondary)
             } else {

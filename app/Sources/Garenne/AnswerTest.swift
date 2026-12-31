@@ -325,6 +325,22 @@ extension SelfTest {
         key("\r", 36, .command)
         await rest(AnswerState.grace + 2)
         check("sent", st.pending == nil && !model.asks.contains { $0.id == asks[0].id })
+        // 答えたものを押すと、質問の全部と、選んだものを読み返せる。答え直すことはできない
+        if let last = model.answered.first {
+            let was = st.picked
+            st.answeredOpen = true
+            st.read(last)
+            await rest(0.6)
+            check("read-answered", st.shown == asks[0] && last.key == asks[0].choices[1].key && !st.stillAsked)
+            shot("2-read")
+            key("1", 18)
+            await rest(0.3)
+            check("read-only", model.drafts[asks[0].id]?.choice != asks[0].choices[0].key && st.past != nil)
+            st.pick(was)
+            await rest(0.5)
+            check("read-back", st.past == nil && st.picked == was)
+            st.answeredOpen = false
+        } else { check("no-answered", false) }
         // 一覧の出ない窓でも、答えた跡は質問の下に出る(絵で見る)
         size(700, 900)
         await rest(0.8)
@@ -379,7 +395,7 @@ extension SelfTest {
             await rest(0.3)
             shot("4-pick")
             // 2枚めも、本物のクリックで選べる(足さなければ、選び直しになる)
-            await DragTest.click(w, CGPoint(x: 524, y: 314))
+            await DragTest.click(w, CGPoint(x: 900, y: 314))
             await rest(0.6)
             check("pick-other", pick.items.map { ($0 as NSString).lastPathComponent } == ["window.png"])
             if let i = pick.items.first { pick.press((i as NSString).deletingLastPathComponent + "/絵 の 1.png", adding: true) }
@@ -469,6 +485,32 @@ extension SelfTest {
             model.sessions[i] = before
         } else { check("no-shell", false) }
         log("SELFTEST done")
+    }
+
+    /// 答えたものが並んだ一覧を撮る(GARENNE_SELFTEST=answer-list)。用意は `answer` と同じ
+    static func answerList() async {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] ?? "."
+        let st = AnswerState.shared, model = SessionsModel.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
+        await rest(4)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, key: "1", said: said, atMs: now - min * 60_000, full: model.asks[0]) }
+        model.show(answered: [
+            one("GitHub の検査に、Mac のアプリのテストを足していいですか?", "いいよ:警告音が鳴るなどの不具合を、マージの前に GitHub が見つける。ただし、Mac の検査が1分ほど長くなる(いまは10〜12分)", nil, 12),
+            one("許しを聞くツールを main に入れていいですか?", "いいよ", nil, 40),
+            one("右のサイドバーの行を、どの高さにしますか?", "詰める", "ただ、名前が切れないようにして", 65),
+            one("質問の画面の並べ方を、どうしますか?", nil, "答えるときは質問に集中したいので、ターミナルは聞き直すときだけ出して", 90),
+            one("スマホの通知を、入れ替えまで止めておいていいですか?", "いいよ", nil, 130),
+        ])
+        st.open()
+        await rest(2)
+        shoot(window(), "\(shots)/2-folded.png")
+        st.answeredOpen = true
+        await rest(0.8)
+        shoot(window(), "\(shots)/1-open.png")
+        SelfTest.log("SELFTEST done")
     }
 
     /// 質問を、答えるモードからペインとワークスペースに移す試し(GARENNE_SELFTEST=answer-out)。用意は `answer` と同じ
