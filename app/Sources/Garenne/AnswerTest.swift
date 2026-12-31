@@ -443,9 +443,9 @@ extension SelfTest {
             c.flags = flags
             if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD menu") }
         }
-        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], again: Bool = false) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
-                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: again, keyCode: code) else { return }
             if flags.contains(.command) { _ = w.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
         }
 
@@ -535,6 +535,8 @@ extension SelfTest {
             // 「どれでもない」を数字で選ぶと、そのまま書ける(頭に戻して選択肢が隠れたので、1回目は見せるだけ)
             key("\(ask.choices.count)", 18)
             await rest(0.6)
+            key("\(ask.choices.count)", 18, again: true)
+            await rest(0.3)
             check("reveal-again", model.drafts[ask.id]?.choice == ask.choices[0].key)
             key("\(ask.choices.count)", 18)
             await rest(0.6)

@@ -18,6 +18,8 @@ final class AskMemory: ObservableObject {
     @Published var writes = 0
     /// 選択肢の全部が見えているか
     var sees = false { didSet { if oldValue, !sees { revealed = false } } }
+    /// 選択肢が、少しでも見えているか(全部は入りきらないものも、画面から外れたら、また見せるところから)
+    var glimpses = false { didSet { if oldValue, !glimpses { revealed = false } } }
     /// 見えていないときに押した数字で、選択肢までスクロールした(全部は入りきらないこともあるので、次は選べるようにする)
     private(set) var revealed = false
     /// 選択肢までスクロールするよう頼んだ回数
@@ -155,6 +157,8 @@ final class AskPaneView: NSHostingView<AnyView> {
               let n = e.charactersIgnoringModifiers.flatMap(Int.init), a.choices.indices.contains(n - 1) else { return super.keyDown(with: e) }
         var d = SessionsModel.shared.drafts[a.id] ?? AskDraft()
         guard !d.sending else { return }
+        // 押し続けて、見せるのと選ぶのが続けて起きないように
+        guard !e.isARepeat else { return }
         // 選択肢が画面の外にあるなら、選ばずに、まず見せる(大きい画像の下にあるときなど)
         guard memory.sees || memory.revealed else { return memory.reveal() }
         d.choice = a.choices[n - 1].key
