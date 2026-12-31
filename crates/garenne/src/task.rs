@@ -1878,6 +1878,9 @@ pub(crate) fn facts(
         let at_ms = l.at_ms;
         let Some(t) = rec.as_mut() else {
             if let Event::Created(c) = l.ev {
+                let (thing, title) = (Thing::Task(id.into()), c.title.clone());
+                let within = Within::Task(id.into());
+                out.push(Fact { line, at_ms, thing, did: Did::TaskStarted, title, note: None, within });
                 rec = Some(from_created(id, at_ms, c));
                 continue;
             }
@@ -1891,10 +1894,17 @@ pub(crate) fn facts(
         // 無いので分からない
         let turns = |t: &TaskRec| -> Vec<_> { t.asks().into_iter().map(|a| (t.quiet(&a.id).is_none(), a)).collect() };
         let answered = t.answers.len();
+        let (done, closed) = (t.done, t.closed);
         apply(t, at_ms, l.ev);
         let mut add = |thing, did, title: &str, note| {
             out.push(Fact { line, at_ms, thing, did, title: title.to_string(), note, within: Within::Task(id.into()) });
         };
+        if t.done && !done {
+            add(Thing::Task(id.into()), Did::TaskDone, &t.title, None);
+        }
+        if t.closed && !closed {
+            add(Thing::Task(id.into()), Did::TaskClosed, &t.title, t.closed_reason.clone());
+        }
         for p in &t.prs {
             let was = prs.get(&p.n).copied().unwrap_or(PrState::NotCreated);
             let did = match p.state {

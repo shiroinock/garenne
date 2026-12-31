@@ -22,6 +22,7 @@ pub enum Thing {
     Ask(String),
     /// ワークフローの段(`<タスク>/<段>`。何度流しても同じもの)
     Step(String),
+    Task(String),
     /// どれのことか分からない知らせ(宛て先の箱と通し番号)
     Notice(String),
     /// 記録の、この版では読めない行
@@ -68,6 +69,10 @@ pub enum Did {
     StepSkipped,
     /// 途中で止まったか、結果が使えなかった
     StepCut,
+    TaskStarted,
+    /// 済んだと決めた(PR を出さない仕事)
+    TaskDone,
+    TaskClosed,
     Noticed,
     /// この版では読めない(新しい版が書いた、壊れている)。何が起きたかは分からないが、黙って抜かさない
     Unreadable,
@@ -81,6 +86,7 @@ impl Thing {
             Thing::Ticket(_) => "チケット",
             Thing::Ask(_) => "質問",
             Thing::Step(_) => "ステップ",
+            Thing::Task(_) => "仕事",
             Thing::Notice(_) => "知らせ",
             Thing::Row(_) => "記録",
         }
@@ -114,6 +120,9 @@ impl Did {
             Did::StepFailed => "落ちた",
             Did::StepSkipped => "流さずに進めた",
             Did::StepCut => "結果が出なかった",
+            Did::TaskStarted => "始めた",
+            Did::TaskDone => "済んだ",
+            Did::TaskClosed => "片付けた",
             Did::Noticed => "知らせが届いた",
             Did::Unreadable => "この版では読めない行がある",
         }
@@ -241,7 +250,7 @@ impl Stand {
         match last {
             Did::Asked => Stand::Waiting,
             Did::CiFailed | Did::PrClosed => Stand::Failed,
-            Did::StepPassed | Did::StepSkipped => Stand::Done,
+            Did::StepPassed | Did::StepSkipped | Did::TaskDone | Did::TaskClosed => Stand::Done,
             Did::PrMerged | Did::PrDropped | Did::TicketDone | Did::TicketCancelled | Did::Answered | Did::AskGone => {
                 Stand::Done
             }
@@ -257,6 +266,7 @@ impl Stand {
             | Did::AskedAgent
             // 段が落ちても、直してまた流す。人が決めないと進まなくなったときは、質問が出る
             | Did::StepStarted
+            | Did::TaskStarted
             | Did::StepFailed
             | Did::StepCut
             | Did::Noticed
@@ -283,6 +293,7 @@ impl Row {
             Thing::Ticket(id) => format!("ticket:{id}"),
             Thing::Ask(id) => format!("ask:{id}"),
             Thing::Step(id) => format!("step:{id}"),
+            Thing::Task(id) => format!("work:{id}"),
             Thing::Notice(id) => format!("notice:{id}"),
             Thing::Row(id) => format!("row:{id}"),
         }
@@ -336,7 +347,7 @@ impl Group {
     /// 中にあるものの数と、いちばん新しい段の様子(「PR 2・質問 1・レビュー:始めた」)
     pub fn summary(&self) -> String {
         let mut n: BTreeMap<&str, usize> = BTreeMap::new();
-        for r in self.rows.iter().filter(|r| !matches!(r.thing, Thing::Step(_))) {
+        for r in self.rows.iter().filter(|r| !matches!(r.thing, Thing::Step(_) | Thing::Task(_))) {
             *n.entry(r.thing.label()).or_default() += 1;
         }
         let step = |r: &&Row| matches!(r.thing, Thing::Step(_));
@@ -478,9 +489,10 @@ struct File {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Marks {
     files: BTreeMap<String, File>,
-    /// 使い始めたときに読めなかった記録。読めるようになったら、そこまでを読んだとする(古いものが、一度に出ないように)
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    late: BTreeSet<String>,
+    /// 使い始めたときに読めなかった記録と、使い始めた時刻(人が読んだ時刻ではない)。読めるようになったら、その時刻までの出来事を
+    /// 読んだとする(古いものが、一度に出ないように)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    late: BTreeMap<String, u64>,
 }
 
 pub(crate) fn shape() -> crate::records::Form {
@@ -536,7 +548,7 @@ impl Marks {
             let more = keys.iter().filter(|k| k.line >= upto && read(k)).map(|k| (k.line, k.nth)).collect();
             files.insert(file.to_string(), File { upto, more });
         }
-        Marks { files, late: BTreeSet::new() }
+        Marks { files, late: BTreeMap::new() }
     }
 
     /// 頼まれたとおりに動かす。`all` は、いまある出来事の全部を、起きた順に
@@ -625,7 +637,9 @@ impl All {
         for (id, times) in desks.unwrap_or_default() {
             let raw = read(&format!("inbox/{id}.jsonl"));
             let got = raw.map(|raw| crate::store::facts(&id, &raw, &copies));
-            let mine = |f: &Fact| times.iter().any(|(from, to)| (*from..*to).contains(&f.at_ms));
+            // 読めない行は、いつのものか分からないことがあるので、役のあいだかを問わない
+            let mine =
+                |f: &Fact| f.did == Did::Unreadable || times.iter().any(|(from, to)| (*from..*to).contains(&f.at_ms));
             add(format!("inbox/{id}"), got.map(|v| v.into_iter().filter(mine).collect()));
         }
         // CI と知らせの行には題が無いので、ほかの記録から足す
@@ -749,20 +763,23 @@ pub fn look(data: &Path) -> Result<Since> {
 fn marks(data: &Path, all: &All) -> Result<Marks> {
     let bad = |name: &str| all.unknown.iter().any(|(f, _)| f == name);
     let m = match Marks::load(data)? {
-        Some(m) if m.late.iter().all(|f| bad(f)) => return Ok(m),
+        Some(m) if m.late.keys().all(|f| bad(f)) => return Ok(m),
         Some(mut m) => {
             // 使い始めたときに読めなかったものが、読めるようになった。フォルダごと読めなかったなら、その中の全部
-            let (late, ready) = std::mem::take(&mut m.late).into_iter().partition(|f| bad(f));
-            let ready: BTreeSet<String> = ready;
-            let in_ready = |f: &str| {
+            let (late, ready): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                std::mem::take(&mut m.late).into_iter().partition(|(f, _)| bad(f));
+            let begun = |f: &str| {
                 let dir = if f.starts_with("inbox/") { "sessions" } else { f.split('/').next().unwrap_or(f) };
-                ready.contains(f) || ready.contains(dir)
+                ready.get(f).or(ready.get(dir)).copied()
             };
-            let new = Marks::of(&all.keys(), |k| m.has(k) || in_ready(&k.file));
+            let old = all.list.iter().filter(|(k, f)| begun(&k.file).is_some_and(|at| f.at_ms <= at));
+            let old: BTreeSet<&Key> = old.map(|(k, _)| k).collect();
+            let new = Marks::of(&all.keys(), |k| m.has(k) || old.contains(k));
             Marks { late, ..new.with(m) }
         }
         None => {
-            let late = all.unknown.iter().map(|(f, _)| f.clone()).collect();
+            let now = crate::store::now_ms();
+            let late = all.unknown.iter().map(|(f, _)| (f.clone(), now)).collect();
             Marks { late, ..Marks::of(&all.keys(), |_| true) }
         }
     };
@@ -908,9 +925,9 @@ mod tests {
         sample(&d);
         let all = All::load(&d).since(&Marks::default());
         use Did::*;
-        assert_eq!(seen(&all), [(3, PrOpened), (6, CiFailed), (7, CiPassed), (9, PrMerged)]);
+        assert_eq!(seen(&all), [(1, TaskStarted), (3, PrOpened), (6, CiFailed), (7, CiPassed), (9, PrMerged)]);
         // CI の行には題が無いので、タスクの記録から足す
-        assert!(all.unread.iter().all(|e| e.title == "直す" && e.thing == Thing::Pr(PR.into())), "{all:?}");
+        assert!(all.unread[1..].iter().all(|e| e.title == "直す" && e.thing == Thing::Pr(PR.into())), "{all:?}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -950,7 +967,7 @@ mod tests {
         let all = All::load(&d).keys();
         for _ in 0..3 {
             mark(&d, &MarkAct::UnreadFrom { key: all[0].to_string() }).unwrap();
-            mark(&d, &MarkAct::ReadTo { key: all[3].to_string() }).unwrap();
+            mark(&d, &MarkAct::ReadTo { key: all.last().unwrap().to_string() }).unwrap();
         }
         assert_eq!(read(), start);
         std::fs::remove_dir_all(&d).unwrap();
@@ -1115,9 +1132,11 @@ mod tests {
         let end = json!({"v": 1, "at_ms": 20, "t": "ci_ended", "url": PR, "end": "failed", "mark": "z"});
         add(&d, "waits.jsonl", &[end]);
         assert_eq!(seen(&look(&d).unwrap()), [(20, Did::CiFailed)]);
-        // 読めるようになっても、使い始める前のものは出さない。そのあとのものは出る
+        // 読めるようになっても、使い始める前のものは出さない。使い始めたあと、読めないあいだに起きたものは出る
+        let after = json!({"v": 1, "at_ms": u64::MAX / 2, "t": "done"});
+        let good = format!("{good}{after}\n");
         std::fs::write(&path, good).unwrap();
-        assert_eq!(seen(&look(&d).unwrap()), [(20, Did::CiFailed)]);
+        assert_eq!(seen(&look(&d).unwrap()), [(20, Did::CiFailed), (u64::MAX / 2, Did::TaskDone)]);
         add(&d, "tasks/t-1/events.jsonl", &[json!({"v": 1, "at_ms": 21, "t": "pr_seen", "n": 1, "state": "closed"})]);
         assert!(look(&d).unwrap().unread.iter().any(|e| e.did == Did::PrClosed));
         std::fs::remove_dir_all(&d).unwrap();
@@ -1164,6 +1183,9 @@ mod tests {
             StepFailed,
             StepSkipped,
             StepCut,
+            TaskStarted,
+            TaskDone,
+            TaskClosed,
             Noticed,
             Unreadable,
         ];
@@ -1429,6 +1451,17 @@ mod tests {
         assert_eq!(s.tasks.get("t-1").map(String::as_str), Some("仕事"));
         // CI の終わりの行には無いが、PR から分かる
         assert!(s.unread.iter().all(|e| e.task.as_deref() == Some("t-1")), "{:?}", s.unread);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_broken_first_line_in_the_inbox_is_told() {
+        let d = tmp("broken");
+        std::fs::create_dir_all(d.join("inbox")).unwrap();
+        add(&d, "sessions.jsonl", &[role(10, "a", json!("desk"))]);
+        look(&d).unwrap();
+        std::fs::write(d.join("inbox/a.jsonl"), "{壊れた\n").unwrap();
+        assert_eq!(look(&d).unwrap().unread.iter().map(|e| e.did).collect::<Vec<_>>(), [Did::Unreadable]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

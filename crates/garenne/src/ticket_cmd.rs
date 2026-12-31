@@ -322,6 +322,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 None => String::new(),
             };
             eprintln!("garenne: 「{}」のリードを立てた(ブランチ {}){at}", visible_line(&t.title), visible(&t.branch));
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible_line(h));
+            }
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {

@@ -169,6 +169,14 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
     }
 }
 
+/// 読んでいない出来事を見てよいか。メインエージェントに届いた知らせが入るので、ほかのセッションには見せない
+pub fn see_unread(c: &Caller) -> Result<()> {
+    if !c.human() && c.role() != Some(Role::Desk) {
+        bail!("読んでいない出来事を見られるのは、人とメインエージェントだけ");
+    }
+    Ok(())
+}
+
 /// 読んだ印を動かしてよいか。人が読んだかは人にしか分からないので、言葉を添えても代わりにはできない
 pub fn mark_read(c: &Caller) -> Result<()> {
     if !c.human() {

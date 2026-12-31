@@ -2142,6 +2142,9 @@ async fn run() -> Result<()> {
                 );
             }
             if count {
+                s.unknown
+                    .iter()
+                    .for_each(|u| eprintln!("garenne: 読めない記録(数に入っていない): {}", garenne::visible_line(u)));
                 println!("{}", s.unread.len());
             } else if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
@@ -2305,6 +2308,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 visible(&t.branch)
             );
             eprintln!("garenne: リードは {lead}");
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible(h));
+            }
             if !attach {
                 println!("{}", t.id);
                 return Ok(());

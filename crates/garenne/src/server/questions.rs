@@ -76,6 +76,7 @@ pub(super) async fn since_op(
     from: Option<String>,
 ) -> Result<Response> {
     let who = caller(core, &from).await?;
+    access::see_unread(&who)?;
     if act.is_some() {
         access::mark_read(&who)?;
     }
