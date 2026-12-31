@@ -83,6 +83,52 @@ pub enum Event {
     },
     /// 開いている PR の CI が、commit `head` でどれも通ったのを見た(マージできるようになった)
     Ready { task: String, n: u32, head: String },
+    /// PR の CI が終わったのを見た(同じ回は、1度だけ書く)。`mark` は、どの commit のどの回か
+    CiEnded { url: String, end: CiEnd, mark: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CiEnd {
+    Passed,
+    /// 通ったが、GitHub がマージを止めている(承認か、まだ付いていない検査を待っている)
+    Blocked,
+    Failed,
+}
+
+/// PR ごとの、最後に書いた CI の終わりの印
+pub fn last_ends(data: &Path) -> Result<HashMap<String, String>> {
+    let text = crate::store::read_only(&data.join("waits.jsonl"))?.unwrap_or_default();
+    let ended = |l: Line| if let Event::CiEnded { url, mark, .. } = l.ev { Some((url, mark)) } else { None };
+    Ok(text.split(|&c| c == b'\n').filter_map(|l| ended(serde_json::from_slice(l).ok()?)).collect())
+}
+
+/// 記録から、CI の終わりを読み出す([`crate::since`])
+pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>("waits", raw, LINE_VERSION, &mut out) {
+        let (url, end) = match l.ev {
+            Event::CiEnded { url, end, .. } => (url, end),
+            // `Ready` は、同じことの、マージできるようになった側の記録
+            Event::Waiting { .. } | Event::Ready { .. } => continue,
+        };
+        let did = match end {
+            CiEnd::Passed => Did::CiPassed,
+            CiEnd::Blocked => Did::CiBlocked,
+            CiEnd::Failed => Did::CiFailed,
+        };
+        out.push(Fact {
+            line,
+            at_ms: l.at_ms,
+            thing: Thing::Pr(url),
+            did,
+            title: String::new(),
+            note: None,
+            within: Default::default(),
+        });
+    }
+    out
 }
 
 pub fn record(data: &Path, at_ms: u64, ev: Event) -> Result<()> {

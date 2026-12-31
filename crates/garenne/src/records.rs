@@ -120,8 +120,19 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
     // 許しの質問と、そこにだけ付くこと。前の版では質問が見えず、答えられない(許しは出ない)だけで、新しい版に戻れば続きから聞ける。
-    // `asked` の行には、`permit` を書かない
-    ("questions.jsonl", &["asked_permit", "lapsed", "lapse_told", "refreshed", "asked の permit"]),
+    // `asked` の行には、`permit` を書かない。`detail` と、案の `effect` は、前の版では見えないだけ
+    (
+        "questions.jsonl",
+        &[
+            "asked_permit",
+            "lapsed",
+            "lapse_told",
+            "refreshed",
+            "asked の permit",
+            "asked の detail",
+            "asked の choices の effect",
+        ],
+    ),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う
@@ -163,6 +174,7 @@ pub fn shapes() -> Shapes {
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
+        one("read.json", "人が読んだ所", Halt, crate::since::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
