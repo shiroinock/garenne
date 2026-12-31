@@ -71,6 +71,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             role: Some(Role::Lead),
             no_role: false,
             for_task: Some(id.clone()),
+            environment: None,
         },
         from,
     ))

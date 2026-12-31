@@ -54,7 +54,7 @@ public enum CheatSheet {
 
     private static func all(_ spot: AppSpot) -> [KeyLine] {
         switch spot {
-        case .terminal: [
+        case .terminal: TerminalKey.allCases.map(\.line) + [
                 KeyLine("Codex などの画面の文を、引いて選ぶ", "⇧ドラッグ"),
                 KeyLine("リンクやファイルを開く", "⌘クリック"),
             ]

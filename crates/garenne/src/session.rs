@@ -108,6 +108,17 @@ pub struct SessionRec {
     /// ので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<Stage>,
+    /// 指して始めた作業環境(指さなければ無し。この Mac)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-record-only" = true))]
+    pub environment: Option<crate::environment::Mark>,
+}
+
+impl SessionRec {
+    /// garenne とつながっていないなら、その作業環境の名前
+    pub fn cut_off(&self) -> Option<&str> {
+        self.environment.as_ref().filter(|e| !e.connected).map(|e| e.name.as_str())
+    }
 }
 
 /// 最初の頼みを受け取るまでの段
@@ -1036,6 +1047,7 @@ mod tests {
             read_only: false,
             pick: None,
             stage: None,
+            environment: None,
         }
     }
 

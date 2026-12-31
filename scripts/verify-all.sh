@@ -26,6 +26,7 @@ pictures pictures 60
 phone phone 60
 phone-operate answer 60
 notify answer 60
+skills sessions 60
 zoom sessions 60
 zoomback sessions 180
 desk kanban 120
@@ -41,6 +42,7 @@ viewer viewer 80
 1 sessions 17
 detach sessions 40
 keys sessions 40
+search sessions 60
 '
 
 icon=/System/Library/CoreServices/Finder.app/Contents/Resources/Finder.icns
