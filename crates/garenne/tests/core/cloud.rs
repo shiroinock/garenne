@@ -289,7 +289,8 @@ fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
     let mut lab = Lab::new(&[]);
     let repo = lab.repo("pub", "PUBLIC");
     let a = lab.add_turn(&repo, "Alpha");
-    lab.read_wake(&a);
+    // GitHub の答えが遅いと、先に「渡せるチケット」の知らせが届く。クラウドの知らせまで読んでから落とす
+    assert!(lab.read_wake("ticket cloud").contains(&a));
     lab.l.crash();
     let log = lab.dir.join("data/tickets.jsonl");
     let text = std::fs::read_to_string(&log).unwrap();
@@ -301,7 +302,7 @@ fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
     assert_eq!(lab.wakes(), Vec::<String>::new());
     // 次の新しいものは、知らせる
     let b = lab.add_turn(&repo, "Beta");
-    lab.read_wake(&b);
+    assert!(lab.read_wake("ticket cloud").contains(&b));
 }
 
 /// 指摘 12:前の版の本体は、`--place` を読み飛ばして成功を返す
