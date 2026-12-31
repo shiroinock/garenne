@@ -706,13 +706,9 @@ const IN_PROGRESS: [&str; 6] =
     ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
 
 pub(crate) fn in_progress(slot: &Path) -> Vec<&'static str> {
-    IN_PROGRESS
-        .iter()
-        .copied()
-        .filter(|f| {
-            git(slot, &["rev-parse", "--path-format=absolute", "--git-path", f]).is_ok_and(|p| Path::new(&p).exists())
-        })
-        .collect()
+    // どれも worktree ごとのもので、同じフォルダにある。1つずつ `--git-path` で聞くと、そのたびに git を立てて遅い(よく呼ばれる)
+    let Ok(dir) = git(slot, &["rev-parse", "--absolute-git-dir"]) else { return Vec::new() };
+    IN_PROGRESS.into_iter().filter(|f| Path::new(&dir).join(f).exists()).collect()
 }
 
 /// origin を取り直した結果
@@ -1116,6 +1112,31 @@ mod tests {
         assert_eq!(s2, s1);
         assert_eq!(std::fs::read_to_string(s2.join("deps/lib")).unwrap(), "built\n");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 途中の操作は、6つのどれか1つでもあれば分かる。元のリポジトリと、そこから作った worktree を取り違えない
+    #[test]
+    fn any_operation_in_progress_is_seen_in_its_own_worktree() {
+        let d = scratch("progress");
+        let main = d.join("proj");
+        std::fs::create_dir_all(&main).unwrap();
+        let run = |dir: &Path, args: &[&str]| git(dir, args).unwrap();
+        run(&main, &["init", "--quiet", "-b", "main"]);
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+        run(&main, &[&who[..], &["commit", "--quiet", "--allow-empty", "-m", "first"]].concat());
+        let linked = d.join("linked");
+        run(&main, &["worktree", "add", "--quiet", "--detach", linked.to_str().unwrap()]);
+        for (here, other) in [(&main, &linked), (&linked, &main)] {
+            assert!(in_progress(here).is_empty());
+            for f in IN_PROGRESS {
+                // 置く場所は、git に聞く
+                let at = run(here, &["rev-parse", "--path-format=absolute", "--git-path", f]);
+                std::fs::write(&at, "x").unwrap();
+                assert_eq!((in_progress(here), in_progress(other)), (vec![f], vec![]));
+                std::fs::remove_file(&at).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
