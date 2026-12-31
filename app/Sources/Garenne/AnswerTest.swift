@@ -66,7 +66,7 @@ extension SelfTest {
         let left = st.left
         model.drafts[asks[0].id] = AskDraft(choice: asks[0].choices[1].key, note: "書きかけ")
         func talks() -> [String] {
-            ((try? String(contentsOfFile: Launch.stateDir() + "/answer.jsonl", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.contains("\"talk\"") }
+            ((try? String(contentsOfFile: Launch.stateDir() + "/answer.jsonl", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.contains("\"ask-lead\"") }
         }
         let talked = talks().count
         key("]", 30, .command)
@@ -82,10 +82,19 @@ extension SelfTest {
         check("asking_the_lead_keeps_the_list_and_the_question_where_they_were \(Int(left)) \(Int(st.left))", left > 0 && st.left == left && st.listShown)
         shot("1-asked")
         let line = talks().last.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
-        check("the_switch_count_is_recorded_without_any_text", talks().count == talked + 1 && line.map { Set($0.keys) } == ["t", "at_ms", "opened"])
+        check("the_switch_count_is_recorded_without_any_text", talks().count == talked + 1 && line.map { Set($0.keys) } == ["t", "at_ms"])
         key("[", 33, .command)
         await rest(0.6)
         check("switching_keeps_the_draft_answer", !st.talking && front() == nil && st.left == left && model.drafts[asks[0].id]?.note == "書きかけ" && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+        // 出したまま質問に移っても、⌘[ で閉じる
+        key("]", 30, .command)
+        for _ in 0..<40 where !st.typing { await rest(0.1) }
+        st.toQuestion(keepTalking: true)
+        await rest(0.3)
+        let kept = st.talking && st.column == .question
+        key("[", 33, .command)
+        await rest(0.3)
+        check("close-from-question", kept && !st.talking && st.column == .question)
         model.drafts[asks[0].id] = nil
         st.go(.choice(0))
         await rest(0.3)
@@ -479,6 +488,8 @@ extension SelfTest {
 
         // このモードだけのターミナルごと、ペインに移す
         st.open(ask.id)
+        await rest(0.3)
+        st.toTerminal()
         await until { st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }?.window != nil }
         let mine = st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }
         model.drafts[ask.id] = AskDraft(note: "書きかけ")

@@ -67,7 +67,8 @@ final class Quote {
                 // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
                 let done = await put(m, files, now, v)
                 guard state.isOpen, state.picked == at, state.partner?.id == to.id else { return }
-                if done { state.toTerminal() } else if !state.typing, state.narrow || !state.writing { state.toQuestion(keepTalking: true) }
+                // 貼っているあいだに人がターミナルを閉じたら、開き直さない
+                if done { if state.talking { state.toTerminal() } } else if !state.typing, state.narrow || !state.writing { state.toQuestion(keepTalking: true) }
             }
             return
         }

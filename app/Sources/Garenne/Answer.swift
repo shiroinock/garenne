@@ -9,7 +9,7 @@ enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
     static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
-    static let close = "閉じる(⌘⇧A)", talk = "タスクリードに聞く", talkHelp = "質問の右に、質問を書いたセッションのターミナルを出す(⌘])"
+    static let close = "閉じる(⌘⇧A)", talk = "タスクリードに聞く", talkHelp = "質問を書いたセッションのターミナルを出して、そこに移る(⌘])"
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "ターミナルを閉じる", backHelp = "ターミナルを閉じて、質問に戻る(⌘[)"
@@ -26,7 +26,7 @@ enum AnswerText {
     static func refused(_ label: String, _ why: String) -> String { "「\(label)」という答えは通らなかった(\(why))" }
     static func again(_ why: String) -> String { "通っていない答えがある(\(why))。⌘⇧A で開いて、答え直す" }
     static let through = "もう待っていない"
-    static let inPane = "右のターミナルで、承認か答えを待っている"
+    static let inPane = "ターミナルで、承認か答えを待っている"
     static let nobody = "話せる相手がいない。リードも窓口も動いていない"
     static let away = "いま開いていないシェルの中で動いている", bringBack = "シェルをペインに戻す"
     /// いまいる列で効くキー
@@ -34,7 +34,7 @@ enum AnswerText {
         switch c {
         case .list: "↑↓ 質問を選ぶ   → 質問へ   ⌘↩ 答えて次へ   ⌘] ターミナルに打つ"
         case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   0 くわしく   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
-        case .terminal: "⌘[ 質問に戻る   ほかのキーは、全部ターミナルに届く"
+        case .terminal: "⌘[ ターミナルを閉じる   ほかのキーは、全部ターミナルに届く"
         }
     }
 }
@@ -80,6 +80,15 @@ final class AnswerState: ObservableObject {
     var left: CGFloat = 0
     /// 一覧が見えているか
     var listShown: Bool { wide || (!narrow && !talking) }
+    /// 選んでいるのが、質問でなく、ターミナルで承認などを待っているものか。見るものがターミナルなので、広ければ右に出しておく
+    var waitsInTerminal: Bool { shown == nil && model.waiting.contains { $0.id == picked } }
+    /// ターミナルを出す。閉じていたのを出したときだけ、聞き直した回数に数える。いつも出しておくほうがよいかを、答えた回数(answer)と
+    /// 比べて決める。打った中身は残さない
+    private func openTalk() {
+        guard !talking else { return }
+        talking = true
+        ViewerLog.write("ask-lead", to: "answer.jsonl", [:])
+    }
     /// キーを受けているのがターミナルか
     var typing: Bool { column == .terminal }
     /// ターミナルに受け手を移すよう頼んだ回数
@@ -509,7 +518,7 @@ final class AnswerState: ObservableObject {
 
     /// 出している相手のターミナル(狭い窓で畳んでいれば、出してつながるのを少し待つ)
     func openTerminal() async -> TerminalNSView? {
-        if !talking { talking = true }
+        openTalk()
         fit()
         for i in 0..<30 {
             if let s = partner, let p = pane(of: s), let v = TerminalStore.shared.existing(p.id) as? TerminalNSView,
@@ -536,11 +545,10 @@ final class AnswerState: ObservableObject {
     func toTerminal() {
         guard isOpen, partner != nil else { return }
         SwitcherState.closeSearch()
-        // 聞き直した回数。いつも出しておくほうがよいかを、答えた回数(answer)と比べて決める。打った中身は残さない
-        ViewerLog.write("talk", to: "answer.jsonl", ["opened": !talking])
-        if !talking { talking = true }
+        openTalk()
         fit()
         moves += 1
+        ViewerLog.write("talk", to: "answer.jsonl", [:])
     }
 
     /// 1つ左の列へ:ターミナルから質問へ、質問から一覧へ
@@ -548,8 +556,9 @@ final class AnswerState: ObservableObject {
         // 移る途中(ターミナルがつながるのを待っている)なら、ターミナルにいるのと同じ
         switch moved == moves ? column : .terminal {
         case .terminal: toQuestion()
-        case .question: if listShown { toList() } else { toQuestion() }
-        case .list: break
+        // ターミナルを出したまま質問や一覧に移っていたら、まずターミナルを閉じる
+        case .question: if talking || !listShown { toQuestion() } else { toList() }
+        case .list: talking = false
         }
     }
 
@@ -589,6 +598,7 @@ struct AnswerView: View {
         GeometryReader { geo in
             let w = geo.size.width
             let wide = w >= Self.three, list = wide || (w >= Self.two && !state.talking)
+            let terminal = state.talking || (wide && state.waitsInTerminal)
             VStack(spacing: 0) {
                 header
                 Divider()
@@ -600,11 +610,11 @@ struct AnswerView: View {
                     if w >= Self.two || !state.talking {
                         AnswerQuestion(narrow: w < Self.two, model: model)
                             .modifier(ColumnFrame(on: state.column == .question))
-                            .frame(width: !state.talking ? nil : wide ? max(400, (w - 280) * 0.42) : w * 0.42)
-                            .frame(maxWidth: state.talking ? nil : .infinity)
+                            .frame(width: !terminal ? nil : wide ? max(400, (w - 280) * 0.42) : w * 0.42)
+                            .frame(maxWidth: terminal ? nil : .infinity)
                             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minX }) { state.left = $0 }
                     }
-                    if state.talking {
+                    if terminal {
                         AnswerTerminal(model: model).frame(maxWidth: .infinity).modifier(ColumnFrame(on: state.column == .terminal))
                     }
                 }
