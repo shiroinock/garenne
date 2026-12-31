@@ -552,7 +552,14 @@ pub(crate) mod tests {
         fn new(c: &mut std::process::Command) -> Kid {
             use std::process::Stdio;
             c.env_remove("CARGO_TARGET_DIR").current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null());
-            Kid(c.spawn().unwrap())
+            let kid = Kid(c.spawn().unwrap());
+            // Linux では、立てた直後の引数が、空に見えることがある(混んだ機械で、10 回に1回ほど)
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            while !argv(kid.0.id()).is_some_and(|a| a.iter().any(|a| !a.is_empty())) {
+                assert!(std::time::Instant::now() < until, "引数が見えない");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            kid
         }
 
         /// この試験の実行ファイル(の写しか、リンク)`exe` を、親が手を放すまで待たせる。`PATH` から名前だけで立てたときのように、
@@ -599,7 +606,8 @@ pub(crate) mod tests {
             all.into_iter().map(|t| t.join().unwrap()).collect()
         });
         let sum = |f: fn(&(usize, usize, usize)) -> usize| seen.iter().map(f).sum::<usize>();
-        panic!("試し: 24000 回中、空 {}・別のもの {}・待ったら見えた {}", sum(|x| x.0), sum(|x| x.1), sum(|x| x.2));
+        let bad = (sum(|x| x.0), sum(|x| x.1), sum(|x| x.2));
+        assert_eq!(bad, (0, 0, 0), "試し");
     }
 
     fn sleep(mark: Option<&str>) -> Child {
