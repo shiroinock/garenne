@@ -321,11 +321,10 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 Some(s) => format!("。{}。始まったら知らせを置く(`garenne inbox` で読める)", s.text()),
                 None => String::new(),
             };
-            eprintln!(
-                "garenne: 「{}」のタスクリードを立てた(ブランチ {}){at}",
-                visible_line(&t.title),
-                visible(&t.branch)
-            );
+            eprintln!("garenne: 「{}」のタスクリードを立てた(ブランチ {}){at}", visible_line(&t.title), visible(&t.branch));
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible_line(h));
+            }
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {
