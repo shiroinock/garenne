@@ -930,7 +930,7 @@ private struct AnswerQuestion: View {
     private func answered(_ r: AnsweredAsk) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(r.full.choices, id: \.key) { c in
-                let mine = r.choice.map { $0 == c.label } ?? (c.key == AskDraft.other)
+                let mine = c.key == r.key
                 Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
                     .foregroundStyle(mine ? .primary : .secondary)
                     .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)

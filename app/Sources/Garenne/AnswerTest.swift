@@ -331,7 +331,7 @@ extension SelfTest {
             st.answeredOpen = true
             st.read(last)
             await rest(0.6)
-            check("read-answered", st.shown == asks[0] && last.choice == asks[0].choices[1].label && !st.stillAsked)
+            check("read-answered", st.shown == asks[0] && last.key == asks[0].choices[1].key && !st.stillAsked)
             shot("2-read")
             key("1", 18)
             await rest(0.3)
@@ -496,7 +496,7 @@ extension SelfTest {
         await rest(4)
         window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
-        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, said: said, atMs: now - min * 60_000, full: model.asks[0]) }
+        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, key: "1", said: said, atMs: now - min * 60_000, full: model.asks[0]) }
         model.show(answered: [
             one("GitHub の検査に、Mac のアプリのテストを足していいですか?", "いいよ:警告音が鳴るなどの不具合を、マージの前に GitHub が見つける。ただし、Mac の検査が1分ほど長くなる(いまは10〜12分)", nil, 12),
             one("許しを聞くツールを main に入れていいですか?", "いいよ", nil, 40),

@@ -129,7 +129,7 @@ private struct AskImage: View {
             } else if let failed {
                 // 小さい画像では文が入らないので、アイコンだけにする
                 let label = Label("\(failed)。押すと読み直す", systemImage: "photo.badge.exclamationmark").font(.footnote)
-                ViewThatFits {
+                ViewThatFits(in: .vertical) {
                     label.padding()
                     label.labelStyle(.iconOnly)
                 }

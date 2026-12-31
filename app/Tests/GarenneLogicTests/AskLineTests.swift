@@ -14,15 +14,17 @@ struct AskLineTests {
     /// 答えは、選んだものの名前だけ
     @Test func an_answer_is_shown_by_its_name_only() {
         #expect(AskLine.answer("いいよ:警告音が鳴るなどの不具合を、マージの前に見つける") == "いいよ")
-        #expect(AskLine.answer("だめ\u{ff1a}いまのまま") == "だめ")
+        #expect(AskLine.answer("だめ\u{ff1a}いまのまま。気付くのは、人が聞いたとき") == "だめ")
+        #expect(AskLine.answer("案1:左の一覧を広げて、右を詰める") == "案1")
         #expect(AskLine.answer("左に分類") == "左に分類")
         #expect(AskLine.answer(nil) == "文で答えた")
         #expect(AskLine.answer(":") == ":")
     }
 
-    /// 時刻や比の「:」では切らない
-    @Test func a_time_or_a_ratio_in_the_name_is_kept() {
-        #expect(AskLine.answer("16:9 で撮る") == "16:9 で撮る")
-        #expect(AskLine.answer("9:30 に始める:朝の会のあと") == "9:30 に始める")
+    /// 名前の中の「:」では切らない
+    @Test func a_colon_inside_the_name_is_kept() {
+        #expect(AskLine.answer("16:9 で、画面いっぱいに撮る") == "16:9 で、画面いっぱいに撮る")
+        #expect(AskLine.answer("9:30 に始める:朝の会のあとで、全員がそろう") == "9:30 に始める")
+        #expect(AskLine.answer("表示:一覧") == "表示:一覧")
     }
 }

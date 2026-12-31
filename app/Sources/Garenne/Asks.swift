@@ -56,6 +56,8 @@ struct AnsweredAsk: Identifiable, Equatable {
     let question: String
     /// 選んだもの(文だけで答えたなら無し)
     let choice: String?
+    /// 選んだもののキー(同じ名前の選択肢があっても、見分けられるように)
+    let key: String
     /// 添えた文
     let said: String?
     let atMs: UInt64

@@ -1124,7 +1124,9 @@ struct ImageShown {
 fn png_size(path: &Path) -> Option<(u32, u32)> {
     use std::io::Read;
     let mut head = [0; 24];
-    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    // 途中で名前付きパイプに替わっても、止まらない
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    file.ok()?.read_exact(&mut head).ok()?;
     let at = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
     (head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR").then(|| (at(16), at(20)))
 }
