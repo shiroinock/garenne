@@ -106,9 +106,9 @@ class Terms(unittest.TestCase):
 
     def test_a_narrowed_term_is_found_only_where_it_stands_as_a_word(self):
         version, fix = "\u7248", "\u76f4\u3057"
-        for text in (f"前の{version}に戻す", f"新しい{version}", f"{fix}を頼む"):
+        for text in (f"前の{version}に戻す", f"新しい{version}", f"{fix}を頼む", f"どの{version}?", f"古い{version} ", f"この{version}から", f"古い{version}\r"):
             self.assertEqual(self.terms("--text", "-", text=text)[0], 1, text)
-        for text in (f"出{version}の話", f"{version}権の話", f"{fix}て送る", f"やり{fix}を頼む"):
+        for text in (f"出{version}の話", f"{version}権の話", f"{fix}て送る", f"やり{fix}を頼む", f"{fix}ながら", f"{fix}やすい"):
             self.assertEqual(self.terms("--text", "-", text=text), (0, "", ""), text)
 
     def test_a_missing_base_fails_instead_of_passing(self):

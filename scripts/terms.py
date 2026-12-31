@@ -15,8 +15,9 @@ import sys
 
 TABLE = pathlib.Path(__file__).resolve().parent.parent / "docs/terms.toml"
 KATAKANA = "[ァ-ヴー]"
-# 数える所を絞る言葉の、前に来てはいけない文字と、後ろに来る文字(行の終わりもよい)。crates/garenne/src/terms.rs と同じ
-KINDS = {None: ("", ""), "alone": ("[一-龠々ァ-ヶー]", "のをがにはでとも、。・)"), "noun": ("", "をがはのにでと、。")}
+# 数える所を絞る言葉の、前に来てはいけない文字と、後ろに来てよい助詞(文字でないものと、行の終わりもよい)。crates/garenne/src/terms.rs と同じ
+JOINED = "[一-龠々ァ-ヶー]"
+KINDS = {None: ("", ""), "alone": (JOINED, "のをがにはでともへやかよだな"), "noun": ("", "をがはのにでともへ")}
 HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -77,7 +78,8 @@ def find(text, terms):
                 continue
             if before and re.fullmatch(before, text[a - 1 : a]):
                 continue
-            if after and text[b : b + 1] not in after:
+            c = text[b : b + 1]
+            if after and c not in after and (c.isalnum() or re.fullmatch(JOINED, c)):
                 continue
             out.append(t)
             break

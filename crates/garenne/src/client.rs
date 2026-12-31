@@ -105,25 +105,9 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
     Ok(res)
 }
 
-/// 人への質問なら、使わないと決めた言葉が無いかを見る(CLI も MCP も、ここを通る)
-fn check_terms(op: &Op) -> Result<()> {
-    match op {
-        Op::Ask { question, background, detail, blocks, choices, effects, .. } => crate::terms::check_question(
-            [("質問", question.as_str())]
-                .into_iter()
-                .chain(choices.iter().map(|c| ("選択肢", c.as_str())))
-                .chain(effects.iter().map(|e| ("効果", e.as_str())))
-                .chain(detail.iter().map(|d| ("くわしいこと", d.as_str())))
-                .chain(background.iter().map(|b| ("背景", b.as_str())))
-                .chain(blocks.iter().map(|b| ("止まるもの", b.as_str()))),
-        ),
-        Op::AskPermit { draft, .. } => crate::terms::check_question(draft.texts()),
-        _ => Ok(()),
-    }
-}
-
 async fn send(sock: &Path, from: Option<String>, op: Op, via: Via) -> Result<(Response, BufReader<UnixStream>)> {
-    check_terms(&op)?;
+    // サーバーが前のバージョンのときも、送る前に見る
+    crate::terms::check_op(&op)?;
     let stream = match UnixStream::connect(sock).await {
         Ok(stream) => stream,
         // 本体だけが落ち、セッションが生き残ったとき。新しい置き場に本体を作ったり、送信した頼みを再送したりしない

@@ -22,6 +22,7 @@ pub(super) async fn with_tasks<T: Send + 'static>(
 
 /// タスクを立てる・一覧する・見る
 pub(super) async fn task_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    crate::terms::check_op(&op)?;
     let tasks = |v: Vec<crate::task::TaskRec>| Response { ok: true, tasks: Some(v), ..Default::default() };
     match op {
         Op::Tasks => {

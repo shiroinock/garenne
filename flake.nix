@@ -358,6 +358,8 @@
         {
           default = shell [
             pkgs.clippy
+            # scripts/terms.py
+            pkgs.python3
             pkgs.rustfmt
             pkgs.quint
             pkgs.tlaplus

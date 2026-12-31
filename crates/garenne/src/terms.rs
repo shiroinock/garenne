@@ -2,6 +2,7 @@
 //!
 //! 同じ表を、差分で足した行には scripts/terms.py が使う。言葉の数え方は、両方で同じにする。
 
+use crate::proto::{Op, TaskAct};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -71,11 +72,15 @@ impl Term {
         places(text, &self.avoid).any(|(a, b)| {
             let inside = fine.iter().any(|(x, y)| *x <= a && b <= *y);
             let part = whole && (text[..a].ends_with(katakana) || text[b..].starts_with(katakana));
-            let next = |set: &str| text[b..].chars().next().is_none_or(|c| c == '\n' || set.contains(c));
+            // 後ろに来てよい、ひらがなの助詞。文字でないもの(句読点・空白・行の終わり)は、どれもよい
+            let next = |particles: &str| {
+                text[b..].chars().next().is_none_or(|c| !c.is_alphanumeric() && !joined(c) || particles.contains(c))
+            };
             let used = match self.kind {
                 None => true,
-                Some(Kind::Alone) => !text[..a].ends_with(joined) && next("のをがにはでとも、。・)"),
-                Some(Kind::Noun) => next("をがはのにでと、。"),
+                Some(Kind::Alone) => !text[..a].ends_with(joined) && next("のをがにはでともへやかよだな"),
+                // 「や・か・よ・だ・な」は、動詞の続き(〜しやすい・〜しながら)と見分けられない
+                Some(Kind::Noun) => next("をがはのにでともへ"),
             };
             !inside && !part && used
         })
@@ -117,6 +122,27 @@ fn closing(text: &str, n: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// 人への質問なら、使わないと決めた言葉が無いかを見る。送る側と、サーバーの両方で見る(どちらかが前のバージョンでも、見落とさない)
+pub fn check_op(op: &Op) -> Result<()> {
+    match op {
+        Op::Ask { question, background, detail, blocks, choices, effects, .. } => check_question(
+            [("質問", question.as_str())]
+                .into_iter()
+                .chain(choices.iter().map(|c| ("選択肢", c.as_str())))
+                .chain(effects.iter().map(|e| ("効果", e.as_str())))
+                .chain(detail.iter().map(|d| ("くわしいこと", d.as_str())))
+                .chain(background.iter().map(|b| ("背景", b.as_str())))
+                .chain(blocks.iter().map(|b| ("止まるもの", b.as_str()))),
+        ),
+        Op::AskPermit { draft, .. } => check_question(draft.texts()),
+        // ワークフローが止まったことを人に聞く文(`garenne task word`)
+        Op::TaskAct { act: TaskAct::Word { question, body, .. }, .. } => {
+            check_question([("質問", question.as_str()), ("説明", body.as_str())])
+        }
+        _ => Ok(()),
+    }
 }
 
 /// 人への質問の文(名前と中身の並び)に使わない言葉があれば、代わりの言葉を示して断る
@@ -172,12 +198,21 @@ mod tests {
             format!("新しい{version}"),
             format!("{version}\nを"),
             format!("{fix}を頼む"),
+            format!("どの{version}?"),
+            format!("古い{version} "),
+            format!("この{version}から"),
+            format!("古い{version}\r\n"),
         ] {
             assert!(bad(&text), "{text}");
         }
-        for text in
-            [format!("出{version}の話"), format!("{version}権の話"), format!("{fix}て送る"), format!("やり{fix}を頼む")]
-        {
+        for text in [
+            format!("出{version}の話"),
+            format!("{version}権の話"),
+            format!("{fix}て送る"),
+            format!("やり{fix}を頼む"),
+            format!("{fix}ながら"),
+            format!("{fix}やすい"),
+        ] {
             assert!(!bad(&text), "{text}");
         }
     }

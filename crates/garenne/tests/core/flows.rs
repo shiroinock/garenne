@@ -2190,7 +2190,7 @@ fn words_alone_allow_nothing_and_move_nothing() {
     let raise = |note: &str| {
         ok(&l.cli_as(
             Some(&lead),
-            &["task", "word", &ask, "起動が速くなる直しを、続けてよいですか?", "起動を速くしました。"],
+            &["task", "word", &ask, "起動が速くなる変更を、続けてよいですか?", "起動を速くしました。"],
         ));
         ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, note]));
     };
@@ -2497,12 +2497,12 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
         assert!(!word(q, b).status.success(), "{q}");
     }
     ok(&word(
-        "起動が速くなる直しを、このまま仕上げてよいですか?",
+        "起動が速くなる変更を、このまま仕上げてよいですか?",
         "起動を速くしました。自動の検査がまだ通っていません。",
     ));
     ok(&raise());
     let a = shown(&l)[0].take();
-    assert_eq!(a["question"], "起動が速くなる直しを、このまま仕上げてよいですか?");
+    assert_eq!(a["question"], "起動が速くなる変更を、このまま仕上げてよいですか?");
     let body = a["background"].as_str().unwrap();
     assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n止まったわけ:"), "{body}");
     assert_eq!(a["choices"][1]["label"], "このまま進める(自動の検査は通っていないまま)");

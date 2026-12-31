@@ -56,6 +56,7 @@ pub(super) async fn asker(core: &Arc<Core>, from: &Option<String>, ticket: Optio
 }
 
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
+    crate::terms::check_op(&op)?;
     let ok = || Response { ok: true, ..Default::default() };
     match op {
         Op::Asks => {
