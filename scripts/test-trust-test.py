@@ -254,7 +254,7 @@ class Trust(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
                 d = pathlib.Path(d)
                 again = lambda: (asked.clear(), trust.fetch(d, "o/r", "ci.yml", 100))  # noqa: E731
-                for where in ["/jobs?", "/logs", "/git/commits/"]:
+                for where in ["/runs?", "/jobs?", "/logs", "/git/commits/"]:
                     limit[0] = where
                     with self.assertRaises(SystemExit):
                         again()

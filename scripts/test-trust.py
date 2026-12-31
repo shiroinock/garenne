@@ -589,7 +589,11 @@ def gh_log(path):
 def pages(path, key):
     n = 1
     while True:
-        got = json.loads(gh(f"{path}{'&' if '?' in path else '?'}per_page=100&page={n}"))[key]
+        try:
+            got = json.loads(gh(f"{path}{'&' if '?' in path else '?'}per_page=100&page={n}"))[key]
+        except subprocess.CalledProcessError as e:
+            give_up_at_the_limit(e)
+            raise
         yield from got
         if len(got) < 100:
             return
@@ -698,11 +702,7 @@ def fetch(folder, repo, workflow, last):
         Kept(folder / "trees.json") as known_trees,
         ThreadPoolExecutor(12) as pool,
     ):
-        try:
-            all_jobs = [j for js in pool.map(jobs, picked) for j in js]
-        except subprocess.CalledProcessError as e:
-            give_up_at_the_limit(e)
-            raise
+        all_jobs = [j for js in pool.map(jobs, picked) for j in js]
         runs = [r for r in pool.map(take, all_jobs) if r]
         trees = dict(pool.map(tree, {r["commit"] for r in runs if r.get("commit")}))
     for r in runs:
