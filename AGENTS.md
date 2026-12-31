@@ -23,9 +23,9 @@ garenne で作業するエージェント(Claude Code・Codex など)への決�
 
 画面・質問・文書・コードのコメントでは、使わない言葉と代わりの言葉を [docs/terms.toml](docs/terms.toml) に決めてある。
 
-- 送る前に `scripts/terms.py --base origin/main` を流す(Python 3.11 以上。Mac の `/usr/bin/python3` は古い)。足した行に使わない言葉があれば、代わりの言葉を出して落ちる。前からある行は見ない。
+- push する前に `nix develop -c python3 scripts/terms.py --base origin/main` を実行する。足した行に使わない言葉があれば、代わりの言葉を出して失敗する。前からある行は見ない。マージの途中なら、コミットしてから実行する(main から来た行まで数えるため)。
 - PR の本文などは `scripts/terms.py --text - < 本文のファイル` で見る。
-- 落ちたら、文を直す。ふつうの言葉に当たっているときだけ、表の `ok` に足す。
+- 失敗したら、文を直す。ふつうの言葉まで数えているときだけ、表の `ok` に足す。
 
 ## macOS(aarch64-darwin)の確かめ
 

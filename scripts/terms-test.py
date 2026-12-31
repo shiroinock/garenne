@@ -102,7 +102,7 @@ class Terms(unittest.TestCase):
         table.write_text('[[term]]\navoid = "口"\ninstead = "API"\nok = ["入口", "人口"]\n', encoding="utf-8")
         at = ["--text", "-", "--table", str(table)]
         self.assertEqual(self.terms(*at, text="入口の人口")[0], 0)
-        self.assertEqual(self.terms(*at, text="入口と本体の口")[0], 1)
+        self.assertEqual(self.terms(*at, text="入口と、サーバーの口")[0], 1)
 
     def test_a_narrowed_term_is_found_only_where_it_stands_as_a_word(self):
         version, fix = "\u7248", "\u76f4\u3057"

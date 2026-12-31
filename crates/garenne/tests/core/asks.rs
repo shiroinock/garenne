@@ -339,7 +339,7 @@ fn a_question_with_a_coined_term_is_not_sent() {
     let two = ["ask", "色は", "--option", "赤", "赤になる", "--option", "青"];
     refused(&[&two[..], &[bad.as_str()]].concat(), "効果");
     refused(&[&two[..], &["青になる", "--detail", &bad]].concat(), "くわしいこと");
-    // 許しを聞く質問の、どの項目でも
+    // 許可を聞く質問の、どの項目でも
     let names = [
         "対象",
         "聞くこと",
