@@ -7,7 +7,7 @@ use anyhow::{Result, bail, ensure};
 pub struct Recommendation<'a> {
     /// おすすめの選択肢のキー
     pub choice: &'a str,
-    /// 期限の時刻。省略すると質問してから 30 分
+    /// 期限の時刻(Unix エポックからのミリ秒)。省略すると質問してから 30 分
     pub deadline_ms: Option<u64>,
     pub undo: &'a str,
 }
@@ -37,11 +37,15 @@ pub fn decide<'a>(
         Some(_) => scope.level(kind, repo),
         None => scope.careful(kind),
     };
-    ensure!(level != Level::Ask && question.permit.is_none(), "必ず人に聞く質問には既定の答えを付けられない");
+    ensure!(
+        matches!(level, Level::Go | Level::Tell) && question.permit.is_none() && question.review.is_none(),
+        "必ず人に聞く質問には既定の答えを付けられない"
+    );
     let Some(choice) = question.choices.iter().find(|c| c.key == r.choice && c.text.is_none()) else {
         bail!("おすすめには文を添えずに選べる選択肢を指定する");
     };
     let deadline = r.deadline_ms.unwrap_or_else(|| question.at_ms.saturating_add(30 * 60 * 1000));
+    ensure!(deadline > question.at_ms, "期限には質問した時刻より後の時刻をミリ秒で指定する");
     Ok((question.open() && now_ms >= deadline).then_some(NoReply { choice, undo: r.undo }))
 }
 
@@ -86,6 +90,29 @@ mod tests {
             assert_eq!(check(deadline - 1), None);
             assert!(check(deadline).is_some());
         }
+    }
+
+    fn check<'a>(q: &'a Question, r: Recommendation<'a>) -> Result<Option<NoReply<'a>>> {
+        decide(q, Some(r), Kind::Craft, true, &Table::default(), None, u64::MAX)
+    }
+
+    #[test]
+    fn the_deadline_cannot_equal_the_question_time() {
+        let q = question();
+        assert!(check(&q, Recommendation { deadline_ms: Some(q.at_ms), ..recommendation() }).is_err());
+    }
+
+    #[test]
+    fn the_deadline_cannot_precede_the_question() {
+        let q = question();
+        assert!(check(&q, Recommendation { deadline_ms: Some(q.at_ms - 1), ..recommendation() }).is_err());
+    }
+
+    #[test]
+    fn a_duration_is_not_a_deadline() {
+        let mut q = question();
+        q.at_ms = 1_800_000_000_000;
+        assert!(check(&q, Recommendation { deadline_ms: Some(30 * 60_000), ..recommendation() }).is_err());
     }
 
     #[test]
@@ -157,6 +184,67 @@ craft = "ask""#,
         for repo in [Some("a/b"), None] {
             assert!(decide(&question(), Some(recommendation()), Kind::Craft, true, &table, repo, 1000).is_err());
         }
+    }
+
+    #[test]
+    fn a_review_cannot_be_approved_by_default() {
+        let mut q = question();
+        q.review = Some(crate::request::Request {
+            draft: crate::request::Draft { question: q.question.clone(), ..Default::default() },
+            head: "abc123".into(),
+            branch: "colors".into(),
+            prs: vec![],
+            files: 1,
+            checks: vec![],
+            on_ci: vec![],
+            verified: vec![],
+            approvals: vec![],
+        });
+        q.choices = crate::request::choices();
+        assert!(check(&q, Recommendation { choice: crate::request::OK, ..recommendation() }).is_err());
+    }
+
+    #[test]
+    fn a_permit_cannot_default_even_for_craft() {
+        let mut q = question();
+        q.permit = Some(
+            serde_json::from_value(json!({
+                "target": {"is": "text", "text": "配色案"}, "what": "公開する", "reasons": ["publish"],
+                "yes": "公開する", "no": "公開しない", "change": "全員が読める", "harm": "外に残る"
+            }))
+            .unwrap(),
+        );
+        q.choices =
+            vec![Choice { key: crate::permission::YES.into(), label: "いいよ".into(), effect: None, text: None }];
+        assert!(check(&q, Recommendation { choice: crate::permission::YES, ..recommendation() }).is_err());
+    }
+
+    #[test]
+    fn a_choice_requiring_text_cannot_be_recommended() {
+        let mut q = question();
+        q.choices.push(crate::ask::other());
+        assert!(check(&q, Recommendation { choice: crate::ask::OTHER, ..recommendation() }).is_err());
+    }
+
+    #[test]
+    fn an_unknown_choice_cannot_be_recommended() {
+        assert!(check(&question(), Recommendation { choice: "3", ..recommendation() }).is_err());
+    }
+
+    #[test]
+    fn tell_allows_a_default() {
+        let table = Table::parse("[all]\ncraft = \"tell\"").unwrap();
+        let q = question();
+        let answer = decide(&q, Some(recommendation()), Kind::Craft, true, &table, None, u64::MAX).unwrap();
+        assert_eq!(answer.unwrap().choice.key, "2");
+    }
+
+    #[test]
+    fn an_ask_rule_for_another_repo_does_not_block_a_default() {
+        let table = Table::parse("[repo.\"a/b\"]\ncraft = \"ask\"").unwrap();
+        let q = question();
+        let answer = decide(&q, Some(recommendation()), Kind::Craft, true, &table, Some("a/c"), u64::MAX).unwrap();
+        assert_eq!(answer.unwrap().choice.key, "2");
     }
 
     #[test]
