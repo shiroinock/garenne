@@ -653,6 +653,24 @@ extension SelfTest {
         } else { log("SELFTEST BAD no-activity") }
         await rest(0.3)
         shot("4-blocked")
+        // 画像を続けて入れているあいだに検索を打ち始めたら、続きは検索の欄に入る(入力欄に移ると、return で送ってしまう)
+        ws.focus(space: ws.current, pane: pane)
+        await rest(0.5)
+        if let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] {
+            let pictures = ["0-empty", "0-twice", "1-terminal"].map { "\(shots)/\($0).png" }, was = got().count
+            Quote.shared.run(images: pictures)
+            for _ in 0..<200 where got().count == was { await rest(0.01) }
+            let early = !got().contains("1-terminal.png")
+            _ = terminal(pane)?.search(.find)
+            (main()?.firstResponder as? NSTextView)?.insertText("探す", replacementRange: NSRange(location: NSNotFound, length: 0))
+            for _ in 0..<40 where !got().contains("1-terminal.png") { await rest(0.1) }
+            await rest(0.5)
+            check("search-while-quoting early=\(early) all=\(got().contains("1-terminal.png"))", early && got().contains("1-terminal.png")
+                && SearchBarHost.holding(main()?.firstResponder) != nil && terminal(pane)?.search?.state.text == "探す")
+            terminal(pane)?.search?.onClose()
+        }
+        ws.focus(space: ws.current, pane: shell)
+        await rest(0.5)
         // bracketed paste を使っていない入力欄には入れない(偽のエージェントは、この文を受けると使うのをやめる)
         say("NOBRACKET", pane)
         await rest(0.5)
