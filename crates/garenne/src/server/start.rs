@@ -13,6 +13,11 @@ pub(super) async fn start_in(core: &Arc<Core>, op: Op, from: Option<String>, exe
         for (k, v) in std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
             env.entry(k).or_insert(v);
         }
+        // シェルのペインのラッパーの場所は、それを指す変数が届かないと外せないので、ここで外す(ラッパーを通ると、ID が消える)
+        let wrap = core.data_dir.join("wrap");
+        if let Some(path) = env.get_mut("PATH") {
+            *path = path.split(':').filter(|p| !Path::new(p).starts_with(&wrap)).collect::<Vec<_>>().join(":");
+        }
     }
     let all = tokio::task::spawn_blocking(crate::environment::load).await??;
     let environment = all.get(&environment)?.clone();
@@ -354,7 +359,11 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         // 記録できないセッションは、誰も片付けられないので止める
         let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
         leave(id.clone()).await;
-        return Err(e.context("立てたセッションを記録できないので止めた"));
+        return Err(e.context(match connected {
+            true => "立てたセッションを記録できないので止めた",
+            // 止められるのは、この Mac の画面だけ
+            false => "立てたセッションを記録できないので、画面を閉じた。頼んだ作業は、向こうで続いているかもしれない。重ねて頼む前に確かめる",
+        }));
     }
     drop(_joining);
     // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
