@@ -42,7 +42,7 @@ struct CheatSheetTests {
     @Test func every_spot_has_its_own_name() {
         #expect(AppSpot.ask.rawValue == "質問のペイン")
         #expect(AppSpot.everywhere == Set(AppSpot.allCases))
-        #expect(AppSpot.allCases.count == 6)
+        #expect(AppSpot.allCases.count == 7)
         #expect(AppSpot.allCases.allSatisfy { !$0.rawValue.isEmpty })
     }
 
@@ -153,7 +153,7 @@ struct CheatSheetTests {
     /// 処理するキーの全部が、その場所の一覧に出ている
     @Test func every_handled_key_is_listed() {
         let all: [(AppSpot, [KeyLine])] = [
-            (.viewer, ViewerKey.allCases.map(\.line)), (.answer, AnswerKey.allCases.map(\.line)), (.kanban, KanbanKey.allCases.map(\.line)),
+            (.viewer, ViewerKey.allCases.map(\.line)), (.answer, AnswerKey.allCases.map(\.line)), (.kanban, KanbanKey.allCases.map(\.line)), (.slides, SlideKey.allCases.map(\.line)),
             (.overview, OverviewKey.allCases.map(\.line)), (.ask, AskKey.allCases.map(\.line)),
         ]
         for (spot, lines) in all {
@@ -176,6 +176,7 @@ struct CheatSheetTests {
         for (line, key) in [(AnswerKey.down.line, "↓"), (AnswerKey.up.line, "↑"), (AnswerKey.left.line, "←"), (AnswerKey.right.line, "→"),
                             (AnswerKey.press.line, "↩"), (AnswerKey.previousStop.line, "⇧"), (AnswerKey.detail.line, "0"), (AnswerKey.choose.line, "1"),
                             (KanbanKey.down.line, "↓"), (KanbanKey.up.line, "↑"),
+                            (SlideKey.next(held: false).line, "→"), (SlideKey.previous.line, "←"), (SlideKey.down.line, "↓"), (SlideKey.up.line, "↑"), (SlideKey.escape.line, "esc"),
                             (OverviewKey.left.line, "←"), (OverviewKey.right.line, "→"), (OverviewKey.down.line, "↓"), (OverviewKey.up.line, "↑"),
                             (OverviewKey.open.line, "↩"), (OverviewKey.go.line, "1"),
                             (AskKey.choose.line, "1"), (AskKey.send.line, "⌘↩")] { has(line, key) }
@@ -210,7 +211,7 @@ struct CheatSheetTests {
         for here in AppSpot.allCases {
             let s = CheatSheet.sections(at: here, commands: realistic())
             let kinds = s.map(\.kind)
-            #expect(kinds == [.here] + Array(repeating: .common, count: 4) + Array(repeating: .elsewhere, count: 5), "\(here.rawValue)")
+            #expect(kinds == [.here] + Array(repeating: .common, count: 4) + Array(repeating: .elsewhere, count: 6), "\(here.rawValue)")
             guard let first = s.first else { continue }
             #expect(first.title.contains(here.rawValue))
             #expect(texts(first.rows) == texts(CheatSheet.lines(here)))
@@ -314,7 +315,7 @@ struct CheatSheetTests {
         for here in AppSpot.allCases {
             let s = CheatSheet.sections(at: here, commands: realistic())
             #expect(s.filter { $0.kind == .common }.flatMap(\.rows).count == 20)
-            #expect(s.filter { $0.kind == .elsewhere }.count == 5)
+            #expect(s.filter { $0.kind == .elsewhere }.count == 6)
             let p = CheatSheet.plan(s, in: CGSize(width: 1400, height: 900))
             #expect(p.fits, "\(here.rawValue)")
             #expect(p.columns.flatMap { $0 } == s, "\(here.rawValue)")

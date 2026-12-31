@@ -219,6 +219,7 @@ final class SessionsModel: ObservableObject {
         // 止めるのは、後始末を待つので長くかかる
         MonitorState.shared.ask = { [screen] in try await screen.ask($0, timeout: 20) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
+        SlidesState.shared.sync { [screen] in try await screen.ask($0, timeout: 20) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
         if back { SkillsState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) } }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }

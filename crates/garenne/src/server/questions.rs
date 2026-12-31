@@ -80,6 +80,23 @@ pub(super) async fn since_op(
     if act.is_some() {
         access::mark_read(&who)?;
     }
+    // 覚えるのは、人に返したものだけ(エージェントが何度見ても、人が見た一覧を忘れないように)
+    let since = unread(core, act, task, who.human()).await?;
+    Ok(Response { ok: true, since: Some(since), ..Default::default() })
+}
+
+/// 画面で1枚ずつ見せるもの。画面からの頼みは、人の頼み
+pub(super) async fn slides(core: &Arc<Core>, act: Option<crate::since::MarkAct>) -> Result<crate::since::Unread> {
+    Ok(crate::since::slides(&unread(core, act, None, false).await?))
+}
+
+/// 印を動かしてから(`act` があれば)、読んでいない出来事を読む。`list` なら、行の名前で指せるように、一覧を覚える
+async fn unread(
+    core: &Arc<Core>,
+    act: Option<crate::since::MarkAct>,
+    task: Option<String>,
+    list: bool,
+) -> Result<crate::since::Since> {
     // 聞けなければ、記録から分かる様子のまま出す
     let asks = asks(core).await.map(|(shown, _)| shown.into_iter().map(|a| a.id).collect());
     let asks = asks.inspect_err(|e| eprintln!("garenne: 人に出している質問を見られない: {e:#}")).ok();
@@ -94,14 +111,12 @@ pub(super) async fn since_op(
             s.asked(asks);
         }
         s.only(task.as_deref());
-        // 覚えるのは、人に返したものだけ(エージェントが何度見ても、人が見た一覧を忘れないように)
-        if who.human() {
+        if list {
             s.list = Some(shown.add(crate::since::digest(&s, task.as_deref())));
         }
         Ok::<_, anyhow::Error>(s)
     };
-    let since = tokio::task::spawn_blocking(look).await??;
-    Ok(Response { ok: true, since: Some(since), ..Default::default() })
+    tokio::task::spawn_blocking(look).await?
 }
 
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {

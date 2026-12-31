@@ -92,6 +92,12 @@ pub enum ScreenOp {
     Board,
     /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
     Monitor,
+    /// 人がまだ読んでいない出来事を、1枚ずつ見せる形で返す(版 32 から。下の2つも)
+    Unread,
+    /// 指した出来事(めくった1枚のもの)を読んだとして、残りを返す。人が1枚めくるごとに頼む
+    UnreadRead { keys: Vec<String> },
+    /// 指した出来事を、読んでいないことに戻して、残りを返す
+    UnreadBack { keys: Vec<String> },
     /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
     /// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
     QueueFirst { job: u64, queued_ms: u64 },
@@ -193,6 +199,9 @@ pub struct Reply {
     /// monitor の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<Box<crate::monitor::Monitor>>,
+    /// unread・unread_read・unread_back の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<Box<crate::since::Unread>>,
     /// task の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Box<crate::page::TaskPage>>,
