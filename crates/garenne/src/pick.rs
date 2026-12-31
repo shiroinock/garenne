@@ -94,6 +94,11 @@ pub struct Pick {
 }
 
 impl Pick {
+    /// 続きから始めるときに、CLI に渡す名前(系列の名前から決めた ID があれば、そちら)
+    pub fn model_arg(&self) -> Option<&str> {
+        self.sent.as_deref().or(self.model.as_deref())
+    }
+
     /// 人に見せる文(例:codex、モデル gpt、effort high、重さ standard(プロファイル pace の先頭))
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();
@@ -151,6 +156,11 @@ mod tests {
         // 渡しただけの ID を、実際のものとは言わない。知らせてきたものがあれば、そちら
         let sent = |ran| Pick { sent: Some("gpt-6.10-sol".into()), ..pick(Some("sol"), ran) }.text(Agent::Codex);
         assert_eq!(sent(None), "codex、モデル sol(渡した ID は gpt-6.10-sol)(名指し)");
+        let to = |sent: Option<&str>| Pick { sent: sent.map(String::from), ..pick(Some("sol"), Some("x")) };
+        assert_eq!(
+            [Some("gpt-6.10-sol"), None].map(|s| to(s).model_arg().map(String::from)),
+            [Some("gpt-6.10-sol".into()), Some("sol".into())]
+        );
         assert_eq!(sent(Some("gpt-6.9-sol")), "codex、モデル sol(実際は gpt-6.9-sol)(名指し)");
         let text = |model: Option<&str>, ran: Option<&str>| pick(model, ran).text(Agent::Claude);
         assert_eq!(text(None, None), "claude、既定のモデル(名指し)");

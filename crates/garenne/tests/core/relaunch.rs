@@ -102,6 +102,30 @@ fn a_relaunched_session_keeps_its_id_conversation_role_and_task() {
     assert!(peek.contains("まだ読んでいない"), "{peek}");
 }
 
+/// 前のプロセスが使ったモデルを、起動し直したものの、実際のモデルとしない(知らせてきてから出す)
+#[test]
+fn a_relaunched_session_does_not_keep_the_model_the_old_process_used() {
+    let l = Launcher::new();
+    let id = ok(&cli(&l, None, &["start", "claude", "--role", "lead", "--model", "opus", "x"])).trim().to_string();
+    ready(&l, &id);
+    let used = |model: &str| {
+        let (v, from) = (garenne::proto::VERSION, Some(id.clone()));
+        let op = Op::Model { model: model.into() };
+        let r = raw(&l.core.sock(), &Request { v, from, data: None, from_dir: None, via: Default::default(), op });
+        assert_eq!(r["ok"], true, "{r}");
+    };
+    let picked = || view(&l, &id)["picked"].as_str().unwrap().to_string();
+    used("claude-opus-5-6");
+    assert!(picked().contains("opus(実際は claude-opus-5-6)"), "{}", picked());
+    forget(&l, &id);
+    ok(&relaunch(&l, &id));
+    let out = l.out_of("claude", &id);
+    assert!(out.windows(2).any(|w| w == ["--model", "opus"]), "{out:?}");
+    assert!(picked().contains("モデル opus") && !picked().contains("実際は"), "{}", picked());
+    used("claude-opus-5-6");
+    assert!(picked().contains("実際は claude-opus-5-6"), "{}", picked());
+}
+
 #[test]
 fn a_relaunched_session_gets_the_installed_skill_version() {
     let l = Launcher::new();

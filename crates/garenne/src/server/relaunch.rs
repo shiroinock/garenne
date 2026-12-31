@@ -220,7 +220,7 @@ pub(super) async fn prepare(
     let cmd = session::argv(&session::Launch {
         id,
         agent: rec.agent,
-        model: pick.and_then(|p| p.model.as_deref()),
+        model: pick.and_then(|p| p.model_arg()),
         effort: pick.and_then(|p| p.effort.as_deref()),
         prompt: None,
         resume: Some(conv),
@@ -291,6 +291,9 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
         stage: None,
         skills,
         conversation: Some(conv.to_string()),
+        // 実際のモデルは、起動し直したものが知らせてから入れる(前のプロセスのものを、引き継がない)
+        model: None,
+        pick: was.pick.clone().map(|p| crate::pick::Pick { ran: None, ..p }),
         ..was.clone()
     };
     let recorded = with_sessions(core, move |s, _| {
