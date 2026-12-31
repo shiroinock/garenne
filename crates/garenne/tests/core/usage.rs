@@ -77,7 +77,7 @@ fn usage_is_asked_shown_and_recorded() {
     assert_eq!(stats["now"]["usage"][0]["peak"], 13, "{stats}");
 }
 
-/// 期限の近いリセットは、窓口に1度だけ知らせる。使う操作はしない
+/// 期限の近いリセットは、メインエージェントに1度だけ知らせる。使う操作はしない
 #[test]
 fn a_reset_about_to_expire_unused_is_told() {
     let l = Launcher::with_env(&[("GARENNE_USAGE_POLL_MS", "300")]);
