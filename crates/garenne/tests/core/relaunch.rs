@@ -219,6 +219,84 @@ fn asking_twice_does_not_start_two() {
     assert_eq!(l.sessions().iter().filter(|s| s["state"] == "running").count(), 1);
 }
 
+/// `dir` の PTY ホストに、コマンド `cmd` を動かすセッションを作る(シェルのペインの代わり)
+fn spawn(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
+    let dir = &l.core.dir;
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let home = std::env::var("HOME").unwrap_or_default();
+    let (core, data) = (dir.join("core.sock"), dir.join("data"));
+    let env = [
+        ("PATH", path.as_str()),
+        ("HOME", home.as_str()),
+        ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
+        ("GARENNE_DATA_DIR", data.to_str().unwrap()),
+        IDLE,
+    ];
+    let op = garenne_pty::proto::Op::Spawn {
+        cmd: [&[env!("CARGO_BIN_EXE_garenne")], cmd].concat().iter().map(|c| c.to_string()).collect(),
+        cwd: Some(dir.to_string_lossy().into()),
+        env: Some(env.map(|(k, v)| (k.to_string(), v.to_string())).into()),
+        cols: 80,
+        rows: 24,
+        status_token: None,
+    };
+    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
+    v["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_string()
+}
+
+/// PTY ホストの中のセッション `pty` の様子
+fn held(sock: &Path, pty: &str) -> serde_json::Value {
+    let op = garenne_pty::proto::Op::List;
+    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
+    v["sessions"].as_array().unwrap().iter().find(|s| s["id"] == pty).cloned().unwrap_or_default()
+}
+
+/// シェルのペインで始めたものは、ペインを残したまま、ラッパーが起動し直す
+#[test]
+fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
+    let l = Launcher::new();
+    ok(&l.cli(&["skill", "install"]));
+    let pane = Pane::new(&l.core.dir);
+    let pty = spawn(&l, &pane.1, &["wrap", "claude", "--model", "opus", "最初の頼み"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    ok(&l.cli(&["role", &id, "lead"]));
+    forget(&l, &id);
+    ok(&relaunch(&l, &id));
+    let out = l.out_of("claude", &id);
+    let has = |k: &str, v: &str| out.windows(2).any(|w| w[0] == k && w[1] == v);
+    assert!(has("--resume", &format!("conv-{id}")) && has("--model", "opus"), "{out:?}");
+    assert!(out.iter().any(|a| a.contains("/presets/") && a.ends_with("/lead")), "{out:?}");
+    let v = view(&l, &id);
+    assert_eq!(
+        (v["pty"].as_str(), v["role"].as_str(), v["state"].as_str()),
+        (Some(&*pty), Some("lead"), Some("running"))
+    );
+    // 渡したバージョンも、書き直される
+    update_skills(&l, "aaaaaaaaaaaa");
+    assert_eq!(view(&l, &id)["old_skills"], true);
+}
+
+/// 開いている画面(`garenne attach`)は、終わらずに、起動し直したほうにつなぎ直す
+#[test]
+fn an_attached_screen_follows_the_relaunched_session() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let (pane, sock) = (Pane::new(&l.core.dir), l.core.dir.join("pty.sock"));
+    let screen = spawn(&l, &pane.1, &["attach", &id]);
+    let shown = || held(&sock, view(&l, &id)["pty"].as_str().unwrap())["attached"] == 1;
+    until("つながらない", shown);
+    let was = view(&l, &id)["pty"].clone();
+    ok(&relaunch(&l, &id));
+    assert_ne!(view(&l, &id)["pty"], was);
+    until("つなぎ直さない", shown);
+    // 起動し直したのでなく終わったなら、画面も終わる
+    assert!(held(&pane.1, &screen)["exit"].is_null());
+    ok(&l.cli(&["stop", &id]));
+    until("終わらない", || !held(&pane.1, &screen)["exit"].is_null());
+}
+
 /// ペインのラッパーの届け出の振り。別の PTY ホストの中のシェルから、会話 `conv` を続きから始める
 struct Pane(std::process::Child, PathBuf);
 

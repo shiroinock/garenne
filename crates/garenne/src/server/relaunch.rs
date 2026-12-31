@@ -24,7 +24,7 @@ struct Hold<'a>(&'a Core, String);
 impl<'a> Hold<'a> {
     fn new(core: &'a Core, id: &str) -> Result<Self> {
         if !core.again.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
-            bail!("もう起動し直している: {id}");
+            bail!("もう起動し直している");
         }
         core.touch();
         Ok(Hold(core, id.to_string()))
@@ -55,11 +55,11 @@ pub(super) async fn relaunch_session(
     // 止める前に、始められることを全部確かめる
     let conv = resumable(&rec)?;
     if !agent_running(core, &rec).await? {
-        bail!("動いていないので、起動し直せない: {id}");
+        bail!("動いていないので、起動し直せない");
     }
     if !idle(core, &rec).await {
         bail!(
-            "{id} の手が空いていると確かめられない(作業中か、答えを待っているか、サブエージェントが動いている)。終わってから頼み直す"
+            "手が空いていると確かめられない(作業中か、答えを待っているか、サブエージェントが動いている)。終わってから頼み直す"
         );
     }
     if let Some(t) = hand(core, rec.agent, rec.role).await.trouble {
@@ -78,7 +78,7 @@ pub(super) async fn relaunch_session(
         let argv =
             [rec.agent.name().to_string()].into_iter().chain(crate::adapter::Adapter::of(rec.agent).resume_args(&conv));
         format!(
-            "{id} を止めたが、起動し直せなかった。会話は残っている。ターミナルのペインで {} に移り、`{}` を実行すると続けられる",
+            "止めたが、起動し直せなかった。会話は残っている。ターミナルのペインで {} に移り、`{}` を実行すると続けられる",
             rec.cwd,
             argv.collect::<Vec<_>>().join(" ")
         )
@@ -88,14 +88,13 @@ pub(super) async fn relaunch_session(
 
 /// 続きから始められるか。始められるなら、会話の ID
 fn resumable(rec: &SessionRec) -> Result<String> {
-    let id = &rec.id;
     if crate::adapter::Adapter::of(rec.agent).resume_args("x").is_empty() {
-        bail!("{} は、まだ起動し直せない: {id}", rec.agent.name());
+        bail!("{} は、まだ起動し直せない", rec.agent.name());
     }
     let conv = rec.conversation.clone().filter(|c| valid_conversation(c));
-    let conv = conv.with_context(|| format!("{id} の会話の ID が届いていないので、起動し直せない"))?;
+    let conv = conv.context("会話の ID が届いていないので、起動し直せない")?;
     if !Path::new(&rec.cwd).is_dir() {
-        bail!("{id} の作業フォルダが無いので、起動し直せない: {}", rec.cwd);
+        bail!("作業フォルダが無いので、起動し直せない: {}", rec.cwd);
     }
     Ok(conv)
 }

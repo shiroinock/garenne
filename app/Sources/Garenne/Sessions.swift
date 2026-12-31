@@ -381,7 +381,7 @@ final class SessionsModel: ObservableObject {
 
     /// 前のバージョンの skill で動いているもの
     var oldSkills: [SkillRelaunch] {
-        all.compactMap {
+        sessions.compactMap {
             SkillRelaunch(id: $0.id, name: fullName(of: $0.id), old: $0.oldSkills ?? false, activity: $0.activity?.state,
                           subagents: $0.subagents?.count ?? 0, relaunching: $0.relaunching ?? false)
         }
