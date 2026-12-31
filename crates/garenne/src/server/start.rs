@@ -2,15 +2,76 @@
 
 use super::*;
 
-/// セッションを立てる(`Op::Start`)
-pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
-    use crate::session::{self, Launch, SessionRec};
-    use garenne_pty::proto::Op as PtyOp;
-    let Op::Start { agent, model, effort, tier, why, choices, prompt, cwd, env, cols, rows, role, no_role, for_task } =
+/// 作業環境を指して、セッションを立てる(`Op::StartIn`)
+pub(super) async fn start_in(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
+    let Op::StartIn { environment, env_partial, agent, model, effort, prompt, cwd, mut env, cols, rows, role, no_role } =
         op
     else {
         unreachable!()
     };
+    if env_partial {
+        for (k, v) in std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
+            env.entry(k).or_insert(v);
+        }
+        // シェルのペインのラッパーの場所は、それを指す変数が届かないと外せないので、ここで外す(ラッパーを通ると、ID が消える)
+        let wrap = core.data_dir.join("wrap");
+        if let Some(path) = env.get_mut("PATH") {
+            *path = path.split(':').filter(|p| !Path::new(p).starts_with(&wrap)).collect::<Vec<_>>().join(":");
+        }
+    }
+    let all = tokio::task::spawn_blocking(crate::environment::load).await??;
+    let environment = all.get(&environment)?.clone();
+    // この環境に渡せない頼みは、何も始めずに断る
+    environment.command(model.as_deref(), effort.as_deref(), None)?;
+    let op = Op::Start {
+        agent: environment.agent(agent)?,
+        model,
+        effort,
+        tier: None,
+        why: Some(crate::pick::Why::Named),
+        choices: Vec::new(),
+        prompt,
+        cwd,
+        env,
+        cols,
+        rows,
+        role,
+        no_role,
+        for_task: None,
+        environment: Some(environment),
+    };
+    start(core, op, from, exe).await
+}
+
+/// セッションを立てる(`Op::Start`)
+pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
+    use crate::session::{self, Launch, SessionRec};
+    use garenne_pty::proto::Op as PtyOp;
+    let Op::Start {
+        agent,
+        model,
+        effort,
+        tier,
+        why,
+        choices,
+        prompt,
+        cwd,
+        env,
+        cols,
+        rows,
+        role,
+        no_role,
+        for_task,
+        environment,
+    } = op
+    else {
+        unreachable!()
+    };
+    // garenne とつながるか(つながらない環境では、通知もロールも使えない)
+    let connected = environment.as_ref().is_none_or(|e| e.connected());
+    if let Some(e) = environment.as_ref().filter(|_| !connected && role.is_some()) {
+        bail!("作業環境 {} のセッションは、garenne とつながっていないので、ロールを付けられない", e.name);
+    }
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         bail!("作業フォルダが無い: {cwd}");
     }
@@ -27,7 +88,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする。動いていないと確かめた窓口を
     // 覚えておき、付けるときに、それ以外の窓口が増えていないかを確かめ直す(同時に立てたものが奪い合わないように)
     let mut dead_desks = std::collections::BTreeSet::new();
-    let auto_desk = role.is_none() && !no_role && from.is_none();
+    let auto_desk = role.is_none() && !no_role && from.is_none() && connected;
     let role = if auto_desk {
         let desks: Vec<SessionRec> =
             with_sessions(core, |s, _| Ok(s.all().filter(|r| r.role == Some(session::Role::Desk)).cloned().collect()))
@@ -45,11 +106,13 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     } else {
         role
     };
-    // 役(自動で窓口になるときも)が決まってから、枠を見て選び直す
+    // ロール(自動でメインエージェントになるときも)が決まってから、モデルを指していなければ設定のものにし、枠を見て選び直す
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
+    let first = by_role(first, role, &env)?;
     let ((agent, model, effort, why), rooms) = by_room(core, first.clone(), role, &choices).await?;
     let mut trust = None;
-    if agent == session::Agent::Codex {
+    // この Mac のフォルダで作業しないなら、信用するかは聞かれない
+    if agent == session::Agent::Codex && connected {
         trust = Some(look_trust(&env, &cwd).await?);
     }
     // 枠を見て Codex に替えたのに、信用していないフォルダなら、頼まれたほうで立てる
@@ -63,8 +126,19 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             bail!("モデルや effort に使えない: {v:?}");
         }
     }
+    // 系列の名前なら、いまのモデルにする(読めなければ始めない)
+    let sent = sent_model(agent, model.as_deref(), &env)?;
+    // 設定にも無いまま、CLI の既定で始まるなら、そう言う。どのモデルになるかは、CLI の設定の優先順位をまねて当てずに、hook で
+    // 届いたものを出す
+    let by_default = (model.is_none() && crate::profile::STARTS.iter().any(|r| Some(*r) == role)).then(|| {
+        format!(
+            "モデルを指していないので、{} の既定のモデルで始める(どのモデルになったかは、CLI の hook から届けば、⌘P の行の説明に出る)。決めておくなら、profiles.toml の [profile.<名前>.start] に {} を書く",
+            agent.name(),
+            role.map_or("", session::Role::name)
+        )
+    });
     // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
-    if agent == session::Agent::Codex {
+    if agent == session::Agent::Codex && connected {
         // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
         let home = session::codex_home;
         let mine = home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
@@ -191,20 +265,30 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
         _ => None,
     };
+    let handed = match connected {
+        true => super::adopt::hand(core, agent, role).await,
+        false => Default::default(),
+    };
     let l = Launch {
         rules: rules.as_deref(),
         id: &id,
         agent,
-        model: model.as_deref(),
+        model: sent.as_deref().or(model.as_deref()),
         effort: effort.as_deref(),
         prompt: prompt.as_deref(),
+        resume: None,
         exe: &exe,
         claude_mod: claude_mod.as_deref(),
+        skills: &handed.args,
         status: Some((&pty_sock_s, &token)),
         read_only,
     };
     let spawned = async {
-        let cmd = session::argv(&l)?;
+        let there = match &environment {
+            Some(e) => e.command(l.model, l.effort, l.prompt)?,
+            None => None,
+        };
+        let cmd = there.map_or_else(|| session::argv(&l), Ok)?;
         let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
         let mut env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
         if agent == session::Agent::Claude {
@@ -243,11 +327,12 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         .await?;
         bail!("持ち手が ID を返さなかった");
     };
-    let pick = crate::pick::Pick { model, effort, tier, why, rooms };
+    let pick = crate::pick::Pick { model, sent, ran: None, effort, tier, why, rooms };
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
-    let hint = super::tickets::both(hint, trust);
+    let hint = super::tickets::both(super::tickets::both(hint, by_default), trust);
+    let hint = super::tickets::both(hint, handed.note());
     let rec = SessionRec {
         id: id.clone(),
         agent,
@@ -266,8 +351,12 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         last_role: None,
         relaunchable: false,
         read_only,
+        model: None,
+        skills: handed.version,
         pick: Some(pick),
-        stage: Some(session::Stage::Spawned),
+        // つながらないものは、始まったことが届かないので、付けない
+        stage: connected.then_some(session::Stage::Spawned),
+        environment: environment.as_ref().map(|e| e.mark()),
     };
     // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
     // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)
@@ -286,7 +375,11 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         // 記録できないセッションは、誰も片付けられないので止める
         let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
         leave(id.clone()).await;
-        return Err(e.context("立てたセッションを記録できないので止めた"));
+        return Err(e.context(match connected {
+            true => "立てたセッションを記録できないので止めた",
+            // 止められるのは、この Mac の画面だけ
+            false => "立てたセッションを記録できないので、画面を閉じた。頼んだ作業は、向こうで続いているかもしれない。重ねて頼む前に確かめる",
+        }));
     }
     drop(_joining);
     // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。
@@ -338,6 +431,44 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
 
 type First = (crate::session::Agent, Option<String>, Option<String>, crate::pick::Why);
 
+/// メインエージェントかタスクリードを、モデルを指さずに始めるなら、既定のプロファイルの `start` に書いたものにする。設定が壊れて
+/// いれば断る(違うモデルで黙って始めない)。設定は、呼んだ人の環境 `env` で探す(`--tier` と `profile show` と同じものを見るように)
+fn by_role(
+    first: First,
+    role: Option<crate::session::Role>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<First> {
+    let (agent, None, effort, asked) = &first else { return Ok(first) };
+    let Some(role) = role.filter(|r| crate::profile::STARTS.contains(r)) else { return Ok(first) };
+    let what = || format!("{} を始めるときのモデルを、設定から決められない(--model で指せば始められる)", role.name());
+    let Some(all) = crate::profile::load_as(env).with_context(what)? else { return Ok(first) };
+    let (name, p) = all.pick(None)?;
+    let Some(a) = p.starting(role, *agent) else { return Ok(first) };
+    let why = crate::pick::Why::Start { profile: name.into(), named: asked.named() };
+    Ok((*agent, Some(a.model.clone()), effort.clone().or(a.effort.clone()), why))
+}
+
+/// 系列の名前を、いまのモデルの ID にする(そのまま渡すものは None)。`env` は、始めるエージェントの環境
+fn sent_model(
+    agent: crate::session::Agent,
+    model: Option<&str>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<String>> {
+    let Some(m) = model else { return Ok(None) };
+    crate::models::resolve(agent, m, &|k| env.get(k).cloned())
+}
+
+/// タスクリードを始められないと、worktree を作る前に分かるように、モデルだけを先に決めてみる
+pub(super) fn check_lead_model(
+    agent: crate::session::Agent,
+    model: &Option<String>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<()> {
+    let first = (agent, model.clone(), None, crate::pick::Why::Other);
+    let (_, model, ..) = by_role(first, Some(crate::session::Role::Lead), env)?;
+    sent_model(agent, model.as_deref(), env).map(drop)
+}
+
 /// 候補の並び `choices` があれば、週の枠を見て選び直す。返すのは、立てるものと、見た枠
 async fn by_room(
     core: &Arc<Core>,
@@ -366,7 +497,7 @@ async fn by_room(
 
 /// 立てる前に、認証がサブスクリプションかを確かめる。違えば窓口に理由を知らせて断る。ID を決める前・タスクに入れる前に
 /// する(CLI の答えを待つあいだ、枠の鍵を持たないように)
-async fn check_auth(
+pub(super) async fn check_auth(
     core: &Arc<Core>,
     agent: crate::session::Agent,
     env: &std::collections::BTreeMap<String, String>,
@@ -489,7 +620,7 @@ pub(super) async fn check_trust(
         ]
         .map(String::from);
         let blocks = Some("Codex に頼もうとした仕事".into());
-        q.add(&me, task, None, &question, (Some(background), None), blocks, &choices, &effects)
+        q.add(&me, task, None, &question, (Some(background), None), blocks, &choices, &effects, None)
     })
     .await?;
     match &q.answer {

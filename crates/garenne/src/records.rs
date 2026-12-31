@@ -133,11 +133,42 @@ const LIGHT: &[(&str, &[&str])] = &[
             "asked の choices の effect",
         ],
     ),
+    // 実際に使っているモデル。前の版では見えないだけで、次に替わったときか、始め直したときに、また書く
+    (
+        "sessions.jsonl",
+        &[
+            "model",
+            "started の model",
+            "started の pick の sent",
+            "started の pick の ran",
+            "started の pick の why の start",
+        ],
+    ),
+    // 段を進めたものの、実際のモデルと、選んだわけ。見せるためと、集計だけに使う
+    (
+        "events.jsonl",
+        &[
+            "flow の flow の made の made の pick の sent",
+            "flow の flow の made の made の pick の ran",
+            "flow の flow の made の made の pick の why の start",
+            "flow の flow の reviewed の review の pick の sent",
+            "flow の flow の reviewed の review の pick の ran",
+            "flow の flow の reviewed の review の pick の why の start",
+            "flow の flow の ended の verify の pick の sent",
+            "flow の flow の ended の verify の pick の ran",
+            "flow の flow の ended の verify の pick の why の start",
+        ],
+    ),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
+    // 前の版は skill を渡さないだけで、書き換えない。新しい版に戻れば、また渡る
+    ("skills.json", &["*"]),
+    ("preset.json", &["*"]),
+    // 前の版は見に行かないだけで、書き換えない。新しい版に戻れば、見ていなかった回をさかのぼって見る
+    ("runs-seen.json", &["*"]),
     // 読めなければ、窓口の同じ返事を、もう1度書き足させることがあるだけ
     ("ask-stops.jsonl", &["*"]),
 ];
@@ -173,11 +204,14 @@ pub fn shapes() -> Shapes {
         one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
+        one("skills.json", "インストールした skill のバージョン", Careful, crate::skills::shape()),
+        one("preset.json", "インストールした skill の一覧", Careful, crate::skills::preset_shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
         one("read.json", "人が読んだ所", Halt, crate::since::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
+        one("runs-seen.json", "決まった時刻に動くワークフローの、最後に見た回", Halt, of::<crate::runs::Seen>(0)),
     ];
     for r in &mut records {
         r.rewritten = r.name.ends_with(".json");
@@ -722,6 +756,14 @@ mod tests {
     fn a_version_can_go_back_to_itself() {
         let s = shapes();
         assert_eq!(compare(&s, &s), Answer { verdict: Verdict::Clean, notes: vec![] });
+    }
+
+    #[test]
+    fn a_version_without_runs_seen_can_go_back() {
+        let new = shapes();
+        let mut old = new.clone();
+        old.records.retain(|r| r.name != "runs-seen.json");
+        assert_eq!(compare(&old, &new).verdict, Verdict::Hides);
     }
 
     /// 本物の形でも、種類・欄・値が増えたことに気付くか

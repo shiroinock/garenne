@@ -49,7 +49,14 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         .await?;
         // 終わっているとみなすのは、止まったものと、ラッパーがいなくなったシェルのペインのものだけ(本体が立てて
         // 自分で終わったものは、持ち手にセッションが残るので引き継がない。garenne stop で止めれば引き継ぐ)
-        if let Some(prev) = found.filter(|p| p.stopped || (p.pane && !wrapper_alive(p))) {
+        // PTY ホストごと消えたもの(Mac の強制リセットなど)も、終わっている
+        let over = match &found {
+            Some(p) if p.stopped => true,
+            Some(p) if p.pane => !wrapper_alive(p),
+            Some(p) => pty_forgot(p).await,
+            None => false,
+        };
+        if let Some(prev) = found.filter(|_| over) {
             carried = with_sessions(core, move |s, _| {
                 // 確かめたあとに、ほかの頼みが同じ ID を立て直していないか(記録が同じ起動のままか)
                 let same = s
@@ -107,7 +114,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         anyhow::Ok(args)
     }
     .await;
-    let args = match got {
+    let mut args = match got {
         Ok(a) => a,
         Err(e) => {
             let id = id.clone();
@@ -140,7 +147,10 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         last_role: None,
         relaunchable: relaunch,
         read_only: false,
+        skills: None,
         pick: None,
+        model: None,
+        environment: None,
     };
     // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
     // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -184,15 +194,27 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             return Err(e.context("届け出を記録できない"));
         }
     };
-    // 立て直したエージェントは、前の割り込みの待ちを受け継がない(済んでいない知らせに声をかけ直せるように)
+    // 引き継いだロールの手順も渡す
+    let handed = hand(core, agent, carried_role).await;
+    let hint = handed.note();
+    args.extend(handed.args);
+    let (sid, version) = (id.clone(), handed.version);
+    if let Err(e) = with_sessions(core, move |s, _| s.set_skills(&sid, version)).await {
+        eprintln!("garenne: 渡した skill のバージョンを記録できない({id}): {e:#}");
+    }
     if resumed {
-        let (c, id) = (core.clone(), id.clone());
-        if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
-            let _ = core.changed.send(st);
-        }
+        unhold(core, &id).await;
     }
     watch_pty(core, &sock_path.to_string_lossy());
-    Ok(Response { ok: true, session: Some(id), args: Some(args), role: carried_role, resumed, ..Default::default() })
+    Ok(Response {
+        ok: true,
+        session: Some(id),
+        args: Some(args),
+        role: carried_role,
+        resumed,
+        hint,
+        ..Default::default()
+    })
 }
 
 /// シェルのペインのエージェントが終わったと、ラッパーが知らせる
@@ -219,6 +241,14 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Re
         with_sessions(core, move |s, _| s.stopped(&id)).await?;
     }
     Ok(Response { ok: true, ..Default::default() })
+}
+
+/// 始め直したエージェントが、前の割り込みの待ちを受け継がないようにする(読んでいない通知を、また知らせられるように)
+pub(super) async fn unhold(core: &Arc<Core>, id: &str) {
+    let (c, id) = (core.clone(), id.to_string());
+    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
+        let _ = core.changed.send(st);
+    }
 }
 
 /// 頼まれた立て直しを、ラッパーが取りに来る
@@ -250,15 +280,20 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         session::find_claude_mod(&exe).as_deref(),
         Some((&rec.pty_sock, &token)),
     )?;
-    args.extend(["--resume".into(), conv]);
+    let handed = hand(core, rec.agent, p.role).await;
+    let hint = handed.note();
+    args.extend(handed.args);
+    args.extend(crate::adapter::Adapter::of(rec.agent).resume_args(&conv));
     if p.role == Some(session::Role::Review) {
         args.extend(session::read_only_args());
     }
     // 役と道具の縛りは、立て直す引数を返すのと同じときに書く(縛りの無いまま、レビューの役で知らせを受けないように)
-    let (role, sid) = (p.role, id.clone());
+    let (role, sid, version) = (p.role, id.clone(), handed.version);
     let (prev, unassigned) = with_sessions(core, move |s, _| {
         let prev = s.get(&sid).and_then(|r| r.role);
+        s.renew(&sid)?;
         s.set_read_only(&sid, role == Some(session::Role::Review))?;
+        s.set_skills(&sid, version)?;
         Ok((prev, s.set_role(&sid, role)?))
     })
     .await?;
@@ -273,7 +308,9 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         status: garenne_pty::proto::AgentStatus { state: "clear".into(), ..Default::default() },
     };
     let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&rec.pty_sock), clear)).await;
-    Ok(Response { ok: true, session: Some(id), args: Some(args), role, unassigned, ..Default::default() })
+    unhold(core, &id).await;
+    core.renewed.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
+    Ok(Response { ok: true, session: Some(id), args: Some(args), role, unassigned, hint, ..Default::default() })
 }
 
 /// 持ち手のセッション `pty` に残った、止まっていないシェルのペインのエージェントの印のうち、ラッパーがもういない
@@ -313,4 +350,18 @@ pub(super) fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
 /// 会話の ID に使えるか(Claude Code のセッションの ID、Codex のスレッドの ID)
 pub(super) fn valid_conversation(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.starts_with('-') && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+/// セッションに渡す、場面ごとの手順
+pub(super) async fn hand(
+    core: &Arc<Core>,
+    agent: crate::session::Agent,
+    role: Option<crate::session::Role>,
+) -> crate::skills::Handed {
+    let data = core.data_dir.clone();
+    let h = tokio::task::spawn_blocking(move || crate::skills::hand(&data, agent, role)).await.unwrap_or_default();
+    if let Some(t) = h.note() {
+        eprintln!("garenne: {t}");
+    }
+    h
 }

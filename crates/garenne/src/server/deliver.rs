@@ -39,7 +39,7 @@ pub(super) async fn tell_once(
     body: String,
     once: String,
 ) -> bool {
-    match core_notify_once(core, to, body, once).await {
+    match core_notify_once(core, to, crate::proto::Kind::Info, body, once).await {
         Ok(()) => true,
         Err(e) => {
             eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
@@ -49,8 +49,13 @@ pub(super) async fn tell_once(
 }
 
 /// 本体から、印 `once` を付けて知らせを置く(同じ印のものがもう届いていれば、重ねない)
-pub(super) async fn core_notify_once(core: &Arc<Core>, to: &str, body: String, once: String) -> Result<()> {
-    let kind = crate::proto::Kind::Info;
+pub(super) async fn core_notify_once(
+    core: &Arc<Core>,
+    to: &str,
+    kind: crate::proto::Kind,
+    body: String,
+    once: String,
+) -> Result<()> {
     let op = Op::Notify { to: to.into(), kind, body, answer: None, ticket: None, about: None, once: Some(once) };
     let req = Request {
         v: proto::VERSION,
@@ -201,6 +206,12 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
+    // 読めないセッションに置くと、読まれないまま残るので断る
+    if let Op::Notify { to, .. } = &req.op
+        && let Some(name) = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(to).and_then(|r| r.cut_off())
+    {
+        bail!("{to} は作業環境 {name} で動いていて、garenne の通知を読めない。人が、ペインで直接話しかける");
+    }
     let mut summary = None;
     // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
     let mut conversation: Option<(String, String)> = None;
@@ -289,6 +300,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::NotifyRole { .. }
         | Op::NotifyUp { .. }
         | Op::Conversation { .. }
+        | Op::Model { .. }
         | Op::Begun
         | Op::Since { .. }
         | Op::Subagents { .. }
@@ -316,11 +328,14 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::AskRules
         | Op::Routine { .. }
         | Op::Start { .. }
+        | Op::StartIn { .. }
+        | Op::Environments
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }
         | Op::Release
         | Op::Relaunch
+        | Op::RelaunchSession { .. }
         | Op::SetRole { .. } => {
             unreachable!()
         }

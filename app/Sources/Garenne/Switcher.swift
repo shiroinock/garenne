@@ -42,13 +42,13 @@ final class SwitcherState: ObservableObject {
     }
 
     /// 窓に重ねた画面(切り替えの画面・コマンドパレット・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
-    static var takesKeys: Bool { searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || AnswerState.shared.isOpen }
+    static var takesKeys: Bool { searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || SlidesState.shared.isOpen || AnswerState.shared.isOpen }
 
     /// そのターミナルが、重ねた画面の後ろに隠れているか
     static func hides(_ v: NSView) -> Bool {
         guard takesKeys else { return false }
         let front = AnswerState.shared.isOpen && (v.superview as? TerminalContainer)?.front == true
-        return !front || searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen
+        return !front || searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || SlidesState.shared.isOpen
     }
 
     /// ペインからキーの受け手を外す(重ねた画面を開くとき)
@@ -76,10 +76,10 @@ final class SwitcherState: ObservableObject {
     /// ペインを閉じる命令:スマホの口の窓が手前か、コマンドパレットかワークスペースの一覧か看板が開いているあいだは、そちらだけを閉じる(後ろのペインの
     /// シェルを止めないように)
     static func closeOr(_ f: () -> Void) {
-        if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
+        if let w = NSApp.keyWindow, AppDelegate.isSide(w.sheetParent ?? w) {
             // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
             if w.sheetParent == nil { w.performClose(nil) }
-        } else if SheetState.shared.isOpen { SheetState.shared.close() } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() }
+        } else if SheetState.shared.isOpen { SheetState.shared.close() } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SlidesState.shared.isOpen { SlidesState.shared.close() }
         else { command(f) }
     }
 
@@ -88,6 +88,7 @@ final class SwitcherState: ObservableObject {
     static func command(_ f: () -> Void) {
         closeSearch()
         KanbanState.shared.close()
+        SlidesState.shared.close()
         AnswerState.shared.close()
         OverviewState.shared.leave(f)
     }
@@ -698,6 +699,9 @@ struct SearchField: NSViewRepresentable {
     let onSubmit: () -> Void
     let onCancel: () -> Void
     var onSide: ((Int) -> Void)?
+    var font = NSFont.preferredFont(forTextStyle: .title3)
+    /// 窓に載ったら受け手を取るか(ペインの検索の欄は、載せた側が移す)
+    var takes = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -706,7 +710,8 @@ struct SearchField: NSViewRepresentable {
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
-        f.font = .preferredFont(forTextStyle: .title3)
+        f.font = font
+        f.takes = takes
         f.hint = placeholder
         f.delegate = context.coordinator
         f.stringValue = text
@@ -725,6 +730,8 @@ struct SearchField: NSViewRepresentable {
     }
 
     final class Field: NSTextField {
+        var takes = true
+
         /// 欄の案内。狭ければ「…」で切る(欄そのものを切る設定にすると、長く打った字が送られなくなる)
         var hint = "" {
             didSet {
@@ -758,6 +765,7 @@ struct SearchField: NSViewRepresentable {
                     DispatchQueue.main.async { MainActor.assumeIsolated { self.report() } }
                 }
             }
+            guard takes else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self, let w = self.window else { return }
                 w.makeFirstResponder(self)

@@ -9,7 +9,7 @@
       "additionalProperties": false,
       "properties": {
         "background": {
-          "description": "課題(いま、読む人が困っていること)と、自分の見立て(案ごとの効果は choices に)",
+          "description": "課題(いま、読む人が困っていること)と、自分の意見(案ごとの効果は choices に)",
           "type": "string"
         },
         "blocks": {
@@ -487,6 +487,65 @@
       "type": "object"
     },
     "name": "finish_step"
+  },
+  {
+    "description": "セッションを動かせる作業環境(この Mac・クラウド)の、名前・種類・リポジトリを見る。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "Empty",
+      "type": "object"
+    },
+    "name": "list_environments"
+  },
+  {
+    "description": "作業環境を指して、エージェントのセッションをペインで始める。返る session が ID。クラウドのセッションには通知が届かないので、続きは人がペインで話す。",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "description": "この Mac の環境なら要る。クラウドの環境なら、環境で決まるので書かなくてよい",
+          "enum": [
+            "claude",
+            "codex",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "description": "この Mac の環境だけで使える",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environment": {
+          "description": "作業環境の名前(list_environments で見る)",
+          "type": "string"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "最初に頼むこと",
+          "type": "string"
+        }
+      },
+      "required": [
+        "environment",
+        "prompt"
+      ],
+      "title": "StartIn",
+      "type": "object"
+    },
+    "name": "start_session"
   },
   {
     "description": "人に聞くか、自分で進めるか迷ったときに任せる範囲を見る。",

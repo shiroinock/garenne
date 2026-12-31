@@ -44,6 +44,7 @@ pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_AL
 /// 試験で garenne を立てる、ただ1つの入口。試験を流した人の環境(鍵が入っていることがある)と設定を渡さないように、環境を
 /// 空にして、要るものだけを入れる
 pub fn garenne() -> Command {
+    pause();
     clean(env!("CARGO_BIN_EXE_garenne"))
 }
 
@@ -59,7 +60,24 @@ pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// 遅い機械の代わりに、garenne を立てる前と、終わったあとに待つ(長さは `GARENNE_TEST_SLOW_MS`。ふだんは待たない)。速さに頼った
+/// テストを見つけるのに使う
+fn pause() {
+    static MS: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(0, |v| v.parse().unwrap()));
+    std::thread::sleep(Duration::from_millis(*MS));
+}
+
+struct PauseAfter;
+
+impl Drop for PauseAfter {
+    fn drop(&mut self) {
+        pause();
+    }
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
+    let _after = PauseAfter;
     let mut c = garenne();
     c.args(args)
         .envs(LOCAL_GIT)
@@ -68,6 +86,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_WINDOWS_POLL_MS", "0")
         .env("GARENNE_REVERTS_POLL_MS", "0")
+        .env("GARENNE_RUNS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_DISK_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
@@ -96,6 +115,7 @@ pub fn spawn_core(dir: &Path) -> Child {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_WINDOWS_POLL_MS", "0")
         .env("GARENNE_REVERTS_POLL_MS", "0")
+        .env("GARENNE_RUNS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_DISK_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
@@ -292,7 +312,10 @@ impl Launcher {
         // 報告が届いたことを窓口に知らせるのは、それを確かめる試験だけにする(ほかの試験の、知らせの数を変えないように)
         cmd.env("GARENNE_REPORT_WAKE_MS", "3600000");
         // 使用量を聞くのも、それを確かめる試験だけにする
-        cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_WINDOWS_POLL_MS", "0").env("GARENNE_REVERTS_POLL_MS", "0");
+        cmd.env("GARENNE_USAGE_POLL_MS", "0")
+            .env("GARENNE_WINDOWS_POLL_MS", "0")
+            .env("GARENNE_REVERTS_POLL_MS", "0")
+            .env("GARENNE_RUNS_POLL_MS", "0");
         cmd.env("GARENNE_ROOM_POLL_MS", "0");
         cmd.env("GARENNE_WAITS_POLL_MS", "0");
         cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
@@ -348,6 +371,7 @@ impl Launcher {
             cmd.env("GARENNE_USAGE_POLL_MS", "0")
                 .env("GARENNE_WINDOWS_POLL_MS", "0")
                 .env("GARENNE_REVERTS_POLL_MS", "0")
+                .env("GARENNE_RUNS_POLL_MS", "0")
                 .env("GARENNE_ROOM_POLL_MS", "0")
                 .env("GARENNE_WAITS_POLL_MS", "0");
             cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
@@ -378,12 +402,24 @@ impl Launcher {
         self.call(session, args, &[], input.into(), &self.core.dir)
     }
 
+    /// 同じく、環境変数も足す
+    pub fn cli_input(
+        &self,
+        session: Option<&str>,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: impl Into<Stdio>,
+    ) -> Output {
+        self.call(session, args, env, input.into(), &self.core.dir)
+    }
+
     /// 同じく、フォルダ `cwd` で呼ぶ
     pub fn cli_at(&self, cwd: &Path, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
         self.call(session, args, env, Stdio::null(), cwd)
     }
 
     fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
+        let _after = PauseAfter;
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = garenne();

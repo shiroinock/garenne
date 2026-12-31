@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 35;
+pub const REVISION: u32 = 38;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -63,6 +63,8 @@ pub enum ScreenOp {
     },
     /// 本体が立てたセッションを止める
     Stop { session: String },
+    /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
+    Relaunch { session: String, env: BTreeMap<String, String>, cols: u16, rows: u16 },
     /// 役を付ける(`role` が無ければ外す)
     SetRole {
         session: String,
@@ -90,6 +92,12 @@ pub enum ScreenOp {
     Board,
     /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
     Monitor,
+    /// 人がまだ読んでいない出来事を、1枚ずつ見せる形で返す(版 32 から。下の2つも)
+    Unread,
+    /// 指した出来事(めくった1枚のもの)を読んだとして、残りを返す。人が1枚めくるごとに頼む
+    UnreadRead { keys: Vec<String> },
+    /// 指した出来事を、読んでいないことに戻して、残りを返す
+    UnreadBack { keys: Vec<String> },
     /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
     /// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
     QueueFirst { job: u64, queued_ms: u64 },
@@ -140,6 +148,12 @@ pub enum ScreenOp {
     PhoneRemove { device: String },
     /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
     PhoneStage { device: String, operate: bool },
+    /// エージェントに入れるもの(版 35 から。下の頼みも、変えたあとの様子を返す)
+    Skills,
+    /// skill をインストールする。更新も同じ
+    SkillsInstall,
+    /// これから始めるセッションに、skill を渡さないようにする
+    SkillsRemove,
 }
 
 /// 本体から流すもの
@@ -158,6 +172,9 @@ pub struct Reply {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// できたが、人に伝えること(API の 37 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// describe の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe: Option<Describe>,
@@ -182,6 +199,9 @@ pub struct Reply {
     /// monitor の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<Box<crate::monitor::Monitor>>,
+    /// unread・unread_read・unread_back の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<Box<crate::since::Unread>>,
     /// task の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<Box<crate::page::TaskPage>>,
@@ -191,6 +211,9 @@ pub struct Reply {
     /// phone と、スマホの口を変える頼みの答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<Box<crate::phone::PhoneView>>,
+    /// skills と、入れる・外す頼みの答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Box<crate::skills_view::SkillsView>>,
 }
 
 /// チケットと routine の一覧

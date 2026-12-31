@@ -537,11 +537,15 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
             }
         };
         drop(at);
-        (report, reviewer.raised(&out), kept, used)
+        (report, reviewer.raised(&out), kept, used, reviewer.used(&out))
     };
     let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
     let branch = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &branch)).await?;
-    let (ended, (report, raised, kept, usage)) = s.command(n, &head, p.run, None, read).await?;
+    let (ended, (report, raised, kept, usage, ran)) = s.command(n, &head, p.run, None, read).await?;
+    // 答えを使えなくても、実際のモデルは残す
+    if ran.is_some() {
+        s.keep_picked(n, &crate::review::Reviewer { ran: ran.clone(), ..p.reviewer.clone() }, p.tier).await;
+    }
     // 人に聞いたほうがよいわけは、この答えを使わなくても残す(AI は足せるだけで、消せない)
     let (id, branch) = (s.t.id.clone(), branch.ok().filter(|b| !b.is_empty()));
     with_tasks(s.core, move |t| t.raise_from_review(&id, raised, branch)).await?;
@@ -557,7 +561,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     };
     let review = crate::flow::Review {
         agent: p.reviewer.agent,
-        pick: Some(p.reviewer.pick(p.tier)),
+        pick: Some(crate::pick::Pick { ran, ..p.reviewer.pick(p.tier) }),
         model: p.reviewer.model,
         tier: p.tier.name().into(),
         aspects: p.aspects,
@@ -622,7 +626,7 @@ fn prepare_review(
     // 実装したセッションの記録が無ければ、プロファイルで実装の段に当たるもの(プロファイルも無ければ Claude)とみなす
     let known =
         |role, tier| made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude);
-    let reviewer = match step.other_than {
+    let mut reviewer = match step.other_than {
         Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
         None => {
             let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
@@ -630,6 +634,7 @@ fn prepare_review(
         }
     };
     let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;
+    reviewer.resolve(&env)?;
     m.write(at)?;
     let verified = f.verified_at(head);
     let mut text = String::new();
@@ -695,8 +700,9 @@ fn prepare_verify(
         verify::Plan::Skip(why) => return Ok(Err(why)),
     };
     let profiles = crate::profile::load()?;
-    let who = verify::runner(profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p), tier);
+    let mut who = verify::runner(profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p), tier);
     let mut env = crate::auth::step_env(who.agent, &t.worktree)?;
+    who.resolve(&env)?;
     env.extend(verify::ENV.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     // 回ごとに新しく作るので、前の回の証拠は混ざらない
     let evidence = at.join(EVIDENCE);
@@ -767,7 +773,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
     };
     s.keep_picked(n, &who, tier).await;
-    let (agent, count) = (who.agent, m.procedures.len());
+    let (agent, count, asked) = (who.agent, m.procedures.len(), who.clone());
     let read = move |data: &Path, log: &Path| {
         // 証拠を写す時間を、エージェントの時間に入れない
         let ended = crate::store::now_ms();
@@ -781,7 +787,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
             crate::blob::put_output(data, log).ok()
         });
         drop(tmp);
-        (answer, kept.flatten(), used, crate::spent::read(&out, ended))
+        (answer, kept.flatten(), used, crate::spent::read(&out, ended), asked.used(&out))
     };
     let mut before = None;
     let got = s.command(n, &head, run, Some(&mut before), read).await;
@@ -790,10 +796,14 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Some(what) => Some(s.tell_changed(&what).await),
         None => None,
     };
-    let (ended, (answer, kept, usage, spent)) = got.map_err(|e| match &changed {
+    let (ended, (answer, kept, usage, spent, ran)) = got.map_err(|e| match &changed {
         Some(what) => e.context(what.clone()),
         None => e,
     })?;
+    // 答えを使えなくても、実際のモデルは残す
+    if ran.is_some() {
+        s.keep_picked(n, &crate::review::Reviewer { ran: ran.clone(), ..who.clone() }, tier).await;
+    }
     if let Some(spent) = spent {
         // 書けなくても、確かめた結果は使う
         if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {
@@ -813,7 +823,7 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
     let verdict = answer.verdict();
     let mut verified = crate::flow::Verified {
         agent,
-        pick: Some(who.pick(tier)),
+        pick: Some(crate::pick::Pick { ran, ..who.pick(tier) }),
         model: who.model,
         tier: tier.name().into(),
         procedures: m.procedures.into_iter().map(|p| p.path).collect(),

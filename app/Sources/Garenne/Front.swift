@@ -14,6 +14,7 @@ enum Overlays {
     /// `link` は、ファイルを開くとき(答えるモードは、ファイルが見つかってから Workspace.openLink が閉じる)
     static func yield(link: Bool = false) {
         KanbanState.shared.close()
+        SlidesState.shared.close()
         if !link { AnswerState.shared.close() }
     }
 }

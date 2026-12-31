@@ -35,12 +35,14 @@ mod phone;
 mod pty;
 mod questions;
 mod queue;
+mod relaunch;
 mod remind;
 mod requests;
 mod reverts;
 mod roles;
 mod room;
 mod routines;
+mod runs;
 mod scope;
 mod screen_conn;
 mod sessions;
@@ -117,6 +119,10 @@ struct Core {
     summarized: Mutex<std::collections::HashMap<String, u64>>,
     /// 人が頼んだ立て直し(セッションごと。ラッパーが本物を止めて Relaunch で取りに来るまで、本体の中だけに持つ)
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
+    /// 起動し直している途中のセッション
+    again: Mutex<std::collections::BTreeSet<String>>,
+    /// ラッパーが、起動し直す引数を取りに来たセッション(頼むときに外す)
+    renewed: Mutex<std::collections::BTreeSet<String>>,
     /// タスクの記録
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
@@ -318,6 +324,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),
         relaunch: Default::default(),
+        again: Default::default(),
+        renewed: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
         reading: Default::default(),
@@ -415,6 +423,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = reverts::interval() {
         tokio::spawn(reverts::watch(core.clone(), every));
+    }
+    if let Some(every) = runs::interval() {
+        tokio::spawn(runs::watch(core.clone(), every));
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
@@ -733,13 +744,17 @@ async fn handle_op(
         }
         // 持ち手とのやりとりがあるので、ここで待つ
         Op::Start { .. }
+        | Op::StartIn { .. }
+        | Op::Environments
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }
         | Op::Release
         | Op::Relaunch
+        | Op::RelaunchSession { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
+        | Op::Model { .. }
         | Op::Begun
         | Op::Subagents { .. } => {
             let from = req.from.clone();

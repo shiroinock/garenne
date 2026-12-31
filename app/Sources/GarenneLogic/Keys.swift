@@ -32,7 +32,7 @@ public struct CommandKey: Sendable {
 
 /// 操作を使うところ
 public enum AppSpot: String, CaseIterable, Sendable {
-    case terminal = "ターミナル", viewer = "ビューワー", ask = "質問のペイン", answer = "答えるモード", kanban = "看板", overview = "ワークスペースの一覧"
+    case terminal = "ターミナル", viewer = "ビューワー", ask = "質問のペイン", answer = "答えるモード", slides = "読んでいない出来事", kanban = "看板", overview = "ワークスペースの一覧"
     public static let everywhere = Set(allCases)
 }
 
@@ -44,6 +44,41 @@ public struct KeyLine: Hashable, Sendable {
 }
 
 private func digit(_ chars: String?) -> Int? { chars.flatMap { Int($0) }.flatMap { (0...9).contains($0) ? $0 : nil } }
+
+/// ターミナルのペインが受けているときのキー(ほかのキーは、中のプログラムに渡す)
+public enum TerminalKey: CaseIterable, Hashable, Sendable {
+    case find, findNext, findPrevious
+
+    public init?(chars: String?, modifiers: NSEvent.ModifierFlags) {
+        guard let k = Self.allCases.first(where: { $0.key.matches(chars, modifiers) }) else { return nil }
+        self = k
+    }
+
+    public var key: CommandKey {
+        switch self {
+        case .find: CommandKey("f")
+        case .findNext: CommandKey("g")
+        case .findPrevious: CommandKey("g", [.command, .shift])
+        }
+    }
+
+    /// 一致のあいだを移る向き(検索を始めるキーなら nil)
+    public var move: PaneSearch.Move? {
+        switch self {
+        case .find: nil
+        case .findNext: .older
+        case .findPrevious: .newer
+        }
+    }
+
+    public var line: KeyLine {
+        switch self {
+        case .find: KeyLine("ペインの中を検索", key.label)
+        case .findNext: KeyLine("次の一致(上へ)", key.label)
+        case .findPrevious: KeyLine("前の一致(下へ)", key.label)
+        }
+    }
+}
 
 /// ビューワーが受けているときのキー
 public enum ViewerKey: CaseIterable, Hashable, Sendable {

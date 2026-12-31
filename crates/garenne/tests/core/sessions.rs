@@ -160,7 +160,8 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     let cwd = l.core.dir.to_string_lossy().into_owned();
     let r = s.ask(serde_json::json!({
         "op": "start", "agent": "claude", "cwd": cwd, "cols": 80, "rows": 24,
-        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
+        // 人の設定を読まない
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default(), "XDG_CONFIG_HOME": l.core.dir.join("config")},
     }));
     assert_eq!(r["ok"], true, "{r} {}", l.log());
     assert_eq!(r["role"], "desk", "{r}");
@@ -277,6 +278,16 @@ fn resume_carries_the_id_role_and_unread_notices() {
     // 立てて、会話の ID を届け、役を付け、知らせを受けたまま終わる
     let p1 = shell();
     let a = adopt(&p1, None)["session"].as_str().unwrap().to_string();
+    // シェルから始めたものには、選んだ記録が無い。実際のモデルが届けば、説明に出す
+    let mut screen = Screen::subscribed(&dir);
+    let model = Op::Model { model: "claude-opus-5-6".into() };
+    let from = Some(a.clone());
+    let v = garenne::proto::VERSION;
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: model };
+    assert_eq!(raw(&core_sock, &req)["ok"], true);
+    screen.snapshot_until("実際のモデル", |l| {
+        l.iter().any(|s| s["id"] == a.as_str() && s["picked"] == "claude、実際のモデル claude-opus-5-6")
+    });
     ok(&l.cli_as(Some(&a), &["conversation", "conv-1"]));
     ok(&l.cli(&["role", &a, "lead"]));
     ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "途中まで"]));
@@ -288,11 +299,15 @@ fn resume_carries_the_id_role_and_unread_notices() {
     ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "続き"]));
 
     // 同じ会話を resume で立て直すと、同じ ID と役を引き継ぐ
+    ok(&l.cli(&["skill", "install"]));
     let v = adopt(&p1, Some("conv-1"));
     assert_eq!(
         (v["session"].as_str(), v["resumed"].as_bool(), v["role"].as_str()),
         (Some(a.as_str()), Some(true), Some("lead"))
     );
+    // 引き継いだ役の手順も渡す
+    let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
+    assert!(args.iter().any(|a| a.contains("/presets/") && a.ends_with("/lead")), "{args:?}");
     assert_eq!(role(&a), "lead");
     let peek: Vec<serde_json::Value> =
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
