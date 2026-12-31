@@ -662,6 +662,22 @@ mod tests {
 
     const STATES: [State; 5] = [State::Candidate, State::Todo, State::Assigned, State::Done, State::Cancelled];
 
+    /// 一覧にはメインエージェントに届いた知らせが入る。読んだかは、人にしか分からない
+    #[test]
+    fn only_the_human_marks_as_read_and_only_the_desk_also_sees() {
+        for (c, see, mark) in [
+            (Caller::Human, true, true),
+            (who("claude-dddddd", Some(Role::Desk)), true, false),
+            (who("claude-llllll", Some(Role::Lead)), false, false),
+            (who("claude-iiiiii", Some(Role::Implement)), false, false),
+            (who("claude-rrrrrr", Some(Role::Review)), false, false),
+            (who("claude-xxxxxx", None), false, false),
+        ] {
+            assert_eq!(see_unread(&c).is_ok(), see, "{c:?}");
+            assert_eq!(mark_read(&c).is_ok(), mark, "{c:?}");
+        }
+    }
+
     /// クラウドに出しうるほうへ動かせるのは、人と窓口だけ
     #[test]
     fn only_the_human_and_the_desk_let_work_go_to_the_cloud() {

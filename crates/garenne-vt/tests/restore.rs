@@ -124,7 +124,8 @@ fn long_session_comes_back() {
     let (restored, mut r) = h.attach(&id, 100, 30);
     assert!(restored);
     input(&mut r, "after-1\n");
-    let got = read_until(&mut r, "after-1\r\nafter-1");
+    // 終わりの改行まで待つ(改行が分かれて届くと、カーソルの場所が、持ち手の端末とずれる)
+    let got = read_until(&mut r, "after-1\r\nafter-1\r\n");
     let text = String::from_utf8_lossy(&got);
     for s in ["\x1b[?2004h", "\x1b[?1000h", "long-one", "line-0-", "line-5999-"] {
         assert!(text.contains(s), "{s:?} が無い");
@@ -138,10 +139,13 @@ fn long_session_comes_back() {
     let got = read_until(&mut r, "long-one\x1b\\");
     assert!(got == again, "開き直した端末と、持ち手の覚えている端末が違う");
 
-    let rec = h.records();
-    assert_eq!(rec[0]["why"], "first");
-    assert_eq!((&rec[1]["how"], &rec[1]["cols"]), (&"screen".into(), &100.into()));
-    assert!(rec[1]["lines"].as_u64().unwrap() > 5000 && rec[1]["at_ms"].as_u64().unwrap() > 0);
+    // 前の接続が切れたと分かる前につなぐと、大きさの持ち主が替わった記録(`owner`)が、あいだに入る
+    let all = h.records();
+    let rec: Vec<_> = all.iter().filter(|r| r["event"] == "attach").collect();
+    assert!(rec.len() >= 2, "{all:?}");
+    assert_eq!(rec[0]["why"], "first", "{all:?}");
+    assert_eq!((&rec[1]["how"], &rec[1]["cols"]), (&"screen".into(), &100.into()), "{all:?}");
+    assert!(rec[1]["lines"].as_u64().unwrap() > 5000 && rec[1]["at_ms"].as_u64().unwrap() > 0, "{all:?}");
 }
 
 /// つなぐ側の大きさに合わせてから書き出す
