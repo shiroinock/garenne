@@ -687,7 +687,7 @@ garenne start --tier standard --role implement "…"      # 引いて立てる�
 - **モデルは、系列の名前で書ける。** 始めるたびに、その系列でいちばん新しいモデルになるので、新しいモデルが出ても書き直さなくてよい。`garenne start --model` でも同じ。
   - Claude Code(`opus`・`fable`・`sonnet`・`haiku` など):名前をそのまま `claude --model` に渡し、Claude Code が決める。
   - Codex(`sol`・`astra`・`luna` など):Codex が書く `~/.codex/models_cache.json` から、名前がその系列で終わる、いちばん新しいものを選ぶ。一覧を読めないか、系列が無ければ、始めずにエラーにする。
-  - バージョン付きの ID(`claude-opus-5-6`・`gpt-6.2-sol`)で固定もできる。同じ系列にもっと新しいものがあれば、`garenne profile check` と `garenne doctor` が知らせる(止めない)。Claude Code にはモデルの一覧を出すコマンドが無いので、garenne のセッションで実際に使われたモデルと、`profiles.toml` のほかの所に書いたモデルと比べる。比べるものが無ければ、確かめられないと知らせる。
+  - バージョン付きの ID(`claude-opus-5-6`・`gpt-6.2-sol`)で固定もできる。同じ系列にもっと新しいものがあれば、`garenne profile check` と `garenne doctor` が知らせる(止めない)。Claude Code にはモデルの一覧を出すコマンドが無いので、garenne のセッションで実際に使われたモデルと、`profiles.toml` のほかの所に書いたモデルと比べる。もっと新しいものが見つからなければ、最新とは言わず、確かめられないと知らせる(まだ garenne で使っていないだけかもしれないため)。
   - 実際のモデルは、セッションとレビュー・動かして確かめる段の記録に残る(`opus(実際は claude-opus-5-6)` と出る)。Claude Code のセッションでは、最初のターンが終わったときに分かる。途中で替わったときも、時刻と一緒に `sessions.jsonl` に残る。
 - **メインエージェントとタスクリードのモデル(`start`):** `garenne start`・`task new`・`ticket start` とアプリから、モデルを指さずに始めたときに使う。`--model` を指せば、そちらになる(設定の effort も使わない)。`start` に書いていなければ CLI の既定で始まる。CLI から始めたときは、どのモデルかと、それを決めている設定の場所を出力に出す。アプリから始めたときは、⌘P の行にポインタを置くと出る説明に、そのモデルを出す(Claude Code では、最初のターンが終わると、実際のモデルの ID に替わる)。設定が壊れていれば、違うモデルで始めずにエラーにする。シェルで `claude` と打って始めたものと、resume には使わない(resume は、前のモデルのまま続く)。
 - **`start` と系列の名前を書く前に、動いているサーバーを新しくする。** 前の版のサーバーは `start` を読めず、進行中のワークフローが止まる。Codex の系列の名前も、そのまま渡して失敗する。
