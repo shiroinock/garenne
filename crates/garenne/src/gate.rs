@@ -164,9 +164,14 @@ pub fn ci_failed(pr: &Seen) -> Option<Ran> {
     if left || want.iter().all(|c| c.ok == Some(true)) {
         return None;
     }
-    let mut ran: Ran = want.iter().map(|c| (c.name.clone(), c.started.clone())).collect();
+    Some(ran(pr))
+}
+
+/// 見る CI の、いま付いているもの(どの回か)
+pub fn ran(pr: &Seen) -> Ran {
+    let mut ran: Ran = wanted(pr).1.iter().map(|c| (c.name.clone(), c.started.clone())).collect();
     ran.sort();
-    Some(ran)
+    ran
 }
 
 /// 前に見たものと同じ回か:前に見た検査が、どれも始まり直していない(あとから検査が足されただけなら、同じ回)

@@ -174,6 +174,7 @@ pub fn shapes() -> Shapes {
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
+        one("read.json", "人が読んだ所", Halt, crate::since::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),

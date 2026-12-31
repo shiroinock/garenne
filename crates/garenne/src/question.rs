@@ -216,6 +216,34 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
+/// 記録から、質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(聞き直しで取り下げたものは、行に
+/// 書かれないので)
+pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut q = Questions { path: PathBuf::new(), list: BTreeMap::new() };
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>("questions", raw, LINE_VERSION, &mut out) {
+        let open = |q: &Questions| -> std::collections::BTreeSet<String> {
+            q.list.values().filter(|q| q.open()).map(|q| q.id.clone()).collect()
+        };
+        let was = open(&q);
+        q.apply(l.at_ms, l.ev);
+        let now = open(&q);
+        for id in was.symmetric_difference(&now) {
+            let one = &q.list[id];
+            let (did, note) = match &one.answer {
+                _ if now.contains(id) => (Did::Asked, None),
+                Some(a) => (Did::Answered, Some(a.text.clone().unwrap_or(a.label.clone()))),
+                None => (Did::AskGone, one.lapsed.clone()),
+            };
+            let (thing, title) = (Thing::Ask(id.clone()), one.question.clone());
+            out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note });
+        }
+    }
+    copies.extend(q.list.values().filter_map(|q| Some(q.notice(q.answer.as_ref()?))));
+    out
+}
+
 pub struct Questions {
     path: PathBuf,
     list: BTreeMap<String, Question>,
