@@ -379,7 +379,7 @@ extension SelfTest {
             await rest(0.3)
             shot("4-pick")
             // 2枚めも、本物のクリックで選べる(足さなければ、選び直しになる)
-            await DragTest.click(w, CGPoint(x: 524, y: 314))
+            await DragTest.click(w, CGPoint(x: 900, y: 314))
             await rest(0.6)
             check("pick-other", pick.items.map { ($0 as NSString).lastPathComponent } == ["window.png"])
             if let i = pick.items.first { pick.press((i as NSString).deletingLastPathComponent + "/絵 の 1.png", adding: true) }

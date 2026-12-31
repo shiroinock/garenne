@@ -73,13 +73,17 @@ struct PicturedText {
             read[t] = (real, image)
         }
         guard let made = make(body, all: true, read: read) else { return nil }
-        // 1枚だけの行は横幅いっぱいに出すので、その大きさでも文字が読めるように読み直す
+        // 大きく出しても文字が読めるように読み直す
         var large: [String: CGImage] = [:]
         return PicturedText(pieces: made.pieces.map { p in
-            guard case .pictures(let row) = p, row.count == 1, let one = row.first else { return p }
-            let image = large[one.path] ?? Picture.thumbnail(one.path, side: 2400)
-            large[one.path] = image
-            return .pictures([Picture(path: one.path, name: one.name, thumbnail: image ?? one.thumbnail)])
+            guard case .pictures(let row) = p else { return p }
+            // 並べる枚数が増えるほど1枚は小さく出るので、読む大きさも減らす
+            return .pictures(row.map { one in
+                let key = "\(row.count > 1) \(one.path)"
+                let image = large[key] ?? Picture.thumbnail(one.path, side: row.count > 1 ? 1600 : 2400)
+                large[key] = image
+                return Picture(path: one.path, name: one.name, thumbnail: image ?? one.thumbnail)
+            })
         }, names: made.names)
     }
 
@@ -133,15 +137,14 @@ extension EnvironmentValues {
     @Entry var pictureCap: CGFloat = 360
 }
 
-/// 横に並べた画像。1枚なら、横幅いっぱいに出す
+/// 続けて書いてあった画像。1枚なら横幅いっぱいに、2枚以上なら、同じ率で縮めて並べる
 struct PictureRow: View {
     let pictures: [Picture]
     @Environment(\.pictured) private var pictured
     @Environment(\.pictureCap) private var cap
 
     var body: some View {
-        LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .top)],
-                  alignment: .leading, spacing: 8) {
+        PictureGrid {
             ForEach(pictures) { p in
                 VStack(alignment: .leading, spacing: 4) {
                     sized(p)
@@ -158,13 +161,14 @@ struct PictureRow: View {
         .onChange(of: Set(pictures.map(\.path)), initial: true) { _, p in pictured?(p) }
     }
 
-    @ViewBuilder private func sized(_ p: Picture) -> some View {
-        let image = Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
-        if pictures.count == 1 {
-            // 読めるまでは、ウィンドウを撮ったものに近い形で場所を取っておく
-            FittedPicture(pixels: p.thumbnail.map { CGSize(width: $0.width, height: $0.height) } ?? CGSize(width: 1600, height: 1000), cap: cap) { image }
-        } else {
-            image.frame(maxWidth: .infinity).frame(height: 110)
+    /// 読めるまでは、ウィンドウを撮ったものに近い形で場所を取っておく
+    private func pixels(_ p: Picture) -> CGSize {
+        p.thumbnail.map { CGSize(width: $0.width, height: $0.height) } ?? CGSize(width: 1600, height: 1000)
+    }
+
+    private func sized(_ p: Picture) -> some View {
+        FittedPicture(pixels: pixels(p), cap: cap, around: PictureFit.around(pictures.map(pixels))) {
+            if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable() } else { Color.clear }
         }
     }
 
