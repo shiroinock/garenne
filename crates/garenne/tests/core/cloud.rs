@@ -454,12 +454,18 @@ fn a_second_session_does_not_replace_the_first() {
 /// 2回目の指摘 5:取りやめてから知らせるまでに、本体が落ちた
 #[test]
 fn a_withdrawal_is_told_after_a_restart() {
-    let mut lab = Lab::new(&[("GARENNE_WAKE_GATHER_MS", "2000")]);
+    let mut lab = Lab::new(&[]);
     let repo = lab.repo("pub", "PUBLIC");
     let a = lab.add_turn(&repo, "Alpha");
     lab.read_wake("ticket cloud");
+    // 取りやめてから落とすまでに知らせないように、まとめる長さを、終わらないほど長くしておく
+    lab.l.crash();
+    let quick = lab.env.clone();
+    lab.env.push(("GARENNE_WAKE_GATHER_MS", "3600000"));
+    lab.restart();
     lab.withdraw(&a);
     lab.l.crash();
+    lab.env = quick;
     let told = std::fs::read_to_string(lab.dir.join("data/inbox").join(format!("{}.jsonl", lab.desk))).unwrap();
     assert!(!told.contains("取りやめ"), "落ちる前に知らせてしまった: {told}");
     lab.restart();
@@ -468,7 +474,7 @@ fn a_withdrawal_is_told_after_a_restart() {
     // 知らせたことも残る
     lab.l.crash();
     lab.restart();
-    std::thread::sleep(Duration::from_millis(3500));
+    std::thread::sleep(Duration::from_millis(2500));
     assert_eq!(lab.wakes(), Vec::<String>::new());
 }
 
