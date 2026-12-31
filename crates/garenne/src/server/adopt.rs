@@ -291,6 +291,7 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
     let (role, sid, version) = (p.role, id.clone(), handed.version);
     let (prev, unassigned) = with_sessions(core, move |s, _| {
         let prev = s.get(&sid).and_then(|r| r.role);
+        s.renew(&sid)?;
         s.set_read_only(&sid, role == Some(session::Role::Review))?;
         s.set_skills(&sid, version)?;
         Ok((prev, s.set_role(&sid, role)?))

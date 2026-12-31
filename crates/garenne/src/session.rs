@@ -123,6 +123,13 @@ pub struct SessionRec {
 }
 
 impl SessionRec {
+    /// 同じ ID のまま、プロセスだけを始め直した記録。前のプロセスが使ったモデルを、新しいものの実際のモデルとしない
+    /// (知らせてきてから入れる)
+    pub fn renewed(self) -> SessionRec {
+        let pick = self.pick.map(|p| crate::pick::Pick { ran: None, ..p });
+        SessionRec { model: None, pick, ..self }
+    }
+
     /// garenne とつながっていないなら、その作業環境の名前
     pub fn cut_off(&self) -> Option<&str> {
         self.environment.as_ref().filter(|e| !e.connected).map(|e| e.name.as_str())
@@ -428,6 +435,16 @@ impl Sessions {
         let Some(rec) = self.list.get(id) else { bail!("本体が知らないセッション: {id}") };
         if rec.read_only != read_only {
             let rec = SessionRec { read_only, ..rec.clone() };
+            self.started(rec)?;
+        }
+        Ok(())
+    }
+
+    /// シェルのペインのエージェントを、同じ記録のまま起動し直した([`SessionRec::renewed`])
+    pub fn renew(&mut self, id: &str) -> Result<()> {
+        let Some(rec) = self.list.get(id) else { bail!("サーバーが知らないセッション: {id}") };
+        if rec.model.is_some() {
+            let rec = rec.clone().renewed();
             self.started(rec)?;
         }
         Ok(())

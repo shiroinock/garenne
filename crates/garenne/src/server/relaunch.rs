@@ -291,10 +291,7 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
         stage: None,
         skills,
         conversation: Some(conv.to_string()),
-        // 実際のモデルは、起動し直したものが知らせてから入れる(前のプロセスのものを、引き継がない)
-        model: None,
-        pick: was.pick.clone().map(|p| crate::pick::Pick { ran: None, ..p }),
-        ..was.clone()
+        ..was.clone().renewed()
     };
     let recorded = with_sessions(core, move |s, _| {
         let mut rec = rec;
