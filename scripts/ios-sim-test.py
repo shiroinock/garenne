@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import select
 import shlex
 import signal
 import subprocess
@@ -76,6 +77,8 @@ class SimTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = pathlib.Path(tmp.name)
+        self.alive, self.held = os.pipe()
+        self.addCleanup(self.wait_for_all)
         (self.dir / "bin").mkdir()
         for name, text in (("xcrun", XCRUN), ("garenne", GARENNE)):
             (self.dir / "bin" / name).write_text(text.replace("/usr/bin/python3", sys.executable))
@@ -98,10 +101,20 @@ class SimTest(unittest.TestCase):
             "DEVELOPER_DIR": "/nonexistent",
         }
 
+    def wait_for_all(self):
+        """立てたものが全部終わるまで待つ。番は切り離されて動き続け、消している途中のフォルダにも鍵のファイルを作る"""
+        # 使っているものはもういないと書けば、番は次に見たときにやめる
+        (self.dir / "state/busy").write_text("")
+        os.close(self.held)
+        # 書く側を持っているものが全部終わると、読む側が終わりになる
+        ended = select.select([self.alive], [], [], 60)[0]
+        os.close(self.alive)
+        self.assertTrue(ended, "番が終わらない")
+
     def start(self, *args, **env):
         cmd = [sys.executable, "-I", str(SIM), *args]
         pipe = subprocess.PIPE
-        return subprocess.Popen(cmd, env={**self.env, **env}, stdout=pipe, stderr=pipe, text=True)
+        return subprocess.Popen(cmd, env={**self.env, **env}, stdout=pipe, stderr=pipe, text=True, pass_fds=[self.held])
 
     def go(self, *args, **env):
         p = self.start(*args, **env)
@@ -144,9 +157,10 @@ class SimTest(unittest.TestCase):
 
     def test_a_killed_use_does_not_leave_it_running(self):
         # 残った子は、鍵が外れたあとは使えない
-        later = f"sleep 1; {shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id > {self.dir}/later 2>&1"
+        later = f"echo > {self.dir}/child; sleep 1; {shlex.quote(sys.executable)} -I {shlex.quote(str(SIM))} id > {self.dir}/later 2>&1"
         p = self.start("with", "sh", "-c", later)
-        self.until("始まらない", lambda: self.text("state/turn"))
+        # 番号を書いてから子を立てるので、番号だけを見て止めると、子がまだいないことがある
+        self.until("始まらない", lambda: self.text("child"))
         # 列に並んだ側(鍵の持ち主)を、いきなり止める
         inner = int(self.text("state/turn").split()[1].split("-")[0])
         os.kill(inner, signal.SIGKILL)

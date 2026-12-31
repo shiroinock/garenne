@@ -1299,6 +1299,21 @@ open app/build/Garenne.app
 - 15 分で切り上げ、途中までの数を出す。測るのは `cargo test -p garenne --lib` だけで、`tests/core/` が気付くものも、見逃しに入る。
 - 対象のファイルを変えるときは、`scripts/mutants.sh` の `FILES` と、ワークフローの `paths` の両方を直す。
 
+### テストを信頼できるかの数
+
+`scripts/test-trust.py` は、揺れたテスト・わざと入れた間違いに気付いた割合・main に入ったあとで見つかった不具合・かかる時間を、表と JSON で出す。測るだけで、何も止めない。
+
+```sh
+scripts/test-trust.py fetch /tmp/ci                       # main の CI の直近 100 回(push の回だけ)と、そのあいだの PR の回のログを取る
+scripts/test-trust.py repeat /tmp/again --times 20 -- cargo test -p garenne --test core
+scripts/test-trust.py report --runs /tmp/ci --runs /tmp/again --lines lines.toml --json trust.json
+```
+
+- くり返すときは、1回を1つのログにする。1つのログの中で結果が食い違うと、読めないログになる。
+- 揺れと言うのは、同じ中身(git の tree)で、落ちも通りもしたテストだけ。中身が変わってから落ちたものは、別に数える。
+- 読めないログ・時間切れかもしれないジョブ・渡していないものがあれば、その数は「分からない」。PR で次の push などに止められたジョブは、落ちたテストがログに見えているときだけ、その失敗を数える。線(`--lines`)は、1つでも分からなければ、満たさない。
+- 渡すものの形は、`scripts/test-trust.py` の頭に書いてある。
+
 ## CI のキャッシュ
 
 GitHub の検査は、外の部品(libghostty-vt と、Rust の外部ライブラリ)を、前に組み立てたものから取る。garenne 自身と試験の結果は入れず、毎回組み立てる。
