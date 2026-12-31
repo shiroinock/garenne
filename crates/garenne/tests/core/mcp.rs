@@ -4,6 +4,10 @@ use crate::harness::*;
 use serde_json::{Value, json};
 
 fn call(l: &Launcher, session: Option<&str>, name: &str, args: Value) -> Value {
+    call_with(l, session, name, args, &[])
+}
+
+fn call_with(l: &Launcher, session: Option<&str>, name: &str, args: Value, env: &[(&str, &str)]) -> Value {
     let input = [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
@@ -15,7 +19,7 @@ fn call(l: &Launcher, session: Option<&str>, name: &str, args: Value) -> Value {
         + "\n";
     let path = l.core.dir.join("mcp-input");
     std::fs::write(&path, input).unwrap();
-    let out = ok(&l.cli_from(session, &["mcp"], std::fs::File::open(path).unwrap()));
+    let out = ok(&l.cli_input(session, &["mcp"], env, std::fs::File::open(path).unwrap()));
     let replies: Vec<Value> = out.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
     assert_eq!(replies.len(), 3, "{out}");
     assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
@@ -343,4 +347,46 @@ fn a_permission_is_asked_in_the_fixed_form() {
     assert_eq!(ok(&l.cli_as(Some(desk), &["ask", "permit", "--show"])).trim(), text);
     let calls = std::fs::read_to_string(l.core.data().join("calls.jsonl")).unwrap();
     assert!(calls.lines().any(|c| c.contains("ask_permit") && c.contains(res["ask"].as_str().unwrap())), "{calls}");
+}
+
+#[test]
+fn a_session_starts_in_an_environment() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"]));
+    let me = me.trim();
+    let dir = l.core.dir.join("config/garenne");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "[environment.box]\nkind = \"codex-cloud\"\nrepo = \"me/tool\"\nid = \"dummy\"\n";
+    std::fs::write(dir.join("environments.toml"), text).unwrap();
+    let all = success(call(&l, Some(me), "list_environments", json!({})));
+    assert_eq!(all["environments"][1], json!({"name":"box", "kind":"Codex のクラウド", "repo":"me/tool"}));
+    assert!(!all.to_string().contains("dummy"));
+    let bad = call(&l, Some(me), "start_session", json!({"environment":"nai", "prompt":"直して"}));
+    assert_eq!(bad["isError"], true);
+    let res = success(call(&l, Some(me), "start_session", json!({"environment":"box", "prompt":"直して"})));
+    let id = res["session"].as_str().unwrap();
+    let out = l.out_of("codex", id);
+    assert_eq!(out[..3], ["--cloud", "--env", "dummy"]);
+    assert_eq!((&res["tool_recorded"], &res["hint"]), (&json!(true), &Value::Null), "{res}");
+    assert_eq!(l.sessions().len(), 2);
+}
+
+/// シェルのペインの Codex は、PATH は渡すが、ラッパーの場所を指す変数は MCP に渡さない
+#[test]
+fn a_pane_wrapper_on_the_path_is_not_used() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "codex", "--role", "none"]));
+    let wrap = l.core.data().join("wrap/bin");
+    std::fs::create_dir_all(&wrap).unwrap();
+    let claude = wrap.join("claude");
+    let real = l.core.dir.join("bin/claude");
+    let body = format!("#!/bin/sh\nunset GARENNE_SESSION_ID\nexec '{}' \"$@\"\n", real.display());
+    std::fs::write(&claude, body).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}:{}", wrap.display(), l.core.dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let args = json!({"environment":"here", "agent":"claude", "prompt":"直して"});
+    let res = success(call_with(&l, Some(me.trim()), "start_session", args, &[("PATH", &path)]));
+    let id = res["session"].as_str().unwrap();
+    assert!(l.out_of("claude", id).contains(&format!("ENV GARENNE_SESSION_ID={id}")));
 }

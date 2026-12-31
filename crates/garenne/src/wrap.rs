@@ -393,6 +393,10 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     if !tty || non_session(agent, &lossy) {
         exec_plain(&real, args, &[]);
     }
+    if crate::environment::elsewhere(agent, &lossy) {
+        eprintln!("garenne: クラウドのセッションなので、garenne につながずに始める(一覧には出ず、通知も届かない)");
+        exec_plain(&real, args, &[]);
+    }
     if agent == Agent::Codex && codex_has_hooks() {
         eprintln!(
             "garenne: Codex の設定に hook があるので、garenne につながずに立てる(garenne の hook で置き換えてしまうので)"

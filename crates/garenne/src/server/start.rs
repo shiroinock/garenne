@@ -2,15 +2,76 @@
 
 use super::*;
 
-/// セッションを立てる(`Op::Start`)
-pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
-    use crate::session::{self, Launch, SessionRec};
-    use garenne_pty::proto::Op as PtyOp;
-    let Op::Start { agent, model, effort, tier, why, choices, prompt, cwd, env, cols, rows, role, no_role, for_task } =
+/// 作業環境を指して、セッションを立てる(`Op::StartIn`)
+pub(super) async fn start_in(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
+    let Op::StartIn { environment, env_partial, agent, model, effort, prompt, cwd, mut env, cols, rows, role, no_role } =
         op
     else {
         unreachable!()
     };
+    if env_partial {
+        for (k, v) in std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))) {
+            env.entry(k).or_insert(v);
+        }
+        // シェルのペインのラッパーの場所は、それを指す変数が届かないと外せないので、ここで外す(ラッパーを通ると、ID が消える)
+        let wrap = core.data_dir.join("wrap");
+        if let Some(path) = env.get_mut("PATH") {
+            *path = path.split(':').filter(|p| !Path::new(p).starts_with(&wrap)).collect::<Vec<_>>().join(":");
+        }
+    }
+    let all = tokio::task::spawn_blocking(crate::environment::load).await??;
+    let environment = all.get(&environment)?.clone();
+    // この環境に渡せない頼みは、何も始めずに断る
+    environment.command(model.as_deref(), effort.as_deref(), None)?;
+    let op = Op::Start {
+        agent: environment.agent(agent)?,
+        model,
+        effort,
+        tier: None,
+        why: Some(crate::pick::Why::Named),
+        choices: Vec::new(),
+        prompt,
+        cwd,
+        env,
+        cols,
+        rows,
+        role,
+        no_role,
+        for_task: None,
+        environment: Some(environment),
+    };
+    start(core, op, from, exe).await
+}
+
+/// セッションを立てる(`Op::Start`)
+pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
+    use crate::session::{self, Launch, SessionRec};
+    use garenne_pty::proto::Op as PtyOp;
+    let Op::Start {
+        agent,
+        model,
+        effort,
+        tier,
+        why,
+        choices,
+        prompt,
+        cwd,
+        env,
+        cols,
+        rows,
+        role,
+        no_role,
+        for_task,
+        environment,
+    } = op
+    else {
+        unreachable!()
+    };
+    // garenne とつながるか(つながらない環境では、通知もロールも使えない)
+    let connected = environment.as_ref().is_none_or(|e| e.connected());
+    if let Some(e) = environment.as_ref().filter(|_| !connected && role.is_some()) {
+        bail!("作業環境 {} のセッションは、garenne とつながっていないので、ロールを付けられない", e.name);
+    }
     if !Path::new(&cwd).is_absolute() || !Path::new(&cwd).is_dir() {
         bail!("作業フォルダが無い: {cwd}");
     }
@@ -27,7 +88,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     // 役を指さずに人が立てたもので、動いている窓口がまだ無ければ、窓口にする。動いていないと確かめた窓口を
     // 覚えておき、付けるときに、それ以外の窓口が増えていないかを確かめ直す(同時に立てたものが奪い合わないように)
     let mut dead_desks = std::collections::BTreeSet::new();
-    let auto_desk = role.is_none() && !no_role && from.is_none();
+    let auto_desk = role.is_none() && !no_role && from.is_none() && connected;
     let role = if auto_desk {
         let desks: Vec<SessionRec> =
             with_sessions(core, |s, _| Ok(s.all().filter(|r| r.role == Some(session::Role::Desk)).cloned().collect()))
@@ -49,7 +110,8 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
     let ((agent, model, effort, why), rooms) = by_room(core, first.clone(), role, &choices).await?;
     let mut trust = None;
-    if agent == session::Agent::Codex {
+    // この Mac のフォルダで作業しないなら、信用するかは聞かれない
+    if agent == session::Agent::Codex && connected {
         trust = Some(look_trust(&env, &cwd).await?);
     }
     // 枠を見て Codex に替えたのに、信用していないフォルダなら、頼まれたほうで立てる
@@ -64,7 +126,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
     }
     // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
-    if agent == session::Agent::Codex {
+    if agent == session::Agent::Codex && connected {
         // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
         let home = session::codex_home;
         let mine = home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok());
@@ -191,7 +253,10 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
         _ => None,
     };
-    let handed = super::adopt::hand(core, agent, role).await;
+    let handed = match connected {
+        true => super::adopt::hand(core, agent, role).await,
+        false => Default::default(),
+    };
     let l = Launch {
         rules: rules.as_deref(),
         id: &id,
@@ -206,7 +271,11 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         read_only,
     };
     let spawned = async {
-        let cmd = session::argv(&l)?;
+        let there = match &environment {
+            Some(e) => e.command(l.model, l.effort, l.prompt)?,
+            None => None,
+        };
+        let cmd = there.map_or_else(|| session::argv(&l), Ok)?;
         let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
         let mut env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
         if agent == session::Agent::Claude {
@@ -269,7 +338,9 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         relaunchable: false,
         read_only,
         pick: Some(pick),
-        stage: Some(session::Stage::Spawned),
+        // つながらないものは、始まったことが届かないので、付けない
+        stage: connected.then_some(session::Stage::Spawned),
+        environment: environment.as_ref().map(|e| e.mark()),
     };
     // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
     // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)
@@ -288,7 +359,11 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         // 記録できないセッションは、誰も片付けられないので止める
         let _ = pty_request(core, &pty_sock, PtyOp::Kill { id: pty }).await;
         leave(id.clone()).await;
-        return Err(e.context("立てたセッションを記録できないので止めた"));
+        return Err(e.context(match connected {
+            true => "立てたセッションを記録できないので止めた",
+            // 止められるのは、この Mac の画面だけ
+            false => "立てたセッションを記録できないので、画面を閉じた。頼んだ作業は、向こうで続いているかもしれない。重ねて頼む前に確かめる",
+        }));
     }
     drop(_joining);
     // 役は、記録してから付ける(窓口を付けるときに、前の窓口から外す決まりを、手で付けるときと同じにするため)。

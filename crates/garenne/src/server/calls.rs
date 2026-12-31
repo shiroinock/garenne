@@ -30,6 +30,8 @@ impl Call {
             Op::Ticket { act: TicketAct::List } => "ticket_list",
             Op::Ticket { act: TicketAct::Add { .. } } => "ticket_add",
             Op::Ticket { act: TicketAct::Done { .. } } => "ticket_done",
+            Op::StartIn { .. } => "session_start",
+            Op::Environments => "environment_list",
             Op::Scope { act: crate::scope::ScopeAct::Show } => "scope",
             _ => return None,
         };

@@ -46,7 +46,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
 garenne start --tier standard --role implement -- "最初のプロンプト"   # エージェントとモデルを、プロファイル(下の「プロファイル」)から引く
-garenne sessions                                          # ID・エージェント・役・様子(not-begun・running・exited・gone)・作業フォルダ
+garenne sessions                                          # ID・エージェント・役・様子(not-begun・running・exited・gone)・作業フォルダ・作業環境
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
 ```
@@ -102,7 +102,7 @@ garenne role claude-k3x9q2 none --relaunch     # 外す。普段の道具で立�
 - Claude Code には、同梱の mod を `--plugin-dir` で入れる。Codex には、`garenne codex args` と同じ hook と信頼の印、`shell_environment_policy.set.GARENNE_SESSION_ID` を渡す。
 - 立てる前に、子に渡すのと同じ環境(garenne の印は除く)と作業フォルダで、認証の種類を公式の CLI(`claude auth status`・`codex login status`)に聞く。サブスクリプションだと確かめられなければ(API キー・ほかのプロバイダー・未ログイン・全部で 8 秒の時間切れ・読めない答え)立てず、理由と次にすることを、頼んだ人とメインエージェントに知らせる。トークンは読まず、CLI の答えそのものも出さない。手で確かめるのは `garenne auth check claude|codex`。人がシェルのペインで立てるものは確かめない。
   - `claude auth status` は、プロジェクトの設定(`.claude/settings.json`・`.claude/settings.local.json`)の `env` にある API キーを答えに出さない(2.1.358)。そこに認証の変数があれば、値は読まずに名前だけを見て立てない(空の値や `"0"` でも、名前があれば立てない。要らなければ設定から消す)。立てたあとに本当にそのキーが使われるかは確かめていないので、使われるものとみなしている。
-  - Codex は、いつも `-c model_provider="openai"` を付けて立てる(設定で別のプロバイダーを使っていても、garenne から立てたものには効かない。`codex login status` からは、差し替えてあることが分からないため)。設定の `model` は効くので、別のプロバイダーのモデルを書いているなら、`--model` で選ぶ。端末の管理設定で決めたプロバイダーは `-c` に勝つことがあり、そこまでは確かめない。
+  - Codex は、いつも `-c model_provider="openai"` を付けて立てる(クラウドの作業環境を除く。`--cloud` は、この上書きを受け付けない)(設定で別のプロバイダーを使っていても、garenne から立てたものには効かない。`codex login status` からは、差し替えてあることが分からないため)。設定の `model` は効くので、別のプロバイダーのモデルを書いているなら、`--model` で選ぶ。端末の管理設定で決めたプロバイダーは `-c` に勝つことがあり、そこまでは確かめない。
   - 接続先だけを替える設定(`ANTHROPIC_BASE_URL`・Codex の `openai_base_url`)は、資格情報の種類が変わらないので、そのまま効く。
 - 子の環境は、`garenne start` を呼んだ人の環境から、認証の変数(`ANTHROPIC_API_KEY`・`CLAUDE_CODE_OAUTH_TOKEN`・`OPENAI_API_KEY` など)と、親のエージェントの印(`CLAUDECODE`・`CODEX_SANDBOX*` など)を外して組み立てる(サブスクリプションで動かす。エージェントの中から立てても入れ子にしない)。`SDKROOT`・`DEVELOPER_DIR` が、もう無い場所を指していれば、それも外す(Xcode の更新で消えた SDK を引き継ぐと、macOS の `/usr/bin/git` などが、開発ツールを入れるかを画面で聞いてくるため)。`GARENNE_SESSION_ID`・`GARENNE_BIN`・本体のソケットとデータの置き場を入れ、`garenne` だけを置いたフォルダ(`<データの置き場>/bin/<garenne の場所ごとの印>`。古い版のラッパーが、新しい本体が立てたセッションの `garenne` を差し替えないように。前の版が使っていた `<データの置き場>/bin/garenne` も、更新の前から動いているセッションのために書く)を `PATH` の先頭に置く(相対の項目は外す)。
 - 立てたセッションは `$XDG_DATA_HOME/garenne/sessions.jsonl` に記録する。持ち手は本体の環境の `GARENNE_PTY_SOCK`(無ければ既定の場所)のものを使い、無ければ立てる。
@@ -680,6 +680,34 @@ garenne doctor --json
   - 消した量は、そのフォルダの `cleaned.jsonl` に時刻つきで残す。前にも消した場所には `back` が付く(多ければ、消すのが早すぎる)。
 - **記録:** 流した時刻・かかった長さ・見つけた数を、`<データの置き場>/doctor.jsonl` に1行ずつ残す。
 
+### 作業環境:セッションをどこで動かすか
+
+セッションを動かせる所(この Mac・Codex のクラウド)の一覧を、`$XDG_CONFIG_HOME/garenne/environments.toml` に書く。名前を指して始めると、クラウドのセッションも、この Mac のものと同じように、ペインで様子を見て話しかけられる。設定が無ければ、この Mac(`here`)だけで、始め方は前と同じ。
+
+```toml
+[environment.garenne-cloud]     # 名前(小文字の英字で始め、英小文字・数字・- で 32 文字まで)。here は、書かなくてもこの Mac
+kind = "codex-cloud"            # local(この Mac)か codex-cloud(Codex のクラウド)
+repo = "shiroinock/garenne"
+id = "<環境の ID>"              # Codex の環境の設定画面の URL にある。リポジトリには書かない
+```
+
+```sh
+garenne env check                              # 書き間違いを全部出して 1 で終わる。ファイルを指せば、そのファイル
+garenne env list                               # 名前・種類・リポジトリ
+garenne start --in garenne-cloud -- "頼むこと"  # クラウドで始める(エージェントを書かないなら、頼みは `--` のあと)。ID を出す。--attach で、そのままつなぐ
+garenne start claude --in here                 # この Mac。--in を付けないときと同じ
+```
+
+- **Codex のクラウド:** ペインの中で `codex --cloud --env <ID>` の対話の画面を起動するだけで、Codex のトークンは読まず、内部の API も呼ばない。使えるエージェントは codex だけ。`--model` は渡せる。`--effort` は、Codex が `--cloud` と一緒には受け付けないので、エラーにする。`--tier` も使えない。作業するのは環境のリポジトリで、始めたフォルダの変更は渡らない。
+- **クラウドのセッションは、まだ garenne とつながらない。** garenne の hook も MCP も渡さないので、通知は届かず(`notify` はエラーになる)、状態も出ず、ロールも付けられない。頼みの続きは、人がペインで話す。
+- **ペインを閉じても、クラウドの作業は続く。** `garenne stop` やアプリで閉じて止まるのは、この Mac の対話の画面だけ。続きは、シェルで `codex resume --cloud` を打ち、選んで開き直す(garenne の一覧には出ない。2027-01-01 に、codex-cli 0.180.0 で確かめた)。作業そのものを止めるなら、閉じる前に、ペインで Esc を押す。タスクの片付けでも、画面を閉じるだけで、クラウドの作業は止まらない(作業中かは garenne に分からないので、片付けは待たない)。
+- **環境の設定の「起動用スキル」は、クラウドのセッションに渡らない。** 対話の画面で始めても、`codex exec --cloud` で始めても、スキルの一覧に無かった(2027-01-01)。始め方の手順は、頼む文か、リポジトリの `AGENTS.md` に書く。コミットの作者は、環境の設定の環境変数 `GIT_AUTHOR_*`・`GIT_COMMITTER_*` のとおりになる。
+- **前のバージョンの garenne に戻す前に、クラウドのセッションのペインを閉じる。** 前のバージョンは作業環境の記録を読まないので、通知やロールを、エラーにせずに受け付けてしまう(クラウドの作業は、閉じても続く)。
+- 始めた環境の名前は、`garenne sessions` の最後のカラム(指さなければ `here`)と、アプリの cmd+P のエージェントの行にポインタを置いたときの説明に出る。
+- 始め方の違いは `crates/garenne/src/environment.rs` だけが知っている。種類を足すときも、そこを直す。
+- 重い処理をどの機械で動かすかの `places.toml`(「[実行先](#実行先重い処理をどこで流すか)」)とは別の一覧。`places.toml` は、知らない書き方が1つでもあると重い処理を全部待たせるので、分けてある。
+- 用意と片付けは [docs/setup/codex-cloud.md](docs/setup/codex-cloud.md)。
+
 ### プロファイル(重さの段階からエージェントとモデルを引く)
 
 ワークフローのエージェントの段には、エージェントの名前でなく、重さの段階(`light`・`standard`・`heavy`)を書く。段階をどのエージェントのどのモデルに当てるかは、`$XDG_CONFIG_HOME/garenne/profiles.toml`(`~/.config/garenne/profiles.toml`)に書く。無ければプロファイルを使わない。
@@ -1008,6 +1036,7 @@ garenne skill remove     # これから始めるセッションに渡さない
 | `read_inbox` | 自分宛ての知らせを見る。返答末尾の `next` で長い本文の続きを読み、`ack` を次の呼び出しで渡して読めた分だけ済みにする |
 | `show_task`・`plan_pr`・`finish_step` | タスクを見る・PR の予定を足すか取りやめる・段の結果を出す |
 | `show_ticket`・`list_tickets`・`add_ticket`・`finish_ticket` | チケットを見る・並べる・候補を書く・PR の無い仕事の完了を伝える |
+| `list_environments`・`start_session` | 作業環境の一覧を見る・環境を指してセッションを始める |
 | `show_scope` | 任せる範囲を見る |
 
 Claude Code には先頭の3つを初めから読み込むように指定する。ほかは必要になったときに探せる。重い処理は引き続き CLI の `garenne queue run --` で流す。人の言葉を添えて答える操作や、routine をオンにする操作、任せる範囲の変更はツールに出さない。
@@ -1273,6 +1302,21 @@ open app/build/Garenne.app
 - 結果は、実行のまとめのページに出る。見逃しがあっても止めない。見逃した間違いが本物の穴なら、試験を足す(断る文だけが変わる、などは、そのままでよい)。
 - 15 分で切り上げ、途中までの数を出す。測るのは `cargo test -p garenne --lib` だけで、`tests/core/` が気付くものも、見逃しに入る。
 - 対象のファイルを変えるときは、`scripts/mutants.sh` の `FILES` と、ワークフローの `paths` の両方を直す。
+
+### テストを信頼できるかの数
+
+`scripts/test-trust.py` は、揺れたテスト・わざと入れた間違いに気付いた割合・main に入ったあとで見つかった不具合・かかる時間を、表と JSON で出す。測るだけで、何も止めない。
+
+```sh
+scripts/test-trust.py fetch /tmp/ci                       # main の CI の直近 100 回(push の回だけ)と、そのあいだの PR の回のログを取る
+scripts/test-trust.py repeat /tmp/again --times 20 -- cargo test -p garenne --test core
+scripts/test-trust.py report --runs /tmp/ci --runs /tmp/again --lines lines.toml --json trust.json
+```
+
+- くり返すときは、1回を1つのログにする。1つのログの中で結果が食い違うと、読めないログになる。
+- 揺れと言うのは、同じ中身(git の tree)で、落ちも通りもしたテストだけ。中身が変わってから落ちたものは、別に数える。
+- 読めないログ・時間切れかもしれないジョブ・渡していないものがあれば、その数は「分からない」。PR で次の push などに止められたジョブは、落ちたテストがログに見えているときだけ、その失敗を数える。線(`--lines`)は、1つでも分からなければ、満たさない。
+- 渡すものの形は、`scripts/test-trust.py` の頭に書いてある。
 
 ## CI のキャッシュ
 
