@@ -1199,6 +1199,10 @@ enum SelfTest {
             PaletteTest.run()
             return
         }
+        if mode == "shortcuts" {
+            SheetTest.run()
+            return
+        }
         if mode == "views" {
             PaletteTest.views()
             return

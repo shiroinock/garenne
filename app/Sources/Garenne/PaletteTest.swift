@@ -302,6 +302,7 @@ enum PaletteTest {
         check("tenth", ws.current == ws.spaces[9].id)
         while ws.spaces.count > spaces, let last = ws.spaces.last { ws.closeSpace(last.id) }
         await wait(500)
+        await SheetTest.steps()
         SelfTest.log("SELFTEST done")
     }
 
