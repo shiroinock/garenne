@@ -191,6 +191,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
         _ => None,
     };
+    let handed = super::adopt::hand(core, agent, role).await;
     let l = Launch {
         rules: rules.as_deref(),
         id: &id,
@@ -200,6 +201,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         prompt: prompt.as_deref(),
         exe: &exe,
         claude_mod: claude_mod.as_deref(),
+        skills: &handed.args,
         status: Some((&pty_sock_s, &token)),
         read_only,
     };
@@ -247,7 +249,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
-    let hint = super::tickets::both(hint, trust);
+    let hint = super::tickets::both(super::tickets::both(hint, trust), handed.trouble.clone());
     let rec = SessionRec {
         id: id.clone(),
         agent,

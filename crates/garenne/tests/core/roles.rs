@@ -271,6 +271,8 @@ fn review_role_relaunches_a_pane_agent_read_only() {
         assert!(Instant::now() < deadline, "SIGUSR1 が届かない");
         std::thread::sleep(Duration::from_millis(30));
     }
+    // 起動し直すときに、そのときインストールしてある、新しいロールの手順を渡す
+    ok(&l.cli(&["skill", "install"]));
     let v = as_session(&a, Op::Relaunch);
     assert_eq!(v["ok"], true, "{v}");
     let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
@@ -280,6 +282,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     assert_eq!(args[i + 1], "Read,Grep,Glob");
     assert!(args.windows(2).any(|a| a == ["--disallowedTools", "mcp__*"]));
     assert!(args.contains(&"--plugin-dir".to_string()), "{args:?}");
+    assert!(args.iter().any(|a| a.contains("/presets/") && a.ends_with("/review")), "{args:?}");
     assert_eq!(role(&a), "review");
     // 頼みは一度きり
     assert_eq!(as_session(&a, Op::Relaunch)["ok"], false);
