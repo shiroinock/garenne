@@ -231,7 +231,7 @@ fn notify_to_role_skips_an_ended_holder() {
         }
         // 動いているあいだは置ける(置いた先は窓口)
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), desk);
-        assert!(Instant::now() < deadline, "終わった窓口に置き続ける");
+        assert!(Instant::now() < deadline, "終わったメインエージェントに置き続ける");
         std::thread::sleep(Duration::from_millis(200));
     }
 }
