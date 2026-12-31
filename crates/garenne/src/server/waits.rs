@@ -64,7 +64,7 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     let mut kept = match tokio::task::spawn_blocking(move || crate::waits::last(&dir)).await {
         Ok(Ok(k)) => k,
         Ok(Err(e)) => {
-            eprintln!("garenne: リードの待ちの記録を読めないので、残さない: {e:#}");
+            eprintln!("garenne: タスクリードの待ちの記録を読めないので、残さない: {e:#}");
             return;
         }
         Err(_) => return,
@@ -76,7 +76,7 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
         }
         let prs = prs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Err(e) = look(&core, &prs, &mut kept).await {
-            eprintln!("garenne: リードの待ちを見られない: {e:#}");
+            eprintln!("garenne: タスクリードの待ちを見られない: {e:#}");
         }
     }
 }
@@ -236,7 +236,11 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<(
 }
 
 async fn save_told(core: &Core, told: &HashMap<String, String>) -> Result<()> {
-    let (file, text) = (told_file(core), serde_json::to_vec(told)?);
+    keep_file(told_file(core), serde_json::to_vec(told)?).await
+}
+
+/// `file` の中身を、`text` に置き換える(途中で落ちても、書きかけにならない)
+pub(super) async fn keep_file(file: PathBuf, text: Vec<u8>) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, text).and_then(|()| crate::discard::swap(&tmp, &file))
@@ -378,7 +382,7 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
             core.touch();
         }
         if let Err(e) = tell_ends(&core, &ends, &mut told).await {
-            eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");
+            eprintln!("garenne: CI が終わったことを、タスクリードに知らせられない: {e:#}");
         }
         if let Err(e) = take_in_lower(&core, &ends, &mut told, &mut failed).await {
             eprintln!("garenne: 積んだ PR を見られない: {e:#}");
@@ -614,7 +618,10 @@ async fn keep(core: &Arc<Core>, kept: &mut Kept, id: &str, on: BTreeSet<On>, nex
 async fn save(core: &Arc<Core>, ev: Event) -> bool {
     let dir = core.data_dir.clone();
     let done = tokio::task::spawn_blocking(move || crate::waits::record(&dir, now(), ev)).await;
-    done.map_err(Into::into).flatten().inspect_err(|e| eprintln!("garenne: リードの待ちを記録できない: {e:#}")).is_ok()
+    done.map_err(Into::into)
+        .flatten()
+        .inspect_err(|e| eprintln!("garenne: タスクリードの待ちを記録できない: {e:#}"))
+        .is_ok()
 }
 
 #[cfg(test)]

@@ -105,7 +105,7 @@ pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
         if now.as_deref() != Some(was) {
             bail!(
                 "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
-                 取り違えなら、人か窓口が戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
+                 取り違えなら、人かメインエージェントが戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
                  このタスクは手で push・マージするか、立て直す",
                 now.as_deref().unwrap_or("GitHub のリポジトリでない")
             );
@@ -131,6 +131,39 @@ pub fn login(dir: &Path, at: &Slug) -> Result<String> {
         bail!("gh のログインの名前が分からない");
     }
     Ok(name.trim().into())
+}
+
+/// `dir` の origin の、github.com の `持ち主/名前`。書いてある URL でなく、実際の接続先(`insteadOf` などの置き換えのあと)で決める
+/// (社内の GitHub の「公開」は、外に公開しているのではないので、github.com だけ)
+pub fn on_github(dir: &Path) -> Result<String> {
+    let at = origin(dir)?;
+    let real = git(dir, &["remote", "get-url", "origin"])?;
+    if at.host != "github.com" || resolved(&real).as_ref() != Some(&at) {
+        bail!("origin の実際の接続先({})が、github.com のリポジトリでない", without_login(&real));
+    }
+    Ok(format!("{}/{}", at.owner, at.repo))
+}
+
+/// github.com のリポジトリ
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hub {
+    /// `持ち主/名前`(改名すると変わり、空いた名前は、別のリポジトリにも付けられる)
+    pub name: String,
+    /// GitHub の付けた番号(改名しても変わらず、使い回されない)
+    pub id: u64,
+}
+
+/// github.com の `repo`(`持ち主/名前`)の番号と、公開か。確かめられなければ Err
+pub fn identify(dir: &Path, repo: &str) -> Result<(u64, bool)> {
+    let at = format!("repos/{repo}");
+    let seen = gh(dir, &["api", "--hostname=github.com", &at, "--jq", r#""\(.id) \(.visibility)""#])?;
+    let (id, seen) = seen.trim().split_once(' ').context("gh の答えが読めない")?;
+    let public = match seen.to_ascii_lowercase().as_str() {
+        "public" => true,
+        "private" | "internal" => false,
+        _ => bail!("gh の答えが読めない"),
+    };
+    Ok((id.parse().context("gh の答えの番号が読めない")?, public))
 }
 
 #[derive(Debug, Clone, Deserialize)]

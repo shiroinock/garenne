@@ -137,30 +137,20 @@ struct RunView: View {
             .accessibilityHidden(true)
     }
 
-    /// 「詳しく」だけに書かれた画像か
-    private func inDetail(_ i: ImageShown, _ ask: AskShown) -> Bool {
-        ask.detail?.contains(i.text) == true && ask.background?.contains(i.text) != true
-    }
-
     private func card(_ ask: AskShown) -> some View {
         GeometryReader { g in
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if !ask.source.isEmpty { Text(ask.source).font(.subheadline).foregroundStyle(.secondary) }
                     AskText(
-                        title: ask.question, text: ask.background ?? "", images: ask.images.filter { !inDetail($0, ask) },
-                        mac: mac, sideways: $sideways, picking: picking, quote: quoting(ask),
+                        title: ask.question, text: ask.brief ?? ask.background ?? "", images: ask.images, mac: mac, sideways: $sideways,
+                        picking: picking, quote: quoting(ask),
                         // 書く欄の上には重ねて開けない(閉じたあとで、不意に開いてしまう)
                         opens: writing == nil)
-                    if let d = ask.detail {
-                        DisclosureGroup("詳しく") {
-                            AskText(
-                                text: d, images: ask.images.filter { inDetail($0, ask) }, mac: mac, sideways: $sideways,
-                                picking: picking, quote: quoting(ask), opens: writing == nil)
-                                .padding(.top, 6)
+                    if let detail = ask.detail {
+                        DisclosureGroup("くわしく") {
+                            Text(detail).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        // 別の質問に移ると、閉じたところから始める
-                        .id(ask.id)
                     }
                     Spacer(minLength: 20)
                     choices(ask)
@@ -213,7 +203,11 @@ struct RunView: View {
                     guard pull == 0, !moving else { return }
                     if c.text == nil { round.answer(c, to: ask) } else { writing = Writing(ask: ask, choice: c) }
                 } label: {
-                    Text(c.label).multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                    VStack(spacing: 2) {
+                        Text(c.label)
+                        if let e = c.effect { Text(e).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                    .multilineTextAlignment(.center).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.large)

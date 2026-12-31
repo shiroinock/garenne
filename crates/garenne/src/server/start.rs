@@ -154,7 +154,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
                     return t.join(&t2, &id2, true);
                 }
                 if !t.get(&t2).is_some_and(|x| !x.closed && who.leads(x)) {
-                    bail!("呼び手が、もうタスク {t2} のリードでない");
+                    bail!("呼び手が、もうタスク {t2} のタスクリードでない");
                 }
                 t.join(&t2, &id2, false)
             })
@@ -277,7 +277,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         s.started(rec)?;
         // 付けられなくても、記録は残す(このあと、ふつうの道で付け直す)
         if lead_now && let Err(e) = s.set_role(&id_for_role, Some(session::Role::Lead)) {
-            eprintln!("garenne: タスクのリード {id_for_role} に、記録と一緒に役を付けられない: {e:#}");
+            eprintln!("garenne: タスクリード {id_for_role} に、記録と一緒に役を付けられない: {e:#}");
         }
         Ok(())
     })
@@ -384,7 +384,7 @@ async fn check_auth(
         let who = from.as_deref().unwrap_or("人");
         let body = format!("{why}\n(頼んだのは {who}、作業フォルダは {cwd})");
         if let Err(e) = core_notify(core, desk, crate::proto::Kind::Info, body).await {
-            eprintln!("garenne: 立てなかったことを窓口に知らせられない: {e:#}");
+            eprintln!("garenne: 立てなかったことをメインエージェントに知らせられない: {e:#}");
         }
     }
     bail!("{why}")
@@ -465,11 +465,16 @@ pub(super) async fn check_trust(
     let q = with_questions(core, move |q| {
         // 答えをもらったものと、答えを待っているものは、聞き直さない(人やほかのものが取り下げたものは、聞き直す)
         let mine = |q: &&crate::question::Question| q.choices.iter().map(|c| c.label.as_str()).take(2).eq(TRUST_CHOICES);
-        if let Some(old) = q.last_asked(&me, &question).filter(mine).filter(|q| q.answer.is_some() || q.open()) {
+        let old = q.last_asked(&me, &question).filter(mine);
+        // 選ばずに文だけで答えたもの(聞き返した、など)は、許したのでも断ったのでもない。その言葉を添えて、聞き直す
+        let words = old.and_then(|q| q.answer.as_ref()).filter(|a| a.choice == crate::ask::OTHER);
+        if let Some(old) = old.filter(|q| words.is_none() && (q.answer.is_some() || q.open())) {
             return Ok(old.clone());
         }
+        let words = words.map(|a| a.said.as_ref().or(a.text.as_ref()).unwrap_or(&a.label));
+        let again = words.map(|w| format!("前に聞いたときの、あなたの答え:「{w}」\n\n")).unwrap_or_default();
         let background = format!(
-            "Codex は、初めてのフォルダでは「このフォルダを信用しますか」という画面で止まります。いま始めても、その画面を見ている\
+            "{again}Codex は、初めてのフォルダでは「このフォルダを信用しますか」という画面で止まります。いま始めても、その画面を見ている\
              人がいないので、Codex に頼もうとした仕事は、まだ始めていません。\n\n\
              信用すると、次からは聞かれずに始まり、Codex はそのフォルダに置いてある Codex 用の設定も読んで、それに従います。\
              知らない人が書いたコードのフォルダなら、信用しないでください。\n\n\
@@ -478,13 +483,20 @@ pub(super) async fn check_trust(
              答えるまで、この仕事は始まりません。ほかの仕事は進みます。"
         );
         let choices = TRUST_CHOICES.map(String::from);
-        q.add(&me, task, None, &question, Some(background), Some("Codex に頼もうとした仕事".into()), &choices)
+        let effects = [
+            "Codex に頼もうとした仕事を、始められるようになる。Codex は、そのフォルダの Codex 用の設定にも従う",
+            "Codex に頼もうとした仕事は、始まらない",
+        ]
+        .map(String::from);
+        let blocks = Some("Codex に頼もうとした仕事".into());
+        q.add(&me, task, None, &question, (Some(background), None), blocks, &choices, &effects)
     })
     .await?;
     match &q.answer {
         None => bail!(
             "codex を立てなかった。{folder} を、Codex がまだ信用していない(立てると、人が答えるまで確かめの画面で止まる)。\
-             人に聞いた({})。答えが届いたら、もう一度立てる",
+             人に聞いた({})。答えが届いたら、読んでから決める:始めてよいという答えか、聞き返されて説明し終えたときだけ、もう一度立てる。\
+             文で断られたなら、立てない(立てると、また人に聞くことになる)",
             q.id
         ),
         // 人の言葉を信じて立てる(設定は、本体の読まない所にもありうる)

@@ -54,7 +54,7 @@ on_fail = "implement"
 # 組み立てと試験が通ったものだけを確かめる
 [[step]]
 id = "verify"
-label = "実機チェック"
+label = "動作確認"
 kind = "verify"
 tier = "standard"
 on_fail = "implement"

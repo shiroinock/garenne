@@ -239,7 +239,7 @@ enum PicturesTest {
         step(5) { shot(main(), "1-list") }
         step(6) {
             // 質問に書かれた、はじめの画像を押したのと同じこと
-            let all = SessionsModel.shared.asks.flatMap { [$0.background, $0.detail].compactMap { $0 } }.compactMap(PicturedText.make).flatMap(\.pieces)
+            let all = SessionsModel.shared.asks.compactMap(\.background).compactMap(PicturedText.make).flatMap(\.pieces)
             guard let p = all.lazy.compactMap({ p -> Picture? in if case .pictures(let row) = p { row.first } else { nil } }).first else { return check("no-picture", false) }
             PictureRow.open(p)
             step(2) {

@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 // 答え待ちの画面(設計の文書(非公開)の「5. 画面」)。ツールバーの「○ 件が人を待っている」から開き、質問に答える・
@@ -37,7 +36,7 @@ struct AskDraft: Equatable {
         if picked?.key == other { return picked?.text ?? "答え" }
         // 本体が聞いたもの(マージの許しなど)は、文だけでは進まない
         if picked == nil { return ask.from == nil ? "選ばずに書くと、文だけで伝える(許したことにはならない)" : "選ばずに書くと、文だけで答える" }
-        return ask.from == nil ? "リードへのひとこと(任意)" : "ひとこと(任意)"
+        return ask.from == nil ? "タスクリードへのひとこと(任意)" : "ひとこと(任意)"
     }
 
     /// 何も選ばずに書き始めたら、「どれでもない(文で答える)」を選んだことにする
@@ -73,7 +72,7 @@ struct WaitingBadge: View {
         // 出しているあいだは、最後の1件に答えても残す(同じところを押して閉じられるように)
         if n > 0 || !others.isEmpty || state.isOpen {
             Button { AnswerState.shared.toggle() } label: {
-                Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "リードが対応中 \(others.count) 件",
+                Label(n > 0 || others.isEmpty ? "\(n) 件が人を待っている" : "タスクリードが対応中 \(others.count) 件",
                       systemImage: n > 0 ? "hand.raised.fill" : "ellipsis.bubble")
                     .labelStyle(.titleAndIcon)
                     .foregroundStyle(n > 0 ? .orange : .secondary)
@@ -113,9 +112,9 @@ struct AskCard: View {
             Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
             Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if !answersFirst { background }
+            if !later { background }
             Picker("答え", selection: draft.choice) {
-                ForEach(ask.choices, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
+                ForEach(ask.choices, id: \.key) { $0.shown($0.label).tag(String?.some($0.key)) }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
@@ -134,7 +133,7 @@ struct AskCard: View {
                 Text(e).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if answersFirst { background }
+            if later { background }
         }
         .card()
         // 選んだばかりの欄が並んでから移る
@@ -146,33 +145,28 @@ struct AskCard: View {
         })
     }
 
+    /// 短い本文は、答える前に読めるように、いつも先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)
+    private var later: Bool { answersFirst && ask.brief == nil }
+
     @ViewBuilder private var background: some View {
-        if let b = ask.background {
+        if let b = ask.brief ?? ask.background {
             // 知らせの本文と同じに、URL とファイルを押せるようにする
             NoticeBody(text: b, cwd: model.cwd(of: ask))
         }
-        AskDetail(ask: ask, cwd: model.cwd(of: ask))
+        if let d = ask.detail {
+            DisclosureGroup("くわしく") {
+                NoticeBody(text: d, cwd: model.cwd(of: ask)).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 
 }
 
-/// 質問の、開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。別の質問に移ると、閉じたところから始める
-struct AskDetail: View {
-    let ask: Ask
-    let cwd: String?
-    @State private var open = false
-    /// 画面の試しが、開いたところを写すのに使う
-    static let toggled = PassthroughSubject<Void, Never>()
-
-    var body: some View {
-        if let d = ask.detail {
-            DisclosureGroup("詳しく", isExpanded: $open) {
-                NoticeBody(text: d, cwd: cwd).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-            }
-            .foregroundStyle(.secondary)
-            .onChange(of: ask.id) { open = false }
-            .onReceive(Self.toggled) { open.toggle() }
-        }
+extension Choice {
+    /// 案の名前と、選ぶと何が起きるか
+    func shown(_ name: String) -> Text {
+        guard let effect else { return Text(name) }
+        return Text("\(Text(name))\n\(Text(effect).font(.callout).foregroundStyle(.secondary))")
     }
 }
 

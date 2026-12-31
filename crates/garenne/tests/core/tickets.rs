@@ -72,11 +72,11 @@ fn tickets_are_written_picked_given_and_finished() {
     refused(l.cli_as(imp_, &["ticket", "edit", &c, "--title", "書き換え"]), "直せるのは");
     // 先に済ませるものが残っていれば渡せない。渡せるのは人と窓口だけで、理由が要る
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "x"]), "前に済ませるものが残っている");
-    refused(l.cli_as(imp_, &["ticket", "start", &a, "--why", "x"]), "人と窓口だけ");
+    refused(l.cli_as(imp_, &["ticket", "start", &a, "--why", "x"]), "人とメインエージェントだけ");
     refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", " "]), "理由");
 
     // 新しいリードに渡す
-    let task = run(&l, desk_, &["start", &a, "--why", "どのリードとも重ならない"]);
+    let task = run(&l, desk_, &["start", &a, "--why", "どのタスクリードとも重ならない"]);
     let t = task_json(&l, &task);
     let lead = t["lead"].as_str().unwrap().to_string();
     let lead_ = Some(lead.as_str());
@@ -84,7 +84,7 @@ fn tickets_are_written_picked_given_and_finished() {
     assert!(prompt.contains("アルファの説明") && prompt.contains(&format!("garenne ticket done {a}")), "{prompt}");
     let got = ticket(&l, &a);
     assert_eq!(got["state"], "assigned");
-    assert_eq!(got["moves"][0]["why"], "どのリードとも重ならない");
+    assert_eq!(got["moves"][0]["why"], "どのタスクリードとも重ならない");
     assert_eq!(got["moves"][0]["assignee"], serde_json::json!({ "task": task, "lead": lead }));
 
     // 材料:変えているファイル(コミット済みと未コミット)と、抱えているチケット、渡せるもの
@@ -107,7 +107,7 @@ fn tickets_are_written_picked_given_and_finished() {
     // 人向けの出力は、セッションの ID でなく、仕事と役で呼ぶ
     for args in [&["ticket", "leads"][..], &["ticket", "list"], &["ticket", "show", &a]] {
         let out = ok(&l.cli(args));
-        assert!(out.contains("「Alpha」のリード") && !out.contains(&lead), "{out}");
+        assert!(out.contains("「Alpha」のタスクリード") && !out.contains(&lead), "{out}");
     }
 
     // 続けて頼む:知らせで届き、理由が残る
@@ -125,7 +125,7 @@ fn tickets_are_written_picked_given_and_finished() {
     assert!(titles == ["Alpha", "Gamma"] && r["task"]["body"].is_null(), "{r}");
 
     // 済んだと伝えられるのは、担当のリード。先のものが済めば渡せる
-    refused(l.cli_as(imp_, &["ticket", "done", &a]), "担当のタスクのリードだけ");
+    refused(l.cli_as(imp_, &["ticket", "done", &a]), "担当するタスクリードだけ");
     refused(l.cli_as(lead_, &["ticket", "done", &a]), "--why");
     run(&l, lead_, &["done", &a, "--why", "調べて伝えた"]);
     assert_eq!(leads(&l)["ready"][0]["id"], b.as_str());
@@ -136,8 +136,8 @@ fn tickets_are_written_picked_given_and_finished() {
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "急ぎ"]), "上限(1 人)");
     let task2 = run(&l, desk_, &["start", &b, "--why", "急ぎ", "--human", "増やしてよい"]);
     // 担当を変えてよいという言葉だけでは、上限を超えられない
-    let o = l.cli_as(desk_, &["ticket", "start", &c, "--why", "x", "--human", "別のリードに移して"]);
-    refused(o, "担当を外し");
+    let o = l.cli_as(desk_, &["ticket", "start", &c, "--why", "x", "--human", "別のタスクリードに移して"]);
+    refused(o, "タスクリードを外し");
 
     // 担当を変えるのは人が決める。外れたリードにも伝える
     refused(l.cli_as(desk_, &["ticket", "give", &c, "--to", &task2, "--why", "x"]), "--human");
@@ -329,8 +329,8 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"), "{o:?}");
     refused(o, "URL で指す");
     // リードの役だけで、どのタスクのリードでもないセッションは通さない
-    refused(done(&start("lead"), &a, &url(&mine, 1)), "リードだけ");
-    refused(done(&imp, &a, &url(&mine, 1)), "リードだけ");
+    refused(done(&start("lead"), &a, &url(&mine, 1)), "タスクリードだけ");
+    refused(done(&imp, &a, &url(&mine, 1)), "タスクリードだけ");
     assert_eq!(ticket(&l, &a)["state"], "candidate");
 
     ok(&done(&desk, &a, &url(&mine, 1)));
@@ -340,7 +340,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     assert_eq!((&got["state"], &got["moves"][0]["by"]), (&"done".into(), &desk.as_str().into()));
     assert_eq!(got["moves"][0]["by_pr"], serde_json::json!({ "url": url(&mine, 1), "was": "candidate" }));
     let shown = ok(&l.cli(&["ticket", "show", &a]));
-    assert!(shown.contains(&url(&mine, 1)) && shown.contains("窓口が付けた"), "{shown}");
+    assert!(shown.contains(&url(&mine, 1)) && shown.contains("メインエージェントが付けた"), "{shown}");
 
     // 戻すのは人だけ。その前の状態に戻る(もう一度選べば、未着手になる)
     refused(l.cli_as(Some(&desk), &["ticket", "pick", &a]), "--human");
@@ -354,7 +354,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
 
     // 担当がいるものは、担当のリードが伝える
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
-    refused(done(&desk, &b, &url(&mine, 1)), "担当がいる");
+    refused(done(&desk, &b, &url(&mine, 1)), "もうタスクリードに渡してある");
     // 担当を外してから、ほかの PR で済みにしたら、前の担当の仕事とは見ず、その仕事の札も消さない
     ok(&l.cli(&["ticket", "pick", &b]));
     ok(&done(&desk, &b, &url(&mine, 1)));
@@ -609,7 +609,9 @@ fn work_is_linked_to_its_ticket() {
         ok(&o);
         String::from_utf8_lossy(&o.stderr).into_owned()
     };
-    let ask = |more: &[&str]| run(&[&["ask", "どちら", "--choice", "あ", "--choice", "い"], more].concat());
+    let ask = |more: &[&str]| {
+        run(&[&["ask", "どちら", "--option", "あ", "あになる", "--option", "い", "いになる"], more].concat())
+    };
     let tickets = |v: &Value| v.as_array().unwrap().iter().map(|x| x["ticket"].clone()).collect::<Vec<_>>();
     let asks = || tickets(&serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap());
 
@@ -993,6 +995,137 @@ fn a_done_ticket_with_a_later_plan_is_reopened_after_a_crash() {
     until(&l, "戻らない", || ticket(&l, &a)["state"] == "assigned");
 }
 
+/// 公開のリポジトリの「どこでも」のものは、未依頼として残り、手元のリードには渡さず、書くか戻すまで消えない
+#[test]
+fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
+    const CLOUD: &[(&str, &str)] = &[
+        ("GARENNE_CLOUD_POLL_MS", "200"),
+        ("GARENNE_WAKE_GATHER_MS", "700"),
+        ("GARENNE_WAKE_GAP_MS", "0"),
+        ("GARENNE_ROOM_POLL_MS", "0"),
+    ];
+    let mut l = Launcher::with_env(CLOUD);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    git_in(&repo, &["remote", "set-url", "origin", "https://github.com/o/pub.git"]);
+    let private = dir.join("private");
+    git_in(&dir, &["init", "--quiet", "-b", "main", private.to_str().unwrap()]);
+    git_in(&private, &["remote", "add", "origin", "https://github.com/o/priv.git"]);
+    std::fs::write(dir.join("gh-prs/pub"), "PUBLIC\n").unwrap();
+    std::fs::write(dir.join("gh-prs/priv"), "PRIVATE\n").unwrap();
+    let settings = dir.join("config/garenne/cloud.toml");
+    std::fs::write(&settings, "max = 1\n").unwrap();
+    // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
+    fake_mac(&dir, 30.0);
+    let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
+    let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
+    let add = |l: &Launcher, who, repo: &str, args: &[&str]| {
+        ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
+    };
+    let kind = |l: &Launcher, id: &str| ticket(l, id)["stay"]["kind"].as_str().map(String::from);
+    let turn = |l: &Launcher, id: &str| {
+        let c = ticket(l, id)["cloud"].clone();
+        c.is_object() && c["ref"].is_null()
+    };
+    let wakes = |l: &Launcher| {
+        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
+        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+
+    // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
+    refused(
+        l.cli_as(imp_, &["ticket", "add", "X", "--cwd", repo, "--place", "anywhere"]),
+        "人とメインエージェントだけ",
+    );
+    let own = add(&l, imp_, repo, &["Own", "--place", "mac"]);
+    refused(l.cli_as(imp_, &["ticket", "edit", &own, "--place", "undecided"]), "人とメインエージェントだけ");
+    ok(&l.cli_as(imp_, &["ticket", "cancel", &own]));
+
+    let body = "/Users/me/x.md を読む";
+    let a = add(&l, None, repo, &["Alpha", "--place", "anywhere", "--body", body, "--priority", "high"]);
+    let b = add(&l, None, repo, &["Beta", "--place", "anywhere"]);
+    let c = add(&l, None, repo, &["Gamma"]);
+    let d = add(&l, None, private, &["Delta", "--place", "anywhere"]);
+    let e = add(&l, None, repo, &["Eps", "--place", "mac"]);
+    until(&l, "決めない", || turn(&l, &a) && [&b, &c, &d, &e].iter().all(|t| kind(&l, t).is_some()));
+    let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
+    assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
+
+    // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
+    until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
+    let all = wakes(&l).join("\n");
+    assert!(all.contains(&format!("クラウドに未依頼のチケットが 1 件ある({a})")), "{all}");
+    assert!(all.contains(&format!("決まっていないチケットが 1 件ある({c})")), "{all}");
+    assert!(all.contains("始めない:5分の負荷"), "{all}");
+    ok(&l.cli_as(desk_, &["inbox"]));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(wakes(&l).is_empty(), "{:?}", wakes(&l));
+
+    // 未依頼のものは、手元のリードに渡さない
+    let m = leads(&l);
+    assert!(m["ready"].as_array().unwrap().iter().all(|t| t["id"] != a.as_str()), "{m}");
+    assert_eq!(m["cloud"][0]["id"], a.as_str());
+    refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "クラウドに未依頼");
+    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに未依頼");
+
+    // 頼む文。未依頼でないものの文は出さない
+    let o = l.cli_as(desk_, &["ticket", "cloud", &a]);
+    let text = ok(&o);
+    assert!(text.contains(body) && text.contains(&format!("o/cloud-{a}")) && text.contains("マージしない"), "{text}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("/Users/me/x.md"), "{o:?}");
+    refused(l.cli_as(desk_, &["ticket", "cloud", &d]), "公開のものしか渡せない");
+
+    // 過ぎたら、1度だけ知らせ直し、doctor にも出す。本体を立て直しても、未依頼のまま残る
+    std::fs::write(&settings, "max = 1\nremind_minutes = 0\n").unwrap();
+    l.crash();
+    l.restart_with(CLOUD);
+    until(&l, "知らせ直さない", || wakes(&l).iter().any(|w| w.contains("過ぎている")));
+    ok(&l.cli_as(desk_, &["inbox"]));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(wakes(&l).iter().all(|w| !w.contains("過ぎている")), "{:?}", wakes(&l));
+    assert!(turn(&l, &a));
+    let r: Value = serde_json::from_str(&ok(&l.cli(&["doctor", "--json"]))).unwrap();
+    assert_eq!((&r["cloud"][0]["ticket"], r["cloud"].as_array().unwrap().len()), (&a.as_str().into(), 1), "{r}");
+    std::fs::write(&settings, "max = 1\n").unwrap();
+
+    // 書いたら、未依頼でなくなるが、手元には渡さず、上限にも数える。書けるのは人と窓口だけ
+    let sent = ["ticket", "cloud", &a, "--sent", "session_1", "--branch", "o/x"];
+    refused(l.cli_as(imp_, &sent), "人とメインエージェントだけ");
+    ok(&l.cli_as(desk_, &sent));
+    let got = ticket(&l, &a);
+    assert_eq!((&got["cloud"]["ref"], &got["cloud"]["branch"]), (&"session_1".into(), &"o/x".into()));
+    assert!(ok(&l.cli(&["ticket", "list"])).contains("クラウドに依頼済み:session_1"));
+    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに依頼済み");
+    // 候補に戻して選び直しても、二重に渡さない
+    ok(&l.cli(&["ticket", "unpick", &a]));
+    ok(&l.cli(&["ticket", "pick", &a]));
+    refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに依頼済み");
+    assert_eq!(kind(&l, &b).as_deref(), Some("full"));
+
+    // 手元に戻すと、渡せるようになり、すぐにはまた未依頼にしない。空いた分は、次のものが未依頼になる
+    ok(&l.cli_as(desk_, &["ticket", "cloud", &a, "--back", "--why", "手元で見たい"]));
+    until(&l, "次が未依頼にならない", || turn(&l, &b));
+    assert_eq!(kind(&l, &a).as_deref(), Some("returned"));
+    assert!(leads(&l)["ready"].as_array().unwrap().iter().any(|t| t["id"] == a.as_str()));
+    // 当てはまらなくなった未依頼のものは、本体が取りやめる
+    ok(&l.cli_as(desk_, &["ticket", "edit", &b, "--place", "mac"]));
+    assert!(ticket(&l, &b)["cloud"].is_null());
+
+    // 出した・出さなかった・取りやめたことが、時刻とわけ付きで残る
+    let log = std::fs::read_to_string(dir.join("data/tickets.jsonl")).unwrap();
+    let did: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let of = |id: &str, what: &str| {
+        let of = did.iter().filter(|v| v["id"] == id && v["cloud"]["did"] == what);
+        of.map(|v| (v["at_ms"].clone(), v["cloud"].clone())).collect::<Vec<_>>()
+    };
+    assert!(of(&a, "turn")[0].0.is_u64() && of(&a, "turn")[0].1["ran"]["why"].is_string());
+    assert_eq!((of(&a, "sent").len(), &of(&a, "back")[0].1["why"]), (1, &"手元で見たい".into()));
+    assert_eq!((of(&d, "stay").len(), &of(&d, "stay")[0].1["stay"]["kind"]), (1, &"private".into()), "{log}");
+    assert_eq!(of(&b, "back")[0].1["by"], desk.as_str());
+}
+
 #[test]
 fn starting_a_ticket_says_it_has_not_begun_yet() {
     let l = Launcher::new();
@@ -1007,6 +1140,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせを置く"), "{said}");
     // どの一覧でも、始まったとは言わない
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    assert!(ok(&l.cli(&["sessions"])).lines().any(|l| l.split_whitespace().any(|w| w == lead)), "{lead}");
     let v = &leads(&l)["tasks"][0];
     assert_eq!((&v["stage"], &v["free"]), (&"spawned".into(), &false.into()), "{v}");
     assert!(ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
@@ -1026,11 +1160,13 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let got = unread(&l, &desk);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(
-        got[0]["body"].as_str().unwrap().contains("「Alpha」のリードが、最初の頼みを受け取って始まった"),
+        got[0]["body"].as_str().unwrap().contains("「Alpha」のタスクリードが、最初の頼みを受け取って始まった"),
         "{got:?}"
     );
     let lead_of = |t: &str| leads(&l)["tasks"].as_array().unwrap().iter().find(|v| v["task"] == t).unwrap().clone();
     assert!(lead_of(&task)["stage"].is_null());
     assert!(task_json(&l, &task)["lead_stage"].is_null());
+    // scripts/verify.sh は、ここから担当の ID を読む。始まる前も後も、ID だけが入っている
+    assert_eq!(task_json(&l, &task)["lead"], lead);
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }

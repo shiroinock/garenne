@@ -111,7 +111,7 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     let ask = |n: u32| format!("{id}/flow-{n}");
     // 上限まで落ちたものは、人が決める。代わりに答えるなら、人に言われたことを添えるよう案内する
     assert!(
-        got.contains("「流れ」の変更で、自動の検査に2回通りませんでした。このまま進めますか?")
+        got.contains("「流れ」の変更で、自動の検査に2回失敗しました。このまま進めますか?")
             && got.contains("人が決める")
             && got.contains(&format!("garenne answer {} retry --human", ask(1))),
         "{got}"
@@ -128,25 +128,24 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask(1), "手元では直せない"]));
     let asks = screen.asks_until("上限の質問", |a| a.len() == 1);
     assert_eq!((asks[0]["id"].as_str(), asks[0]["human"].as_bool()), (Some(ask(1).as_str()), Some(true)), "{asks:?}");
-    // 題と選択肢だけで、何を決めるのかが分かる。ワークフローの名前は出さず、コマンドは「詳しく」にまとめる
+    // 題と選択肢だけで、何を決めるのかが分かる。ワークフローの名前は出さず、コマンドは「くわしく」にまとめる
     let labels: Vec<_> = asks[0]["choices"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
     assert_eq!(
         labels,
-        [
-            "もう一度、自動の検査を実行する",
-            "自動の検査に失敗したまま、ここで終わりにする",
-            "ここで作業を止める(書いたコードは残る。続きは進まない)",
-            "どれでもない(文で答える)"
-        ]
+        ["もう一度、自動の検査を実行する", "このまま進める", "ここで作業を止める", "どれでもない(文で答える)"]
     );
-    let (why, detail) = (asks[0]["background"].as_str().unwrap(), asks[0]["detail"].as_str().unwrap());
+    assert_eq!(asks[0]["choices"][1]["effect"], "自動の検査に失敗したまま、ここで終わりにする");
+    let (why, detail) = (asks[0]["brief"].as_str().unwrap(), asks[0]["detail"].as_str().unwrap());
     assert!(
         detail.contains("終了コード 1")
-            && why.contains("自動の検査に2回通りませんでした")
+            && why.contains("自動の検査に2回失敗しました")
             && !why.contains("garenne task")
             && !why.contains("mini"),
         "{why}"
     );
+    // 短い本文を知らない画面には、全部を渡す
+    let all = asks[0]["background"].as_str().unwrap();
+    assert!(all.contains(why) && all.contains(detail) && all.contains("書いたコードは残る"), "{all}");
     assert!(detail.contains("garenne task flow log 4"), "{detail}");
     // CLI からは、リードも、セッションの外からも、人に言われたことを添えなければ、どの道でも答えられない
     for from in [Some(lead.as_str()), None] {
@@ -187,7 +186,7 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     // 直せば進むだけのもの(上限でないもの)は、人には出さず、リードが片付ける
     screen.asks_until("人への質問が消える", |a| a.is_empty());
     let all = ok(&l.cli(&["asks"]));
-    assert!(all.contains("「リードの対応」を待っている") && all.contains(&ask(2)), "{all}");
+    assert!(all.contains("「タスクリードの対応」を待っている") && all.contains(&ask(2)), "{all}");
     // 前に聞いたことへの遅れた答えは、今聞いていることに当てない
     assert!(err(l.cli_as(Some(&lead), &["answer", &ask(1), "stop"])).contains("聞いていない"));
     ok(&l.cli_as(Some(&lead), &["answer", &ask(2), "retry"]));
@@ -550,10 +549,10 @@ implement.light = { agent = "codex", model = "gpt-x" }
         if got.contains("段 impl の番") {
             break got;
         }
-        assert!(Instant::now() < until, "窓口に知らせ直さない: {got}");
+        assert!(Instant::now() < until, "メインエージェントに知らせ直さない: {got}");
         std::thread::sleep(Duration::from_millis(100));
     };
-    assert!(got.contains("codex(モデル gpt-x)に当たる") && got.contains("立てるのはタスクのリード"), "{got}");
+    assert!(got.contains("codex(モデル gpt-x)に当たる") && got.contains("立てるのはタスクリード"), "{got}");
     assert!(!got.contains("garenne start"), "{got}");
 }
 
@@ -891,7 +890,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let got = inbox();
     assert!(
         got.contains("- unverified を見た")
-            && got.contains("実機チェックの1件を確かめられませんでした。このまま進めますか?")
+            && got.contains("動作確認の1件を確かめられませんでした。このまま進めますか?")
             && got.contains(&format!("garenne task raise {id}/flow-")),
         "{got}"
     );
@@ -909,9 +908,12 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     let detail = asks[0]["detail"].as_str().unwrap();
     assert!(asks[0]["stuck"] == true && asks[0]["id"] == two.as_str(), "{asks}");
-    assert!(detail.contains("リードか窓口の見立て") && detail.contains("進めてよいと思う"), "{asks}");
-    // リードの文が何を書いても、確かめられなかったことは、開かなくても見える
-    assert_eq!(asks[0]["background"], "ボタンの色を変えました。\n\n記録:実機チェックの1件を確かめられませんでした。");
+    assert!(
+        detail.contains("タスクリードかメインエージェントの見立て") && detail.contains("進めてよいと思う"),
+        "{asks}"
+    );
+    // タスクリードの文が何を書いても、確かめられなかったことは、開かなくても見える
+    assert_eq!(asks[0]["brief"], "ボタンの色を変えました。\n\n記録:動作確認の1件を確かめられませんでした。");
     assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
@@ -944,7 +946,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let f = asked(2);
     let reason = f["status"]["reason"].as_str().unwrap();
     assert!(f["runs"][1]["result"] == "void" && reason.contains("設定 remote.other.url"), "{f}");
-    assert!(reason.contains("窓口に伝えた") && flow(&["log", "10"]).contains("[通った]"), "{f}");
+    assert!(reason.contains("メインエージェントに伝えた") && flow(&["log", "10"]).contains("[通った]"), "{f}");
     let told = inbox_json(&l.core, &desk).iter().map(|n| n["body"].to_string()).collect::<String>();
     assert!(told.contains("remote.other.url") && !told.contains("/tmp/x"), "{told}");
     assert!(std::fs::read_to_string(&shared).unwrap().contains("/tmp/x"), "本体が戻した");
@@ -1000,9 +1002,16 @@ fn the_screen_shows_what_a_task_was_asked_and_did() {
     let r = s.ask(json!({"op": "task", "task": id}));
     let t = &r["task"];
     assert_eq!((&t["title"], &t["by"], &t["closed"]), (&"流れ".into(), &"人".into(), &false.into()), "{r}");
-    assert_eq!((&t["decisions"][0]["title"], &t["decisions"][0]["by"]), (&"決めた".into(), &"リード".into()), "{r}");
+    assert_eq!(
+        (&t["decisions"][0]["title"], &t["decisions"][0]["by"]),
+        (&"決めた".into(), &"タスクリード".into()),
+        "{r}"
+    );
     let reports = t["reports"].as_array().unwrap();
-    assert!(reports.len() == 1 && reports[0]["body"] == "撮った: /tmp/x.png" && reports[0]["by"] == "リード", "{r}");
+    assert!(
+        reports.len() == 1 && reports[0]["body"] == "撮った: /tmp/x.png" && reports[0]["by"] == "タスクリード",
+        "{r}"
+    );
     let ver = &t["runs"][1];
     assert_eq!((&ver["name"], &ver["result"]), (&"動かす".into(), &"passed".into()), "{r}");
     assert!(ver["started_ms"].is_u64() && ver["ended_ms"].is_u64(), "{r}");
@@ -1900,7 +1909,7 @@ fn a_later_word_takes_the_consent_back() {
 /// (何をしたら取り消すかの場合分けは recall.rs の試験。ここは、質問への答えとチケットの頼みの、2つのつなぎを見る)
 #[test]
 fn what_the_human_does_while_waiting_takes_the_consent_back() {
-    for what in ["ほかの仕事の担当の質問に答えた", "チケットを取りやめた"] {
+    for what in ["ほかの仕事のタスクリードの質問に答えた", "チケットを取りやめた"] {
         let l = Launcher::with_env(FAST);
         let ticket = std::cell::RefCell::new(String::new());
         let (id, _, dir) = merge_task_after(&l, "", |id, _| {
@@ -1914,10 +1923,12 @@ fn what_the_human_does_while_waiting_takes_the_consent_back() {
         let ask = [
             "ask",
             "このままマージしてよいですか",
-            "--choice",
+            "--option",
             "よい",
-            "--choice",
+            "よいになる",
+            "--option",
             "まだマージしない",
+            "まだマージしないになる",
             "--background",
             "x",
         ];
@@ -1988,7 +1999,7 @@ fn a_refused_act_keeps_the_consent() {
     });
     let ticket = ticket.into_inner();
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge");
-    let ask = ["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"];
+    let ask = ["ask", "どちら", "--option", "A", "Aになる", "--option", "B", "Bになる", "--background", "x"];
     let q = ok(&l.cli_as(Some(&lead), &ask)).trim().to_string();
     std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
@@ -2034,7 +2045,10 @@ fn approving_and_merging_at_once_shows_the_same_list() {
         let slot = PathBuf::from(task_json(&l, id)["worktree"].as_str().unwrap());
         std::fs::create_dir_all(slot.join(".github/workflows")).unwrap();
         commit(&slot, ".github/workflows/x.yml");
-        let q = ok(&l.cli_as(Some(lead), &["ask", "どちら", "--choice", "A", "--choice", "B", "--background", "x"]));
+        let q = ok(&l.cli_as(
+            Some(lead),
+            &["ask", "どちら", "--option", "A", "Aになる", "--option", "B", "Bになる", "--background", "x"],
+        ));
         pick_on_screen(&l, q.trim(), "2");
     });
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "policy");
@@ -2076,7 +2090,7 @@ fn merging_waits_for_the_human() {
     let f = wait_flow(&l, &id, |f| f["status"]["consent"] == "merge" && f["status"]["told"] == true);
     let ask = format!("{id}/flow-{}", f["asked"]);
     let no = l.cli_as(Some(&lead), &["answer", &ask, "allow", "--human", "マージして"]);
-    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("窓口だけ"), "{no:?}");
+    assert!(!no.status.success() && String::from_utf8_lossy(&no.stderr).contains("メインエージェントだけ"), "{no:?}");
     ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
     assert!(!l.cli(&["answer", &ask, "allow", "--human", "マージして"]).status.success());
     std::thread::sleep(Duration::from_millis(500));
@@ -2094,7 +2108,7 @@ fn merging_waits_for_the_human() {
     let head = f["runs"][0]["head"].as_str().unwrap();
     // 聞く前に、何が通ったかを出す
     assert!(question.contains("「流れ」の変更を、マージしてよいですか?"), "{question}");
-    assert!(question.contains("通ったもの:レビュー・CI"), "{question}");
+    assert!(question.contains("成功したもの:レビュー・CI"), "{question}");
     assert_eq!(merges.lines().count(), 1);
     assert!(merges.contains("--merge --match-head-commit ") && merges.trim_end().ends_with(head), "{merges}");
     let last = f["runs"].as_array().unwrap().last().unwrap().clone();
@@ -2134,7 +2148,7 @@ fn the_desk_retries_a_fixed_step_without_asking_the_human() {
     screen.asks_until("引っ込んだ質問", |a| a.is_empty());
     let until = Instant::now() + Duration::from_secs(30);
     while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains(&format!("garenne answer {ask} retry`")) {
-        assert!(Instant::now() < until, "窓口に聞かない");
+        assert!(Instant::now() < until, "メインエージェントに聞かない");
         std::thread::sleep(Duration::from_millis(100));
     }
     refused(&lead, "retry");
@@ -2283,7 +2297,7 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     let until = Instant::now() + Duration::from_secs(30);
     while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("コミットしていない変更が残っている")
     {
-        assert!(Instant::now() < until, "窓口に知らせない");
+        assert!(Instant::now() < until, "メインエージェントに知らせない");
         std::thread::sleep(Duration::from_millis(100));
     }
     std::fs::remove_file(slot.join("wip.txt")).unwrap();
@@ -2304,7 +2318,7 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     assert!(shown(&l).is_empty());
     let until = Instant::now() + Duration::from_secs(30);
     while asked() == before {
-        assert!(Instant::now() < until, "足した直しを、窓口に聞かない");
+        assert!(Instant::now() < until, "足した直しを、メインエージェントに聞かない");
         std::thread::sleep(Duration::from_millis(100));
     }
     std::fs::write(slot.join("wip.txt"), "x").unwrap();
@@ -2404,12 +2418,12 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
         all.into_iter().filter(|n| n["body"].as_str().is_some_and(|b| b.contains(&want))).collect()
     };
     while nudge().is_empty() {
-        assert!(Instant::now() < until, "窓口を起こさない");
+        assert!(Instant::now() < until, "メインエージェントを起こさない");
         std::thread::sleep(Duration::from_millis(100));
     }
     // ふつうの知らせでは起きない
     assert_eq!(nudge()[0]["kind"], "question");
-    assert!(shown(&l).is_empty(), "窓口より先に人に出した");
+    assert!(shown(&l).is_empty(), "メインエージェントより先に人に出した");
     screen.asks_until("人への質問", |a| a.len() == 1);
 }
 
@@ -2486,7 +2500,7 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
     let body = a["background"].as_str().unwrap();
     assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n記録:自動の検査に"), "{body}");
     assert!(a["detail"].as_str().unwrap().contains("止まったわけ:"), "{a}");
-    assert_eq!(a["choices"][1]["label"], "自動の検査に失敗したまま、ここで終わりにする");
+    assert_eq!(a["choices"][1]["effect"], "自動の検査に失敗したまま、ここで終わりにする");
 
     // だれも書かず、動きもしなければ、本体の文で出す。画面にも、そのときに流す
     let l = Launcher::with_env(&[
@@ -2527,7 +2541,7 @@ fn a_stop_nobody_can_fix_is_shown_to_the_human() {
         if got.contains("/flow-") {
             break got;
         }
-        assert!(Instant::now() < until, "窓口に知らせ直さない");
+        assert!(Instant::now() < until, "メインエージェントに知らせ直さない");
         std::thread::sleep(Duration::from_millis(100));
     };
     assert!(told.contains("もう上げてある") && told.contains("人の画面には出さない"), "{told}");
@@ -2620,7 +2634,7 @@ fn a_waited_merge_is_not_automatic_and_the_desk_hears_of_long_waits() {
     assert!(all.contains("先に見た") && !all.contains("今の commit では確かめていない"), "{all}");
     let until = Instant::now() + Duration::from_secs(30);
     while !ok(&l.cli_as(Some(&desk), &["inbox", "--peek"])).contains("「スクショの確認」を") {
-        assert!(Instant::now() < until, "窓口に知らせない");
+        assert!(Instant::now() < until, "メインエージェントに知らせない");
         std::thread::sleep(Duration::from_millis(100));
     }
     ok(&l.cli(&["answer", &format!("{id}/flow-{}", f["asked"]), "allow"]));
@@ -2745,7 +2759,10 @@ fn what_a_lead_waits_for_is_recorded() {
     waits(serde_json::json!(["merge"]));
     let ready: Vec<_> = lines().into_iter().filter(|v| v["t"] == "ready").collect();
     assert_eq!((ready.len(), &ready[0]["n"]), (1, &1.into()));
-    let q = ok(&l.cli_as(Some(&lead), &["ask", "どちら", "--choice", "a", "--choice", "b", "--background", "x"]));
+    let q = ok(&l.cli_as(
+        Some(&lead),
+        &["ask", "どちら", "--option", "a", "aになる", "--option", "b", "bになる", "--background", "x"],
+    ));
     waits(serde_json::json!(["merge", "human"]));
     ok(&l.cli_as(Some(&lead), &["ask", "--withdraw", q.trim()]));
     waits(serde_json::json!(["merge"]));
@@ -2769,12 +2786,13 @@ fn a_waiting_lead_takes_one_more_ticket() {
         assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains(why), "{o:?}");
     };
     // リードでないもの・候補は断る
-    refused(l.cli(&["ticket", "take", &first, "--why", "x"]), "リードだけ");
+    refused(l.cli(&["ticket", "take", &first, "--why", "x"]), "タスクリードだけ");
     let idea = ok(&l.cli_at(&slot, Some(&lead), &["ticket", "add", "候補", "--cwd", &repo], &[])).trim().to_string();
     refused(take(&idea), "未着手のチケットだけ");
     // 窓口が書いたものも、人の言葉が無ければ候補なので断る
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let from_desk = ok(&l.cli_as(Some(&desk), &["ticket", "add", "窓口の案", "--cwd", &repo])).trim().to_string();
+    let from_desk =
+        ok(&l.cli_as(Some(&desk), &["ticket", "add", "メインエージェントの案", "--cwd", &repo])).trim().to_string();
     refused(take(&from_desk), "未着手のチケットだけ");
     // リードは増えないので、上限には自分を数えず、列の待ちと負荷も見ない。メモリに余裕が無ければ断る
     std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
@@ -2784,7 +2802,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
     std::fs::write(&mac, busy.replace("\"free\":", "\"free\":3, \"had\":")).unwrap();
     let o = take(&first);
     let said = String::from_utf8_lossy(&o.stderr).into_owned();
-    assert!(!said.contains("負荷") && !said.contains("リードを始めない"), "{said}");
+    assert!(!said.contains("負荷") && !said.contains("タスクリードを始めない"), "{said}");
     refused(o, "いまは2つ目を始めない:空きメモリが 3%");
     std::fs::write(&mac, busy).unwrap();
     // 重い処理を1つ流し、2つ待たせる
@@ -2834,7 +2852,7 @@ fn a_waiting_lead_takes_one_more_ticket() {
     ok(&o);
     // どちらとして扱ったかを出す(シェルが元のフォルダに戻っていても、気付けるように)
     assert!(String::from_utf8_lossy(&o.stderr).contains("「Beta」のこととして扱った"), "{o:?}");
-    let o = l.cli_at(&slot, Some(&lead), &["ask", "x", "--choice", "a", "--choice", "b"], &[]);
+    let o = l.cli_at(&slot, Some(&lead), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる"], &[]);
     assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("タスク {a}「")), "{o:?}");
     assert_eq!(task_json(&l, &b)["prs"][0]["title"], "B の PR");
 
