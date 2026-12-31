@@ -7,7 +7,7 @@ struct SkillPageTests {
         SkillPage(s, count: 5, since: "12月31日", trouble: trouble)
     }
 
-    @Test func the_toolbar_shows_only_when_there_is_something_to_do() {
+    @Test func toolbarButtonShowsOnlyWhenThereIsSomethingToDo() {
         #expect(SkillPage.State.allCases.filter { page($0).badge == nil } == [.latest])
     }
 
@@ -25,5 +25,23 @@ struct SkillPageTests {
         let d = page(.broken, trouble: "場所が無い").detail
         #expect(d.contains("インストールし直すと直る") && d.hasSuffix("\n場所が無い"))
         #expect(!page(.broken).detail.hasSuffix("\n"))
+    }
+
+    @Test func screenListsWhatIsInstalledAndWhere() {
+        let skill = SkillList.Row(title: "許可を聞く", about: "マージの前に使う", roles: "メインエージェント")
+        let command = SkillList.Row(title: "garenne のコマンド", about: "hook を動かす", path: "/bin/garenne")
+        func list(_ version: String?, _ path: String?) -> SkillList {
+            SkillList(version: version, bundled: "bbb", path: path, skills: [skill], always: [command])
+        }
+        // 入っていれば、場所とバージョンが先に出る
+        let latest = list("bbb", "/presets/bbb")
+        #expect(latest.skills.map(\.title) == ["入っている場所", "許可を聞く"])
+        #expect(latest.skills[0].path == "/presets/bbb" && latest.skills[0].about == "バージョン bbb")
+        #expect(latest.skills[1] == skill && latest.always == [command])
+        // 更新があれば、どちらのバージョンも分かる
+        let old = list("aaa", "/presets/aaa").skills[0].about
+        #expect(old.contains("aaa") && old.contains("bbb"))
+        // 入っていなければ、インストールすると入るものだけ
+        #expect(list(nil, nil).skills == [skill])
     }
 }

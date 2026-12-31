@@ -411,9 +411,9 @@ fn role_text_and_skills_do_not_repeat_a_sentence() {
     }
 }
 
-/// 画面から入れる・更新があると分かる・外す。渡せないときは、わけが出る
+/// 画面に、何がどこに入っているかと、することの有無(未インストール・更新あり・渡せない)が届き、画面から入れて外せる
 #[test]
-fn the_screen_installs_updates_and_removes() {
+fn the_screen_is_told_what_is_installed_and_what_to_do() {
     let l = Launcher::new();
     let mut s = Screen::subscribed(&l.core.dir);
     let mut ask = |op: &str| {
@@ -436,6 +436,15 @@ fn the_screen_installs_updates_and_removes() {
     assert_eq!((v["state"].as_str(), &v["version"]), (Some("latest"), &v["bundled"]));
     assert!(v["installed_ms"].as_u64().unwrap() > 0);
     assert!(!handed(&start(&l, "claude", "lead").1).is_empty());
+    // 入っているものと、アプリにあるものが違えば、更新がある
+    let list = Path::new(v["path"].as_str().unwrap()).join("preset.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.replace(v["version"].as_str().unwrap(), "000000000000")).unwrap();
+    let old = ask("skills");
+    assert_eq!((old["state"].as_str(), old["version"].as_str()), (Some("outdated"), Some("000000000000")), "{old}");
+    assert_eq!((&old["bundled"], &old["path"]), (&v["bundled"], &v["path"]));
+    let v = ask("skills_install");
+    assert_eq!((v["state"].as_str(), &v["version"]), (Some("latest"), &v["bundled"]));
     std::fs::remove_dir_all(v["path"].as_str().unwrap()).unwrap();
     let v = ask("skills");
     assert!(v["state"] == "broken" && v["trouble"].as_str().unwrap().contains("無い"), "{v}");

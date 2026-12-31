@@ -78,6 +78,12 @@ extension SkillsView {
         }
         return SkillPage(s, count: skills.count, since: installedMs.map(Self.day), trouble: trouble)
     }
+
+    var list: SkillList {
+        SkillList(version: version, bundled: bundled, path: path,
+                  skills: skills.map { .init(title: $0.title, about: $0.about, roles: $0.roles) },
+                  always: always.map { .init(title: $0.title, about: $0.about, path: $0.path) })
+    }
 }
 
 /// することがあるときだけ、ツールバーに出す
@@ -103,7 +109,7 @@ struct SkillsWindow: View {
     var body: some View {
         Form {
             if let v = state.view {
-                let page = v.page
+                let (page, list) = (v.page, v.list)
                 Section {
                     LabeledContent {
                         Button(page.button) { state.act(page.act) }
@@ -118,18 +124,10 @@ struct SkillsWindow: View {
                     }
                 }
                 Section("skill") {
-                    if let p = v.path { PlaceRow(title: page.place, path: p) }
-                    ForEach(v.skills, id: \.title) { s in
-                        LabeledContent {
-                            Text(s.roles)
-                        } label: {
-                            Text(s.title)
-                            Text(s.about)
-                        }
-                    }
+                    ForEach(list.skills) { RowView(row: $0) }
                 }
                 Section {
-                    ForEach(v.always, id: \.title) { a in PlaceRow(title: a.title, about: a.about, path: a.path) }
+                    ForEach(list.always) { RowView(row: $0) }
                 } header: {
                     Text("いつも入っているもの")
                 } footer: {
@@ -146,20 +144,23 @@ struct SkillsWindow: View {
     }
 }
 
-/// 名前と場所。Finder で開ける
-private struct PlaceRow: View {
-    let title: String
-    var about: String?
-    let path: String
+/// 名前・説明・渡るロールか場所。場所は Finder で開ける
+private struct RowView: View {
+    let row: SkillList.Row
 
     var body: some View {
         LabeledContent {
-            Button("Finder で表示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+            if let roles = row.roles { Text(roles) }
+            if let path = row.path {
+                Button("Finder で表示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+            }
         } label: {
-            Text(title)
-            if let about { Text(about) }
-            Text((path as NSString).abbreviatingWithTildeInPath).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-                .textSelection(.enabled).help(path)
+            Text(row.title)
+            Text(row.about)
+            if let path = row.path {
+                Text((path as NSString).abbreviatingWithTildeInPath).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                    .textSelection(.enabled).help(path)
+            }
         }
     }
 }
