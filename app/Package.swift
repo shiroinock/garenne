@@ -6,6 +6,8 @@ import PackageDescription
 let package = Package(
     name: "Garenne",
     platforms: [.macOS("26.0")],
+    // アプリには繋がず、scripts/verify.sh app が、試しのアプリにだけ読み込ませる
+    products: [.library(name: "hush", type: .dynamic, targets: ["Hush"])],
     targets: [
         .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework"),
         // 自分の窓を画像にする部品。garenne のことは知らない。中身はデバッグのビルドにだけ入る
@@ -16,7 +18,11 @@ let package = Package(
         .target(name: "PictureFit"),
         // 裏にいるかを、外から見張る道具(scripts/verify.sh app が使う)
         .executableTarget(name: "trialwatch"),
-        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage", "PictureFit"]),
+        // 試しのアプリに、macOS の警告音を鳴らさせない部品
+        .target(name: "Hush", linkerSettings: [.linkedFramework("AudioToolbox")]),
+        // Hush の試験が動かす、警告音の鳴ることだけをするもの
+        .executableTarget(name: "hushcheck", dependencies: ["Backstage"]),
+        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage", "hushcheck", "PictureFit"]),
         .executableTarget(
             name: "Garenne",
             dependencies: ["GhosttyKit", "WindowShot", "Backstage", "PictureFit"],
