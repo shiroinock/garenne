@@ -326,6 +326,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 visible_line(&t.title),
                 visible(&t.branch)
             );
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible_line(h));
+            }
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {
