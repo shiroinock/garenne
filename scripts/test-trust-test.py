@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """`scripts/test-trust.py` の判定を確かめる。`nix flake check` の中で流れる(flake.nix の checks.test-trust)"""
 
+import contextlib
 import importlib.util
+import io
 import json
 import pathlib
 import sys
@@ -38,7 +40,7 @@ def runs(*logs):
         out = []
         for i, (tree, text) in enumerate(logs):
             (d / f"{i}.log").write_text(text)
-            how = "failure" if "FAILED" in text else "success"
+            how = "failure" if "FAILED" in text or "error:" in text else "success"
             out.append(
                 {"id": f"{i}/1", "kind": "main", "system": "x86_64-linux", "tree": tree, "conclusion": how, "log": f"{i}.log"}
             )
@@ -100,11 +102,99 @@ class Trust(unittest.TestCase):
 
     def a_log_cut_because_the_other_package_did_not_build_is_read(self):
         whole = ci_log(a="ok", b="ok")
-        cut = whole[: whole.index("test b")] + "2026-12-30T18:11:25Z garenne> error: could not compile `garenne` (lib)\n"
+        cut = "".join(whole.splitlines(True)[:3]) + "2026-12-30T18:11:25Z garenne-pty> error: could not compile `garenne-pty` (lib)\n"
         self.assertIsNone(trust.read_log(cut, "failure").why)
         # 通った回や、わけの無い切れ方(時間切れなど)は、読めたことにしない
         self.assertIsNotNone(trust.read_log(cut, "success").why)
         self.assertIsNotNone(trust.read_log(whole[: whole.index("test b")], "failure").why)
+
+    def a_failure_whose_reason_is_not_in_the_log_is_unknown(self):
+        whole = ci_log(a="FAILED", b="FAILED", c="ok")
+        for name, text in [
+            ("始まったところで切れた", "running 3 tests\n"),
+            ("わけが無い", "##[error]Process completed with exit code 1.\n"),
+            ("落ちたテストの行が1つ足りない", "".join(x for x in whole.splitlines(True) if "test b" not in x)),
+            ("落ちたテストのあるパッケージが、途中で切れた", whole[: whole.index("test c")]),
+        ]:
+            with self.subTest(name):
+                self.assertIsNotNone(trust.read_log(text, "failure").why)
+        self.assertIsNone(trust.read_log(whole, "failure").why)
+        # 別の検査が落ちて止められたのなら、切れていて正しい
+        stopped = whole[: whole.index("test a")] + "error: Cannot build '/nix/store/abc-garenne-spec.drv'.\n"
+        self.assertIsNone(trust.read_log(stopped, "failure").why)
+        own = stopped.replace("garenne-spec", "garenne-0.1.0")
+        self.assertIsNotNone(trust.read_log(own, "failure").why)
+
+    def a_retry_in_one_log_does_not_hide_the_first_failure(self):
+        for text in [ci_log(b="FAILED") + ci_log(b="ok"), ci_log(b="ok") + ci_log(b="FAILED")]:
+            log = trust.read_log(text, "success")
+            self.assertEqual(log.tests, {"core(tests/core/main.rs)::b": "fail"})
+            self.assertIsNotNone(log.why)
+
+    def only_the_same_kind_of_machine_is_compared(self):
+        both = runs(("t1", ci_log(a="ok")), ("t1", ci_log(a="FAILED")))
+        self.assertEqual(len(trust.measure(both, NONE, None)["flaky"]), 1)
+        both[1][0]["system"] = "aarch64-darwin"
+        self.assertEqual(trust.measure(both, NONE, None)["flaky"], [])
+
+    def repeats_are_counted_by_the_smallest_group_of_the_same_code(self):
+        def repeated(*logs):
+            out = runs(*logs)
+            for r, _ in out:
+                r["kind"] = "repeat"
+            return trust.measure(out, NONE, None)["numbers"]
+
+        good, bad = ("t1", ci_log(a="ok")), ("t1", ci_log(a="FAILED"))
+        n = repeated(good, good, good, bad)
+        self.assertEqual((n["repeats"]["value"], n["repeat_red_rate"]["value"]), (4, 0.25))
+        self.assertEqual(repeated(good, good, good, ("t2", good[1]))["repeats"]["value"], 1)
+        # 1つでも読めなければ、回数も時間も言わない
+        n = repeated(good, good, ("t1", ""))
+        self.assertEqual([n[k]["value"] for k in ("repeats", "repeat_red_rate", "slowest_suite_s")], [None] * 3)
+        # テストが始まる前に落ちた回も、落ちた回
+        out = runs(good, ("t1", "error: could not compile `garenne` (lib)\n"))
+        for r, _ in out:
+            r["kind"] = "repeat"
+        self.assertEqual(trust.measure(out, NONE, None)["numbers"]["repeat_red_rate"]["value"], 0.5)
+
+    def fetch_takes_every_finished_job(self):
+        """やり直す前の失敗・止めた回の中の失敗・アプリのジョブ・2ページ目を取り落とさない"""
+        run = lambda i, how, at="2026-12-30T00:00:00Z": {"id": i, "conclusion": how, "created_at": at}  # noqa: E731
+        job = lambda i, how, name="nix(x86_64-linux)": {"id": i, "conclusion": how, "name": name}  # noqa: E731
+        main = [run(1, "failure", "2026-12-01T00:00:00Z")]
+        pr = [*(run(100 + n, "success") for n in range(100)), run(2, "cancelled"), run(3, None), run(4, "success", "2026-11-01")]
+        listed = {
+            1: [job(11, "success"), job(12, "failure", "apps(mac, iphone)")],
+            2: [job(21, "failure"), job(22, "cancelled", "nix(aarch64-linux)")],
+        }
+        text = "git log -1 --format=%H\n2026-12-30T00:00:00Z " + "a" * 40 + "\n"
+
+        def gh(path, *_):
+            if "/runs?" in path:
+                page = int(path.rsplit("page=", 1)[1])
+                rows = main if "event=push" in path else pr
+                return json.dumps({"workflow_runs": rows[100 * page - 100 : 100 * page]})
+            if "/jobs?" in path:
+                self.assertIn("filter=all", path)
+                return json.dumps({"jobs": listed.get(int(path.split("/runs/")[1].split("/")[0]), [])})
+            if path.endswith("/logs"):
+                return text + ci_log(a="FAILED" if "/21/" in path else "ok")
+            return json.dumps({"tree": {"sha": "t1"}})
+
+        old, trust.gh = trust.gh, gh
+        try:
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
+                # 期間の重なる2つを渡しても、2度は数えない
+                both = [pathlib.Path(d) / "1", pathlib.Path(d) / "2"]
+                for folder in both:
+                    trust.fetch(folder, "o/r", "ci.yml", 100)
+                r = trust.measure(trust.load_runs(both), NONE, None)
+        finally:
+            trust.gh = old
+        self.assertEqual(r["failures"], {"main": {"jobs": 2, "apps": 1}, "pr": {"jobs": 1, "test": 1}})
+        n = r["numbers"]
+        self.assertEqual((n["main_failed_rate"]["value"], n["main_red_rate"]["value"]), (1, 0))
+        self.assertEqual((n["flaky_tests"]["value"], n["unread_logs"]["value"]), (1, 0))
 
     def the_line_is_not_met_when_a_number_is_unknown(self):
         n = {"flaky_tests": trust.number(0), "escapes": trust.number(0, why="渡されていない")}

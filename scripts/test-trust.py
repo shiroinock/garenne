@@ -10,6 +10,7 @@
 渡すもの(どれも無くてよい。無いものの数は「分からない」になる)
 - --runs:fetch か repeat が作ったフォルダ。中の runs.json は
   {"runs": [{"id", "kind": "main|pr|repeat", "label", "system", "tree", "conclusion": "success|failure", "log", "at"}]}
+  (テストの結果を読まないジョブは "only_result": true、取れなかったものは "why" にわけ)
   なので、よそで取ったログからも作れる(log は、フォルダからの場所。tree は、テストした commit の tree)
 - --mutants:cargo-mutants の出力のフォルダ(mutants.out)。同じ間違いを2度測ったら、気付いたほうを数える
 - --escapes:main に入ったあとで見つかった不具合を、人が拾った一覧。
@@ -25,6 +26,9 @@
 - 中身が変わってから落ちて、同じ中身で通ったことの無いもの(直す前の不具合かもしれないもの)は、揺れと言わず別に数える
 - 流さなかったテスト(ignored)は、通ったとも落ちたとも数えない
 - 読めないログが1つでもあれば、揺れの数は「分からない」。見えた分だけを、途中の数として添える
+- 落ちた回のログは、落ちたわけが読めたときだけ、読めたとする。途中で切れてよいのは、別のパッケージが落ちて止められたときだけ
+- 1つのログの中で、同じテストの結果が食い違ったら、読めないログとする(くり返すなら、1回を1つのログにする)
+- アプリのジョブ(apps)は、テストごとの結果を読まない。落ちたかどうかだけを数える
 - CI の失敗の種類は、1つのログから読めることだけで分ける。リリース用のビルドで止まると、テスト用のビルドは動かないので、
   「リリース用でだけ起きる失敗」は、多くても release_build の数まで、としか言えない
 - 線のどれか1つでも、分からないか、満たさなければ、全体も満たさない
@@ -61,6 +65,7 @@ RESULT = re.compile(
 PANIC = re.compile(r"^thread '(.+?)' (?:\(\d+\) )?panicked at (\S+?):?$")
 FINISHED = re.compile(r"^\s*Finished `(\w+)` profile")
 NOT_BUILT = re.compile(r"^error: could not compile `[^`]+` \((.+?)\)")
+NOT_MADE = re.compile(r"Cannot build '/nix/store/[0-9a-z]+-([^']+)\.drv'")
 OUTSIDE = re.compile(r"unable to download|cannot download|lost communication|No space left on device|HTTP error 5\d\d")
 OUTCOME = {"ok": "pass", "FAILED": "fail", "ignored": "ignored"}
 
@@ -81,6 +86,7 @@ FAILURES = {
     "test": "テストの失敗",
     "test_build": "テスト用のビルドの失敗",
     "release_build": "リリース用のビルドの途中の失敗(テスト用でも起きるかは、このログからは分からない)",
+    "apps": "アプリのジョブの失敗(ビルドかテストかは、分けていない)",
     "outside": "環境(取りに行けない・runner が止まる、など)",
     "other": "ほか(テストとビルドのほかの検査か、わけが分からないもの)",
 }
@@ -89,14 +95,15 @@ FAILURES = {
 def read_log(text, conclusion):
     log = Log()
     target, suites = {}, {}  # どちらも、パッケージごと
-    cut = []
+    cut, wrong = {}, []  # 途中で終わった組(パッケージ → 組)と、どんなときも読めたことにしない食い違い
     told = None  # 直前の行が panic の場所なら、そのテスト
+    red = set()  # テストの落ちたパッケージ
     released, broke = set(), None  # リリース用のビルドが済んだパッケージと、はじめに組み立たなかった所
 
     def close(package):
         s = suites.pop(package, None)
         if s:
-            cut.append(f"{s['target']} の途中で切れている")
+            cut[package] = s["target"]
 
     for raw in text.splitlines():
         line = ANSI.sub("", STAMP.sub("", raw)).rstrip()
@@ -108,8 +115,9 @@ def read_log(text, conclusion):
             told = None
         if (m := FINISHED.match(line)) and m.group(1) == "release":
             released.add(package)
-        elif not broke and package and NOT_BUILT.match(line):
-            broke = "test_build" if package in released else "release_build"
+        elif not broke and NOT_BUILT.match(line):
+            # パッケージの名前が付かないのは、cargo test を直に流したとき
+            broke = ("test_build" if package in released or not package else "release_build", package)
         if m := RUNNING.match(line):
             close(package)
             # 同じ src/lib.rs でも crate で分ける。tests/ は、どのパッケージから流しても同じ名前にする
@@ -125,7 +133,12 @@ def read_log(text, conclusion):
             if not s:
                 continue
             name = f"{s['target']}::{m.group(1).removesuffix(' - should panic')}"
-            log.tests[name] = OUTCOME[m.group(2)]
+            if log.tests.setdefault(name, OUTCOME[m.group(2)]) != OUTCOME[m.group(2)]:
+                wrong.append(f"{name} の結果が、1つのログの中で食い違う")
+                if m.group(2) == "FAILED":
+                    log.tests[name] = "fail"
+            if m.group(2) == "FAILED":
+                red.add(package)
             s["seen"][OUTCOME[m.group(2)]] += 1
             if m.group(3):
                 log.seconds[name] = float(m.group(3))
@@ -135,7 +148,7 @@ def read_log(text, conclusion):
                 continue
             told_counts = dict(zip(("pass", "fail", "ignored"), map(int, m.group(1, 2, 3))))
             if sum(told_counts.values()) != s["want"] or any(s["seen"][k] != n for k, n in told_counts.items()):
-                cut.append(f"{s['target']} の、テストごとの行と合計が合わない")
+                wrong.append(f"{s['target']} の、テストごとの行と合計が合わない")
             if m.group(4) and s["want"]:
                 log.suites[s["target"]] = float(m.group(4))
         elif m := PANIC.match(line):
@@ -145,38 +158,48 @@ def read_log(text, conclusion):
         close(package)
 
     failed = "fail" in log.tests.values()
-    if conclusion == "failure":
-        log.failed_as = "test" if failed else broke or ("outside" if OUTSIDE.search(text) else "other")
-    # 1つ落ちるか組み立たないと、nix は並べて流していたほうを途中で止める。そのときだけは、切れていて正しい
-    stopped = conclusion == "failure" and (failed or "error: could not compile" in text)
+    outside = bool(OUTSIDE.search(text))
+    unmade = {re.sub(r"-\d[\w.]*$", "", name) for name in NOT_MADE.findall(text)}
+    if conclusion != "success":
+        log.failed_as = "test" if failed else broke[0] if broke else "outside" if outside else "other"
+        # nix は、1つ落ちると、並べて流していた別のパッケージを途中で止める。自分が落ちて切れたものは、読めていない
+        guilty = red | unmade | ({broke[1]} if broke else set())
+        cut = {p: t for p, t in cut.items() if not (guilty - {p}) and not outside}
     if not text.strip():
         log.why = "空"
-    elif not log.tests:
-        # 組み立てで落ちたのなら、テストの結果は無くて正しい。通ったのに1つも無いのは、読めていない
-        log.why = None if conclusion == "failure" else "テストの結果が1つも無い"
-    elif cut and not stopped:
-        log.why = "、".join(cut)
+    elif wrong or cut:
+        log.why = "、".join(wrong + [f"{t} の途中で切れている" for t in cut.values()])
     elif conclusion == "success" and failed:
         log.why = "通ったはずなのに、落ちたテストがある"
+    elif conclusion == "success" and not log.tests:
+        log.why = "テストの結果が1つも無い"
+    elif conclusion != "success" and log.failed_as == "other" and not unmade:
+        log.why = "落ちたわけが読めない"
     return log
 
 
 def load_runs(folders):
-    """フォルダの中の runs.json とログを読む。(1回分の説明, Log) の並び"""
-    out = []
-    for folder in folders:
-        for run in json.loads((Path(folder) / "runs.json").read_text())["runs"]:
-            log = None
-            if run.get("log"):
+    """フォルダの中の runs.json とログを読む。(1回分の説明, Log) の並び。期間の重なるフォルダを渡しても、同じジョブは1度だけ"""
+    out, ids = [], set()
+    for folder in dict.fromkeys(Path(f).resolve() for f in folders):
+        for run in json.loads((folder / "runs.json").read_text())["runs"]:
+            if run.get("kind") != "repeat":
+                if run["id"] in ids:
+                    continue
+                ids.add(run["id"])
+            red = run.get("conclusion") != "success"
+            log = Log()
+            if run.get("only_result"):
+                log.failed_as = "apps" if red else None
+            elif run.get("why"):
+                log.why = run["why"]
+            else:
                 try:
-                    log = read_log((Path(folder) / run["log"]).read_text(errors="replace"), run.get("conclusion"))
-                except OSError:
-                    pass
-            if log is None:
-                log = Log()
-                log.why = "ログが無い"
-            if not run.get("tree") and not log.why:
-                log.why = "どの中身をテストしたか分からない"
+                    log = read_log((folder / run["log"]).read_text(errors="replace"), run.get("conclusion"))
+                except (OSError, KeyError, TypeError):
+                    log.why, log.failed_as = "ログが無い", "other" if red else None
+                if not run.get("tree") and not log.why:
+                    log.why = "どの中身をテストしたか分からない"
             out.append((run, log))
     return out
 
@@ -284,7 +307,7 @@ def number(value, unit="", why=None, seen=None):
 
 
 def rate(part, whole):
-    return round(part / whole, 4) if whole else None
+    return part / whole if whole else None
 
 
 def measure(runs, mutants, escapes):
@@ -296,18 +319,21 @@ def measure(runs, mutants, escapes):
     alone = why or (None if compared else "同じ中身で2回流したテストが無い")
     ci = [(r, log) for r, log in runs if r.get("kind") == "main"]
     ci_ids = {r["id"].split("/")[0] for r, _ in ci}
+    ci_failed = {r["id"].split("/")[0] for r, _ in ci if r.get("conclusion") != "success"}
     ci_red = {r["id"].split("/")[0] for r, log in ci if "fail" in log.tests.values()}
     ci_unread = [log for _, log in ci if log.why]
     ci_why = "渡されていない" if not ci else f"読めないログが {len(ci_unread)} 件ある" if ci_unread else None
-    # くり返しは、いちばん少ない組(空いた機械・混ませた機械など)の回数で見る
+    # くり返しは、いちばん少ない組の回数で見る。中身・機械・組の名前のどれかが違えば、別の組
     groups = defaultdict(list)
     for r, log in runs:
         if r.get("kind") == "repeat":
-            groups[r.get("label", "")].append(log)
-    red = sum("fail" in log.tests.values() for g in groups.values() for log in g)
+            groups[(r.get("label", ""), r.get("system"), r.get("tree"))].append((r, log))
+    # 落ちた回は、わけを問わない(テストが始まる前に落ちた回も)
+    is_red = lambda r, log: r.get("conclusion") != "success" or "fail" in log.tests.values()  # noqa: E731
+    red = sum(is_red(*x) for g in groups.values() for x in g)
     total = sum(map(len, groups.values()))
     rep_why = "渡されていない" if not groups else (
-        "読めないログがある" if any(log.why for g in groups.values() for log in g) else None
+        "読めないログがある" if any(log.why for g in groups.values() for _, log in g) else None
     )
 
     sums = sum(files.values(), Counter())
@@ -334,8 +360,11 @@ def measure(runs, mutants, escapes):
         "failed_after_change": number(len(changed), "件", why, len(changed)),
         "unread_logs": number(len(unread), "件", None if runs else why),
         "never_ran": number(len(never), "件", why, len(never)),
+        "main_failed_rate": number(rate(len(ci_failed), len(ci_ids)), "割合", None if ci else ci_why),
         "main_red_rate": number(rate(len(ci_red), len(ci_ids)), "割合", ci_why, rate(len(ci_red), len(ci_ids))),
-        "repeats": number(min(map(len, groups.values()), default=0), "回", None if groups else rep_why),
+        "repeats": number(
+            min(map(len, groups.values()), default=0), "回", rep_why, min(map(len, groups.values()), default=0)
+        ),
         "repeat_red_rate": number(rate(red, total), "割合", rep_why, rate(red, total)),
         "mutants_caught_rate": number(
             rate(sums["caught"], judged), "割合", mutants_why or (None if judged else "1つも測れていない")
@@ -345,8 +374,12 @@ def measure(runs, mutants, escapes):
         "mutants_left": number(left, "個", mutants_why),
         "escapes": number(len(found), "件", esc_why),
         "escapes_rate": number(rate(len(found), looked), "割合", esc_why or (None if looked else "見た PR の数が無い")),
-        "slowest_test_s": number(slow[0][0] if slow else None, "秒", None if slow else "テストごとの秒が無い"),
-        "slowest_suite_s": number(suites[0][0] if suites else None, "秒", None if suites else "組ごとの秒が無い"),
+        "slowest_test_s": number(
+            slow[0][0] if slow else None, "秒", why or (None if slow else "テストごとの秒が無い"), slow[0][0] if slow else None
+        ),
+        "slowest_suite_s": number(
+            suites[0][0] if suites else None, "秒", why or (None if suites else "組ごとの秒が無い"), suites[0][0] if suites else None
+        ),
     }
     return {
         "numbers": numbers,
@@ -361,8 +394,8 @@ def measure(runs, mutants, escapes):
         "never_ran": sorted(never),
         "unread": unread,
         "repeats": [
-            {"label": k, "runs": len(g), "red": sum("fail" in log.tests.values() for log in g)}
-            for k, g in sorted(groups.items())
+            {"label": k[0], "system": k[1], "tree": k[2], "runs": len(g), "red": sum(is_red(*x) for x in g)}
+            for k, g in sorted(groups.items(), key=str)
         ],
         "mutants": {"files": {k: dict(v) for k, v in files.items()}, "total": dict(sums), "missed": missed},
         "escapes": {"by_why": dict(Counter(e.get("why") or UNKNOWN for e in found).most_common()), "found": found},
@@ -398,7 +431,7 @@ def judge(numbers, lines):
 def show(n):
     if n["value"] is None:
         return f"{UNKNOWN}({n['why']}{f'。見えた分だけなら {n['seen']}' if n.get('seen') is not None else ''})"
-    return f"{n['value'] * 100:.1f}%" if n["unit"] == "割合" else f"{n['value']}{n['unit']}"
+    return f"{n['value'] * 100:.1f}%" if n["unit"] == "割合" else f"{n['value']:g}{n['unit']}"
 
 
 TITLES = {
@@ -408,9 +441,10 @@ TITLES = {
     "failed_after_change": "落ちたが、同じ中身で通ったことは無いテスト(揺れとは言えない)",
     "unread_logs": "読めないログ",
     "never_ran": "いつも飛ばされ、1度も流れていないテスト",
-    "main_red_rate": "main の CI が、テストで落ちた割合",
+    "main_failed_rate": "main の CI が落ちた割合(わけを問わない。アプリのジョブも)",
+    "main_red_rate": "main の CI が、Rust のテストで落ちた割合",
     "repeats": "同じ中身でくり返した回数(少ないほうの組)",
-    "repeat_red_rate": "くり返しのうち、1つでも落ちた回の割合",
+    "repeat_red_rate": "くり返しのうち、落ちた回の割合",
     "mutants_caught_rate": "わざと入れた間違いに気付いた割合(終わらなくなったものは、気付いたに入れない)",
     "mutants_missed": "気付かなかった間違い",
     "mutants_timeout": "終わらなくなった間違い",
@@ -447,7 +481,10 @@ def markdown(r, top):
             + [(title, *(c.get(k, 0) for c in r["failures"].values())) for k, title in FAILURES.items()],
         ),
         "## くり返し",
-        table(["組", "回数", "1つでも落ちた回"], [(g["label"], g["runs"], g["red"]) for g in r["repeats"]]),
+        table(
+            ["組", "機械", "中身", "回数", "落ちた回"],
+            [(g["label"], g["system"], (g["tree"] or UNKNOWN)[:8], g["runs"], g["red"]) for g in r["repeats"]],
+        ),
         "## わざと入れた間違い",
         table(
             ["ファイル", "入れられる", "気付いた", "気付かない", "終わらない", "組み立たない"],
@@ -516,6 +553,9 @@ def pages(path, key):
 
 TESTED = re.compile(r"git log -1 --format=%H\s*\n\S+ ([0-9a-f]{40})")
 SYSTEM = re.compile(r"^nix\((.+)\)$")
+APPS = re.compile(r"^apps\(mac")
+ENDED = ("success", "failure", "timed_out")  # 止められたジョブは、結果が無い
+MOST = 1000  # GitHub は、絞り込んだ一覧を、ここまでしか返さない
 
 
 def fetch(folder, repo, workflow, last):
@@ -524,24 +564,35 @@ def fetch(folder, repo, workflow, last):
     base = f"repos/{repo}/actions/workflows/{workflow}/runs"
     picked, since = [], None
     for r in pages(f"{base}?branch=main&event=push", "workflow_runs"):
-        if r["conclusion"] in ("success", "failure"):
+        if r["conclusion"]:
             picked.append(("main", r))
             since = r["created_at"]
         if len(picked) == last:
             break
+    looked, missing = 0, []
     for r in pages(f"{base}?event=pull_request", "workflow_runs"):
+        looked += 1
         if since is None or r["created_at"] < since:
             break
-        # 止めた回と、まだ終わっていない回は、結果が無い
-        if r["conclusion"] in ("success", "failure"):
+        # 途中で止めた回の中にも、落ち終えたジョブがある。まだ終わっていない回だけを外す
+        if r["conclusion"]:
             picked.append(("pr", r))
+    else:
+        if looked >= MOST:
+            print("PR の回が多すぎて、期間の頭まで届かなかった。--last を小さくする", file=sys.stderr)
+            missing = [{"id": "PR の回の一覧", "kind": "pr", "why": "期間の頭まで届かなかった"}]
 
     def jobs(item):
         kind, r = item
-        return [(kind, r, j) for j in pages(f"repos/{repo}/actions/runs/{r['id']}/jobs", "jobs") if SYSTEM.match(j["name"])]
+        # やり直して通ったジョブの、前の失敗も取る(filter=all)
+        listed = pages(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all", "jobs")
+        return [(kind, r, j) for j in listed if j["conclusion"] in ENDED and (SYSTEM.match(j["name"]) or APPS.match(j["name"]))]
 
     def take(item):
         kind, r, j = item
+        run = {"id": f"{r['id']}/{j['id']}", "kind": kind, "conclusion": j["conclusion"], "at": r["created_at"]}
+        if APPS.match(j["name"]):
+            return run | {"system": "apps", "only_result": True}
         path = f"logs/{j['id']}.log"
         try:
             text = gh_log(f"repos/{repo}/actions/jobs/{j['id']}/logs")
@@ -550,15 +601,8 @@ def fetch(folder, repo, workflow, last):
             text = ""
         (folder / path).write_text(text)
         m = TESTED.search(text)
-        return {
-            "id": f"{r['id']}/{j['id']}",
-            "kind": kind,
-            "system": SYSTEM.match(j["name"]).group(1),
-            "commit": m and m.group(1),
-            "conclusion": j["conclusion"],
-            "log": path,
-            "at": r["created_at"],
-        }
+        commit = m and m.group(1)
+        return run | {"system": SYSTEM.match(j["name"]).group(1), "commit": commit, "log": path}
 
     def tree(commit):
         try:
@@ -569,10 +613,10 @@ def fetch(folder, repo, workflow, last):
     with ThreadPoolExecutor(12) as pool:
         all_jobs = [j for js in pool.map(jobs, picked) for j in js]
         runs = list(pool.map(take, all_jobs))
-        trees = dict(pool.map(tree, {r["commit"] for r in runs if r["commit"]}))
+        trees = dict(pool.map(tree, {r["commit"] for r in runs if r.get("commit")}))
     for r in runs:
-        r["tree"] = trees.get(r["commit"])
-    save(folder, runs)
+        r["tree"] = trees.get(r.get("commit"))
+    save(folder, runs + missing)
     print(f"{len(picked)} 回・{len(runs)} 個のログを取った", file=sys.stderr)
 
 
@@ -586,13 +630,13 @@ def repeat(folder, times, at_once, label, command):
     if git("status", "--porcelain", "--untracked-files=no"):
         sys.exit("コミットしていない変更がある。同じ中身と言えないので、流さない")
     tree = git("rev-parse", "HEAD^{tree}")
-    system = f"{os.uname().machine}-{sys.platform}"
+    system = f"{os.uname().machine.replace('arm64', 'aarch64')}-{sys.platform}"  # CI(nix)と同じ呼び方
     (folder / "logs").mkdir(parents=True, exist_ok=True)
     old = folder / "runs.json"
     runs = json.loads(old.read_text())["runs"] if old.exists() else []
 
     def one(n):
-        path = f"logs/{label or 'repeat'}-{n}.log"
+        path = f"logs/{n}.log"
         with open(folder / path, "wb") as f:
             code = subprocess.run(command, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
         conclusion = "failure" if code else "success"
@@ -600,7 +644,7 @@ def repeat(folder, times, at_once, label, command):
         run = {"id": f"{label or 'repeat'}-{n}", "kind": "repeat", "label": label, "system": system, "tree": tree}
         return run | {"conclusion": conclusion, "log": path}
 
-    first = 1 + sum(r.get("label") == label for r in runs)
+    first = 1 + len(runs)
     with ThreadPoolExecutor(at_once) as pool:
         for r in pool.map(one, range(first, first + times)):
             runs.append(r)
