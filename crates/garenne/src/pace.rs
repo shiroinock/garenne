@@ -246,7 +246,7 @@ pub struct UsagePace {
     pub out_mean_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_recent_ms: Option<u64>,
-    /// 使い切る見込みのときに、ためてあるリセットを使うと、いつまで持つか(それぞれの速さで。使えば使い切らないなら無し。版 35 から)
+    /// 使い切る見込みのときに、ためてあるリセットを使うと、いつまで持つか(それぞれの速さで。使えば使い切らないなら無し。版 38 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banked_mean_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

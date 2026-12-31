@@ -7282,7 +7282,10 @@
     },
     {
       "label": "使用量",
-      "light": [],
+      "light": [
+        "banked",
+        "unread"
+      ],
       "line": 0,
       "name": "usage.jsonl",
       "on_unknown": "skip",

@@ -14,7 +14,7 @@ pub(super) const USE_AT: &str = "Codex のアプリの Settings > Usage & billin
 
 /// ためてあるリセットの1件 `credit` の期限(もう使えないものと、期限が分からないものは None)
 pub(super) fn expires_ms(credit: &Value) -> Option<u64> {
-    let usable = credit["status"].as_str().is_none_or(|s| s == "available");
+    let usable = credit["status"] == "available";
     credit["expiresAt"].as_u64().filter(|_| usable)?.checked_mul(1000)
 }
 
@@ -34,15 +34,12 @@ pub(super) fn read(mut cmd: Command) -> Result<Answer, String> {
 /// 残しておく、ためてあるリセットの数
 const MAX_CREDITS: usize = 50;
 
-/// ためてあるリセット。答えに無ければ無し(0 件とはしない)
+/// ためてあるリセット。使える数は、いつも `availableCount` に入る。無ければ無し(0 件とも、一覧の長さとも、みなさない。
+/// 一覧は、使える数より短いことがある)
 pub(super) fn banked(r: &Value) -> Option<Banked> {
     let b = &r["rateLimitResetCredits"];
     let credits: Vec<Value> = b["credits"].as_array().into_iter().flatten().take(MAX_CREDITS).cloned().collect();
-    let count = match b["availableCount"].as_u64() {
-        Some(n) => u32::try_from(n).unwrap_or(u32::MAX),
-        None if b["credits"].is_array() => credits.len() as u32,
-        None => return None,
-    };
+    let count = u32::try_from(b["availableCount"].as_u64()?).unwrap_or(u32::MAX);
     Some(Banked { count, credits })
 }
 

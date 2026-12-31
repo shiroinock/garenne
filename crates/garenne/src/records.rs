@@ -116,6 +116,7 @@ pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
 /// 番号が重なる・済んだことをもう一度する・止めたことや取り消したことが動く、など、新しい版に戻っても元どおりにならないので。
 /// 種類を足したときは、見えないだけで済むとわかっているものだけを、ここにも足す。答え(`answered` の `then`)の中に入る種類は、
 /// 読めないと答えごと消えるので、軽くない。軽くない種類に、使われなくても困らない欄を足したときは、`種類 の 欄` と書く
+/// (種類の無い記録なら、欄の名前だけ)
 const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
@@ -159,6 +160,8 @@ const LIGHT: &[(&str, &[&str])] = &[
             "flow の flow の ended の verify の pick の why の start",
         ],
     ),
+    // ためてあるリセットと、読めなかった行。前の版では見えないだけで、次に聞いたときに、また書く
+    ("usage.jsonl", &["banked", "unread"]),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う
@@ -1139,12 +1142,20 @@ mod tests {
         // 書いてある種類が、いまもあるか
         for r in new.records.iter().filter(|r| r.light != ["*"]) {
             for l in &r.light {
-                let kinds = r.reads["oneOf"].as_array().into_iter().flatten();
                 let kind = l.split(" の ").next().unwrap();
-                assert!(kinds.into_iter().any(|k| k["properties"]["t"]["const"] == kind), "{} の {l}", r.name);
+                // 種類の無い記録なら、欄の名前
+                let there = match r.reads["oneOf"].as_array() {
+                    Some(kinds) => kinds.iter().any(|k| k["properties"]["t"]["const"] == kind),
+                    None => !r.reads["properties"][kind].is_null(),
+                };
+                assert!(there, "{} の {l}", r.name);
             }
         }
         assert_eq!(old("tickets.jsonl", &without("named")).verdict, Verdict::Hides);
+        for (name, want) in [("banked", Verdict::Hides), ("why", Verdict::Loses)] {
+            let a = old("usage.jsonl", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove(name)));
+            assert_eq!(a.verdict, want, "{name}: {a:?}");
+        }
         // 丸ごと書き直すものは、知らない欄を消す
         let a = old("push.json", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove("open")));
         assert_eq!(a.verdict, Verdict::Loses, "{a:?}");

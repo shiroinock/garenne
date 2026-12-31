@@ -402,12 +402,14 @@ mod tests {
         // 中身の一覧が無くても、数は残す
         let only = codex::banked(&json!({ "rateLimitResetCredits": { "availableCount": 2, "credits": null } }));
         assert_eq!(only, Some(Banked { count: 2, credits: Vec::new() }));
+        // 使える数が無ければ、一覧の長さで代えない(使ったものも並ぶので)
+        assert_eq!(codex::banked(&json!({ "rateLimitResetCredits": { "credits": [{ "status": "redeemed" }] } })), None);
     }
 
     #[test]
     fn an_unknown_shape_of_a_reset_credit_is_kept_as_is() {
         let odd = json!([{ "until": "soon", "n": [1, 2] }, "x"]);
-        let l = line_with(1, &json!({ "rateLimitResetCredits": { "credits": odd } }));
+        let l = line_with(1, &json!({ "rateLimitResetCredits": { "availableCount": 2, "credits": odd } }));
         let b = l.banked.unwrap();
         assert_eq!((b.count, Value::from(b.credits.clone())), (2, odd));
         assert_eq!(b.view(Agent::Codex).expires_ms, [] as [u64; 0]);

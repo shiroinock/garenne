@@ -509,7 +509,6 @@ extension SelfTest {
             v.cacheDisplay(in: v.bounds, to: r)
             return r.representation(using: .png, properties: [:])
         }
-        /// リセットを使えば足りるもの
         var heights: [CGFloat] = []
         log("SELFTEST start")
         step(1.5) { bar.set(true, forKey: StatusBarState.key); size(1200); SelfTest.front(main()) }

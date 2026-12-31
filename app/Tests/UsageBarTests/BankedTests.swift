@@ -16,6 +16,9 @@ struct BankedTests {
         // 期限が分からなくても、数は出す。無ければ、何も出さない
         #expect(Stock(count: 3, expires: []).text(now, utc) == "リセット 3 回分")
         #expect(Stock(count: 0, expires: []).text(now, utc) == nil)
+        // 一部の期限しか分からなければ、全部がその日までのようには書かない。過ぎた期限は出さない
+        #expect(Stock(count: 2, expires: [after(192)]).text(now, utc) == "リセット 2 回分(期限が分かる 1 回分は 1/7 まで)")
+        #expect(Stock(count: 1, expires: [after(-1)]).text(now, utc) == "リセット 1 回分")
     }
 
     @Test func only_what_expires_within_two_days_is_urgent() {
