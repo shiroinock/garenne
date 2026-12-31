@@ -65,6 +65,7 @@ mod shared;
 pub mod since;
 mod skill_pack;
 pub mod skills;
+pub mod skills_view;
 pub mod spare;
 pub mod spent;
 pub mod split;
