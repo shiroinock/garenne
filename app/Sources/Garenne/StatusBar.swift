@@ -74,13 +74,13 @@ extension AgentUsage {
         let all = zip(live(now), UsageBar.names(slots(now))).map { w, name in
             "\(name) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
         }
-        return all.isEmpty ? "不明" : all.joined(separator: "、") + (stock?.text(now).map { "、\($0)" } ?? "") + (old(now).map { "、\($0)の数字" } ?? "")
+        return all.isEmpty ? "不明" : all.joined(separator: "、") + (stock(now).map { "、\($0.text(now))" } ?? "") + (old(now).map { "、\($0)の数字" } ?? "")
     }
 
-    /// ためてあるリセット(使うと 0% に戻る)。無ければ nil
-    var stock: Stock? {
+    /// `now` に使える、ためてあるリセット(使うと 0% に戻る)。無ければ nil
+    func stock(_ now: Date) -> Stock? {
         banked.flatMap { b in
-            b.count == 0 ? nil : Stock(count: Int(b.count), expires: (b.expiresMs ?? []).map { Date(timeIntervalSince1970: Double($0) / 1000) })
+            Stock(count: Int(b.count), expires: (b.expiresMs ?? []).map { Date(timeIntervalSince1970: Double($0) / 1000) }, now: now)
         }
     }
 
@@ -187,7 +187,7 @@ private struct UsageMeter: View {
             }
             if live.isEmpty { Text("不明").foregroundStyle(.secondary) }
             // ためてあるリセットは、あるときだけ。期限が近ければオレンジ
-            if !narrow, let stock = usage.stock {
+            if !narrow, let stock = usage.stock(now) {
                 HStack(spacing: 2) {
                     Image(systemName: "arrow.counterclockwise")
                     Text("\(stock.count)").monospacedDigit()
@@ -258,15 +258,15 @@ private struct UsageDetail: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if let p = usage.pace(w, paces, now), w.name == UsagePace.week {
-                        PaceDetail(window: w, pace: p, banked: usage.stock != nil, now: now)
+                        PaceDetail(window: w, pace: p, banked: usage.stock(now) != nil, now: now)
                     } else if w.name == UsagePace.week, !w.isOver(now), usage.stale(now) {
                         PaceUnknown(why: "使用量の数字が古いため")
                     }
                 }
             }
-            if let stock = usage.stock, let text = stock.text(now) {
+            if let stock = usage.stock(now) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(text, systemImage: "arrow.counterclockwise").foregroundStyle(stock.expiring(now) ? .orange : .primary)
+                    Label(stock.text(now), systemImage: "arrow.counterclockwise").foregroundStyle(stock.expiring(now) ? .orange : .primary)
                     Text("使うと、使用率が 0% に戻る。使うときは、\(usage.name) のアプリの設定(Usage & billing)で操作する").font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -294,7 +294,10 @@ extension UsagePace {
     var over: Bool { outMeanMs != nil || outRecentMs != nil }
 
     /// ためてあるリセットを使った場合の見込み。使い切る速さのうち、1つでも足りなくなるなら、その時刻を書く
-    var withStock: String { Times.withStock([outMeanMs == nil ? nil : date(bankedMeanMs), outRecentMs == nil ? nil : date(bankedRecentMs)]) }
+    var withStock: String? {
+        let speeds = [(outMeanMs, bankedMeanMs), (outRecentMs, bankedRecentMs)]
+        return Times.withStock(speeds.filter { $0.0 != nil }.map { date($0.1) })
+    }
 
     /// 使い切りそうな時刻
     var out: String? { Times.span([date(outMeanMs), date(outRecentMs)]) }
@@ -336,13 +339,13 @@ private struct PaceDetail: View {
             }
             if window.used >= 100 {
                 verdict("使い切った", over: true)
-                if banked { Text(pace.withStock).font(.callout) }
+                if banked, let text = pace.withStock { Text(text).font(.callout) }
             } else if let why = pace.why {
                 PaceUnknown(why: why)
             } else if let out = pace.out {
                 verdict("このままだと、リセット前に使い切る", over: true)
                 Text("使い切るのは \(out)").font(.callout)
-                if banked { Text(pace.withStock).font(.callout) }
+                if banked, let text = pace.withStock { Text(text).font(.callout) }
             } else {
                 verdict("このままだと、余る", over: false)
             }

@@ -115,6 +115,13 @@ fn a_reset_about_to_expire_unused_is_told() {
     }
     std::thread::sleep(Duration::from_millis(1200));
     assert_eq!(told(), 1);
+    // 期限の近いものが増えたら、先のものが切れるのを待たずに、また知らせる
+    answer(serde_json::json!([credit("a", now + 30 * 86400), credit("b", now + 86400), credit("c", now + 90000)]));
+    let until = Instant::now() + Duration::from_secs(20);
+    while told() < 2 {
+        assert!(Instant::now() < until, "増えた分を知らせない");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let asked = std::fs::read_to_string(l.core.dir.join("codex.asked")).unwrap();
     assert!(
         asked.contains("account/rateLimits/read") && !asked.contains("consume") && !asked.contains("redeem"),

@@ -102,15 +102,16 @@ async fn tell_expiring(core: &Arc<Core>, agent: Agent) {
     // 伝える相手がいなければ、いるようになってから
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
     let (name, place) = (agent.name(), crate::usage::use_at(agent).unwrap_or("公式のアプリ"));
-    let hours = at.saturating_sub(now()) / 3_600_000;
+    let minutes = at.saturating_sub(now()) / 60_000;
+    let left = if minutes < 60 { format!("{minutes} 分") } else { format!("{} 時間", minutes / 60) };
     let body = format!(
-        "{name} の利用枠を 0% に戻せるリセットが {} 回分あり、そのうち {} 回分は、使わないままだと期限が切れる(早いものは、あと約 {hours} 時間)。\
+        "{name} の利用枠を 0% に戻せるリセットが {} 回分あり、そのうち {} 回分は、使わないままだと期限が切れる(早いものは、あと約 {left})。\
          使うかは人が決める。使う操作は、{place}で人がする。garenne からは使わない。",
         banked.count,
         soon.len()
     );
-    // 期限が同じものは、聞くたびに知らせない
-    let once = Some(format!("reset-expiring:{}:{at}", agent.name()));
+    // 聞くたびには知らせない。期限の近いものが増えたら(いちばん遅い期限が変わる)、また知らせる
+    let once = Some(format!("reset-expiring:{}:{}", agent.name(), soon.last().unwrap_or(&at)));
     let kind = crate::proto::Kind::Report;
     let op = Op::Notify { to: desk, kind, body, answer: None, ticket: None, about: None, once };
     let from = Some(crate::TASK_SENDER.into());
