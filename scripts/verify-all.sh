@@ -26,6 +26,7 @@ pictures pictures 60
 phone phone 60
 phone-operate answer 60
 notify answer 60
+skills sessions 60
 zoom sessions 60
 zoomback sessions 180
 desk kanban 120
