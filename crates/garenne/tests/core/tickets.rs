@@ -540,7 +540,9 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     // 人が選んだものは、間を空けずに起こす
     ok(&l.cli(&["ticket", "pick", &c]));
     until(&l, "起こさない", || !wakes().is_empty());
-    let first = Instant::now();
+    // 通知を出した時刻で比べる(見つけるのが遅れても、間が短く見えないように)
+    let at = || wakes()[0]["at_ms"].as_u64().unwrap();
+    let first = at();
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
     hand_over();
     // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
@@ -548,7 +550,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &a, "--why", "x"]));
     until(&l, "起こさない", || !wakes().is_empty());
-    assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
+    assert!(at() >= first + 2500, "{first} {}", at());
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
     hand_over();
     // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
@@ -1048,8 +1050,8 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
-    // 書くのに時間がかかると、知らせが途中で出て、残りは入らない。知らせは、メインエージェントがいなければ、できるまで待つので、全部が
-    // 決まってから立てて、1通にまとめる
+    // 書くのに時間がかかると、通知が途中で出て、残りは入らない。通知は、メインエージェントがいなければ、できるまで待つので、全部が
+    // 決まってから始めて、1通にまとめる
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let desk_ = Some(desk.as_str());
     let wakes = |l: &Launcher| {
