@@ -982,7 +982,7 @@ struct PaneView: View {
                             .help(id)
                         Text(s == nil
                             ? "一覧に現れなければ、もう無いセッション。⌘W でペインを閉じる"
-                            : "済んでいない知らせは上に出る。止めたものは、右クリックで一覧から外せる")
+                            : "済んでいない通知は上に出る。止めたものは、右クリックで一覧から外せる")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

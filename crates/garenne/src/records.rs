@@ -192,7 +192,7 @@ pub fn shapes() -> Shapes {
         one("tickets.jsonl", "チケット", Skip, crate::ticket::shape()),
         one("questions.jsonl", "質問", Skip, crate::question::shape()),
         one("sessions.jsonl", "セッション", Skip, crate::session::shape()),
-        one("inbox.jsonl", "知らせ", Skip, crate::store::shape()),
+        one("inbox.jsonl", "通知", Skip, crate::store::shape()),
         one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
         one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
         one("waits.jsonl", "タスクリードの待ち", Skip, crate::waits::shape()),

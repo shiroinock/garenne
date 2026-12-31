@@ -611,7 +611,7 @@ struct SessionRow: View {
             if session.unread > 0 {
                 Text("\(session.unread)").font(.caption.bold()).padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(.tint)).foregroundStyle(.white)
-                    .help("済んでいない知らせ")
+                    .help("済んでいない通知")
             }
         }
         .help(hint)
@@ -726,7 +726,7 @@ struct NoticeBanner: View {
                 Button {
                     if open { model.openNotices.remove(session) } else { model.openNotices.insert(session) }
                 } label: {
-                    Label("済んでいない知らせ \(notices.count) 件", systemImage: open ? "chevron.down" : "chevron.right")
+                    Label("済んでいない通知 \(notices.count) 件", systemImage: open ? "chevron.down" : "chevron.right")
                         .font(.callout.bold())
                 }
                 .buttonStyle(.plain)
