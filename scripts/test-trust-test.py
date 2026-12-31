@@ -233,6 +233,46 @@ class Trust(unittest.TestCase):
         self.assertEqual((n["main_failed_rate"]["value"], n["main_red_rate"]["value"]), (1, 0))
         self.assertEqual((n["flaky_tests"]["value"], n["unread_logs"]["value"]), (2, 0))
 
+    def fetch_asks_only_for_what_is_new_and_stops_at_the_limit(self):
+        asked, limit = [], [None]
+
+        def gh(path, *_):
+            asked.append(path)
+            if limit[0] and limit[0] in path:
+                raise subprocess.CalledProcessError(1, "gh", stderr=b"gh: API rate limit exceeded for user ID 1.")
+            if "/runs?" in path:
+                return json.dumps({"workflow_runs": rows if "event=push" in path else []})
+            if "/jobs?" in path:
+                return json.dumps({"jobs": [job(int(path.split("/runs/")[1].split("/")[0]) * 10, "success")]})
+            if path.endswith("/logs"):
+                return "git log -1 --format=%H\n2026-12-30T00:00:00Z " + path.split("/")[-2].zfill(40) + "\n" + ci_log(a="ok")
+            return json.dumps({"tree": {"sha": "t1"}})
+
+        rows = [ran(1, "success", FIRST) | {"updated_at": "1"}]
+        old, trust.gh = trust.gh, gh
+        try:
+            with tempfile.TemporaryDirectory() as d, contextlib.redirect_stderr(io.StringIO()):
+                d = pathlib.Path(d)
+                again = lambda: (asked.clear(), trust.fetch(d, "o/r", "ci.yml", 100))  # noqa: E731
+                for where in ["/jobs?", "/logs", "/git/commits/"]:
+                    limit[0] = where
+                    with self.assertRaises(SystemExit):
+                        again()
+                    self.assertFalse((d / "runs.json").exists(), where)
+                limit[0] = None
+                again()
+                self.assertEqual([p for p in asked if "/runs?" not in p], [f"repos/o/r/git/commits/{'10'.zfill(40)}"])
+                again()
+                self.assertEqual([p for p in asked if "/runs?" not in p], [])
+                # やり直された回と、新しい回だけを聞く
+                rows[:] = [ran(2, "success", FIRST) | {"updated_at": "1"}, rows[0] | {"updated_at": "2"}]
+                again()
+                self.assertEqual(sum("/jobs?" in p for p in asked), 2)
+                self.assertEqual(sum(p.endswith("/logs") for p in asked), 1)
+                self.assertEqual(len(trust.load_runs([d])), 2)
+        finally:
+            trust.gh = old
+
     def what_fetch_cannot_see_is_unknown(self):
         def lost(_):
             raise subprocess.CalledProcessError(1, "gh", stderr=b"HTTP 410")

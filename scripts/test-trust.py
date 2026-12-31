@@ -7,6 +7,9 @@
     test-trust.py report [--runs <フォルダ>]... [--mutants <mutants.out>]... [--escapes <JSON>]
                          [--lines <TOML>] [--json <書き先>]       表を出す。JSON にも書く
 
+fetch は、100 回分で GitHub の API を約 3000 回使う(上限は、人ごとに1時間 5000 回で、ほかの gh と分け合う)。同じフォルダに取れば、
+前に取ったものは取り直さない。上限に達したら、そこで止まる
+
 渡すもの(どれも無くてよい。無いものの数は「分からない」になる)
 - --runs:fetch か repeat が作ったフォルダ。中の runs.json は
   {"runs": [{"id", "kind": "main|pr|repeat", "label", "system", "tree", "conclusion": "success|failure", "log", "at"}]}
@@ -548,6 +551,31 @@ def gh(path, *more):
     return subprocess.run(["gh", "api", *more, path], check=True, capture_output=True).stdout.decode(errors="replace")
 
 
+def give_up_at_the_limit(e):
+    """上限に達したのなら、1つずつ「取れなかった」にせず、全部をやめる"""
+    if b"rate limit" in (e.stderr or b""):
+        raise SystemExit("GitHub の API の上限に達した。上限が戻ってから、同じフォルダで流し直す(取れた分は、取り直さない)") from e
+
+
+class Kept:
+    """前に取ったもの(フォルダの中の JSON)。終わる前に止まっても、取れた分は残す"""
+
+    def __init__(self, path):
+        self.path = path
+        self.all = json.loads(path.read_text()) if path.exists() else {}
+
+    def get(self, key, take):
+        if key not in self.all:
+            self.all[key] = take()
+        return self.all[key]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.path.write_text(json.dumps(self.all, ensure_ascii=False))
+
+
 def gh_log(path):
     """CI のログには色の印が入っている。新しい gh は、そのまま出してよいと言わないと断り、古い gh は、その指定を知らない"""
     try:
@@ -622,7 +650,12 @@ def fetch(folder, repo, workflow, last):
     def jobs(item):
         kind, r = item
         # やり直して通ったジョブの、前の失敗も取る(filter=all)
-        listed = pages(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all", "jobs")
+        keep = ("id", "name", "conclusion", "started_at", "completed_at")
+        take = lambda: [  # noqa: E731
+            {k: j.get(k) for k in keep} for j in pages(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all", "jobs")
+        ]
+        # やり直せば updated_at が変わるので、取り直す
+        listed = known_jobs.get(f"{r['id']} {r.get('updated_at')}", take) if r["conclusion"] else take()
         done = lambda j: j["conclusion"] in ("success", "failure") and (SYSTEM.match(j["name"]) or APPS.match(j["name"]))  # noqa: E731
         read = lambda j: SYSTEM.match(j["name"]) and stopped(kind, j) and j.get("started_at")  # noqa: E731
         return [(kind, r, j) for j in listed if done(j) or unsure(kind, j) or read(j)]
@@ -636,25 +669,40 @@ def fetch(folder, repo, workflow, last):
             return run | {"system": "apps", "only_result": True}
         path = f"logs/{j['id']}.log"
         try:
-            text = gh_log(f"repos/{repo}/actions/jobs/{j['id']}/logs")
+            old = folder / path
+            text = old.read_text() if old.exists() else gh_log(f"repos/{repo}/actions/jobs/{j['id']}/logs")
         except subprocess.CalledProcessError as e:
+            give_up_at_the_limit(e)
             print(f"ログを取れない({j['id']}): {e.stderr.decode(errors='replace').strip()[:200]}", file=sys.stderr)
             text = ""
+        if text and not old.exists():
+            part = old.with_suffix(f".{r['id']}.part")
+            part.write_text(text)
+            part.replace(old)
         if stopped(kind, j) and "fail" not in read_log(text, "cancelled").tests.values():
             return None
-        (folder / path).write_text(text)
         m = TESTED.search(text)
         commit = m and m.group(1)
         return run | {"system": SYSTEM.match(j["name"]).group(1), "commit": commit, "log": path}
 
     def tree(commit):
         try:
-            return commit, json.loads(gh(f"repos/{repo}/git/commits/{commit}"))["tree"]["sha"]
-        except subprocess.CalledProcessError:
+            return commit, known_trees.get(commit, lambda: json.loads(gh(f"repos/{repo}/git/commits/{commit}"))["tree"]["sha"])
+        except subprocess.CalledProcessError as e:
+            give_up_at_the_limit(e)
+            print(f"コミットの中身を聞けない({commit}): {e.stderr.decode(errors='replace').strip()[:200]}", file=sys.stderr)
             return commit, None
 
-    with ThreadPoolExecutor(12) as pool:
-        all_jobs = [j for js in pool.map(jobs, picked) for j in js]
+    with (
+        Kept(folder / "jobs.json") as known_jobs,
+        Kept(folder / "trees.json") as known_trees,
+        ThreadPoolExecutor(12) as pool,
+    ):
+        try:
+            all_jobs = [j for js in pool.map(jobs, picked) for j in js]
+        except subprocess.CalledProcessError as e:
+            give_up_at_the_limit(e)
+            raise
         runs = [r for r in pool.map(take, all_jobs) if r]
         trees = dict(pool.map(tree, {r["commit"] for r in runs if r.get("commit")}))
     for r in runs:
