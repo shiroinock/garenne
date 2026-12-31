@@ -1091,6 +1091,12 @@ struct AskShown {
     question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<String>,
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     images: Vec<ImageShown>,
     choices: Vec<crate::ask::Choice>,
     /// 人の番(でなければ、タスクリードが対応中)
@@ -1178,12 +1184,23 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
             };
             AskShown {
                 source,
-                images: a.background.as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
+                // 「くわしく」だけに書いた画像は、閉じているあいだ出さない
+                images: a
+                    .brief
+                    .as_deref()
+                    .or(a.background.as_deref())
+                    .map(images)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| i.0)
+                    .collect(),
                 mine: a.for_human(),
                 agent: a.from.is_some(),
                 id: a.id,
                 question: a.question,
                 background: a.background,
+                brief: a.brief,
+                detail: a.detail,
                 choices: a.choices,
             }
         };

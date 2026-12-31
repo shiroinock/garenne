@@ -507,10 +507,13 @@ extension SelfTest {
                 try? VNImageRequestHandler(cgImage: image).perform([ask])
                 return (ask.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
             }
-            let bar = words(UsageMeters(all: [u], paces: [over], now: now).padding(12)), more = words(UsageDetail(usage: u, paces: [over], now: now))
-            log("SELFTEST read \(bar.debugDescription) / \(more.debugDescription)")
-            check("the_bar_has_no_reset_time_or_age_text", bar.contains("63%") && bar.contains("Fable") && !["リセット", "分前", "気味", ":"].contains { bar.contains($0) })
-            check("the_popover_still_shows_reset_and_fetch_time", more.contains("リセット") && more.contains("取った"))
+            // 新しい数字でないと、使い切りそうな見込みが使われない
+            let fresh = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1)
+            check("the_week_is_running_out", fresh.over(fresh.windows[1], [over], now))
+            let bar = [u, fresh].map { words(UsageMeters(all: [$0], paces: [over], now: now).padding(12)) }, more = words(UsageDetail(usage: u, paces: [over], now: now))
+            log("SELFTEST read \(bar) / \(more.debugDescription)")
+            check("the_bar_has_no_reset_time_or_age_text", bar.allSatisfy { b in b.contains("63%") && b.contains("Fable") && !["リセット", "分前", "気味", ":"].contains { b.contains($0) } })
+            check("the_popover_still_shows_reset_and_fetch_time", ["にリセット", "に取った"].allSatisfy { more.range(of: "\\d:\\d\\d\\s*\($0)", options: .regularExpression) != nil })
         }
         step(5.6) { log("SELFTEST key \(main()?.isKeyWindow ?? false)"); shot("1-tight", main()) }
         step(6) { size(700) }

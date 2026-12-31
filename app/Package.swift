@@ -10,6 +10,9 @@ let package = Package(
     products: [.library(name: "hush", type: .dynamic, targets: ["Hush"])],
     targets: [
         .binaryTarget(name: "GhosttyKit", path: "Frameworks/GhosttyKit.xcframework"),
+        // 画面のうち、ウィンドウに触らずに決まるところ(判定・文の組み立て)。swift test で確かめる
+        .target(name: "GarenneLogic"),
+        .testTarget(name: "GarenneLogicTests", dependencies: ["GarenneLogic"]),
         // 自分の窓を画像にする部品。garenne のことは知らない。中身はデバッグのビルドにだけ入る
         .target(name: "WindowShot"),
         // 試しのアプリを、人の画面の裏だけで動かす部品。中身はデバッグのビルドにだけ入る
@@ -29,7 +32,7 @@ let package = Package(
         .testTarget(name: "UsageBarTests", dependencies: ["UsageBar"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit", "WindowShot", "Backstage", "Packaging", "UsageBar"],
+            dependencies: ["GhosttyKit", "GarenneLogic", "WindowShot", "Backstage", "Packaging", "UsageBar"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [

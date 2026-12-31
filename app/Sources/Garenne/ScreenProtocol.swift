@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 32
+let screenRevision: UInt32 = 33
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -42,9 +42,14 @@ struct AgentUsage: Codable, Equatable, Sendable {
 /// 答えを待っていること
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
+    /// 選ぶ所の上に出す、短い本文。あれば `background` の代わりに出し、案ごとの `effect` は選ぶ所の横に、`detail` は閉じて出す
+    /// (`background` には、これらを知らない画面のために、全部が入っている)
+    var brief: String?
     var choices: [Choice]
     /// 人の言葉を伝えて許せるのは、メインエージェントだけ
     var desk: Bool?
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    var detail: String?
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     var direct: Bool?
     /// 聞いたセッション(本体が聞いたものには無い)
@@ -96,6 +101,8 @@ struct BoardMark: Codable, Equatable, Sendable {
 
 /// 選べること
 struct Choice: Codable, Equatable, Sendable {
+    /// 選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す
+    var effect: String?
     var key: String
     var label: String
     /// 選ぶときに添える文が要るなら、その名前

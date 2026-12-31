@@ -33,7 +33,7 @@ enum AnswerText {
     static func keys(_ c: AnswerState.Column, list: Bool) -> String {
         switch c {
         case .list: "↑↓ 質問を選ぶ   → 質問へ   ⌘↩ 答えて次へ   ⌘] ターミナルに打つ"
-        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
+        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   0 くわしく   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
         case .terminal: "⌘[ 質問に戻る   ほかのキーは、全部ターミナルに届く"
         }
     }
@@ -251,6 +251,15 @@ final class AnswerState: ObservableObject {
         skipped.formIntersection(model.asks.map(\.id))
         if let now = model.asks.first(where: { $0.id == picked }) { if now != shown { shown = now } }
         else if picked == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
+    }
+
+    /// 「くわしく」を開いている質問
+    @Published var unfolded: String?
+
+    /// 「くわしく」を開け閉めする
+    func unfold() {
+        guard let a = shown, a.detail != nil else { return }
+        unfolded = unfolded == a.id ? nil : a.id
     }
 
     /// `n` 番目の選択肢を選ぶ(送るのは ⌘↩)
@@ -778,6 +787,8 @@ private struct AnswerQuestion: View {
     @ObservedObject private var state = AnswerState.shared
     private enum Field { case text, note }
     @FocusState private var field: Field?
+    /// 質問を出しているところの高さ
+    @State private var height: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -800,6 +811,9 @@ private struct AnswerQuestion: View {
                         .onChange(of: state.tops) { proxy.scrollTo("top", anchor: .top) }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    // 画像は、選ぶところも少し見えるくらいまでにする
+                    .environment(\.pictureCap, height * 0.7)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
                     // 別の質問に移ったら、上から見せる
                     .id(a.id)
                 } else if !model.linked {
@@ -867,13 +881,18 @@ private struct AnswerQuestion: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(a.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let b = a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let b = a.brief ?? a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let more = a.detail {
+                DisclosureGroup("くわしく", isExpanded: Binding(get: { state.unfolded == a.id }, set: { state.unfolded = $0 ? a.id : nil })) {
+                    NoticeBody(text: more, cwd: model.cwd(of: a)).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if state.stillAsked {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(a.choices.enumerated()), id: \.element.key) { i, c in
                         // 1つずつ別の Picker にする(まとめると、↑↓ で移っただけで選ばれてしまい、いるところの枠も付けられない)
                         Picker(c.label, selection: Binding(get: { d.choice }, set: { draft.wrappedValue.choice = $0; state.go(.choice(i)) })) {
-                            Text("\(i + 1). \(c.label)").tag(String?.some(c.key))
+                            c.shown("\(i + 1). \(c.label)").tag(String?.some(c.key))
                         }
                         .pickerStyle(.radioGroup).labelsHidden().disabled(d.sending)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1091,7 +1110,7 @@ struct AnswerKeys: NSViewRepresentable {
             case 48: state.tab(event.modifierFlags.contains(.shift) ? -1 : 1)
             default:
                 guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
-                state.choose(n)
+                if n == 0 { state.unfold() } else { state.choose(n) }
             }
             return true
         }
