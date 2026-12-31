@@ -30,6 +30,19 @@ struct SettlingTests {
         #expect(f.landed == 650 && f.stuck == 339 && !f.isClean)
     }
 
+    /// 動かしたとたんに、ずれた絵になり、あとで替わる
+    @Test func aWrongPictureFromTheStartIsSeen() throws {
+        let f = try #require(Settling([(16, 6), (330, 6), (640, 6), (650, 0), (1100, 0)], before: 94))
+        #expect(f.stuck == 634 && !f.isClean)
+    }
+
+    /// 出力が流れ続けていても、止まっているのは止まっていると数える
+    @Test func outputThatKeepsFlowingDoesNotHideAPause() throws {
+        let flowing = stride(from: 300, through: 630, by: 30).map { (ms: $0, diff: $0 % 60 == 0 ? 5.7 : 6.3) }
+        let f = try #require(Settling([(8, 94), (200, 50)] + flowing + [(650, 0.3), (1100, 0.2)]))
+        #expect(f.stuck == 350 && !f.isClean)
+    }
+
     @Test func neverLandingIsNil() {
         #expect(Settling([(20, 90), (900, 3)]) == nil)
         #expect(Settling([]) == nil)
