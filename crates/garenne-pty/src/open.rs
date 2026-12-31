@@ -23,7 +23,7 @@ pub(crate) const MAX_TRIES: u32 = 7;
 /// 開かないので、合計は、始めるのが遅れたと感じない長さに抑える。
 const FIRST_PAUSE: Duration = Duration::from_millis(1);
 
-/// 同時に開いて断られたときの番号。macOS のバージョンで違う(6 は ENXIO。-6 は、カーネルの中の番号がそのまま出たもの)
+/// 開き直す番号。6(ENXIO)は GitHub の macOS の CI で、-6 はこの Mac で、同時に開いたときに出た。同じ原因かは確かめていない
 const REFUSED: [i32; 2] = [6, -6];
 
 /// 同時に開いて断られたか。portable-pty は文しか返さないので、文の中の番号を見る
