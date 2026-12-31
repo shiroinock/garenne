@@ -96,6 +96,8 @@ final class Quote {
             guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
             // 看板は、入れた先を隠すので閉じる
             Overlays.yield()
+            // 続きは、検索の欄でなく、引用を入れた入力欄に打つ
+            (TerminalStore.shared.existing(pane) as? TerminalNSView)?.searchHasKeys = false
             ws.focus(space: ws.current, pane: pane)
         }
     }
@@ -590,6 +592,9 @@ extension SelfTest {
         shot("0-twice")
         // 書きかけがある入力欄:先に改行する
         say("書きかけ", pane)
+        // 検索の欄を出したままのペインに引用しても、続きは入力欄に打てる(下の terminal)
+        _ = terminal(pane)?.search(.find)
+        check("search-open", terminal(pane)?.searchHasKeys == true)
         ws.focus(space: ws.current, pane: shell)
         await rest(0.5)
         check("not-at-prompt", terminal(pane)?.atPrompt == false && terminal(pane)?.afterGap == false)
@@ -599,6 +604,7 @@ extension SelfTest {
         let after = String(got().dropFirst(empty.count + twice.count + quick.count))
         check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("《書きかけ》《/》《> ") && after.hasSuffix("》《/》《/》"))
         check("terminal", model.error == nil && ws.focused == pane && main()?.firstResponder === terminal(pane))
+        terminal(pane)?.search?.onClose()
         shot("1-terminal")
         // ビューワー
         let path = files + "/quote.txt"

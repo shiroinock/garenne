@@ -85,6 +85,12 @@ enum SearchTest {
         key("f", 3, .command)
         type("error: ビルド")
         await until("typed-again") { first?.search?.state.total == 4 }
+        // ターミナルに移ってから cmd+F で戻っても、キーを戻すときは欄に戻る
+        _ = first?.window?.makeFirstResponder(first)
+        key("f", 3, .command)
+        ws.refocus()
+        await wait(300)
+        SelfTest.log("SELFTEST \(SearchBarHost.holding(window()?.firstResponder) === bar() ? "ok" : "BAD") search-refocus")
         // tab では、欄から出ない
         key("\t", 48)
         await wait(100)

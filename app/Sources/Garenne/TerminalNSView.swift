@@ -225,7 +225,6 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         m.onClose = { [weak self] in self?.endSearch() }
         search = m
         placeSearch()
-        searchHasKeys = true
         searchBar?.takeKeys(all: true)
     }
 
@@ -273,7 +272,11 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         bar.onPress = { [weak self, weak bar] in
             guard let self, let bar, bar === searchBar else { return }
             onFocus?()
-            if window?.firstResponder !== self, SearchBarHost.holding(window?.firstResponder) !== bar { bar.takeKeys(all: true) }
+            if SearchBarHost.holding(window?.firstResponder) === bar {
+                searchHasKeys = true
+            } else if window?.firstResponder !== self {
+                bar.takeKeys(all: true)
+            }
         }
         superview.addSubview(bar, positioned: .above, relativeTo: self)
         bar.translatesAutoresizingMaskIntoConstraints = false

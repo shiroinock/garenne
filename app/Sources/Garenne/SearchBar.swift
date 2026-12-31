@@ -81,6 +81,7 @@ final class SearchBarHost: NSHostingView<SearchBar> {
     /// 欄にキーを移す。続けて打った字が中のプログラムに届かないように、その場で移す。`all` なら字を全部選び、でなければ終わりから続ける
     func takeKeys(all: Bool) {
         guard let window else { return }
+        terminal?.searchHasKeys = true
         layoutSubtreeIfNeeded()
         guard let field else {
             // まだ作られていない。できるまで、だれにもキーを渡さない
