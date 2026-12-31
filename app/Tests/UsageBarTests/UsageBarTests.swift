@@ -26,6 +26,14 @@ struct UsageBarTests {
         #expect(UsageBar.kept([slots([("5時間", 5), ("週", 5)])], drop: 1) == [[0]])
     }
 
+    @Test func a_dropped_window_keeps_its_warning() {
+        #expect(UsageBar.cells(kept: [0], over: [false, true, false], warnings: true) == [.full(0), .warning(1)])
+        // 残したものの警告は、その横に出す
+        #expect(UsageBar.cells(kept: [1], over: [false, true], warnings: true) == [.full(1)])
+        // いちばん狭いときは、警告も省く
+        #expect(UsageBar.cells(kept: [0], over: [false, true], warnings: false) == [.full(0)])
+    }
+
     @Test func same_short_names_are_kept_apart() {
         #expect(UsageBar.names(slots([("5時間(Fable)", 1), ("週(Fable)", 3)])) == ["5時間(Fable)", "週(Fable)"])
         #expect(UsageBar.names(slots([("週(Spark)", 1)])) == ["Spark"])

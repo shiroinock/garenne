@@ -13,7 +13,20 @@ public struct Slot: Equatable, Sendable {
     }
 }
 
+/// 1つのエージェントの並びの、1つ分
+public enum Cell: Hashable, Sendable {
+    /// 名前・ゲージ・使用率
+    case full(Int)
+    /// 省いたが、使い切りそうなもの。名前と三角のアイコンだけ
+    case warning(Int)
+}
+
 public enum UsageBar {
+    /// 残す番号 `kept` と、使い切りそうかの並び `over` から、出すものを元の順に返す。省いたものも、使い切りそうなら警告だけ残す
+    public static func cells(kept: [Int], over: [Bool], warnings: Bool) -> [Cell] {
+        over.indices.compactMap { kept.contains($0) ? .full($0) : warnings && over[$0] ? .warning($0) : nil }
+    }
+
     /// 1つのエージェントの利用枠 `slots` の、バーに出す名前。モデル別のもの(「週(Fable)」)は、モデルの名前だけにする。
     /// 同じ名前が2つになるなら、短くしない
     public static func names(_ slots: [Slot]) -> [String] {

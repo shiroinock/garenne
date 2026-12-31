@@ -105,8 +105,10 @@ private struct UsageMeters: View {
         let slots = all.map { $0.slots(now) }, spare = UsageBar.spare(slots)
         ViewThatFits(in: .horizontal) {
             ForEach(0...spare, id: \.self) { row(UsageBar.kept(slots, drop: $0)) }
-            // それでも入らなければ、ゲージを省いて、名前の途中で切る(ウィンドウより広がって、ペインを動かさないように)
+            // それでも入らなければ、ゲージを省く
             row(UsageBar.kept(slots, drop: spare), narrow: true)
+            // 省いたものの警告も省き、名前の途中で切る(ウィンドウより広がって、ペインを動かさないように)
+            row(UsageBar.kept(slots, drop: spare), narrow: true, cut: true)
         }
         // 詳細は、ボタンでなくここに付ける。省く数が変わると ViewThatFits がボタンを作り直し、ボタンに付けた詳細は閉じてしまう
         .background {
@@ -122,10 +124,10 @@ private struct UsageMeters: View {
         .coordinateSpace(.named(Self.space))
     }
 
-    private func row(_ kept: [[Int]], narrow: Bool = false) -> some View {
+    private func row(_ kept: [[Int]], narrow: Bool = false, cut: Bool = false) -> some View {
         HStack(spacing: 14) {
             ForEach(Array(zip(all, kept)), id: \.0.agent) { usage, kept in
-                UsageMeter(usage: usage, kept: kept, paces: paces, now: now, narrow: narrow) { open = open == usage.agent ? nil : usage.agent }
+                UsageMeter(usage: usage, kept: kept, paces: paces, now: now, narrow: narrow, cut: cut) { open = open == usage.agent ? nil : usage.agent }
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.space)) }) { places[usage.agent] = $0 }
             }
         }
@@ -139,7 +141,10 @@ private struct UsageMeter: View {
     let kept: [Int]
     let paces: [UsagePace]
     let now: Date
+    /// ゲージを出さない
     let narrow: Bool
+    /// 省いたものの警告も出さず、名前を途中で切ってよい
+    let cut: Bool
     let toggle: () -> Void
 
     var body: some View {
@@ -151,24 +156,31 @@ private struct UsageMeter: View {
             .accessibilityValue(said)
     }
 
+    private var warning: some View { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+
     private var row: some View {
-        let live = usage.live(now), names = UsageBar.names(usage.slots(now))
+        let live = usage.live(now), names = UsageBar.names(usage.slots(now)), over = live.map { usage.over($0, paces, now) }
         return HStack(spacing: narrow ? 6 : 12) {
             Text(usage.name).fontWeight(.medium)
-            ForEach(kept, id: \.self) { i in
-                let w = live[i]
+            ForEach(UsageBar.cells(kept: kept, over: over, warnings: !cut), id: \.self) { cell in
                 HStack(spacing: 4) {
-                    Text(names[i]).foregroundStyle(.secondary)
-                    if !narrow { SlimGauge(window: w) }
-                    // 名前を切っても、使用率は残す
-                    Text("\(w.used)%").monospacedDigit().fixedSize()
-                        .foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
-                    if usage.over(w, paces, now) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                    switch cell {
+                    case .full(let i):
+                        Text(names[i]).foregroundStyle(.secondary)
+                        if !narrow { SlimGauge(window: live[i]) }
+                        // 名前を切っても、使用率は残す
+                        Text("\(live[i].used)%").monospacedDigit().fixedSize()
+                            .foregroundStyle(live[i].used >= 75 ? AnyShapeStyle(live[i].tint) : AnyShapeStyle(.primary))
+                        if over[i] { warning }
+                    case .warning(let i):
+                        Text(names[i]).foregroundStyle(.secondary)
+                        warning
+                    }
                 }
             }
             if live.isEmpty { Text("不明").foregroundStyle(.secondary) }
         }
-        .lineLimit(1).fixedSize(horizontal: !narrow, vertical: true)
+        .lineLimit(1).fixedSize(horizontal: !cut, vertical: true)
         // 古い数字か、いま取れないときは、全体を薄くする(理由はポップオーバー)
         .opacity(usage.old(now) == nil ? 1 : 0.5)
     }
@@ -584,7 +596,10 @@ extension SelfTest {
             (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)],
                                          [a, b, UsagePace(agent: .codex, name: "5時間", startMs: ms(-220))])
         }
-        step(13.4) { shot("7-pace", main()) }
+        step(13.4) { shot("7-pace", main()); size(500) }
+        // 省いた利用枠の警告は残る
+        step(13.7) { shot("7b-pace-narrow", main()); size(420) }
+        step(13.95) { shot("7c-pace-narrowest", main()) }
         // 詳細を開いたまま、省く利用枠の数が変わる
         func stays(_ name: String, _ want: Bool) {
             log("SELFTEST \((popover() != nil) == want ? "ok" : "BAD") \(name)")
