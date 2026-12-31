@@ -1,5 +1,5 @@
 import AppKit
-import PictureFit
+import GarenneLogic
 import SwiftUI
 import Testing
 
