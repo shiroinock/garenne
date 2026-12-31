@@ -10,6 +10,10 @@ extension SessionView: Identifiable {
     var isPane: Bool { pane ?? false }
     /// 終わっている(シェルのペインのエージェントは、終わってもシェルが動いて見えるので、記録で見る)
     var isEnded: Bool { isStopped || state == "exited" || state == "gone" }
+    /// 立てたが、最初の頼みをまだ受け取っていない(ログインや、フォルダを信用するかの確かめで止まっていることがある)
+    var notBegun: Bool { stage != nil && state == "running" && !isStopped }
+    static let notBegunText = "まだ始まっていない"
+    static let notBegunHelp = "最初の頼みを、まだ受け取っていない。ターミナルを開くと、何を待っているかが見える"
 }
 
 extension Notice: Identifiable {
@@ -288,6 +292,8 @@ final class SessionsModel: ObservableObject {
                 } else {
                     s.state = "running"
                     s.activity = i.status
+                    // 始まったかは本体が持つので、持ち手には分からない。作業中と届いていれば、始まっている
+                    if i.status?.state == "working" { s.stage = nil }
                 }
             } else {
                 s.state = "gone"
@@ -351,7 +357,7 @@ final class SessionsModel: ObservableObject {
     /// 窓口に戻る
     func showDesk() {
         guard let d = desk else {
-            error = "窓口のセッションがまだ無い。⌘P の切り替えの画面で、セッションを右クリックして役を付ける"
+            error = "メインエージェントのセッションがまだ無い。⌘P の切り替えの画面で、セッションを右クリックして役を付ける"
             return
         }
         error = nil
@@ -591,11 +597,11 @@ struct SessionRow: View {
     }
 
     /// ポインタを置いたときの説明
-    var hint: String { [name, session.picked, session.id, session.cwd].compactMap { $0 }.joined(separator: "\n") }
+    var hint: String { [name, session.notBegun ? SessionView.notBegunHelp : nil, session.picked, session.id, session.cwd].compactMap { $0 }.joined(separator: "\n") }
 
     private var color: Color {
         switch session.state {
-        case "running": session.isStopped ? .orange : .green
+        case "running": session.isStopped || session.notBegun ? .orange : .green
         case "exited": .gray
         default: .secondary.opacity(0.4)
         }
@@ -603,7 +609,7 @@ struct SessionRow: View {
 
     private var subtitle: String {
         let state = switch session.state {
-        case "running": "動いている"
+        case "running": session.notBegun ? SessionView.notBegunText : "動いている"
         case "exited": session.exit.map { $0 == 0 ? "終わった" : "終わった(終了コード \($0))" } ?? "終わった"
         case "gone": "もう無い"
         case "unknown": "様子が分からない"
@@ -620,8 +626,8 @@ enum RoleName {
 
     static func label(_ role: Role) -> String {
         switch role {
-        case .desk: "窓口"
-        case .lead: "リード"
+        case .desk: "メインエージェント"
+        case .lead: "タスクリード"
         case .implement: "実装"
         case .review: "レビュー"
         }

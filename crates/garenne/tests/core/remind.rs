@@ -44,8 +44,8 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
     let s = claude(&l, Some(&lead), "compact");
     for want in [
         "会話が圧縮された",
-        "役:タスクのリード",
-        &format!("窓口:{desk}"),
+        "役:タスクリード",
+        &format!("メインエージェント:{desk}"),
         &task,
         "「一覧を速くする」",
         &k,
@@ -62,7 +62,10 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
     assert!(first.contains("garenne ask permit") && first.contains("garenne queue run --"), "{first}");
     // 窓口には、窓口の決まり
     let s = claude(&l, Some(&desk), "resume");
-    assert!(s.contains("続きから始めた") && s.contains("役:窓口") && s.contains("garenne ask permit"), "{s}");
+    assert!(
+        s.contains("続きから始めた") && s.contains("役:メインエージェント") && s.contains("garenne ask permit"),
+        "{s}"
+    );
     assert!(!s.contains(&k), "{s}");
     assert!(l.out_of("claude", &desk).join("\n").contains("1通だけで決められる"));
 
@@ -80,7 +83,7 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
         c.args(["codex", "session-start"]);
         hook(&l, c, Some(&lead), &format!(r#"{{"session_id":"t-1","source":"{source}"}}"#))
     };
-    assert!(codex("compact").contains("役:タスクのリード") && codex("startup").is_empty());
+    assert!(codex("compact").contains("役:タスクリード") && codex("startup").is_empty());
 
     let log = std::fs::read_to_string(l.core.data().join("reminders.jsonl")).unwrap();
     let by = |id: &str| log.lines().filter(|l| l.contains(id)).count();

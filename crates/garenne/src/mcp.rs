@@ -17,13 +17,13 @@ struct Ask {
     question: String,
     #[schemars(length(min = 2, max = 8))]
     choices: Vec<Pick>,
-    /// いま困っていることと、自分の見立て(案ごとの違いは choices に)
+    /// 課題(いま、読む人が困っていること)と、自分の見立て(案ごとの効果は choices に)
     background: String,
     /// 決めるのに初めから要らないこと。閉じて出て、開けば読める
     detail: Option<String>,
     /// 答えが届くまで止める作業だけを1行で
     blocks: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -43,22 +43,22 @@ struct Permission {
     target: String,
     /// 聞くこと1つを「古いブランチを消していいですか?」のように「…していいですか?」で終わる1文で
     question: String,
-    /// いま困っていること
+    /// 課題:いま、読む人が困っていること
     problem: String,
     /// 聞く理由
     #[schemars(schema_with = "reasons")]
     reasons: Vec<String>,
     /// 「いいよ」のあとに、自分がすること
     if_yes: String,
-    /// 「だめ」なら、読む人に起きること
+    /// 「だめ」の効果:読む人に起きること
     if_no: String,
     /// 答えが無いまま:wait(待ち続ける)か、取り下げる時刻(18:00 か 2027-01-02 09:00 の形)
     silence: String,
-    /// 「いいよ」なら、読む人に起きること
+    /// 「いいよ」の効果:読む人に起きること
     change: String,
     /// 「いいよ」のとき困ること。無ければ「無い」
     harm: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -75,7 +75,7 @@ struct Notify {
     kind: Kind,
     /// 伝える本文
     body: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -244,7 +244,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "notify_desk",
-            "上の担当（リードか窓口）に知らせる、報告する、質問する。",
+            "上の相手（タスクリードかメインエージェント）に知らせる、報告する、質問する。",
             true,
             |a: Notify| {
                 client::check_notice(&a.body)?;
@@ -257,9 +257,12 @@ fn tools() -> Vec<Tool> {
             false,
             |a: Inbox| Ok(Query::Inbox(a)),
         ),
-        tool("show_task", "タスク ID で担当や PR の予定、進み具合を見る。", false, |a: Id| {
-            Ok(send(Op::Task { id: a.id }))
-        }),
+        tool(
+            "show_task",
+            "タスク ID でタスクリードや PR の予定、進み具合を見る。",
+            false,
+            |a: Id| Ok(send(Op::Task { id: a.id })),
+        ),
         tool(
             "plan_pr",
             "タスクで出す PR の予定を足す、または未作成の予定を取りやめる。",
@@ -294,6 +297,8 @@ fn tools() -> Vec<Tool> {
                     priority: a.priority,
                     after: a.after,
                     said: None,
+                    // どこでできるかは、このツールでは聞かない(書かれるまで、クラウドには出ない)
+                    place: Default::default(),
                 },
             }))
         }),

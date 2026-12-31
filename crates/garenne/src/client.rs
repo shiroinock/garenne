@@ -51,7 +51,7 @@ pub fn blocks_shown(ask: &crate::ask::Ask, blocks: &str) -> bool {
         == Some(crate::question::stops_line(blocks.trim()).as_str())
 }
 
-/// 案ごとに起きることと、くわしいことが伝わったか(前の版の本体は、読まずに捨てる)
+/// 案ごとの効果と、くわしいことが伝わったか(前の版の本体は、読まずに捨てる)
 pub fn effects_shown(ask: &crate::ask::Ask, effects: &[String], detail: Option<&str>) -> bool {
     (effects.is_empty() || ask.choices.iter().any(|c| c.effect.is_some()))
         && (detail.is_none_or(|d| d.trim().is_empty()) || ask.detail.is_some())
@@ -80,10 +80,10 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
     if let Some((effects, detail)) = told
         && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| !effects_shown(a, &effects, detail.as_deref()))
     {
-        lost.push("effect・detail (選ぶと起きること・くわしいこと)");
+        lost.push("effect・detail (効果・くわしいこと)");
     }
     if permit && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| a.brief.is_none()) {
-        lost.push("problem (いま困っていること)");
+        lost.push("problem (課題)");
     }
     if wanted.is_some_and(|id| !ticket_recorded(&res, &id)) {
         lost.push("ticket (チケット)");

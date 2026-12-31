@@ -69,16 +69,22 @@ fn refuses_like_the_cli() {
             vec!["task", "pr", "plan", "--task", task, "--last", "よそから"],
             "plan_pr",
             json!({"task":task,"action":{"kind":"add","title":"よそから","more":false}}),
-            "リード",
+            "タスクリード",
         ),
         (
             me,
             vec!["task", "pr", "drop", "--task", task, "1"],
             "plan_pr",
             json!({"task":task,"action":{"kind":"drop","n":1}}),
-            "リード",
+            "タスクリード",
         ),
-        (me, vec!["task", "flow", "done", "--task", task, "1"], "finish_step", json!({"task":task,"run":1}), "リード"),
+        (
+            me,
+            vec!["task", "flow", "done", "--task", task, "1"],
+            "finish_step",
+            json!({"task":task,"run":1}),
+            "タスクリード",
+        ),
         (
             me,
             vec!["notify", "--up", "--kind", "report", "報告"],
@@ -330,10 +336,7 @@ fn a_permission_is_asked_in_the_fixed_form() {
     }
     let res = success(call(&l, Some(desk), "ask_permission", full));
     let text = res["text"].as_str().unwrap();
-    assert!(
-        text.contains("- いま困っていること:一覧が長い") && text.starts_with("古い枝を消していいですか?"),
-        "{text}"
-    );
+    assert!(text.contains("- 課題:一覧が長い") && text.starts_with("古い枝を消していいですか?"), "{text}");
     let asks: Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert_eq!((asks.as_array().unwrap().len(), &asks[0]["id"]), (1, &res["ask"]));
     // CLI で出し直しても、同じ文

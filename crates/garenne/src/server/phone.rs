@@ -764,7 +764,7 @@ async fn tell_unused(core: &Arc<Core>, u: crate::setup::Unused) {
          のちに使うので残すなら、`garenne setup keep {id} \"<人のわけ>\"` で書いておく(また使い始めたら、自分で外れる)。"
     );
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body).await {
-        eprintln!("garenne: 使っていない設定を窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 使っていない設定をメインエージェントに知らせられない: {e:#}");
         return;
     }
     let data = core.data_dir.clone();
@@ -782,7 +782,7 @@ async fn tell_stop(core: &Arc<Core>) -> bool {
                 通れば、通知は自分で始め直す。";
     // 窓口に動いてほしいので、起きる種類で送る
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {
-        eprintln!("garenne: 通知を止めたことを窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 通知を止めたことをメインエージェントに知らせられない: {e:#}");
         return false;
     }
     let data = core.data_dir.clone();
@@ -924,7 +924,7 @@ async fn pick_from_phone(
         }
         let seen = Some(crate::ticket::State::Candidate);
         let act = crate::ticket::TicketAct::Pick { id: ticket.clone(), said: None, seen };
-        let r = ticket_change(&core, act, None, true).await?;
+        let r = ticket_change(&core, act, None, true, Default::default()).await?;
         if !r.ok {
             bail!("{}", r.error.unwrap_or_default());
         }
@@ -1074,7 +1074,7 @@ fn stamped(shown: &impl Serialize, query: Option<&str>) -> Result<Res> {
 #[derive(Serialize, JsonSchema)]
 struct Shown {
     asks: Vec<AskShown>,
-    /// 窓口の様子(いなければ無し)
+    /// メインエージェントの様子(いなければ無し)
     #[serde(skip_serializing_if = "Option::is_none")]
     desk: Option<AgentShown>,
     leads: Vec<LeadShown>,
@@ -1099,9 +1099,9 @@ struct AskShown {
     detail: Option<String>,
     images: Vec<ImageShown>,
     choices: Vec<crate::ask::Choice>,
-    /// 人の番(でなければ、リードが対応中)
+    /// 人の番(でなければ、タスクリードが対応中)
     mine: bool,
-    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
+    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)
     agent: bool,
 }
 

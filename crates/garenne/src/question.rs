@@ -84,7 +84,7 @@ impl Question {
         let (choices, detail, short, full) = match &self.permit {
             Some(f) => {
                 let mut choices = self.choices.clone();
-                // 前の版で聞いたものには、起きることが付いていない
+                // 前の版で聞いたものには、効果が付いていない
                 for c in &mut choices {
                     c.effect = match c.key.as_str() {
                         crate::permission::YES => Some(f.if_yes()),
@@ -98,7 +98,7 @@ impl Question {
                 let short = self.review.as_ref().map(Request::text).or(self.background.clone());
                 let each = self.choices.iter().filter_map(|c| Some(format!("- {}:{}", c.label, c.effect.as_ref()?)));
                 let each: Vec<String> = each.collect();
-                let each = (!each.is_empty()).then(|| format!("選ぶと起きること:\n{}", each.join("\n")));
+                let each = (!each.is_empty()).then(|| format!("効果:\n{}", each.join("\n")));
                 let full = join(vec![short.clone(), each]);
                 (self.choices.clone(), self.detail.clone(), short, Some(full))
             }
@@ -372,13 +372,13 @@ impl Questions {
             }
         }
         let blocks = blocks.map(|b| one_line(&b, "止まるもの")).transpose()?;
-        // 前の版の CLI は、起きることを送らない
+        // 前の版の CLI は、効果を送らない
         let bare: Vec<&str> = match effects.len() {
             0 => Vec::new(),
             n if n == choices.len() => {
                 choices.iter().zip(effects).filter(|(_, e)| e.trim().is_empty()).map(|(c, _)| c.trim()).collect()
             }
-            _ => bail!("選べることと、選ぶと起きることの数が違う"),
+            _ => bail!("選べることと、効果の数が違う"),
         };
         if !bare.is_empty() {
             bail!(
@@ -388,10 +388,15 @@ impl Questions {
         }
         let mut keyed = Vec::new();
         for (i, c) in choices.iter().enumerate() {
-            let effect = effects.get(i).map(|e| one_line(e, "選ぶと起きること")).transpose()?;
+            let effect = effects.get(i).map(|e| one_line(e, "効果")).transpose()?;
             keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, effect, text: None });
         }
         self.push(by, task, ticket, question, (background, detail), blocks, keyed, None, None)
+    }
+
+    /// セッション `by` が同じ文で聞いたもののうち、いちばん新しいもの(答えたものも)
+    pub fn last_asked(&self, by: &str, question: &str) -> Option<&Question> {
+        self.list.values().filter(|q| q.by == by && q.question == question).max_by_key(|q| q.at_ms)
     }
 
     /// 人にレビューを頼む。同じタスクの同じブランチの、前の commit への依頼が答えを待っていれば、取り下げる(古いものを
@@ -576,7 +581,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("garenne-question-old-permit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // 前の版の形(困っていることと、案ごとに起きることが無い)
+        // 前の版の形(課題と、案ごとの効果が無い)
         let f: Form = serde_json::from_value(serde_json::json!({
             "target": {"is": "text", "text": "old-a"}, "what": "枝を消す", "reasons": ["delete"],
             "yes": "消す", "no": "残す", "change": "一覧が短くなる", "harm": "戻せない",
@@ -676,7 +681,7 @@ mod tests {
         };
         add("選んだだけ", "t-1", Some(("2", None, on(None))));
         add("ひとことつき", "t-1", Some(("1", None, on(Some("見せてから")))));
-        add("窓口が伝えた", "t-1", Some(("2", None, by("待って"))));
+        add("メインエージェントが伝えた", "t-1", Some(("2", None, by("待って"))));
         add("文だけ", "t-1", Some(("other", Some("直したら見せて"), on(None))));
         add("よその話", "t-2", Some(("1", None, on(None))));
         let got = add("未回答", "t-1", None);
@@ -684,7 +689,7 @@ mod tests {
             got,
             [
                 "「文だけ」→「直したら見せて」",
-                "「窓口が伝えた」→「まだマージしない。待って」",
+                "「メインエージェントが伝えた」→「まだマージしない。待って」",
                 "「ひとことつき」→「よい。見せてから」",
                 "「選んだだけ」→「まだマージしない」"
             ]

@@ -17,21 +17,21 @@ enum KanbanText {
     static let less = "たたむ"
     static func unread(_ e: String) -> String { "読めない(\(e))" }
     static let reading = "読んでいる"
-    static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "着手してよいことにする。空きができしだい、窓口がリードに渡す"
+    static let write = "TODO を書き足す", pick = "TODO にする", pickHelp = "着手してよいことにする。空きができしだい、メインエージェントがタスクリードに渡す"
     static let unpick = "候補に戻す", unpickHelp = "着手してよいと言ったのを取り消す。もう一度選ぶまで、始まらない"
     static let said = "人の言葉"
     static let cancel = "取りやめる…", cancelNow = "取りやめる", keep = "残す", copyId = "ID をコピー"
-    static let cancelHelp = "このチケットをやめる。戻すときは、窓口に頼む"
-    static func askCancel(_ s: TicketState) -> String { s == .assigned ? "リードに伝えて取りやめる?" : "取りやめる?" }
+    static let cancelHelp = "このチケットをやめる。戻すときは、メインエージェントに頼む"
+    static func askCancel(_ s: TicketState) -> String { s == .assigned ? "タスクリードに伝えて取りやめる?" : "取りやめる?" }
     static let first = "いちばん上へ", up = "上へ", down = "下へ", last = "いちばん下へ"
     static let openHere = "看板で開く", openHereHelp = "頼んだこと・PR・工程・決めたこと・報告を、時の順に見る"
 
     // 詳細
     static let toPane = "横のペインに出す", toPaneHelp = "選んでいるものを、手前のペインの右に出す"
-    static let toLead = "担当のペインに移る"
+    static let toLead = "タスクリードのペインに移る"
     static let undo = "元に戻す", undoHelp = "済みを取り消す。渡す前に PR を根拠に済みにしたものは、その前の候補か TODO に、ほかは TODO に戻る"
     static let unsure = "どのチケットのものか分からない"
-    static let unsureHelp = "担当がチケットを2枚以上受けていて、記録に書いてないもの"
+    static let unsureHelp = "タスクリードがチケットを2枚以上受けていて、記録に書いてないもの"
     static let choose = "左から選ぶ"
     static let ask = "あなたの番", blocked = "ペインで答えを待っている", toBlocked = "そのペインに移る"
     static let request = "頼んだこと", noBody = "説明は無い"
@@ -48,9 +48,9 @@ enum KanbanText {
         }
     }
     static let finisher = "済みにした人"
-    static let owner = "担当", author = "書いた人", priority = "優先度", after = "先に要るもの", repo = "リポジトリ", why = "わけ"
-    static func blocked(_ task: String) -> String { "「\(task)」の担当が、ペインで答えを待っている" }
-    static func lead(_ task: String) -> String { "「\(task)」のリード" }
+    static let owner = "渡した先", author = "書いた人", priority = "優先度", after = "先に要るもの", repo = "リポジトリ", why = "わけ"
+    static func blocked(_ task: String) -> String { "「\(task)」のセッションが、ペインで答えを待っている" }
+    static func lead(_ task: String) -> String { "「\(task)」のタスクリード" }
     static func opened(_ pr: String) -> String { "\(pr) を出した" }
     static func settled(_ pr: String, _ s: PrState) -> String {
         switch s {
@@ -712,15 +712,23 @@ private struct KanbanCard: View {
     }
 }
 
-/// 工程の丸。工程が無ければ PR の印、PR もまだなら「動いている」
+/// 工程の丸。工程が無ければ PR の印、PR もまだなら「動いている」。担当が最初の頼みを受け取っていなければ、それだけを出す
 private struct KanbanMarks: View {
     let item: KanbanItem
+    @ObservedObject private var model = SessionsModel.shared
+
+    private var notBegun: Bool {
+        guard let lead = model.tasks.first(where: { $0.id == item.task })?.lead else { return false }
+        return model.sessions.first { $0.id == lead }?.notBegun ?? false
+    }
 
     static func shows(_ i: KanbanItem) -> Bool { !i.steps.isEmpty || i.ticket?.state == .assigned || { if case .loose = i.source { true } else { false } }() }
 
     var body: some View {
         let prs = item.prs
-        if !item.steps.isEmpty {
+        if notBegun {
+            Label(SessionView.notBegunText, systemImage: "hourglass").font(.callout).foregroundStyle(.orange).lineLimit(1).help(SessionView.notBegunHelp)
+        } else if !item.steps.isEmpty {
             // 工程が多くて細い札に入らなければ、いまのところ(済んだあとは、終わりのもの)と数だけにする
             ViewThatFits(in: .horizontal) {
                 StepDots(steps: item.steps)

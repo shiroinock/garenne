@@ -11,7 +11,7 @@ fn browser(l: &Launcher) -> std::path::PathBuf {
     let dir = l.core.dir.join("Google Chrome.app/Contents/MacOS");
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("Google Chrome");
-    std::fs::copy(env!("CARGO_BIN_EXE_garenne"), &exe).unwrap();
+    copy_exe(std::path::Path::new(env!("CARGO_BIN_EXE_garenne")), &exe);
     exe
 }
 
@@ -156,7 +156,7 @@ fn codex_run_by_agents_leaves_no_history() {
     // データの置き場が違っても(試験など)、ほかの包みやラッパーを本物とみなして、呼び続けない
     let twice = dir.join("twice");
     std::fs::create_dir(&twice).unwrap();
-    std::fs::copy(gate.join("codex"), twice.join("codex")).unwrap();
+    copy_exe(&gate.join("codex"), &twice.join("codex"));
     std::os::unix::fs::symlink(&garenne, twice.join("garenne")).unwrap();
     let path = [&gate, &twice, &wrap, &real].map(|d| d.display().to_string()).join(":");
     let mut other = clean(gate.join("codex"))
@@ -182,7 +182,7 @@ fn codex_run_by_agents_leaves_no_history() {
     // 包みを知らない古い版に戻しても、本物が流れる
     let old = dir.join("old");
     std::fs::create_dir(&old).unwrap();
-    std::fs::copy(gate.join("codex"), old.join("codex")).unwrap();
+    copy_exe(&gate.join("codex"), &old.join("codex"));
     std::fs::write(old.join("garenne"), "#!/bin/sh\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(run(&[&old, &real], &["exec", "hi"]), "exec hi");
@@ -207,7 +207,7 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     for d in [&twice, &real] {
         std::fs::create_dir(d).unwrap();
     }
-    std::fs::copy(gate.join("xcrun"), twice.join("xcrun")).unwrap();
+    copy_exe(&gate.join("xcrun"), &twice.join("xcrun"));
     std::os::unix::fs::symlink(&garenne, twice.join("garenne")).unwrap();
     std::fs::write(real.join("xcrun"), "#!/bin/sh\nfor a; do echo \"[$a]\"; done\nexit 3\n").unwrap();
     std::fs::set_permissions(real.join("xcrun"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -229,7 +229,7 @@ fn xcrun_run_by_agents_does_not_start_simulators() {
     // 前の版に戻しても、余計な文を出さずに流す
     let old = l.core.dir.join("old");
     std::fs::create_dir(&old).unwrap();
-    std::fs::copy(gate.join("xcrun"), old.join("xcrun")).unwrap();
+    copy_exe(&gate.join("xcrun"), &old.join("xcrun"));
     std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない道具' >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut c = clean(old.join("xcrun"));
@@ -311,7 +311,7 @@ fn git_run_by_agents_keeps_the_shared_settings() {
     // 包みを知らない前の版に戻しても、止まらない
     let old = l.core.dir.join("old");
     std::fs::create_dir(&old).unwrap();
-    std::fs::copy(gate.join("git"), old.join("git")).unwrap();
+    copy_exe(&gate.join("git"), &old.join("git"));
     std::fs::write(old.join("garenne"), "#!/bin/sh\necho '知らない' >&2\nexit 2\n").unwrap();
     std::fs::set_permissions(old.join("garenne"), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", old.display(), std::env::var("PATH").unwrap());

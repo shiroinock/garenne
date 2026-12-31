@@ -164,9 +164,9 @@ pub fn shapes() -> Shapes {
         one("inbox.jsonl", "知らせ", Skip, crate::store::shape()),
         one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
         one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
-        one("waits.jsonl", "リードの待ち", Skip, crate::waits::shape()),
-        one("ask-stops.jsonl", "窓口の返事を見た結果", Skip, crate::ask_stop::shape()),
-        one("starts.jsonl", "リードを始めた記録", Skip, crate::room::shape()),
+        one("waits.jsonl", "タスクリードの待ち", Skip, crate::waits::shape()),
+        one("ask-stops.jsonl", "メインエージェントの返事を見た結果", Skip, crate::ask_stop::shape()),
+        one("starts.jsonl", "タスクリードを始めた記録", Skip, crate::room::shape()),
         one("subagents.jsonl", "副エージェント", Skip, crate::subagents::shape()),
         one("usage.jsonl", "使用量", Skip, crate::usage::shape()),
         one("scope.jsonl", "任せる範囲の表", Careful, crate::scope::shape()),
@@ -175,6 +175,7 @@ pub fn shapes() -> Shapes {
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
+        one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
     ];
     for r in &mut records {

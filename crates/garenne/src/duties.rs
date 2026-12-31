@@ -25,9 +25,9 @@ pub const LEAD: [Duty; 10] = [
         short: "決めたことは `garenne decision add <要約> --body <理由>` で残し、迷ったら `garenne decision list --grep <語>` で引く。",
     },
     Duty {
-        long: "人に決めてもらうことは、窓口に上げずに、自分から人に聞く(ask_human のツールか `garenne ask`。手順は skill の ask-human-to-choose)。\
+        long: "人に決めてもらうことは、メインエージェントに上げずに、自分から人に聞く(ask_human のツールか `garenne ask`。手順は skill の ask-human-to-choose)。\
          マージ・消すことなどの許しは、`garenne ask permit` で聞く。\n",
-        short: "人に決めてもらうことは、窓口への報告に混ぜず、ask_human のツール(`garenne ask`)で自分から人に聞く(許しは ask_permission。`garenne ask permit`)。別の worktree のタスクの分は、そのフォルダからコマンドで聞く。その1通だけで決められるように書く。",
+        short: "人に決めてもらうことは、メインエージェントへの報告に混ぜず、ask_human のツール(`garenne ask`)で自分から人に聞く(許しは ask_permission。`garenne ask permit`)。別の worktree のタスクの分は、そのフォルダからコマンドで聞く。その1通だけで決められるように書く。",
     },
     Duty {
         long: "マージの前などに確かめることがあれば(人が「スクショを見てから」と言ったときも)、先に `garenne task hold add <何を待つか>` で\
@@ -51,7 +51,7 @@ pub const LEAD: [Duty; 10] = [
          このタスクに入る。役はあとから `garenne role <ID> implement` \
          で付け外しできる(このタスクの中のセッションだけ)。任せたセッションには、報告と質問を \
          `garenne notify --up --kind report` で送るよう頼む(このセッションに届く)。このセッションの報告と質問も、\
-         `garenne notify --up` で上(親のタスクのリードか窓口)に送る。\n",
+         `garenne notify --up` で上(親のタスクのタスクリードかメインエージェント)に送る。\n",
         short: "報告と質問は notify_desk のツール(`garenne notify --up --kind report`)で上に送る。実装を任せるなら `garenne start claude --role implement`。",
     },
     Duty {
@@ -70,7 +70,7 @@ pub const LEAD: [Duty; 10] = [
          タスクになる。本体は、コマンドを打ったフォルダで、どちらのタスクのことかを見分ける。シェルは、次のコマンドで元のフォルダに\
          戻ることがあるので、もう1つのタスクのコマンドには、git も含めて、毎回 `cd <その worktree> && ` を付ける。PR を結び付ける・ワークフローを\
          進める・終わりにする頼みには、タスクの ID も付ける。元のタスクの待ちが終わったら、元のほうを先に進める。会話が長くなっているなら始めず、\
-         新しいリードに任せる。\n",
+         新しいタスクリードに任せる。\n",
         short: "待つあいだに進められるところが無ければ、`garenne ticket leads` で見て `garenne ticket take` で始めてよい。",
     },
     Duty {
@@ -106,7 +106,7 @@ pub const DESK: [Duty; 4] = [
 pub const OTHERS: [Duty; 2] = [
     Duty {
         long: "",
-        short: "報告と質問は notify_desk のツール(`garenne notify --up --kind report`)で、頼んだ人(タスクのリードか窓口)に送る。",
+        short: "報告と質問は notify_desk のツール(`garenne notify --up --kind report`)で、頼んだ人(タスクリードかメインエージェント)に送る。",
     },
     Duty {
         long: "", short: "重い処理(ビルド・試験・検査の全部)は、頭に `garenne queue run --` を付けて流す。"
@@ -257,7 +257,7 @@ mod tests {
         for all in [&LEAD[..], &DESK, &OTHERS] {
             for facts in [Vec::new(), facts.clone()] {
                 let many = !facts.is_empty();
-                let s = short(&Now { role: "リード".into(), facts }, all, Source::Resume);
+                let s = short(&Now { role: "タスクリード".into(), facts }, all, Source::Resume);
                 assert!(s.chars().count() <= MAX, "{}", s.chars().count());
                 assert!(all.iter().all(|d| s.contains(d.short)) && s.contains("人の言葉ではない"), "{s}");
                 // 決まりを全部入れても、いまの仕事を書く場所が残る

@@ -4,6 +4,7 @@ mod ask_stop;
 mod asks;
 mod auth;
 mod board;
+mod cloud;
 mod codex;
 mod disk;
 mod doctor;

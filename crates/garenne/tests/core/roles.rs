@@ -17,7 +17,7 @@ fn core_sets_roles_from_the_human_only() {
     // 窓口は1つだけ。b に付けると a から外れ、そう知らせる
     let o = l.cli(&["role", &b, "desk"]);
     ok(&o);
-    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("{a} は窓口でなくなった")), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("{a} はメインエージェントでなくなった")), "{o:?}");
     assert_eq!(role(&a), serde_json::Value::Null);
     assert_eq!(role(&b), "desk");
     // 一覧の文字の形にも出る
@@ -68,7 +68,7 @@ fn core_gives_roles_at_start() {
     let (c, _) = start(&["--role", "lead"]);
     assert_eq!(role(&c), "lead");
     let (d, err) = start(&["--role", "desk"]);
-    assert!(err.contains(&format!("{a} は窓口でなくなった")), "{err}");
+    assert!(err.contains(&format!("{a} はメインエージェントでなくなった")), "{err}");
     assert_eq!((role(&a), role(&d)), (serde_json::Value::Null, "desk".into()));
     // 窓口が止まれば、次に役を指さずに立てたものが窓口になる。none なら付けない
     ok(&l.cli(&["stop", &d]));
@@ -125,7 +125,7 @@ fn desk_sets_lead_and_implement_but_not_desk() {
     assert_eq!(role(&c), serde_json::Value::Null);
     // 窓口を付ける・移すのは人だけ
     let o = as_(&desk, &["role", &b, "desk"]);
-    assert!(err(&o).contains("窓口は人が付ける"), "{o:?}");
+    assert!(err(&o).contains("メインエージェントは人が付ける"), "{o:?}");
     assert_eq!(role(&desk), "desk");
     // 自分の役は変えられない(窓口を外すのも人だけ)
     let o = as_(&desk, &["role", &desk, "none"]);
@@ -134,7 +134,7 @@ fn desk_sets_lead_and_implement_but_not_desk() {
     let o = as_(&b, &["role", &c, "implement"]);
     assert!(err(&o).contains("自分のタスクの中"), "{o:?}");
     let o = as_(&c, &["role", &b, "implement"]);
-    assert!(err(&o).contains("そのタスクのリードだけ"), "{o:?}");
+    assert!(err(&o).contains("そのタスクのタスクリードだけ"), "{o:?}");
     // 窓口のセッションの役は、ほかからは外せない(人が窓口を b に移したあと、元の窓口から b を外そうとする)
     ok(&l.cli(&["role", &b, "desk"]));
     let o = as_(&desk, &["role", &b, "none"]);
@@ -375,4 +375,42 @@ fn core_starts_review_read_only() {
     assert_eq!(role(&r), "review");
     // 同じ役をもう一度付けるのは、そのまま通る
     ok(&l.cli(&["role", &r, "review"]));
+}
+
+#[test]
+fn role_main_is_the_same_as_desk() {
+    let l = Launcher::new();
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    let start = |r: &str| ok(&l.cli(&["start", "claude", "--role", r])).trim().to_string();
+    let a = start("main");
+    assert_eq!(role(&a), "desk");
+    // 記録に書くのも desk
+    let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+    assert!(log.contains(r#""role":"desk""#) && !log.contains(r#""role":"main""#), "{log}");
+    // どちらの名前で宛てても、同じセッションに届く
+    for to in ["main", "desk"] {
+        assert_eq!(ok(&l.cli(&["notify", "--to-role", to, "x"])).trim(), a);
+    }
+    // メインエージェントは1つだけ。desk で立てても、main で付け直しても移る
+    let b = start("desk");
+    assert_eq!((role(&a), role(&b)), (serde_json::Value::Null, "desk".into()));
+    ok(&l.cli(&["role", &a, "main"]));
+    assert_eq!((role(&a), role(&b)), ("desk".into(), serde_json::Value::Null));
+    // エージェントの中からは、desk と同じく指せない
+    let err = |r: &str| {
+        let o = l.cli_as(Some(&b), &["start", "claude", "--role", r]);
+        assert!(!o.status.success(), "{o:?}");
+        String::from_utf8_lossy(&o.stderr).into_owned()
+    };
+    assert_eq!(err("main"), err("desk"));
+}
+
+#[test]
+fn role_lead_still_works() {
+    let l = Launcher::new();
+    let role = |id: &str| l.sessions().into_iter().find(|s| s["id"] == id).unwrap()["role"].clone();
+    let a = ok(&l.cli(&["start", "claude", "--role", "lead"])).trim().to_string();
+    let b = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    ok(&l.cli(&["role", &b, "lead"]));
+    assert_eq!((role(&a), role(&b)), ("lead".into(), "lead".into()));
 }
