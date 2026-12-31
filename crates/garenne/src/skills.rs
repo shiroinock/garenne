@@ -63,7 +63,7 @@ pub fn listing(exe: &Path, role: Role) -> Option<String> {
         all.iter().map(|s| format!("- {}:{}(ファイル:{})", s.name, s.description, s.path.display())).collect();
     (!lines.is_empty()).then(|| {
         format!(
-            "garenne の本体から:この役で使う、場面ごとの手順。場面に当たったら、ファイルを読んでから、その手順で進める。\n{}",
+            "garenne のサーバーから:このロールで使う、場面ごとの手順。書かれた場面になったら、ファイルを読んでから、その手順で進める。\n{}",
             lines.join("\n")
         )
     })

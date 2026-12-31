@@ -917,7 +917,7 @@ Claude Code のセッションが中で立てた副エージェント(Agent ツ�
 
 | ロール | 読み込むもの |
 |---|---|
-| メインエージェント | `ask-permission`(許しを聞く)・`hand-out-work`(仕事を選んで渡す) |
+| メインエージェント | `ask-permission`(許可を聞く)・`hand-out-work`(仕事を選んで渡す) |
 | タスクリード | `ask-human-to-choose`(人に選んでもらう)・`fix-review-findings`(レビューの指摘をテストにして直す) |
 | どのロールも | `queue-heavy-work`(重い処理を順番待ちに入れる) |
 
