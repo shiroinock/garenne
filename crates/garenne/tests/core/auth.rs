@@ -63,7 +63,7 @@ fn times_out_and_tells_the_desk() {
     let err = String::from_utf8_lossy(&o.stderr).into_owned();
     assert!(!o.status.success() && err.contains("codex が時間内(5 秒)に答えない"), "{err}");
     let got = inbox_json(&l.core, &desk);
-    assert_eq!(got.len(), 1, "時間切れを窓口に知らせる: {got:?}");
+    assert_eq!(got.len(), 1, "時間切れをメインエージェントに知らせる: {got:?}");
     let body = got[0]["body"].as_str().unwrap();
     let why = body.lines().next().unwrap();
     assert!(why.contains("codex が時間内(5 秒)に答えない") && err.contains(why), "{body}\n{err}");

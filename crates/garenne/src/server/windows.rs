@@ -146,6 +146,6 @@ async fn tell_stopped(core: &Arc<Core>, f: &Found, often: bool) {
         core.data_dir.join("windows.jsonl").display()
     );
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Info, body).await {
-        eprintln!("garenne: くり返し止めたことを窓口に知らせられない: {e:#}");
+        eprintln!("garenne: くり返し止めたことをメインエージェントに知らせられない: {e:#}");
     }
 }

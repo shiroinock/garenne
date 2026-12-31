@@ -174,8 +174,8 @@ pub(super) async fn requeue_left_desk(core: &Arc<Core>, ids: Vec<String>) {
         match got {
             Ok(Ok(Some((id, thread)))) => core.queue.push(bin.clone(), id, thread),
             Ok(Ok(None)) => {}
-            Ok(Err(e)) => eprintln!("garenne: 窓口から外れたセッションの知らせを確かめられない: {e:#}"),
-            Err(e) => eprintln!("garenne: 窓口から外れたセッションの知らせを確かめられない: {e}"),
+            Ok(Err(e)) => eprintln!("garenne: メインエージェントから外れたセッションの知らせを確かめられない: {e:#}"),
+            Err(e) => eprintln!("garenne: メインエージェントから外れたセッションの知らせを確かめられない: {e}"),
         }
     }
 }
