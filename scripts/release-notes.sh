@@ -228,6 +228,12 @@ Apple の開発者の署名は、まだ付けていません。ブラウザで�
 同梱しているライブラリのライセンスは、`core/share/garenne/third-party-licenses.txt` にあります。{log}"""
 
 
+def rows(text):
+    """1行に1つの JSON から、PR の一覧。splitlines は、本文の中の U+2028 などでも切るので使わない"""
+    found = [json.loads(l) for l in text.split("\n") if l]
+    return list({pr["number"]: {**pr, "number": str(pr["number"])} for pr in found}.values())
+
+
 def pulls():
     """マージ済みの PR を全部読む。読めなければ失敗する(書いてある文を、書いていないことにしない)"""
     # 作った順に読む。新しい順だと、読んでいるあいだに増えた分だけ、ページの境目がずれる
@@ -236,8 +242,7 @@ def pulls():
     for wait in (2, 10, None):
         got = subprocess.run(ask, capture_output=True, text=True)
         if got.returncode == 0:
-            found = [json.loads(l) for l in got.stdout.splitlines()]
-            return list({pr["number"]: {**pr, "number": str(pr["number"])} for pr in found}.values())
+            return rows(got.stdout)
         if wait is None:
             sys.exit(f"PR を読めない: {got.stderr.strip()}")
         time.sleep(wait)
@@ -341,6 +346,7 @@ def selftest():
     line = [("e", "直に入れた", ["e"]), ("d", "Merge pull request #7 from o/x", ["d", "d1", "c", "c1", "b1"]), ("a", "まとめて入れた (#4)", ["a"])]
     got = merged(line, [sha("4", "a", "z"), sha("5", "d", "b1"), sha("6", "c", "c1"), sha("7", "d", "d1"), sha("3", "old", "old1")])
     same([(x["number"], x.get("via")) for x in got], [("", None), ("7", None), ("6", "7"), ("5", "7"), ("4", None)])
+    same(rows('{"number":1,"body":"a\u2028b\u0085c"}\n{"number":1,"body":"a"}\n{"number":2,"body":""}\n'), [{"number": "1", "body": "a"}, {"number": "2", "body": ""}])
     # 取り消した PR と一緒に入った PR も、取り消したとみなす
     outer, inner = pr("6", h + "外を足しました。"), {**pr("5", h + "中を足しました。"), "via": "6"}
     same("足しました" in changes([pr("7", f"Reverts {REPO}#6\n\n{h}なし"), outer, inner]), False)

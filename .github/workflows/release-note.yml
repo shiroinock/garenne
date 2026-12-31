@@ -12,9 +12,7 @@ permissions:
 
 cache-mode: none
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: a run started by an edit and a re-run of the failed one must not cancel each other.
 
 jobs:
   release-note:
