@@ -366,7 +366,17 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         assert_eq!(used(Agent::Claude, &v, Some("opus")).as_deref(), Some("claude-opus-5-6"));
         // ID で固定しても、手伝いのモデルを選ばない
         assert_eq!(used(Agent::Claude, &v, Some("claude-opus-5-6")).as_deref(), Some("claude-opus-5-6"));
-        assert_eq!(used(Agent::Claude, &v, None).as_deref(), Some("claude-haiku-5-5"));
+        // 頼んでいないか、頼んだものが無いときは、当てない。1つしか無ければ、それ
+        assert_eq!(used(Agent::Claude, &v, None), None);
+        assert_eq!(used(Agent::Claude, &v, Some("fable")), None);
+        let one = serde_json::json!({"modelUsage": {"claude-fable-5-2": {"outputTokens": 1}}});
+        for asked in [None, Some("fable"), Some("opus")] {
+            assert_eq!(used(Agent::Claude, &one, asked).as_deref(), Some("claude-fable-5-2"));
+        }
+        // 同じ系列が2つあるときは、ID で頼んだものだけが決まる
+        let two = serde_json::json!({"modelUsage": {"claude-opus-5-5": {}, "claude-opus-5-6[1m]": {}}});
+        assert_eq!(used(Agent::Claude, &two, Some("opus")), None);
+        assert_eq!(used(Agent::Claude, &two, Some("claude-opus-5-6")).as_deref(), Some("claude-opus-5-6[1m]"));
         assert_eq!(used(Agent::Claude, &serde_json::json!({}), Some("opus")), None);
     }
 }
