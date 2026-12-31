@@ -507,6 +507,9 @@ pub enum Op {
     Since {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         act: Option<crate::since::MarkAct>,
+        /// このタスクのものだけ
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
     },
     // Begun も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)が、最初の頼みを受け取った(Claude Code の mod と Codex の hook が送る。2回めからは何もしない)

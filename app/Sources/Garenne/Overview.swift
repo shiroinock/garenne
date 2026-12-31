@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import GarenneLogic
 import GhosttyKit
 import IOSurface
 import SwiftUI
@@ -74,7 +75,11 @@ final class OverviewState: ObservableObject {
     /// タイルの絵の、枠の内側の余白
     static let inset: CGFloat = 3
 
-    func toggle() { isOpen ? close() : open() }
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
+    func toggle() {
+        SwitcherState.closeSearch()
+        isOpen ? close() : open()
+    }
 
     func open() {
         guard !isOpen else { return }
@@ -669,17 +674,17 @@ private struct OverviewKeys: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             let state = OverviewState.shared
-            switch event.keyCode {
-            case 123: state.move(-1)
-            case 124: state.move(1)
-            case 125: state.move(state.columns)
-            case 126: state.move(-state.columns)
-            case 36, 76: state.pick(state.selected)
-            case 53: state.close()
-            default:
-                // 数字は、そのワークスペースへ(⌘1〜⌘9 と同じ番号)
-                if event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-                   let n = Int(event.charactersIgnoringModifiers ?? ""), n >= 1, n <= Workspace.shared.spaces.count { state.pick(Workspace.shared.spaces[n - 1].id) }
+            let chars = event.charactersIgnoringModifiers
+            switch OverviewKey(code: event.keyCode, chars: chars, plain: event.modifierFlags.isDisjoint(with: [.command, .control, .option])) {
+            case .left: state.move(-1)
+            case .right: state.move(1)
+            case .down: state.move(state.columns)
+            case .up: state.move(-state.columns)
+            case .open: state.pick(state.selected)
+            case .close: state.close()
+            // 数字は、そのワークスペースへ(⌘1〜⌘9 と同じ番号)
+            case .go: if let n = Int(chars ?? ""), n <= Workspace.shared.spaces.count { state.pick(Workspace.shared.spaces[n - 1].id) }
+            case nil: break
             }
         }
     }
