@@ -25,7 +25,7 @@ pub const LEAD: [Duty; 10] = [
         short: "決めたことは `garenne decision add <要約> --body <理由>` で残し、迷ったら `garenne decision list --grep <語>` で引く。",
     },
     Duty {
-        long: "人に決めてもらうことがあれば、`garenne ask <聞くこと> --choice <選べること> --choice <…> --background <背景と自分の見立て>` で\
+        long: "人に決めてもらうことがあれば、`garenne ask <聞くこと> --option <案> <効果(選ぶと、読む人に何が起きるか)> --option <…> --background <課題(いま、読む人が困っていること)と、自分の見立て>` で\
          聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\
          答えなくても進めることや、答えるのに要るもの(確かめの結果・画像・見立て)がそろっていないことは、まだ聞かない。\
          答えで変わるところが一部だけなら、`--blocks <止まるもの>` を足して、ほかは答えを待たずに進める。許しを聞くなら、項目の決まった `garenne ask permit` を使う。\n",

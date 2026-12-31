@@ -9,7 +9,7 @@ use crate::store::{append_json, read_repaired};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// 集計のしかたの版。数え方を変えたら上げる(前の週の行と、そのまま比べてよいかが分かるように)
@@ -145,6 +145,9 @@ pub struct Numbers {
     /// 人に聞いた数と、答えが出るまでの長さ
     pub asked: usize,
     pub answered: Span,
+    /// 許しを聞いた数。聞いた理由(任せる範囲の表の決まりの名前)ごと。理由が2つあれば、両方に数える
+    #[serde(default)]
+    pub permits: BTreeMap<String, usize>,
     /// そのうち、人へのレビュー依頼の数と、答えの数(うち、直してほしいと言われた数)・欠けがあって断った数
     #[serde(default)]
     pub reviews: usize,
@@ -620,13 +623,16 @@ impl Records {
     fn questions(&self, within: &impl Fn(u64) -> bool, n: &mut Numbers) {
         let mut asked: BTreeMap<&str, u64> = BTreeMap::new();
         let mut took = Vec::new();
-        let mut reviews = std::collections::BTreeSet::new();
+        let mut reviews = BTreeSet::new();
         n.reviews_refused = self.questions.iter().filter(|e| e["t"] == "refused" && within(at(e))).count();
         for e in &self.questions {
             let (at, Some(id)) = (at(e), e["id"].as_str()) else { continue };
             match e["t"].as_str() {
                 Some("asked" | "asked_permit") => {
                     n.asked += within(at) as usize;
+                    let why = e["permit"]["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    let why: BTreeSet<&str> = why.filter(|_| within(at)).collect();
+                    why.into_iter().for_each(|k| *n.permits.entry(k.into()).or_default() += 1);
                     asked.insert(id, at);
                     if e["review"].is_object() {
                         n.reviews += within(at) as usize;
@@ -817,7 +823,7 @@ impl Records {
 
 /// `held` のあいだに結び付けた PR が、はじめにマージされた時刻
 fn first_merge<'a>(events: impl Iterator<Item = &'a Value>, held: std::ops::Range<u64>) -> Option<u64> {
-    let mut linked = std::collections::BTreeSet::new();
+    let mut linked = BTreeSet::new();
     for e in events {
         let Some(pr) = e["n"].as_u64() else { continue };
         if e["t"] == "pr_linked" && held.contains(&at(e)) {
@@ -1068,6 +1074,13 @@ pub fn print(r: &Report) {
     }
     println!("  止められた・失敗した副エージェントの数\t{}({})", n.subagents_cut, b.subagents_cut);
     println!("  人に聞いた数\t{}({})", n.asked, b.asked);
+    let count = |m: &BTreeMap<String, usize>, k: &str| m.get(k).copied().unwrap_or(0);
+    let mut why: Vec<&String> = n.permits.keys().chain(b.permits.keys()).collect::<BTreeSet<_>>().into_iter().collect();
+    why.sort_by_key(|k| std::cmp::Reverse(count(&n.permits, k)));
+    for k in why {
+        let rule = crate::scope::RULES.iter().find(|r| r.kind.name() == *k).map_or(k.as_str(), |r| r.name);
+        println!("    うち、許し「{}」\t{}({})", crate::visible_line(rule), count(&n.permits, k), count(&b.permits, k));
+    }
     println!(
         "  レビューを頼んだ数\t{}({})\t答え {}({})\t直してほしい {}({})\t欠けがあって断った {}({})",
         n.reviews,
@@ -1233,7 +1246,7 @@ mod tests {
             starts: Vec::new(),
             waits: Vec::new(),
             questions: vec![
-                json!({ "t": "asked_permit", "at_ms": T, "id": "q-a" }),
+                json!({ "t": "asked_permit", "at_ms": T, "id": "q-a", "permit": { "reasons": ["swap", "merge"] } }),
                 json!({ "t": "answered", "at_ms": T + 9, "id": "q-a" }),
                 json!({ "t": "asked", "at_ms": T + 1, "id": "q-b", "review": { "head": "h" } }),
                 json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
@@ -1296,6 +1309,7 @@ mod tests {
         let one = |ms| Span { count: 1, median_ms: ms, total_ms: ms };
         assert_eq!((&n.ticket_given, &n.ticket_done, &n.pr_merged), (&one(50), &one(30), &one(10)));
         assert_eq!((n.asked, &n.answered, n.woke), (2, &one(9), 1));
+        assert_eq!(n.permits, [("merge".to_string(), 1), ("swap".to_string(), 1)].into());
         assert_eq!(n.ask_stops, BTreeMap::from([("stopped".into(), 1)]));
         assert_eq!((n.reviews, n.reviews_fix, n.reviews_refused), (1, 0, 1));
         let next = r.period(T + 100, T + 200).numbers;

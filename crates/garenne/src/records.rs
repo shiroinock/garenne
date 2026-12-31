@@ -120,8 +120,19 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
     // 許しの質問と、そこにだけ付くこと。前の版では質問が見えず、答えられない(許しは出ない)だけで、新しい版に戻れば続きから聞ける。
-    // `asked` の行には、`permit` を書かない
-    ("questions.jsonl", &["asked_permit", "lapsed", "lapse_told", "refreshed", "asked の permit"]),
+    // `asked` の行には、`permit` を書かない。`detail` と、案の `effect` は、前の版では見えないだけ
+    (
+        "questions.jsonl",
+        &[
+            "asked_permit",
+            "lapsed",
+            "lapse_told",
+            "refreshed",
+            "asked の permit",
+            "asked の detail",
+            "asked の choices の effect",
+        ],
+    ),
     // 実際に使っているモデル。前の版では見えないだけで、次に替わったときか、始め直したときに、また書く
     ("sessions.jsonl", &["model", "started の model"]),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す

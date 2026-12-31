@@ -83,6 +83,13 @@
             "null"
           ]
         },
+        "brief": {
+          "description": "選ぶ所の上に出す、短い本文。あれば `background` の代わりに出し、案ごとの `effect` は選ぶ所の横に、`detail` は閉じて出す\n(`background` には、これらを知らない画面のために、全部が入っている)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "choices": {
           "items": {
             "$ref": "#/$defs/Choice"
@@ -92,6 +99,13 @@
         "desk": {
           "description": "人の言葉を伝えて許せるのは、メインエージェントだけ",
           "type": "boolean"
+        },
+        "detail": {
+          "description": "閉じておき、開けば読めるようにする、くわしいこと",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "direct": {
           "description": "人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない",
@@ -219,6 +233,13 @@
     "Choice": {
       "description": "選べること",
       "properties": {
+        "effect": {
+          "description": "選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "key": {
           "type": "string"
         },
