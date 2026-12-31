@@ -169,15 +169,23 @@ extension SelfTest {
             func all(_ v: NSView) -> [NSControl] { ((v as? NSControl).map { [$0] } ?? []) + v.subviews.flatMap(all) }
             return window()?.contentView.map(all)?.filter { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty } ?? []
         }
-        /// 見えている所を、マウスで1回押す。見つからなければ false
-        func click(_ v: NSView?) async -> Bool {
+        /// 見える所まで送ってから、マウスで1回押す。`off` は、左端のまん中からのずれ(下が正)。見つからないか、送っても見えなければ false
+        func click(_ v: NSView?, _ off: CGPoint = CGPoint(x: 8, y: 0)) async -> Bool {
             guard let v, let w = window() else { return false }
-            let r = v.convert(v.visibleRect, to: nil)
-            await DragTest.click(w, CGPoint(x: r.minX + min(r.width / 2, 12), y: w.frame.height - r.midY))
+            v.scrollToVisible(v.bounds.insetBy(dx: 0, dy: -60))
+            await rest(0.4)
+            let r = v.convert(v.bounds, to: nil), clip = v.enclosingScrollView.map { $0.convert($0.bounds, to: nil) }
+            let p = CGPoint(x: r.minX + off.x, y: r.midY - off.y)
+            guard clip?.contains(p) == true else { return false }
+            await DragTest.click(w, CGPoint(x: p.x, y: w.frame.height - p.y))
             await rest(0.6)
             return true
         }
-        func button(_ title: String) -> NSControl? { controls().first { ($0 as? NSButton)?.title.hasPrefix(title) == true } }
+        /// 選択肢のラジオボタン(上から)と、ひとことの欄。カードの中のものだけ
+        func radios() -> [NSControl] {
+            controls().filter { $0 is NSButton && $0.enclosingScrollView != nil && $0.frame.width < 20 }.sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
+        }
+        func note() -> NSTextField? { controls().compactMap { $0 as? NSTextField }.first(where: \.isEditable) }
 
         log("SELFTEST start")
         await rest(2)
@@ -198,23 +206,37 @@ extension SelfTest {
         let at = st.run.at, id = st.slide?.id
         check("named", st.slide?.repo != nil && st.slide?.work != nil)
         shot("1-question")
-        for c in controls() { log("SELFTEST control \(type(of: c)) \((c as? NSButton)?.title.prefix(12) ?? "") \(c.convert(c.bounds, to: nil))") }
+        check("radios", radios().count == ask.choices.count)
+        // 「くわしく」は、1つ目の選択肢のすぐ上の行。閉じていて、押すと開き、下のものが下がる
+        func gap() -> CGFloat? {
+            guard let a = note(), let top = a.enclosingScrollView?.documentView else { return nil }
+            return a.convert(a.bounds, to: top).midY
+        }
+        _ = radios().first?.scrollToVisible(NSRect(x: 0, y: -200, width: 16, height: 400))
+        await rest(0.5)
+        shot("2-effect")
+        let folded = gap()
+        let opened = await click(radios().first, CGPoint(x: 4, y: -29))
+        await rest(0.5)
+        check("detail-opens", opened && folded != nil && gap().map { abs($0 - folded!) > 20 } == true)
+        shot("3-detail")
         // ひとことを書いているあいだの → では、めくらない
-        let wrote = await click(controls().first { ($0 as? NSTextField)?.isEditable == true })
+        let wrote = await click(note())
         right()
         await rest(0.4)
         check("arrow-in-the-note-does-not-turn", wrote && st.run.at == at && !st.run.done.contains(id ?? ""))
         let choice = ask.choices[0]
-        let picked = await click(button(choice.label))
+        let picked = await click(radios().first)
         check("click-picks", picked && model.drafts[ask.id]?.choice == choice.key)
-        shot("2-picked")
-        let sent = await click(button("答える"))
+        shot("4-picked")
+        // 「答える」は、ひとことの欄のすぐ右
+        let sent = await click(note(), CGPoint(x: (note()?.bounds.width ?? 0) + 54, y: 0))
         for _ in 0..<50 where model.asks.contains(where: { $0.id == ask.id }) { await rest(0.1) }
         await rest(0.5)
         check("answered", sent && !model.asks.contains { $0.id == ask.id } && model.answered.first?.ask == ask.id && model.answered.first?.key == choice.key)
         // 答えても、見ている1枚は動かず、めくるまでは読んだことにならない
         check("answering-keeps-the-slide", st.slide?.id == id && st.run.at == at && !st.run.done.contains(id ?? "") && st.error == nil)
-        shot("3-answered")
+        shot("5-answered")
         right()
         await rest(0.6)
         check("then-turns", st.run.at == at + 1 && st.run.done.contains(id ?? "") && st.error == nil)
