@@ -8354,7 +8354,9 @@
     },
     {
       "label": "決まった時刻に動くワークフローの、最後に見た回",
-      "light": [],
+      "light": [
+        "*"
+      ],
       "line": 0,
       "name": "runs-seen.json",
       "on_unknown": "halt",
