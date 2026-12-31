@@ -43,6 +43,10 @@ pub enum Builtin {
     OpenPr,
     /// PR をマージする(すぐ前の関門を通った head だけ)
     Merge,
+    /// 下書きの PR に付いた CI が通るのを待つ
+    DraftCi,
+    /// PR の下書きを外す。この段のあるワークフローは、PR を下書きで出す
+    Ready,
     /// 採用しなかった小さい指摘を、設定で名指しした issue に残す
     Nits,
 }
@@ -106,8 +110,14 @@ pub struct Step {
 }
 
 impl Step {
-    /// 関門かマージの段か(人が、済んだことにはできない)
+    /// GitHub の様子を見て進む段か(下書きの CI・下書きを外す・関門・マージ。人が、済んだことにはできない)
     pub fn guards(&self) -> bool {
+        let of = |b: Builtin| matches!(&self.kind, StepKind::Script { script: Script::Builtin(x), .. } if *x == b);
+        self.sees_policy_ci() || of(Builtin::DraftCi) || of(Builtin::Ready)
+    }
+
+    /// 方針が GitHub で見るとした検査(`ci`)を、名前で全部確かめる段か(関門・マージ。下書きの CI を待つ段は、下書きで流れた分だけを見る)
+    pub fn sees_policy_ci(&self) -> bool {
         matches!(self.kind, StepKind::Gate { .. } | StepKind::Script { script: Script::Builtin(Builtin::Merge), .. })
     }
 }
@@ -116,6 +126,19 @@ impl Step {
 pub struct Workflow {
     pub description: String,
     pub steps: Vec<Step>,
+}
+
+impl Workflow {
+    /// 段 `b` の ID(無ければ None)
+    pub fn builtin(&self, b: Builtin) -> Option<&str> {
+        let is = |s: &&Step| matches!(&s.kind, StepKind::Script { script: Script::Builtin(x), .. } if *x == b);
+        self.steps.iter().find(is).map(|s| s.id.as_str())
+    }
+
+    /// PR を下書きで出すか
+    pub fn drafts(&self) -> bool {
+        self.builtin(Builtin::Ready).is_some()
+    }
 }
 
 // ---- 読み込み ----
@@ -335,6 +358,8 @@ struct At {
     gated: bool,
     /// 今の head がマージ済み
     merged: bool,
+    /// PR が下書き
+    draft: bool,
 }
 
 /// 実際に進めたときの行き詰まりを探す。段ごとに通る・落ちるの両方をたどり、あり得る様子を全部見る。
@@ -352,8 +377,11 @@ fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
     });
     let is_merge = |s: &Step| matches!(s.kind, StepKind::Script { script: Script::Builtin(Builtin::Merge), .. });
     let merges = steps.iter().any(is_merge);
+    let builtin =
+        |s: &Step, b: Builtin| matches!(&s.kind, StepKind::Script { script: Script::Builtin(x), .. } if *x == b);
+    let drafts = steps.iter().any(|s| builtin(s, Builtin::Ready));
 
-    let start = At { step: 0, passed: 0, pushed: true, gated: false, merged: false };
+    let start = At { step: 0, passed: 0, pushed: true, gated: false, merged: false, draft: false };
     let mut seen = std::collections::HashSet::from([start]);
     // 幅優先でたどるので、見つかるのは一番短い進み方
     let mut queue = std::collections::VecDeque::from([(start, Vec::new())]);
@@ -382,7 +410,12 @@ fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
             StepKind::Script { script, back: b } => {
                 go.extend(b.as_ref().and_then(|b| back(&b.to)));
                 if *script == Script::Builtin(Builtin::OpenPr) {
-                    go.push(At { pushed: true, ..pass });
+                    go.push(At { pushed: true, draft: drafts, ..pass });
+                } else if builtin(s, Builtin::DraftCi) || builtin(s, Builtin::Ready) {
+                    if !at.pushed {
+                        tell(format!("{}/pr", s.id), &path, format!("PR に入っていない分を残して {} に来る", s.id));
+                    }
+                    go.push(At { draft: at.draft && !builtin(s, Builtin::Ready), ..pass });
                 } else if is_merge(s) {
                     // 関門を通ってからマージまでのあいだに段があると、そこで PR が変わりうるので、すぐ前に求める
                     if at.merged {
@@ -419,6 +452,10 @@ fn check_flow(steps: &[Step], errs: &mut Vec<String>) {
             }
             StepKind::Gate { require, back: b } => {
                 let mut open = true;
+                if at.draft {
+                    open = false;
+                    tell(format!("{}/draft", s.id), &path, format!("PR が下書きのまま {} に来る", s.id));
+                }
                 for r in require {
                     let (ok, why) = match find(r) {
                         Some(j) => (at.passed & bit(j) != 0, format!("{r} が、今の head では通っていない")),
@@ -634,6 +671,8 @@ impl std::fmt::Display for StepKind {
                     Script::Builtin(Builtin::Checks) => write!(f, "方針の検査を流す")?,
                     Script::Builtin(Builtin::OpenPr) => write!(f, "PR を作る")?,
                     Script::Builtin(Builtin::Merge) => write!(f, "PR をマージする")?,
+                    Script::Builtin(Builtin::DraftCi) => write!(f, "下書きの PR に付いた CI が通るのを待つ")?,
+                    Script::Builtin(Builtin::Ready) => write!(f, "PR の下書きを外す")?,
                     Script::Builtin(Builtin::Nits) => write!(f, "採用しなかった小さい指摘を issue に残す")?,
                     Script::Run(argv) => write!(f, "コマンド {argv:?}")?,
                 }
@@ -693,8 +732,36 @@ mod tests {
     fn change_stops_after_three_reviews() {
         let wf = parse(BUNDLED[0].1).unwrap();
         let ids: Vec<&str> = wf.steps.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, ["implement", "checks", "verify", "second-eye", "review", "open-pr", "gate", "merge", "nits"]);
-        assert!(matches!(wf.steps[4].kind, StepKind::Review { max_rounds: 3, on_limit: OnLimit::Ask, .. }));
+        assert_eq!(
+            ids,
+            [
+                "implement",
+                "checks",
+                "second-eye",
+                "review",
+                "open-pr",
+                "draft-ci",
+                "verify",
+                "ready",
+                "gate",
+                "merge",
+                "nits"
+            ]
+        );
+        assert!(matches!(wf.steps[3].kind, StepKind::Review { max_rounds: 3, on_limit: OnLimit::Ask, .. }));
+    }
+
+    #[test]
+    fn a_draft_must_be_lifted_before_the_gate() {
+        let one = |id: &str| format!("[[step]]\nid = \"{id}\"\nkind = \"script\"\nbuiltin = \"{id}\"\n");
+        let gate = "[[step]]\nid = \"g\"\nkind = \"gate\"\nrequire = [\"ci\"]\n";
+        let (pr, ci, ready) = (one("open-pr"), one("draft-ci"), one("ready"));
+        let good = parse(&format!("{HEAD}{IMPL}{pr}{ci}{ready}{gate}")).unwrap();
+        assert!(good.drafts() && good.builtin(Builtin::DraftCi) == Some("draft-ci"));
+        assert!(errs(&format!("{IMPL}{pr}{gate}{ready}")).contains("下書きのまま g に来る"));
+        assert!(errs(&format!("{IMPL}{ci}{pr}{ready}{gate}")).contains("PR に入っていない分を残して draft-ci"));
+        // 下書きを使わなくてもよい
+        assert!(!parse(&format!("{HEAD}{IMPL}{pr}{gate}")).unwrap().drafts());
     }
 
     #[test]

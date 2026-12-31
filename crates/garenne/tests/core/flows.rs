@@ -1306,10 +1306,11 @@ branch=$(cat branch)
 state=$(cat state)
 case "$1 $2" in
 'api user') cat owner;;
-'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
-'pr create') while [ -e making ]; do sleep 0.02; done; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
+'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":$([ -e draft ] && echo true || echo false)}]" || echo '[]';;
+'pr create') while [ -e making ]; do sleep 0.02; done; case "$*" in *--draft*) [ -e nodraft ] && { touch refused; echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; };; esac; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
+'pr ready') case "$*" in *--undo*) touch undo-asked; while [ -e undoing ]; do sleep 0.02; done; [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') [ -p look ] && cat look > /dev/null; ci=$(cat ci); can=CLEAN; case "$ci" in *'#UNKNOWN') can=UNKNOWN; ci=${ci%'#UNKNOWN'};; esac; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo $can)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$ci]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; ci=$(cat ci); can=CLEAN; case "$ci" in *'#UNKNOWN') can=UNKNOWN; ci=${ci%'#UNKNOWN'};; esac; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo $can)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$ci]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; while [ -e hold ]; do sleep 0.02; done; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
@@ -1434,6 +1435,195 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     assert_eq!(f["runs"].as_array().unwrap().last().unwrap()["result"], "passed");
 }
 
+/// PR を下書きで出し、その CI が通ってから先へ進み、下書きを外して関門を待つ。直しに戻ったら、下書きに戻してから出し直す
+#[test]
+fn a_draft_is_lifted_only_after_its_ci() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let draft = || dir.join("draft").exists();
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let done = |f: &serde_json::Value| {
+        ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    };
+    let implement = || wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let waiting = |step: &str| {
+        wait_flow(&l, &id, |f| {
+            f["at"] == step
+                && f["runs"].as_array().and_then(|r| r.last()?["waits"].as_array()?.last().cloned()).is_some()
+        })
+    };
+    done(&implement());
+    waiting("draft-ci");
+    assert!(draft() && std::fs::read_to_string(dir.join("made")).unwrap().contains("--draft"));
+    // 下書きの CI が通ったら、下書きを外す
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    wait_flow(&l, &id, |f| f["at"] == "gate");
+    assert!(!draft() && dir.join("readied").exists());
+    // 関門で落ちて直したら、下書きに戻して出し直す
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = implement();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    commit(&slot, "b.txt");
+    done(&f);
+    waiting("draft-ci");
+    assert!(draft());
+    // 下書きを使えないリポジトリなら、ふつうの PR のまま出し直す
+    std::fs::remove_file(dir.join("draft")).unwrap();
+    std::fs::write(dir.join("nodraft"), "").unwrap();
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = implement();
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    commit(&slot, "c.txt");
+    done(&f);
+    waiting("draft-ci");
+    assert!(!draft());
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    assert!(!draft());
+}
+
+/// 実機チェックで止まっているあいだに直したら、前の commit の CI を頼りに動かし始めず、直しに戻って出し直す。下書きを使えない
+/// リポジトリでも、ふつうの PR で同じように進む
+#[test]
+fn verifying_waits_for_the_ci_of_what_it_runs() {
+    let l = Launcher::with_env(FAST);
+    let steps = format!(
+        "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\n{VERIFY}\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n"
+    );
+    let (id, lead, slot) = task_with(&l, &steps);
+    let dir = fake_github(&l, &slot);
+    std::fs::write(dir.join("nodraft"), "").unwrap();
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    verify_policy(&l, "verify.md");
+    answer_verify(&l, "", &[(1, "unverified", &[])]);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    commit(&slot, "verify.md");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let implement = || wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let done = |f: &serde_json::Value| {
+        ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    };
+    done(&implement());
+    wait_flow(&l, &id, |f| f["at"] == "ver" && f["status"]["state"] == "asking");
+    assert!(dir.join("refused").exists() && !dir.join("draft").exists());
+    // 直してから、同じ段をやり直す
+    commit(&slot, "b.txt");
+    answer_verify(&l, "", &[(1, "passed", &[])]);
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = implement();
+    let last = f["runs"].as_array().unwrap().iter().rev().find(|r| r["step"] == "ver").unwrap();
+    assert!(last["result"] == "void" && last["verify"].is_null(), "{f}");
+    assert!(last["note"].as_str().unwrap().contains("CI がまだ通っていない"), "{f}");
+}
+
+/// 下書きに戻しているあいだにやめたら、直したものを push しない
+#[test]
+fn stopping_while_going_back_to_a_draft_does_not_push() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "gate");
+    std::fs::write(dir.join("ci"), ci("COMPLETED", "FAILURE")).unwrap();
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    let pushed = || {
+        let out = git_in(&slot, &["ls-remote", "origin"]);
+        out.lines().filter(|l| !l.ends_with("HEAD")).map(String::from).collect::<Vec<_>>()
+    };
+    let before = pushed();
+    assert!(!before.is_empty());
+    std::fs::write(dir.join("undoing"), "").unwrap();
+    commit(&slot, "b.txt");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !dir.join("undo-asked").exists() {
+        assert!(std::time::Instant::now() < until, "下書きに戻そうとしない");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    ok(&run(&["task", "flow", "stop", "--task", &id]));
+    std::fs::remove_file(dir.join("undoing")).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(pushed(), before);
+}
+
+/// 方針が GitHub で見るとした検査は、必須でなくても、下書きで通るまで先に進まない
+#[test]
+fn a_draft_does_not_go_on_without_the_checks_left_to_github() {
+    let l = Launcher::with_env(FAST);
+    let steps = "id = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"gate\"\nkind = \"gate\"\nrequire = [\"ci\"]\non_fail = \"impl\"\n";
+    let (id, lead, slot) = task_with(&l, steps);
+    let dir = fake_github(&l, &slot);
+    let run = |args: &[&str]| l.cli_as(Some(&lead), args);
+    let conf = dir.join("config/garenne/policy.toml");
+    std::fs::write(&conf, "[[rule]]\npaths = [\"**\"]\nci = [\"test\", \"mac\"]\n").unwrap();
+    let body = dir.join("body.md");
+    std::fs::write(&body, "本文\n").unwrap();
+    ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
+    let green = ci("COMPLETED", "SUCCESS");
+    let test = |conclusion: &str| {
+        let both = format!("{green},{}", ci("COMPLETED", conclusion).replace("nix", "test"));
+        std::fs::write(dir.join("ci"), both).unwrap();
+    };
+    // 必須の検査は通ったが、方針に書いたものが1つも無い
+    std::fs::write(dir.join("ci"), &green).unwrap();
+    commit(&slot, "a.txt");
+    ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
+    wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == 1);
+    ok(&run(&["task", "flow", "done", "1", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "draft-ci" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「test」が、PR に無い"), "{f}");
+    // GitHub が飛ばした
+    test("SKIPPED");
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let asked = f["asked"].clone();
+    let f = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" && f["asked"] != asked);
+    assert!(f["at"] == "draft-ci" && f["status"]["reason"].as_str().unwrap().contains("飛ばした"), "{f}");
+    // 落ちた
+    test("FAILURE");
+    ok(&run(&["task", "flow", "retry", "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
+    assert!(dir.join("draft").exists() && !dir.join("readied").exists());
+    // 1つ通れば、下書きで流さないものがあっても進む。それは関門が止める
+    test("SUCCESS");
+    commit(&slot, "b.txt");
+    ok(&run(&["task", "flow", "done", &f["status"]["run"].to_string(), "--task", &id]));
+    let f = wait_flow(&l, &id, |f| f["at"] == "gate" && f["status"]["state"] == "asking");
+    assert!(f["status"]["reason"].as_str().unwrap().contains("「mac」が、PR に無い"), "{f}");
+    assert!(dir.join("readied").exists());
+}
+
 /// 方針が GitHub で見るとした検査は、手元で流さず、関門が、今の head で本当に通ったのを見るまで通さない
 #[test]
 fn checks_left_to_github_are_seen_at_the_gate() {
@@ -1503,7 +1693,11 @@ fn checks_left_to_github_are_seen_at_the_gate() {
 #[test]
 fn checks_left_to_github_need_someone_to_see_them() {
     let l = Launcher::with_env(FAST);
-    let steps = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n";
+    // 下書きの CI を待つ段は、方針に書いた名前を見ない
+    let steps = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\n\
+        [[step]]\nid = \"open-pr\"\nkind = \"script\"\nbuiltin = \"open-pr\"\n\
+        [[step]]\nid = \"draft-ci\"\nkind = \"script\"\nbuiltin = \"draft-ci\"\non_fail = \"impl\"\n\
+        [[step]]\nid = \"ready\"\nkind = \"script\"\nbuiltin = \"ready\"\non_fail = \"impl\"\n";
     let (id, lead, slot) = task_with(&l, steps);
     let conf = fake_github(&l, &slot).join("config/garenne/policy.toml");
     // 手元で流す検査が別にあっても同じ
