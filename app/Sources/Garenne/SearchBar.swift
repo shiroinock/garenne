@@ -7,8 +7,6 @@ import SwiftUI
 @MainActor
 final class SearchModel: ObservableObject {
     @Published var state = PaneSearch()
-    /// 増えたら、欄にキーを移して、字を全部選ぶ
-    @Published var focus = 0
     var onText: (String) -> Void = { _ in }
     var onMove: (PaneSearch.Move) -> Void = { _ in }
     var onClose: () -> Void = {}
@@ -22,16 +20,23 @@ final class SearchModel: ObservableObject {
 
 struct SearchBar: View {
     @ObservedObject var model: SearchModel
-    /// 出たら、欄にキーを移すか(人が開いたとき)
-    let takes: Bool
+
+    /// いま受けているのが、shift を押した return か(ほかのイベントの shift と取り違えない)
+    private static func shiftReturn(_ e: NSEvent?) -> Bool {
+        guard let e, e.type == .keyDown, [36, 76].contains(e.keyCode) else { return false }
+        return e.modifierFlags.contains(.shift)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             SearchField(text: Binding(get: { model.state.text }, set: { model.type($0) }), placeholder: model.state.scope.placeholder,
                         onMove: { model.onMove($0 < 0 ? .older : .newer) },
-                        onSubmit: { model.onMove(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? .newer : .older) },
-                        onCancel: model.onClose, font: .systemFont(ofSize: NSFont.systemFontSize), focus: model.focus, takes: takes)
+                        onSubmit: { model.onMove(Self.shiftReturn(NSApp.currentEvent) ? .newer : .older) },
+                        onCancel: model.onClose,
+                        // tab で、後ろのターミナルにキーを移さない(続きの言葉と return が、中のプログラムに届いてしまう)
+                        onSide: { _ in },
+                        font: .systemFont(ofSize: NSFont.systemFontSize), takes: false)
                 .frame(minWidth: 60, idealWidth: 200, maxWidth: 200)
             // 数が変わっても、欄の幅と左の端が動かないように、いちばん長い文の幅を取っておく
             Text(model.state.scope.nothing).hidden()
@@ -66,6 +71,32 @@ final class SearchBarHost: NSHostingView<SearchBar> {
     /// キーを受けている検索の欄
     static func holding(_ r: NSResponder?) -> SearchBarHost? {
         sequence(first: r as? NSView, next: { $0?.superview }).lazy.compactMap { $0 as? SearchBarHost }.first
+    }
+
+    private var field: SearchField.Field? {
+        func find(_ v: NSView) -> SearchField.Field? { v as? SearchField.Field ?? v.subviews.lazy.compactMap(find).first }
+        return find(self)
+    }
+
+    /// 欄にキーを移す。続けて打った字が中のプログラムに届かないように、その場で移す。`all` なら字を全部選び、でなければ終わりから続ける
+    func takeKeys(all: Bool) {
+        guard let window else { return }
+        layoutSubtreeIfNeeded()
+        guard let field else {
+            // まだ作られていない。できるまで、だれにもキーを渡さない
+            window.makeFirstResponder(nil)
+            DispatchQueue.main.async { [weak self] in self?.takeKeys(all: all) }
+            return
+        }
+        if Self.holding(window.firstResponder) !== self { window.makeFirstResponder(field) }
+        guard let editor = field.currentEditor() else { return }
+        if all { editor.selectAll(nil) } else { editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0) }
+    }
+
+    override func viewWillMove(toWindow new: NSWindow?) {
+        // キーを受けたまま、ペインごと外れる(並べ方が変わった、など)
+        if new !== window, Self.holding(window?.firstResponder) === self { terminal?.searchHasKeys = true }
+        super.viewWillMove(toWindow: new)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {

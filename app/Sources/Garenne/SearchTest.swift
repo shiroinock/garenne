@@ -44,6 +44,8 @@ enum SearchTest {
         await wait(300)
         let size = terminal()?.frame
         key("f", 3, .command)
+        // 続けて打った字が、中のプログラムに届かない
+        SelfTest.log("SELFTEST \(SearchBarHost.holding(window()?.firstResponder) != nil ? "ok" : "BAD") search-at-once")
         await until("opened") { terminal()?.search != nil && window()?.firstResponder is NSTextView }
         shot("1-open")
         type("error: ビルド")
@@ -77,6 +79,28 @@ enum SearchTest {
         func bar() -> SearchBarHost? { first?.superview?.subviews.compactMap { $0 as? SearchBarHost }.first }
         SelfTest.log("SELFTEST \(bar().map { b in b.superview!.bounds.contains(b.frame) } == true ? "ok" : "BAD") search-inside \(bar()?.frame ?? .zero)")
         shot("5-narrow")
+        // ほかのペインから × で閉じても、閉じたペインがキーを受ける
+        first?.search?.onClose()
+        await until("close-button") { terminal() === first && first?.search == nil && window()?.firstResponder === first }
+        key("f", 3, .command)
+        type("error: ビルド")
+        await until("typed-again") { first?.search?.state.total == 4 }
+        // tab では、欄から出ない
+        key("\t", 48)
+        await wait(100)
+        SelfTest.log("SELFTEST \(SearchBarHost.holding(window()?.firstResponder) === bar() ? "ok" : "BAD") search-tab-stays")
+        // 打っている途中で、ほかのペインが閉じて並べ替わっても、続きは欄に入る
+        if let other = ws.panes.first(where: { TerminalStore.shared.existing($0.id) !== first }) { ws.close(pane: other.id) }
+        await until("closed-other") { ws.panes.count == 1 && bar() != nil && SearchBarHost.holding(window()?.firstResponder) === bar() }
+        await wait(300)
+        type("に")
+        await until("goes-on") { first?.search?.state.text == "error: ビルドに" }
+        key("\u{1b}", 53)
+        key("f", 3, .command)
+        type("error: ビルド")
+        ws.split(.horizontal)
+        await until("split-again") { ws.panes.count == 2 && terminal() !== first && window()?.firstResponder === terminal() }
+        await wait(500)
         // 奥のペインの欄を押すと、そのペインが手前になる
         bar()?.onPress()
         await until("press-focuses") { terminal() === first && SearchBarHost.holding(window()?.firstResponder) === bar() }

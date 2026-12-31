@@ -1135,6 +1135,7 @@ final class TerminalContainer: NSView {
                 store.focusHandled = -1
                 return
             }
+            if let t = terminal as? TerminalNSView { return t.takeKeys() }
             window.makeFirstResponder((terminal as? ViewerView)?.focusTarget ?? terminal)
         }
     }

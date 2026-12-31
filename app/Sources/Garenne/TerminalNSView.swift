@@ -157,7 +157,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok, let surface { ghostty_surface_set_focus(surface, true) }
-        if ok { onFocus?() }
+        if ok {
+            searchHasKeys = false
+            onFocus?()
+        }
         return ok
     }
 
@@ -193,7 +196,14 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// 検索の欄を出しているあいだの様子(出していなければ nil)
     private(set) var search: SearchModel?
-    private var searchBar: NSView?
+    private var searchBar: SearchBarHost?
+    /// このペインでキーを受けるのが、ターミナルでなく検索の欄か(載せ替えたあとに、打っていた続きが中のプログラムに届かないように覚える)
+    var searchHasKeys = false
+
+    /// このペインがキーを受ける(検索の欄に打っていたなら、その続きから)
+    func takeKeys() {
+        if searchHasKeys, let searchBar { searchBar.takeKeys(all: false) } else { window?.makeFirstResponder(self) }
+    }
 
     /// 検索のキー。使わなかったら false(中のプログラムに渡す)
     func search(_ key: TerminalKey) -> Bool {
@@ -207,14 +217,16 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func openSearch() {
-        if let search { return search.focus += 1 }
+        if let searchBar { return searchBar.takeKeys(all: true) }
         let m = SearchModel()
         m.state.scope = scope
         m.onText = { [weak self] in self?.bindingAction(PaneSearch.find($0)) }
         m.onMove = { [weak self] in self?.moveMatch($0) }
         m.onClose = { [weak self] in self?.endSearch() }
         search = m
-        placeSearch(takes: true)
+        placeSearch()
+        searchHasKeys = true
+        searchBar?.takeKeys(all: true)
     }
 
     private func moveMatch(_ to: PaneSearch.Move) { bindingAction(to.action) }
@@ -229,13 +241,15 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         bindingAction(PaneSearch.end)
         Self.endingSearch = false
         closeSearch()
+        // ほかのペインから欄の × を押したときも、手前になったこのペインがキーを受ける
+        window?.makeFirstResponder(self)
     }
 
     /// 欄をしまい、キーをターミナルに戻す(Ghostty が検索を終えたときにも呼ばれる)
     func closeSearch() {
         guard search != nil else { return }
         let bar = searchBar, had = bar != nil && SearchBarHost.holding(window?.firstResponder) === bar
-        (search, searchBar) = (nil, nil)
+        (search, searchBar, searchHasKeys) = (nil, nil, false)
         if had { window?.makeFirstResponder(self) }
         bar?.removeFromSuperview()
     }
@@ -247,11 +261,11 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     /// 欄を、ターミナルと同じ器の右上に載せる(人が選んだ。ターミナルの大きさは変えない。答えるモードに貸すと、欄も付いていく)。
     /// 載せ替えるたびに作り直す。同じものを載せ直すと、キーを受けたまま外れた欄に SwiftUI が受け手を戻し、手前のペインから奪う
-    private func placeSearch(takes: Bool = false) {
+    private func placeSearch() {
         searchBar?.removeFromSuperview()
         searchBar = nil
         guard let search, let superview else { return }
-        let bar = SearchBarHost(rootView: SearchBar(model: search, takes: takes))
+        let bar = SearchBarHost(rootView: SearchBar(model: search))
         searchBar = bar
         bar.terminal = self
         bar.onKey = { [weak self] in self?.search($0) ?? false }
@@ -259,7 +273,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         bar.onPress = { [weak self, weak bar] in
             guard let self, let bar, bar === searchBar else { return }
             onFocus?()
-            if window?.firstResponder !== self, SearchBarHost.holding(window?.firstResponder) !== bar { self.search?.focus += 1 }
+            if window?.firstResponder !== self, SearchBarHost.holding(window?.firstResponder) !== bar { bar.takeKeys(all: true) }
         }
         superview.addSubview(bar, positioned: .above, relativeTo: self)
         bar.translatesAutoresizingMaskIntoConstraints = false
