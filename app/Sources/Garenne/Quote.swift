@@ -88,6 +88,9 @@ final class Quote {
         busy = true
         Task {
             defer { busy = false }
+            // 待つあいだに、人が検索の欄を開くか打つかしたら、続きを奪わない
+            @MainActor func searching() -> [String?] { (TerminalStore.shared.existing(pane) as? TerminalNSView).map { [$0.searchHasKeys ? "" : nil, $0.search?.state.text] } ?? [] }
+            let before = searching()
             guard let files = await ready(m) else { return }
             // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
             guard let now = SessionsModel.shared.sessions.first(where: { $0.id == session.id }), !now.isEnded else {
@@ -96,6 +99,7 @@ final class Quote {
             guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
             // 看板は、入れた先を隠すので閉じる
             Overlays.yield()
+            guard searching() == before else { return }
             // 続きは、検索の欄でなく、引用を入れた入力欄に打つ
             (TerminalStore.shared.existing(pane) as? TerminalNSView)?.searchHasKeys = false
             ws.focus(space: ws.current, pane: pane)
