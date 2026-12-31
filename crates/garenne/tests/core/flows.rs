@@ -2334,8 +2334,9 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     // 直したあとで上げたものも、そのまま進めると選べる
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "進めてよいか決めてほしい"]));
     let a = shown(&l)[0].take();
-    assert!(a["background"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{a}");
-    assert!(a["choices"][1]["label"].as_str().unwrap().contains("止まったあとの変更も、確かめないまま"), "{a}");
+    // 「くわしく」を開かなくても見える
+    assert!(a["brief"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{a}");
+    assert!(a["choices"][1]["effect"].as_str().unwrap().contains("止まったあとの変更も、確かめない"), "{a}");
     ok(&l.cli(&["answer", &ask, "proceed", "--human", "進めて"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
