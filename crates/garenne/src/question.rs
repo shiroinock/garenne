@@ -3,6 +3,8 @@
 //!
 //! 見せ方と答え方は、ほかの答えを待っていること([`crate::ask`])と同じ。答えは、聞いたセッションに知らせる。
 
+pub mod defaults;
+
 use crate::ask::{Answer, AnswerTold, Ask, Choice};
 use crate::permission::Form;
 use crate::request::Request;
