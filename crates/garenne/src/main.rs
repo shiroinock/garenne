@@ -341,7 +341,7 @@ enum Cmd {
         /// 前の版の書き方(効果が無いので、断る)
         #[arg(long = "choice", hide = true)]
         choices: Vec<String>,
-        /// 決めるのに要る背景(課題・自分の見立て。案ごとの効果は `--option` に)。`-` なら標準入力から読む
+        /// 決めるのに要る背景(課題・自分の意見。案ごとの効果は `--option` に)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
         /// くわしいこと(閉じて出て、開けば読める)。決めるのに、初めから要らないものを書く
@@ -2708,7 +2708,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Word { ask, question, body } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
-            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body }).await?;
+            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body, unchecked: None }).await?;
             eprintln!("garenne: 質問の文を書いた。人には、これが題と説明として出る");
             Ok(())
         }

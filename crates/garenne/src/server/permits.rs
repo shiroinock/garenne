@@ -33,8 +33,10 @@ pub(super) async fn ask(
     draft: Draft,
     ticket: Option<String>,
     from: Option<String>,
+    unchecked: Option<String>,
 ) -> Result<Response> {
     let Asker { me, role, task, ticket, hint } = asker(core, &from, ticket).await?;
+    let hint = super::tickets::both(hint, unchecked.clone());
     let refuse =
         |why: Vec<String>| anyhow::anyhow!("許しの質問を送らない。足りないか、直すところ:\n- {}", why.join("\n- "));
     let (target, repo) = match draft.pr() {
@@ -57,7 +59,7 @@ pub(super) async fn ask(
     let table = super::scope::with_scope(core, |s| Ok(s.table().clone())).await?;
     let form = draft.check(target, &table, repo.as_deref(), crate::store::now_ms()).map_err(refuse)?;
     let (of, text) = (ticket.clone(), form.whole());
-    let q = with_questions(core, move |q| q.permit(&me, task, of, form)).await?;
+    let q = with_questions(core, move |q| q.permit(&me, task, of, form, unchecked)).await?;
     Ok(Response { ok: true, asks: Some(vec![q.ask()]), text: Some(text), role, ticket, hint, ..Default::default() })
 }
 

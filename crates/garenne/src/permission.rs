@@ -45,7 +45,7 @@ const ITEMS: [(&str, &str); 9] = [
     ("「いいよ」のとき困ること", "--harm <1行。無ければ「無い」>"),
     (
         "課題",
-        "--problem <いま、読む人が困っていることの1行>。ツールにこの欄が無ければ前の版なので、`garenne ask permit` を使う",
+        "--problem <いま、読む人が困っていることの1行>。ツールにこの項目が無ければ前のバージョンなので、`garenne ask permit` を使う",
     ),
 ];
 
@@ -204,6 +204,13 @@ const NOT_MERGE: [Kind; 5] = [Kind::PrMeta, Kind::Post, Kind::Request, Kind::Tic
 const ONLY_PR: [Kind; 3] = [Kind::Merge, Kind::MergeOther, Kind::PrMeta];
 
 impl Draft {
+    /// 人が読む文と、その項目の名前(決まりの名前と、答えが無いときの決め方は、選ぶものなので入れない)
+    pub fn texts(&self) -> [(&'static str, &str); 7] {
+        let all = [&self.target, &self.what, &self.yes, &self.no, &self.change, &self.harm, &self.trouble];
+        let names = [0, 1, 3, 4, 6, 7, 8].map(|i: usize| ITEMS[i].0);
+        std::array::from_fn(|i| (names[i], all[i].as_str()))
+    }
+
     /// PR の URL か
     pub fn pr(&self) -> Option<&str> {
         Some(self.target.trim()).filter(|t| t.starts_with("https://") && t.contains("/pull/") && !t.contains(' '))

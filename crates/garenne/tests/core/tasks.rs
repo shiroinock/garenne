@@ -294,7 +294,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     // 人が文で答えたら、PR はそのまま。窓口が返事を添えて出し直すと、伝えた文と返事が付く
     ok(&l.cli(&["answer", &pr_ask, "other", "なぜ閉じたのか教えて"]));
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "closed");
-    ok(&l.cli_as(Some(&desk), &["task", "word", &pr_ask, "別の PR を出してよいですか?", "起動を速くする直しです。"]));
+    ok(&l.cli_as(Some(&desk), &["task", "word", &pr_ask, "別の PR を出してよいですか?", "起動を速くする変更です。"]));
     ok(&l.cli_as(Some(&desk), &["task", "raise", &pr_ask, "別の直しに入れ替えるため"]));
     let shown: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     let body = shown[0]["background"].as_str().unwrap_or_default();

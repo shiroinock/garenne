@@ -87,6 +87,14 @@ const FEATURES: &[Known] = &[
         places: crate::far::places,
     },
     Known {
+        feature: crate::terms::setup,
+        steps: crate::terms::STEPS,
+        // 質問のたびに使うので、設定を外したときだけ出す
+        unused: |_, _, _| None,
+        about: |_| Some(true),
+        places: crate::terms::places,
+    },
+    Known {
         feature: crate::environment::setup,
         steps: crate::environment::STEPS,
         // 使ったかは残していないので、設定を外したときだけ出す

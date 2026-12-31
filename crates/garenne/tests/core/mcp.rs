@@ -329,7 +329,7 @@ fn a_permission_is_asked_in_the_fixed_form() {
     let l = Launcher::new();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"]));
     let desk = desk.trim();
-    let full = json!({"target":"古い枝","question":"古い枝を消していいですか?","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
+    let full = json!({"target":"古いブランチ","question":"古いブランチを消していいですか?","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
                       "silence":"wait","change":"一覧が短くなる","harm":"無い","problem":"一覧が長い"});
     // 本体が、CLI と同じわけで断る(空の項目・表に無い理由)
     for (k, v, why) in [("harm", json!(" "), "困ること"), ("reasons", json!(["念のため"]), "念のため")] {
@@ -340,7 +340,7 @@ fn a_permission_is_asked_in_the_fixed_form() {
     }
     let res = success(call(&l, Some(desk), "ask_permission", full));
     let text = res["text"].as_str().unwrap();
-    assert!(text.contains("- 課題:一覧が長い") && text.starts_with("古い枝を消していいですか?"), "{text}");
+    assert!(text.contains("- 課題:一覧が長い") && text.starts_with("古いブランチを消していいですか?"), "{text}");
     let asks: Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert_eq!((asks.as_array().unwrap().len(), &asks[0]["id"]), (1, &res["ask"]));
     // CLI で出し直しても、同じ文
