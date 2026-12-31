@@ -89,7 +89,7 @@ enum Commands {
         AppCommand(id: "viewer", title: "ファイルを見る", about: "手前のペインのフォルダを、右のビューワーで開く", group: .pane, place: .new, key: CommandKey("o"),
                    words: "ふぁいるをみる びゅーわー open file viewer") { _ in SwitcherState.command { Workspace.shared.openViewer() } },
         AppCommand(id: "next-pane", title: "次のペイン", about: "次のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("]"),
-                   words: "つぎのぺいん next pane focus", inAnswer: { AnswerText.talkKey }, isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "つぎのぺいん next pane focus", inAnswer: { AnswerText.talkKey }, isReady: { AnswerState.shared.isOpen ? AnswerState.shared.partner != nil : Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) }
         },
