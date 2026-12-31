@@ -821,9 +821,16 @@ pub fn lost_args(args: &[String]) -> Vec<String> {
     const TALK: [&str; 6] = ["--resume", "-r", "--continue", "-c", "--session-id", "--fork-session"];
     let args: Vec<String> = args.iter().take_while(|a| *a != "--").cloned().collect();
     let kept = kept_args(&args);
-    let named = args.iter().filter(|a| a.starts_with('-') && !kept.contains(a));
-    let named = named.map(|a| a.split_once('=').map_or(a.as_str(), |(n, _)| n).to_string());
-    named.filter(|n| !TALK.contains(&n.as_str())).collect()
+    let name = |a: &str| a.split_once('=').map_or(a, |(n, _)| n).to_string();
+    let named = args.iter().filter(|a| a.starts_with('-') && !kept.contains(a)).map(|a| name(a));
+    let mut out: Vec<String> = named.filter(|n| !TALK.contains(&n.as_str())).collect();
+    // 値を2つ以上並べられるものは、2つ目からが外れる
+    for (i, a) in args.iter().enumerate().filter(|(_, a)| ["--add-dir", "--mcp-config"].contains(&a.as_str())) {
+        if args.get(i + 2).is_some_and(|v| !v.starts_with('-')) {
+            out.push(a.clone());
+        }
+    }
+    out
 }
 
 /// 立てた子の PID(シグナルを回す先)
@@ -902,6 +909,7 @@ mod tests {
             lost(&["--disallowedTools", "Bash", "--tools=Read", "--new-flag"]),
             ["--disallowedTools", "--tools", "--new-flag"]
         );
+        assert_eq!(lost(&["--add-dir", "/a", "/b", "--mcp-config", "x"]), ["--add-dir"]);
         // 最初のプロンプトや、知らないオプションは引き継がない
         assert_eq!(kept_args(&v(&["直して", "--print-x", "-c"])), Vec::<String>::new());
     }

@@ -200,12 +200,8 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     if let Err(e) = with_sessions(core, move |s, _| s.set_skills(&sid, version)).await {
         eprintln!("garenne: 渡した skill のバージョンを記録できない({id}): {e:#}");
     }
-    // 立て直したエージェントは、前の割り込みの待ちを受け継がない(済んでいない知らせに声をかけ直せるように)
     if resumed {
-        let (c, id) = (core.clone(), id.clone());
-        if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
-            let _ = core.changed.send(st);
-        }
+        unhold(core, &id).await;
     }
     watch_pty(core, &sock_path.to_string_lossy());
     Ok(Response {
@@ -243,6 +239,14 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Re
         with_sessions(core, move |s, _| s.stopped(&id)).await?;
     }
     Ok(Response { ok: true, ..Default::default() })
+}
+
+/// 始め直したエージェントが、前の割り込みの待ちを受け継がないようにする(読んでいない通知を、また知らせられるように)
+pub(super) async fn unhold(core: &Arc<Core>, id: &str) {
+    let (c, id) = (core.clone(), id.to_string());
+    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
+        let _ = core.changed.send(st);
+    }
 }
 
 /// 頼まれた立て直しを、ラッパーが取りに来る
@@ -301,6 +305,7 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         status: garenne_pty::proto::AgentStatus { state: "clear".into(), ..Default::default() },
     };
     let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&rec.pty_sock), clear)).await;
+    unhold(core, &id).await;
     core.renewed.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
     Ok(Response { ok: true, session: Some(id), args: Some(args), role, unassigned, hint, ..Default::default() })
 }

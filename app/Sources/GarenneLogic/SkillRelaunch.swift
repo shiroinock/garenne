@@ -1,7 +1,7 @@
 /// 前のバージョンの skill で動いているセッションの、1行。ボタンを押せるのは、手が空いているときだけ
 public struct SkillRelaunch: Equatable, Sendable, Identifiable {
     public static let header = "前のバージョンの skill で動いているセッション"
-    public static let footer = "起動し直すと、会話を続けたまま、いまのバージョンの skill が渡る。裏で動いているコマンドは止まる。モデルは、始めたときに選んだものになる。"
+    public static let footer = "起動し直すと、会話を続けたまま、いまのバージョンの skill が渡る。裏で動いているコマンドは止まり、入力欄に書きかけた文は消える。モデルは、始めたときに選んだものになる。"
     public static let button = "起動し直す"
 
     public let id: String

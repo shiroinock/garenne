@@ -64,7 +64,7 @@ pub(super) async fn relaunch_session(
     }
     if rec.pane {
         session::find_claude_mod(&exe).context("Claude Code の plugin が見つからないので、起動し直していない")?;
-        free(core, &rec).await?;
+        let rec = unchanged(core, &rec).await?;
         core.renewed.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let res = ask_wrapper(core, &rec, rec.role).await?;
         let hint = renews(core, &rec).await.with_context(|| by_hand(&rec, &conv))?;
@@ -76,14 +76,7 @@ pub(super) async fn relaunch_session(
     let ready = prepare(core, &rec, &conv, at, handed, &exe).await?;
     // 止めてから記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
-    // 用意しているあいだに、作業が始まったり、ロールが変わったりしていないか
-    let now = get(core, &id).await?;
-    if (now.started_ms, now.role, &now.conversation, now.stopped)
-        != (rec.started_ms, rec.role, &rec.conversation, false)
-    {
-        bail!("用意しているあいだに、セッションが変わった。何も止めていない。もう一度頼む");
-    }
-    free(core, &now).await?;
+    let now = unchanged(core, &rec).await?;
     if let Err(e) = stop(core, id.clone()).await {
         // 止まったのに、記録に書けなかっただけのこともある
         return Err(match agent_running(core, &now).await {
@@ -97,6 +90,18 @@ pub(super) async fn relaunch_session(
     drop(slots);
     let slow = begins(core, &begun).await.with_context(|| by_hand(&begun, &conv))?;
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint: slow, resumed: true, ..Default::default() })
+}
+
+/// 止める直前に見る:用意しているあいだに、作業が始まったり、ロールなどが変わったりしていないか
+async fn unchanged(core: &Arc<Core>, rec: &SessionRec) -> Result<SessionRec> {
+    let now = get(core, &rec.id).await?;
+    if (now.started_ms, now.role, &now.conversation, now.stopped)
+        != (rec.started_ms, rec.role, &rec.conversation, false)
+    {
+        bail!("用意しているあいだに、セッションが変わった。何も止めていない。もう一度頼む");
+    }
+    free(core, &now).await?;
+    Ok(now)
 }
 
 async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
@@ -146,6 +151,12 @@ fn resumable(rec: &SessionRec, at: &Place) -> Result<String> {
         false => None,
     };
     if let Some(w) = &wrapper {
+        // ラッパーは、始めたときに見つけた実行ファイルを、もう一度使う
+        let agent = crate::process::running().into_iter().find(|r| r.parent == w.pid);
+        let argv = agent.and_then(|r| crate::process::argv(r.pid)).unwrap_or_default();
+        if let Some(gone) = argv.iter().take(2).find(|a| a.starts_with('/') && !Path::new(a).exists()) {
+            bail!("実行ファイルが無くなっているので、起動し直していない: {gone}。ペインで終えて、自分で始め直す");
+        }
         // `garenne wrap <エージェント> <人の引数>`
         let from = w.argv.iter().position(|a| a == "wrap").context("ペインのラッパーの引数が読めない")? + 2;
         let lost = crate::wrap::lost_args(w.argv.get(from..).unwrap_or_default());
@@ -290,11 +301,7 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
             return Err(e.context("起動したセッションを記録できないので止めた").context(by_hand(was, conv)));
         }
     };
-    // 前の割り込みの待ちを受け継がない(読んでいない通知を、また知らせられるように)
-    let (c, sid) = (core.clone(), id.clone());
-    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&sid, false)).await {
-        let _ = core.changed.send(st);
-    }
+    super::adopt::unhold(core, &id).await;
     watch_pty(core, &rec.pty_sock);
     Ok(rec)
 }
@@ -309,8 +316,13 @@ async fn renews(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
         // ラッパーが引数を取りに来たあとの状態だけを見る(取りに来たときに、前の状態は消してある)
         let renewed = core.renewed.lock().unwrap_or_else(|e| e.into_inner()).contains(&rec.id);
         let list = if renewed { ask_pty(&rec.pty_sock).await } else { None };
-        if list.is_some_and(|l| l.iter().any(|i| i.id == rec.pty && i.status.is_some())) {
-            return Ok(None);
+        if let Some(l) = list {
+            // ペインごと終わると、ラッパーの知らせが届かないことがある
+            match l.iter().find(|i| i.id == rec.pty) {
+                Some(i) if i.exit.is_none() && i.status.is_some() => return Ok(None),
+                Some(i) if i.exit.is_none() => {}
+                _ => bail!("ペインが終わった"),
+            }
         }
         if tokio::time::Instant::now() >= until {
             return Ok(Some(if renewed { SLOW } else { STILL }.into()));

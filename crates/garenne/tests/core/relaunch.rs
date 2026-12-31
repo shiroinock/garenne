@@ -288,8 +288,12 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
     ok(&l.cli(&["role", &id, "lead"]));
+    // 人が割り込んだままでも、起動し直すと、読んでいない通知をまた知らせる
+    ok(&l.cli_as(Some(&id), &["turn", "interrupted"]));
+    assert_eq!(view(&l, &id)["status"]["held"], true);
     forget(&l, &id);
     ok(&relaunch(&l, &id));
+    assert_eq!(view(&l, &id)["status"]["held"], false);
     let out = l.out_of("claude", &id);
     let has = |k: &str, v: &str| out.windows(2).any(|w| w[0] == k && w[1] == v);
     assert!(has("--resume", &format!("conv-{id}")) && has("--model", "opus"), "{out:?}");
