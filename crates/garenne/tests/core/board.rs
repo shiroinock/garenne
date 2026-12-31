@@ -147,7 +147,7 @@ fn turning_a_slide_marks_only_that_slide() {
     let repo = repo_with_origin(&dir);
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let as_desk = |args: &[&str]| ok(&l.cli_as(Some(&desk), args)).trim().to_string();
-    let q = as_desk(&["ask", "どちら", "--choice", "あ", "--choice", "い"]);
+    let q = as_desk(&["ask", "どちら", "--option", "あ", "あになる", "--option", "い", "いになる"]);
     let tickets = ["Alpha", "Beta"].map(|t| as_desk(&["ticket", "add", t, "--cwd", repo.to_str().unwrap()]));
     let mut s = Screen::subscribed(&l.core.dir);
     let mut ask = |op: serde_json::Value| done(s.ask(op))["unread"].clone();
