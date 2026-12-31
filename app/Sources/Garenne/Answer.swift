@@ -9,10 +9,10 @@ enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
     static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
-    static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
+    static let close = "閉じる(⌘⇧A)", talk = "タスクリードに聞く", talkHelp = "質問の右に、質問を書いたセッションのターミナルを出す(⌘])"
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
-    static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
+    static let back = "ターミナルを閉じる", backHelp = "ターミナルを閉じて、質問に戻る(⌘[)"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
     static let undo = "取り消す"
@@ -63,7 +63,8 @@ final class AnswerState: ObservableObject {
     @Published private(set) var shown: Ask?
     @Published private(set) var skipped: Set<String> = []
     @Published private(set) var pending: Pending?
-    /// 狭い窓で、一覧の代わりにターミナルを出しているか
+    /// 質問の右に、ターミナルを出しているか。答えるときは質問に集中できるように、聞き直すときだけ出す。
+    /// 3列は入らない幅では、一覧の代わりに出す
     @Published private(set) var talking = false
     /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
     var narrow = false
@@ -75,6 +76,8 @@ final class AnswerState: ObservableObject {
     @Published private(set) var spot = Spot.choice(0)
     /// 一覧と質問とターミナルを、3列とも出せる幅か
     var wide = false
+    /// 質問の左の端(ターミナルを出しても動かないことを、画面テストで見る)
+    var left: CGFloat = 0
     /// 一覧が見えているか
     var listShown: Bool { wide || (!narrow && !talking) }
     /// キーを受けているのがターミナルか
@@ -533,10 +536,11 @@ final class AnswerState: ObservableObject {
     func toTerminal() {
         guard isOpen, partner != nil else { return }
         SwitcherState.closeSearch()
+        // 聞き直した回数。いつも出しておくほうがよいかを、答えた回数(answer)と比べて決める。打った中身は残さない
+        ViewerLog.write("talk", to: "answer.jsonl", ["opened": !talking])
         if !talking { talking = true }
         fit()
         moves += 1
-        ViewerLog.write("talk", to: "answer.jsonl", [:])
     }
 
     /// 1つ左の列へ:ターミナルから質問へ、質問から一覧へ
@@ -586,7 +590,7 @@ struct AnswerView: View {
             let w = geo.size.width
             let wide = w >= Self.three, list = wide || (w >= Self.two && !state.talking)
             VStack(spacing: 0) {
-                header(wide: wide)
+                header
                 Divider()
                 HStack(spacing: 0) {
                     if list {
@@ -596,10 +600,11 @@ struct AnswerView: View {
                     if w >= Self.two || !state.talking {
                         AnswerQuestion(narrow: w < Self.two, model: model)
                             .modifier(ColumnFrame(on: state.column == .question))
-                            .frame(width: wide ? max(400, (w - 280) * 0.42) : state.talking ? w * 0.42 : nil)
-                            .frame(maxWidth: wide || state.talking ? nil : .infinity)
+                            .frame(width: !state.talking ? nil : wide ? max(400, (w - 280) * 0.42) : w * 0.42)
+                            .frame(maxWidth: state.talking ? nil : .infinity)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minX }) { state.left = $0 }
                     }
-                    if wide || state.talking {
+                    if state.talking {
                         AnswerTerminal(model: model).frame(maxWidth: .infinity).modifier(ColumnFrame(on: state.column == .terminal))
                     }
                 }
@@ -631,11 +636,11 @@ struct AnswerView: View {
         })
     }
 
-    private func header(wide: Bool) -> some View {
+    private var header: some View {
         HStack(spacing: 10) {
             Text(AnswerText.rest(state.fresh.count + model.waiting.count)).font(.title3.bold())
             Spacer(minLength: 0)
-            if !wide, state.talking || state.partner != nil {
+            if state.talking || state.partner != nil {
                 if state.talking {
                     Button(AnswerText.back) { state.toQuestion() }.help(AnswerText.backHelp)
                 } else {
