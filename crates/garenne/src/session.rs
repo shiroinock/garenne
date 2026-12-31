@@ -252,6 +252,24 @@ pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<
     out
 }
 
+/// 記録の中身から、実際に使われたモデルを、替わる前のものも含めて全部集める
+pub(crate) fn models(buf: &[u8]) -> Vec<(Agent, String)> {
+    let (mut agents, mut out) = (BTreeMap::new(), Vec::new());
+    for raw in buf.split(|&c| c == b'\n') {
+        let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
+        match line.ev {
+            _ if line.v != LINE_VERSION => {}
+            Event::Started(r) => {
+                out.extend(r.model.map(|m| (r.agent, m)));
+                agents.insert(r.id, r.agent);
+            }
+            Event::Model { id, model } => out.extend(agents.get(&id).map(|a| (*a, model))),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
 pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeMap<String, SessionRec> {
     let mut list = BTreeMap::new();

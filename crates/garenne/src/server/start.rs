@@ -68,12 +68,15 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let ran = real_model(agent, model.as_deref(), &env)?;
     // 設定にも無いまま、CLI の既定で始まるなら、どれになるかを言う(CLI の設定が替わると、黙ってモデルが替わるので)
     let by_default = (model.is_none() && crate::profile::STARTS.iter().any(|r| Some(*r) == role)).then(|| {
-        let what = crate::models::default_text(agent, &|k| env.get(k).cloned(), Path::new(&cwd));
-        format!(
+        let found = crate::models::default_model(agent, &|k| env.get(k).cloned(), Path::new(&cwd));
+        let what = crate::models::default_text(agent, found.as_ref());
+        let told = format!(
             "モデルを指していないので、{what}で始める。決めておくなら、profiles.toml の [profile.<名前>.start] に {} を書く",
             role.map_or("", session::Role::name)
-        )
+        );
+        (told, found.map(|(m, _)| m))
     });
+    let (by_default, default) = by_default.unzip();
     // Codex のキューは CODEX_HOME ごとにあり、声かけは本体の環境で積むので、違う所では立てない
     if agent == session::Agent::Codex {
         // 既定(`$HOME/.codex`)も含めて、実際に使う場所で比べる
@@ -254,6 +257,9 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         .await?;
         bail!("持ち手が ID を返さなかった");
     };
+    // 既定で始めたことを知らせる文は、アプリには届かないので、セッションの説明に出す(Claude Code なら、hook が届くと
+    // 実際の ID に替わる)
+    let ran = ran.or(default.flatten());
     let pick = crate::pick::Pick { model, ran, effort, tier, why, rooms };
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =

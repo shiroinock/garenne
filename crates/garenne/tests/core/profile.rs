@@ -241,6 +241,14 @@ fn the_resolved_model_is_recorded() {
     // 替わったときだけ、時刻と一緒に残る
     assert_eq!(changes.len(), 2, "{now}");
     assert!(changes[1]["at_ms"].as_u64().is_some_and(|t| t > 0) && changes[1]["model"] == "claude-opus-5-7");
+
+    // 前のモデルに戻しても、新しいモデルを使ったことは忘れない
+    hook("Stop", "claude-opus-5-6");
+    write(&l, &PROFILES.replace(r#"model = "opus""#, r#"model = "claude-opus-5-6""#));
+    let o = l.cli(&["profile", "check"]);
+    ok(&o);
+    let e = String::from_utf8_lossy(&o.stderr);
+    assert!(e.contains("もっと新しい claude-opus-5-7"), "{e}");
 }
 
 /// アプリから始めると、どの既定のモデルになったかの文は届かない。実際のモデルは、セッションの説明に出る
@@ -251,10 +259,15 @@ fn a_session_started_from_the_app_shows_its_model() {
     let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
     let r = screen.ask(serde_json::json!({
         "op": "start", "agent": "claude", "cwd": l.core.dir, "cols": 80, "rows": 24,
-        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default()},
+        "env": {"PATH": path, "HOME": std::env::var("HOME").unwrap_or_default(), "ANTHROPIC_MODEL": "fable"},
     }));
     assert_eq!(r["ok"], true, "{r}");
+    screen.snapshot_until("説明に出る既定のモデル", |s| {
+        s.iter().any(|s| s["picked"].as_str().is_some_and(|p| p.contains("モデル fable")))
+    });
+    // 説明に出すだけで、指したことにはしない
     let id = r["session"].as_str().unwrap().to_string();
+    assert!(!has(&l.out_of("claude", &id), &["--model"]));
     let input = l.core.dir.join("hook.json");
     std::fs::write(&input, r#"{"model": "claude-fable-5-2"}"#).unwrap();
     let mut c = clean(env!("CARGO_BIN_EXE_garenne"));

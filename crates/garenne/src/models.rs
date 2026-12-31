@@ -111,10 +111,15 @@ pub fn used(agent: Agent, answer: &serde_json::Value, asked: Option<&str>) -> Op
     maker(agent).used(answer, asked).filter(|id| crate::adapter::usable_value(id))
 }
 
-/// モデルを指さずに始めたときに使われる、CLI の既定のモデルと、それを決めている場所(人に見せる文)
-pub fn default_text(agent: Agent, env: Env, cwd: &Path) -> String {
-    match maker(agent).default_model(env, cwd) {
-        Some((m, at)) => format!("{} の既定のモデル {}({at} に書いてある)", agent.name(), crate::visible_line(&m)),
+/// モデルを指さずに始めたときに使われる、CLI の既定のモデルと、それを決めている場所
+pub fn default_model(agent: Agent, env: Env, cwd: &Path) -> Option<(String, String)> {
+    maker(agent).default_model(env, cwd).filter(|(m, _)| crate::adapter::usable_value(m))
+}
+
+/// `default_model` を、人に見せる文にする
+pub fn default_text(agent: Agent, found: Option<&(String, String)>) -> String {
+    match found {
+        Some((m, at)) => format!("{} の既定のモデル {}({at} に書いてある)", agent.name(), crate::visible_line(m)),
         None => format!("{} の既定のモデル(設定に書いていないので、どれかは分からない)", agent.name()),
     }
 }
@@ -160,8 +165,7 @@ pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated 
 pub fn seen(data: &Path) -> Vec<(Agent, String)> {
     let path = data.join("sessions.jsonl");
     let Ok(buf) = std::fs::read(&path) else { return Vec::new() };
-    let list = crate::session::parse(&path, &buf, |_| {});
-    let mut all: Vec<_> = list.into_values().filter_map(|r| Some((r.agent, r.model?))).collect();
+    let mut all = crate::session::models(&buf);
     all.sort_by(|a, b| a.1.cmp(&b.1));
     all.dedup();
     all
@@ -261,6 +265,8 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         let v = serde_json::json!({"modelUsage": {
             "claude-haiku-5-5": {"outputTokens": 900}, "claude-opus-5-6": {"outputTokens": 100}}});
         assert_eq!(used(Agent::Claude, &v, Some("opus")).as_deref(), Some("claude-opus-5-6"));
+        // ID で固定しても、手伝いのモデルを選ばない
+        assert_eq!(used(Agent::Claude, &v, Some("claude-opus-5-6")).as_deref(), Some("claude-opus-5-6"));
         assert_eq!(used(Agent::Claude, &v, None).as_deref(), Some("claude-haiku-5-5"));
         assert_eq!(used(Agent::Claude, &serde_json::json!({}), Some("opus")), None);
     }
@@ -274,11 +280,23 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         std::fs::write(h.join(".codex/config.toml"), "model = \"gpt-6.3-astra\"\n").unwrap();
         let env = |k: &str| (k == "HOME").then(|| h.display().to_string());
         let cwd = h.join("repo");
+        let default_text = |a: Agent, env: Env, cwd: &Path| default_text(a, default_model(a, env, cwd).as_ref());
         let t = default_text(Agent::Claude, &env, &cwd);
         assert!(t.contains("fable") && t.contains(".claude/settings.json"), "{t}");
         assert!(default_text(Agent::Codex, &env, &cwd).contains("gpt-6.3-astra"));
         let with = |k: &str| if k == "ANTHROPIC_MODEL" { Some("opus".into()) } else { env(k) };
         assert!(default_text(Agent::Claude, &with, &cwd).contains("ANTHROPIC_MODEL"));
         assert!(default_text(Agent::Claude, &|_| None, &cwd).contains("分からない"));
+        // worktree から始めても、元のチェックアウトのローカルの設定が効く(本物の 2.1.358 で確かめた)
+        let (main, tree) = (h.join("main"), h.join("tree"));
+        std::fs::create_dir_all(main.join(".claude")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(main.join(".claude/settings.local.json"), r#"{"model": "haiku"}"#).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
+        assert!(default_text(Agent::Claude, &env, &tree).contains("haiku"));
+        // Codex のプロファイル
+        let conf = "model = \"gpt-6.3-astra\"\nprofile = \"x\"\n[profiles.x]\nmodel = \"gpt-6.2-sol\"\n";
+        std::fs::write(h.join(".codex/config.toml"), conf).unwrap();
+        assert!(default_text(Agent::Codex, &env, &cwd).contains("gpt-6.2-sol"));
     }
 }

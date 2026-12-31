@@ -2,9 +2,17 @@
 //! (2.1.358 で確かめた)。
 
 use super::{Env, Maker, bare, parts, var};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Claude;
+
+/// `cwd` が worktree の一番上なら、元のチェックアウト(`.git` は `gitdir: <元>/.git/worktrees/<名前>` と書いたファイル)
+fn main_checkout(cwd: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(cwd.join(".git")).ok()?;
+    let dir = Path::new(text.strip_prefix("gitdir:")?.trim());
+    let (all, git) = (dir.parent()?, dir.ancestors().nth(2)?);
+    (all.file_name()? == "worktrees" && git.file_name()? == ".git").then(|| git.parent().map(PathBuf::from))?
+}
 
 impl Maker for Claude {
     /// ID は `claude-opus-5-6` の形
@@ -17,8 +25,8 @@ impl Maker for Claude {
         None
     }
 
-    /// 設定の `model` のほかは読まない
-    fn default_model(&self, env: Env, cwd: &std::path::Path) -> Option<(String, String)> {
+    /// 設定の `model` のほかは読まない。worktree では、元のチェックアウトの `settings.local.json` も効く
+    fn default_model(&self, env: Env, cwd: &Path) -> Option<(String, String)> {
         let json = |p: PathBuf| {
             let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
             Some((v["model"].as_str()?.to_string(), p.display().to_string()))
@@ -29,6 +37,7 @@ impl Maker for Claude {
         var(env, "ANTHROPIC_MODEL")
             .map(|m| (m, "環境変数 ANTHROPIC_MODEL".into()))
             .or_else(|| json(cwd.join(".claude/settings.local.json")))
+            .or_else(|| json(main_checkout(cwd)?.join(".claude/settings.local.json")))
             .or_else(|| json(cwd.join(".claude/settings.json")))
             .or_else(|| json(user?.join("settings.json")))
     }
@@ -37,7 +46,9 @@ impl Maker for Claude {
     /// いちばん多く書いたものにする
     fn used(&self, result: &serde_json::Value, asked: Option<&str>) -> Option<String> {
         let all = result["modelUsage"].as_object()?;
-        let same = |id: &str| asked.is_some_and(|a| parts(self, id).is_some_and(|(f, _)| f == bare(a)));
+        // ID で固定したときは、その系列
+        let family = asked.map(|a| parts(self, a).map_or_else(|| bare(a).to_string(), |(f, _)| f));
+        let same = |id: &str| family.is_some() && parts(self, id).map(|(f, _)| f) == family;
         let wrote = |v: &serde_json::Value| v["outputTokens"].as_u64().unwrap_or(0);
         Some(all.iter().max_by_key(|(id, v)| (same(id), wrote(v)))?.0.clone())
     }

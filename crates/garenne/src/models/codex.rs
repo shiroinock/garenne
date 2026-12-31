@@ -41,7 +41,9 @@ impl Maker for Codex {
     fn default_model(&self, env: Env, _: &std::path::Path) -> Option<(String, String)> {
         let p = home(env)?.join("config.toml");
         let t: toml::Table = toml::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
-        Some((t.get("model")?.as_str()?.to_string(), p.display().to_string()))
+        // 選んだプロファイルに書いてあれば、そちら
+        let chosen = t.get("profile").and_then(|n| t.get("profiles")?.get(n.as_str()?)?.get("model"));
+        Some((chosen.or_else(|| t.get("model"))?.as_str()?.to_string(), p.display().to_string()))
     }
 
     /// 答えには書かれない(始めるときに決めたものを使う)
