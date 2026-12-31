@@ -1344,9 +1344,7 @@ fn ci(status: &str, conclusion: &str) -> String {
 
 /// CI の結果とマージできるかを、1度に替える。動いている途中の `gh` は、替える前か後のどちらかだけを読む
 fn swap_ci(dir: impl AsRef<Path>, text: impl AsRef<str>) {
-    let dir = dir.as_ref();
-    std::fs::write(dir.join("ci.new"), text.as_ref()).unwrap();
-    std::fs::rename(dir.join("ci.new"), dir.join("ci")).unwrap();
+    swap(&dir, dir.as_ref().join("ci"), text);
 }
 
 const PR_STEPS: &str = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
