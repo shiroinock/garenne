@@ -163,7 +163,7 @@ pub struct Since {
 }
 
 /// 記録に無いので、まだ出せないもの
-pub const MISSING: &str = "リリースと、クラウドに出した仕事は、本体に記録が無いので出ない";
+pub const MISSING: &str = "リリースと、クラウドに出した仕事の進み具合は、本体に記録が無いので出ない";
 
 /// 印を動かす頼み。人だけができる
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
