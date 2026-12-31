@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """使わないと決めた言葉(docs/terms.toml)が、新しく書いた文に無いかを見る。Python 3.11 以上の標準ライブラリだけで動く。
 
-  scripts/terms.py --base origin/main    その ref から分かれたあとに足した行だけを見る(コミットしていない変更も)
+  scripts/terms.py --base origin/main    その ref から分かれたあとの変更を見る(コミットしていない変更も)。変えた所ごとに、消した行と
+                                         足した行を比べ、使わない言葉が増えたときだけ数える
   scripts/terms.py --text -              標準入力の文を見る
 
 言葉があれば 1、確かめられなければ 2 で終わる(読めない・ref が無い・表が壊れているときに、通ったことにしない)。
@@ -64,13 +65,14 @@ def places(text, word):
 
 
 def find(text, terms):
-    """`text` にある、使わない言葉"""
+    """`text` にある、使わない言葉と、その数"""
     out = []
     for t in terms:
         word = t["avoid"]
         fine = [p for o in t["ok"] for p in places(text, o)]
         whole = re.fullmatch(KATAKANA + "+", word)
         before, after = KINDS[t.get("kind")]
+        n = 0
         for a, b in places(text, word):
             if any(x <= a and b <= y for x, y in fine):
                 continue
@@ -81,8 +83,9 @@ def find(text, terms):
             c = text[b : b + 1]
             if after and c not in after and (c.isalnum() or re.fullmatch(JOINED, c)):
                 continue
-            out.append(t)
-            break
+            n += 1
+        if n:
+            out.append((t, n))
     return out
 
 
@@ -96,8 +99,8 @@ def git(*args):
     return r.stdout
 
 
-def added(base):
-    """`base` から分かれたあとに足した行を、(リポジトリの場所, ファイル, 行の番号, 中身) で出す"""
+def changed(base):
+    """`base` から分かれたあとに変えた所を、(リポジトリの場所, ファイル, 消した行, 足した行) で出す。足した行には番号を付ける"""
     top = pathlib.Path(git("rev-parse", "--show-toplevel").decode().rstrip("\n"))
     commit = git("rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").decode().strip()
     # base のほうで進んだ分を、足した行に数えない
@@ -107,20 +110,29 @@ def added(base):
         "--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "-M", start, "--",
     )  # fmt: skip
     path, old, new, at = b"", 0, 0, 0
+    gone, came = [], []
     for line in diff.split(b"\n"):
         # 中身の行を、頭の行と取り違えないよう、残りの行の数を数える
         if old and line.startswith(b"-"):
             old -= 1
+            gone.append(line[1:])
         elif new and line.startswith(b"+"):
-            yield top, name(path), at, line[1:]
+            came.append((at, line[1:]))
             new, at = new - 1, at + 1
         elif m := HUNK.match(line):
             old, new = (int(m[k]) if m[k] is not None else 1 for k in (1, 3))
             at = int(m[2])
+            gone, came = [], []
         elif line.startswith(b"+++ b/"):
             path = line[len(b"+++ b/") :]
         elif line.startswith(b'+++ "b/'):
             path = line[len(b'+++ "b/') : -1]
+        else:
+            continue
+        # 変えた所の終わりまで読んだ
+        if came and not old and not new:
+            yield top, name(path), gone, came
+            gone, came = [], []
     # まだ git に足していないファイルは、全部が新しい行
     for f in git("-C", str(top), "ls-files", "-z", "--others", "--exclude-standard").split(b"\0"):
         if f and not (top / name(f)).is_symlink():
@@ -129,7 +141,7 @@ def added(base):
             except OSError as e:
                 raise Unchecked(f"読めない: {name(f)}: {e}") from e
             if b"\0" not in body:
-                yield from ((top, name(f), n, line) for n, line in enumerate(body.split(b"\n"), 1))
+                yield top, name(f), [], list(enumerate(body.split(b"\n"), 1))
 
 
 def name(path):
@@ -153,15 +165,28 @@ def main():
 
     terms = load(a.table)
     if a.text:
-        lines = [(f"{n} 行目", raw) for n, raw in enumerate(sys.stdin.buffer.read().split(b"\n"), 1)]
+        text = list(enumerate(sys.stdin.buffer.read().split(b"\n"), 1))
+        spots = [("標準入力", [], text)]
     else:
         table = a.table.resolve()
-        lines = [(f"{f}:{n}", raw) for top, f, n, raw in added(a.base) if (top / f).resolve() != table]
+        spots = [(f, gone, came) for top, f, gone, came in changed(a.base) if (top / f).resolve() != table]
     bad = 0
-    for where, raw in lines:
-        for t in find(text_of(raw, where), terms):
-            print(f"{where}: 「{t['avoid']}」は使わない。代わりの言葉: {t['instead']}")
-            bad += 1
+    for f, gone, came in spots:
+        before = {}
+        for raw in gone:
+            # 消した行は、読めなければ無かったことにする(多めに見つける)
+            for t, n in find(raw.decode("utf-8", errors="replace"), terms):
+                before[t["avoid"]] = before.get(t["avoid"], 0) + n
+        hits = [(no, t, n) for no, raw in came for t, n in find(text_of(raw, f"{f}:{no}"), terms)]
+        after = {}
+        for _, t, n in hits:
+            after[t["avoid"]] = after.get(t["avoid"], 0) + n
+        for no, t, _ in hits:
+            word = t["avoid"]
+            if after[word] > before.get(word, 0):
+                more = f"(変えた所で {before[word]} から {after[word]} に増えた)" if word in before else ""
+                print(f"{f}:{no}: 「{word}」は使わない。代わりの言葉: {t['instead']}{more}")
+                bad += 1
     if bad:
         print(f"terms.py: 使わない言葉が {bad} か所ある(用語の表: {a.table})", file=sys.stderr)
     return 1 if bad else 0

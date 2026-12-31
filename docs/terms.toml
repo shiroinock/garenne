@@ -1,4 +1,4 @@
-# 使わない言葉と、代わりの言葉。scripts/terms.py(差分で足した行)と、garenne ask・garenne ask permit(人への質問)が使う。
+# 使わない言葉と、代わりの言葉。scripts/terms.py(変更で増えたもの)と、garenne ask・garenne ask permit(人への質問)が使う。
 # garenne には、ビルドのときに入る。
 #
 #   avoid    使わない言葉。カタカナだけの言葉は、ほかのカタカナ語の中では数えない
