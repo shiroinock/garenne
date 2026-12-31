@@ -224,6 +224,12 @@ extension Slide {
         }
         chosen += 1
     }
+    /// 見ている1枚の質問に、選んだもので答える
+    func answer() {
+        let model = SessionsModel.shared
+        guard let a = model.asks.first(where: { $0.id == slide?.ask }), AnswerState.ready(a, model.drafts[a.id]) else { return }
+        model.answer(a)
+    }
     /// 見ている1枚の質問の「くわしく」を、開く・閉じる
     func toggleUnfolded() {
         guard let id = slide?.ask else { return }
@@ -560,6 +566,17 @@ private struct SlidesKeys: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) { _ = Self.take(event) }
+
+        /// ⌘↩:ひとことを書いている途中でも、答える
+        override func performKeyEquivalent(with e: NSEvent) -> Bool {
+            // 手前にほかの画面が重なっているあいだは、後ろの質問に答えない
+            guard SlidesState.shared.isOpen, !SwitcherState.searching,
+                  AskKey(chars: e.charactersIgnoringModifiers, modifiers: e.modifierFlags) == .send else { return super.performKeyEquivalent(with: e) }
+            // 変換の途中の文は、まだ書きかけに入っていない。欠けたまま送らないように、変換を終えるのを待つ
+            if (window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+            if !e.isARepeat { SlidesState.shared.answer() }
+            return true
+        }
 
         /// 閉じていくあいだに届いたキーでは、めくらない
         private static func take(_ e: NSEvent) -> Bool {

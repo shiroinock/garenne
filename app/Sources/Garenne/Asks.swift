@@ -149,8 +149,7 @@ struct AskCard: View {
             HStack(alignment: .bottom) {
                 AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
                     .focused($field, equals: .note)
-                Button(d.sending ? "送っている…" : "答える") { if Self.blocked { return }; if let send { send() } else { model.answer(ask) } }.buttonStyle(.borderedProminent)
-                    .keyboardShortcut(large ? CommandKey.send.shortcut : nil)
+                Button(d.sending ? "送っている…" : "答える") { if let send { send() } else { model.answer(ask) } }.buttonStyle(.borderedProminent)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {
@@ -167,12 +166,6 @@ struct AskCard: View {
             NoticeText.open(url)
             return .handled
         })
-    }
-
-    /// キーで答えようとしたのを、止めるか:ほかの画面が手前に重なっている・変換の途中の文が、まだ書きかけに入っていない
-    private static var blocked: Bool {
-        guard NSApp.currentEvent?.type == .keyDown else { return false }
-        return SwitcherState.searching || (NSApp.currentEvent?.window?.firstResponder as? NSTextView)?.hasMarkedText() == true
     }
 
     /// 短い本文は、答える前に読めるように、いつも先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)

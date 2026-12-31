@@ -171,8 +171,8 @@ extension SelfTest {
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
                                                              context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
-            // アプリの入り口から送る(手前に重なったものと、変換の途中かを、いまのイベントで見るので)
-            NSApp.postEvent(e, atStart: false)
+            // 裏で動くアプリでは、アプリの入り口に送った ⌘ のキーが、ウィンドウに届かないことがある
+            if flags.contains(.command) { _ = w.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
         }
         func controls() -> [NSControl] {
             func all(_ v: NSView) -> [NSControl] { ((v as? NSControl).map { [$0] } ?? []) + v.subviews.flatMap(all) }
