@@ -799,7 +799,8 @@ private struct AnsweredList: View {
             DisclosureGroup(isExpanded: $state.answeredOpen) { rows } label: {
                 Text("\(AnswerText.answered)(\(answered.count))").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10).padding(.top, 10)
+            // 中の行は、選んだ色の端が切れないように、見出しより外まで使う
+            .padding(.top, 10)
         }
     }
 
@@ -824,7 +825,6 @@ private struct AnsweredList: View {
                 .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .contentShape(Rectangle()) }
                 .buttonStyle(.plain)
-                .padding(.horizontal, -10)
                 .help("押すと、質問とほかの選択肢を読み返せる")
                 .accessibilityElement(children: .combine)
             }

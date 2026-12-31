@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 33
+let screenRevision: UInt32 = 34
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -765,6 +765,8 @@ struct RunView: Codable, Equatable, Sendable {
     var picked: String?
     /// まだ終わっていなければ無し
     var result: RunResult?
+    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)
+    var resultText: String?
     var startedMs: UInt64
     /// どのチケットのものか(分からなければ無し。版 17 から)
     var ticket: String?
@@ -781,6 +783,7 @@ struct RunView: Codable, Equatable, Sendable {
         case output
         case picked
         case result
+        case resultText = "result_text"
         case startedMs = "started_ms"
         case ticket
         case verified

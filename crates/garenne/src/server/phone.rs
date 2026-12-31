@@ -924,7 +924,7 @@ async fn pick_from_phone(
         }
         let seen = Some(crate::ticket::State::Candidate);
         let act = crate::ticket::TicketAct::Pick { id: ticket.clone(), said: None, seen };
-        let r = ticket_change(&core, act, None, true).await?;
+        let r = ticket_change(&core, act, None, true, Default::default()).await?;
         if !r.ok {
             bail!("{}", r.error.unwrap_or_default());
         }

@@ -13,6 +13,8 @@
 //! | 決定を記録する | 画面から(入り口はまだ無い) | ○ | 自分のタスクだけ | × |
 //! | チケットを書く | 未着手 | 候補(人の言葉を添えれば未着手) | 候補 | 候補 |
 //! | チケットを渡す | ○ | ○ | × | × |
+//! | チケットに、どこでもできる(クラウドに出してよい)と付ける・決まっていないに戻す | ○ | ○ | × | × |
+//! | クラウドに頼む文を取る・頼んだと書く・手元に戻す | ○ | ○ | × | × |
 //! | 候補を選ぶ・候補に戻す・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
 //! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
 //! | 渡していないチケットを、マージ済みの PR を根拠に済ませる | ○ | ○ | ○(開いているタスクのリード) | × |
@@ -173,6 +175,23 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
 pub fn give_ticket(c: &Caller) -> Result<()> {
     if !runs_tickets(c) {
         bail!("チケットを渡せるのは、人と窓口だけ");
+    }
+    Ok(())
+}
+
+/// どこでできるかに `place` を付けてよいか。クラウドに出しうるほうへ動かすのは、人と窓口だけ(この Mac が要ると付けるのは、
+/// 直してよいセッションなら、だれでも)
+pub fn place_ticket(c: &Caller, place: crate::cloud::Where) -> Result<()> {
+    if place != crate::cloud::Where::Mac && !runs_tickets(c) {
+        bail!("どこでもできると付ける・決まっていないに戻すのは、人と窓口だけ");
+    }
+    Ok(())
+}
+
+/// クラウドに頼む文を取る・頼んだと書く・手元に戻すのを頼んでよいか
+pub fn cloud_ticket(c: &Caller) -> Result<()> {
+    if !runs_tickets(c) {
+        bail!("クラウドに頼む文を取る・頼んだと書く・手元に戻すのは、人と窓口だけ");
     }
     Ok(())
 }
@@ -565,6 +584,12 @@ mod tests {
             said: None,
             routine: None,
             spare: None,
+            place: Default::default(),
+            github: None,
+            github_id: None,
+            cloud: None,
+            stay: None,
+            returned: false,
             state: State::Todo,
             created_ms: 0,
             moves: Vec::new(),
@@ -616,6 +641,25 @@ mod tests {
     }
 
     const STATES: [State; 5] = [State::Candidate, State::Todo, State::Assigned, State::Done, State::Cancelled];
+
+    /// クラウドに出しうるほうへ動かせるのは、人と窓口だけ
+    #[test]
+    fn only_the_human_and_the_desk_let_work_go_to_the_cloud() {
+        use crate::cloud::Where;
+        for (c, may) in [
+            (Caller::Human, true),
+            (who("claude-dddddd", Some(Role::Desk)), true),
+            (who("claude-llllll", Some(Role::Lead)), false),
+            (who("claude-iiiiii", Some(Role::Implement)), false),
+            (who("claude-rrrrrr", Some(Role::Review)), false),
+            (who("claude-xxxxxx", None), false),
+        ] {
+            assert!(place_ticket(&c, Where::Mac).is_ok(), "{c:?}");
+            assert_eq!(place_ticket(&c, Where::Anywhere).is_ok(), may, "{c:?}");
+            assert_eq!(place_ticket(&c, Where::Undecided).is_ok(), may, "{c:?}");
+            assert_eq!(cloud_ticket(&c).is_ok(), may, "{c:?}");
+        }
+    }
 
     /// 人の言葉を質問の答えとして伝えられるのは、人・窓口・そのタスクのリード・聞いた本人だけ
     #[test]
