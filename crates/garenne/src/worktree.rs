@@ -236,6 +236,10 @@ fn git_cmd(bin: &std::ffi::OsStr, dir: &Path, args: &[&str]) -> Command {
         .env("LC_ALL", "C")
         // 認証を対話で聞かない(本体は端末を持たないので、聞かれると止まる)
         .env("GIT_TERMINAL_PROMPT", "0");
+    // 本体や CLI が引き継いでいると、-C より優先されて、別のリポジトリを見る
+    for k in GIT_REPO_VARS {
+        cmd.env_remove(k);
+    }
     cmd
 }
 
@@ -941,6 +945,16 @@ pub fn slug(s: &str) -> String {
         }
     }
     out.trim_end_matches('-').to_string()
+}
+
+/// `slot` が、いまも garenne の枠か:置き場に元のリポジトリの印があり、その worktree の頭であるもの。同じ場所に人が別のものを
+/// 置いていることがあるので、仕事の記録と場所が同じだけでは、枠とみなさない
+pub fn still_a_slot(slot: &Path) -> bool {
+    let common = |d: &Path| git(d, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok();
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let Some(Ok(repo)) = slot.parent().map(|d| std::fs::read_to_string(d.join(".garenne-repo"))) else { return false };
+    let top = git(slot, &["rev-parse", "--show-toplevel"]).ok().and_then(|t| real(Path::new(t.trim())));
+    top.is_some() && top == real(slot) && common(slot).is_some_and(|c| common(Path::new(repo.trim_end())) == Some(c))
 }
 
 #[cfg(test)]

@@ -7,15 +7,19 @@
 mod access;
 pub mod adapter;
 pub mod ask;
+pub mod ask_stop;
 pub mod ask_words;
 pub mod auth;
 pub mod blob;
 mod claude_tmp;
 pub mod client;
+pub mod cloud;
 pub mod codex;
 pub mod codex_gate;
 mod discard;
+pub mod disk;
 pub mod doctor;
+pub mod duties;
 pub mod far;
 pub mod far_serve;
 pub mod flow;
@@ -24,12 +28,14 @@ pub mod git_gate;
 pub mod github;
 mod leftover;
 pub mod load;
+pub mod mcp;
 pub mod merge;
 pub mod monitor;
 pub mod naming;
 pub mod operate;
 pub mod pace;
 pub mod page;
+pub mod permission;
 pub mod permit;
 pub mod phone;
 pub mod pick;
@@ -42,18 +48,21 @@ pub mod push;
 pub mod question;
 pub mod queue;
 pub mod recall;
+pub mod records;
 pub mod request;
 pub mod review;
 pub mod review_cmd;
 pub mod room;
 pub mod routine;
 pub mod runner;
+pub mod runs;
 pub mod scope;
 pub mod screen;
 pub mod server;
 pub mod session;
 pub mod setup;
 mod shared;
+pub mod since;
 pub mod spare;
 pub mod spent;
 pub mod split;
@@ -197,7 +206,7 @@ impl PrivateFile {
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = crate::discard::file(&self.0);
     }
 }
 

@@ -316,7 +316,8 @@ fn the_queue_sends_what_cannot_run_here() {
     let places = "[place.here]\nconnect = \"local\"\nexcept = [\"build\"]\n\
                   [place.studio]\nconnect = \"ssh\"\nhost = \"ci@mini\"\ndata = \"private\"\n";
     let ssh = f.dir.join("ssh");
-    let l = Launcher::with_env(&[("GARENNE_SSH", ssh.to_str().unwrap())]);
+    // つながらないというわけは、送れなかったあと、相手に聞き直してから列に出る。その間を短くする
+    let l = Launcher::with_env(&[("GARENNE_SSH", ssh.to_str().unwrap()), ("GARENNE_SITE_DOWN_POLL_MS", "2000")]);
     // 本体は、列を見るたびに設定を読む
     let config = l.core.dir.join("config");
     std::fs::create_dir_all(config.join("garenne")).unwrap();
@@ -382,11 +383,13 @@ fn the_queue_sends_what_cannot_run_here() {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             let q: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["queue", "--json"]))).unwrap();
-            if q["waiting"][0]["hold"].as_str().is_some_and(|h| h.contains(why)) {
-                assert_eq!(q["running"], serde_json::json!([]), "枠を使ったまま");
+            // 前に流したものが列から消えるのは、そのコマンドが返ったあとになることがある
+            if q["waiting"][0]["hold"].as_str().is_some_and(|h| h.contains(why))
+                && q["running"] == serde_json::json!([])
+            {
                 return;
             }
-            assert!(Instant::now() < end, "{why} が出ない: {q}");
+            assert!(Instant::now() < end, "{why} が出ないか、枠を使ったまま: {q}");
             std::thread::sleep(Duration::from_millis(100));
         }
     };

@@ -764,7 +764,7 @@ async fn tell_unused(core: &Arc<Core>, u: crate::setup::Unused) {
          のちに使うので残すなら、`garenne setup keep {id} \"<人のわけ>\"` で書いておく(また使い始めたら、自分で外れる)。"
     );
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body).await {
-        eprintln!("garenne: 使っていない設定を窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 使っていない設定をメインエージェントに知らせられない: {e:#}");
         return;
     }
     let data = core.data_dir.clone();
@@ -782,7 +782,7 @@ async fn tell_stop(core: &Arc<Core>) -> bool {
                 通れば、通知は自分で始め直す。";
     // 窓口に動いてほしいので、起きる種類で送る
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {
-        eprintln!("garenne: 通知を止めたことを窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 通知を止めたことをメインエージェントに知らせられない: {e:#}");
         return false;
     }
     let data = core.data_dir.clone();
@@ -924,7 +924,7 @@ async fn pick_from_phone(
         }
         let seen = Some(crate::ticket::State::Candidate);
         let act = crate::ticket::TicketAct::Pick { id: ticket.clone(), said: None, seen };
-        let r = ticket_change(&core, act, None, true).await?;
+        let r = ticket_change(&core, act, None, true, Default::default()).await?;
         if !r.ok {
             bail!("{}", r.error.unwrap_or_default());
         }
@@ -1074,7 +1074,7 @@ fn stamped(shown: &impl Serialize, query: Option<&str>) -> Result<Res> {
 #[derive(Serialize, JsonSchema)]
 struct Shown {
     asks: Vec<AskShown>,
-    /// 窓口の様子(いなければ無し)
+    /// メインエージェントの様子(いなければ無し)
     #[serde(skip_serializing_if = "Option::is_none")]
     desk: Option<AgentShown>,
     leads: Vec<LeadShown>,
@@ -1091,11 +1091,17 @@ struct AskShown {
     question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<String>,
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     images: Vec<ImageShown>,
     choices: Vec<crate::ask::Choice>,
-    /// 人の番(でなければ、リードが対応中)
+    /// 人の番(でなければ、タスクリードが対応中)
     mine: bool,
-    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
+    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)
     agent: bool,
 }
 
@@ -1107,6 +1113,22 @@ struct ImageShown {
     /// 書いてあったとおりの場所
     text: String,
     name: String,
+    /// 縦横の画素の数(PNG だけ)。読み込む前から場所を取り、読み込んだときに選ぶところがずれて、押し間違えないように
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+}
+
+/// PNG の頭に書かれた、縦横の画素の数
+fn png_size(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut head = [0; 24];
+    // 途中で名前付きパイプに替わっても、止まらない
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    file.ok()?.read_exact(&mut head).ok()?;
+    let at = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    (head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR").then(|| (at(16), at(20)))
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1170,20 +1192,28 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
     let asks = tokio::task::spawn_blocking(move || {
         let shown = |a: crate::ask::Ask| {
             let from = a.from.as_deref().map(|f| format!("{} から", names.who(Some(f))));
-            // 呼び名に同じ仕事の名前が入っていれば、2度書かない
-            let own = from.as_deref().zip(a.task.as_deref()).is_some_and(|(f, t)| names.says(f, t));
-            let source = match (&a.title, from) {
-                (Some(_), Some(f)) if own => f,
-                (t, f) => t.iter().chain(&f).cloned().collect::<Vec<_>>().join(" · "),
-            };
+            // どこの、何の話か。どちらも分からなければ、だれからか
+            let known = a.repo.iter().chain(&a.about).cloned().collect::<Vec<_>>();
+            let source = if known.is_empty() { from.unwrap_or_default() } else { known.join(" · ") };
             AskShown {
                 source,
-                images: a.background.as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
+                // 「くわしく」だけに書いた画像は、閉じているあいだ出さない
+                images: a
+                    .brief
+                    .as_deref()
+                    .or(a.background.as_deref())
+                    .map(images)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| i.0)
+                    .collect(),
                 mine: a.for_human(),
                 agent: a.from.is_some(),
                 id: a.id,
                 question: a.question,
                 background: a.background,
+                brief: a.brief,
+                detail: a.detail,
                 choices: a.choices,
             }
         };
@@ -1240,7 +1270,8 @@ fn images(text: &str) -> Vec<(ImageShown, PathBuf)> {
             if out.iter().any(|(i, _)| i.key == key) {
                 continue;
             }
-            out.push((ImageShown { key, text: text.into(), name: String::new() }, path));
+            let (width, height) = png_size(&path).unzip();
+            out.push((ImageShown { key, text: text.into(), name: String::new(), width, height }, path));
             if out.len() == MAX_IMAGES {
                 return apart(out);
             }
@@ -1306,12 +1337,27 @@ mod tests {
     #[test]
     fn phone_schema_files_are_up_to_date() {
         use crate::screen::{check_file, swift};
-        let schema = serde_json::to_value(schemars::schema_for!(PhoneProtocol)).unwrap();
+        let schema = crate::records::without_record_only(schemars::schema_for!(PhoneProtocol).to_value());
         check_file("schema/phone.json", &(serde_json::to_string_pretty(&schema).unwrap() + "\n"));
         check_file(
             "ios/Kit/Sources/GarenneKit/PhoneProtocol.swift",
             &swift::generate(&schema, "schema/phone.json", None),
         );
+    }
+
+    #[test]
+    fn a_picture_tells_its_size_before_it_is_read() {
+        let d = std::env::temp_dir().join(format!("garenne-size-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([2384u32.to_be_bytes(), 1464u32.to_be_bytes()].concat());
+        std::fs::write(d.join("a.png"), &png).unwrap();
+        std::fs::write(d.join("short.png"), &png[..20]).unwrap();
+        std::fs::write(d.join("b.jpg"), [0u8; 64]).unwrap();
+        let text = ["a.png", "short.png", "b.jpg"].map(|n| d.join(n).display().to_string()).join("\n");
+        let sizes: Vec<_> = images(&text).into_iter().map(|(i, _)| i.width.zip(i.height)).collect();
+        assert_eq!(sizes, [Some((2384, 1464)), None, None]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

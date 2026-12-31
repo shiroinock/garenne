@@ -19,7 +19,7 @@ pub(super) async fn with_questions<T: Send + 'static>(
 }
 
 /// 読むだけ(画面に、変わったと知らせない)
-async fn with_questions_read<T: Send + 'static>(
+pub(super) async fn with_questions_read<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&Questions) -> T + Send + 'static,
 ) -> Result<T> {
@@ -32,6 +32,78 @@ pub(super) fn is_question(ask: &str) -> bool {
     ask.starts_with(PREFIX)
 }
 
+/// 聞くセッションと、聞くことの付く先
+pub(super) struct Asker {
+    pub me: String,
+    pub role: Option<crate::session::Role>,
+    /// ID と題
+    pub task: Option<(String, String)>,
+    pub ticket: Option<String>,
+    pub hint: Option<String>,
+}
+
+pub(super) async fn asker(core: &Arc<Core>, from: &Option<String>, ticket: Option<String>) -> Result<Asker> {
+    let me = need_from(from, "人に聞くの")?;
+    let me2 = me.clone();
+    let rec = with_sessions(core, move |s, _| Ok(s.get(&me2).cloned())).await?;
+    let Some(rec) = rec.filter(|r| !r.stopped) else {
+        bail!("{me} は、本体が知っている動いているセッションでない(答えを知らせる先が分からない)");
+    };
+    let task = super::tickets::task_for(core, &me, ticket.as_deref()).await?.map(|t| (t.id, t.title));
+    let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
+    let which = super::tickets::which(core, &me, task.as_ref().map(|t| t.0.as_str())).await;
+    Ok(Asker { me, role: rec.role, task, ticket, hint: super::tickets::both(which, hint) })
+}
+
+/// 人が `thing` に直に手を付けたので、そこまでのその出来事は読んだとする。できなくても、読んでいないまま残るだけなので、頼みは失敗に
+/// しない
+pub(super) async fn touched(core: &Arc<Core>, thing: crate::since::Thing) {
+    let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
+    let mark = move || {
+        let _one = reading.lock().unwrap_or_else(|e| e.into_inner());
+        crate::since::touched(&dir, &thing).map(drop)
+    };
+    if let Err(e) = tokio::task::spawn_blocking(mark).await.map_err(Into::into).flatten() {
+        eprintln!("garenne: 人が手を付けたものを、読んだとできない: {e:#}");
+    }
+}
+
+/// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす
+pub(super) async fn since_op(
+    core: &Arc<Core>,
+    act: Option<crate::since::MarkAct>,
+    task: Option<String>,
+    from: Option<String>,
+) -> Result<Response> {
+    let who = caller(core, &from).await?;
+    access::see_unread(&who)?;
+    if act.is_some() {
+        access::mark_read(&who)?;
+    }
+    // 聞けなければ、記録から分かる様子のまま出す
+    let asks = asks(core).await.map(|(shown, _)| shown.into_iter().map(|a| a.id).collect());
+    let asks = asks.inspect_err(|e| eprintln!("garenne: 人に出している質問を見られない: {e:#}")).ok();
+    let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
+    let look = move || {
+        let mut shown = reading.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = match act {
+            Some(act) => crate::since::mark(&dir, &shown.resolve(act)?)?,
+            None => crate::since::look(&dir)?,
+        };
+        if let Some(asks) = &asks {
+            s.asked(asks);
+        }
+        s.only(task.as_deref());
+        // 覚えるのは、人に返したものだけ(エージェントが何度見ても、人が見た一覧を忘れないように)
+        if who.human() {
+            s.list = Some(shown.add(crate::since::digest(&s, task.as_deref())));
+        }
+        Ok::<_, anyhow::Error>(s)
+    };
+    let since = tokio::task::spawn_blocking(look).await??;
+    Ok(Response { ok: true, since: Some(since), ..Default::default() })
+}
+
 pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) -> Result<Response> {
     let ok = || Response { ok: true, ..Default::default() };
     match op {
@@ -39,23 +111,18 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let (shown, quiet) = asks(core).await?;
             Ok(Response { asks: Some(shown), quiet: Some(quiet), ..ok() })
         }
-        Op::Ask { question, background, blocks, choices, ticket } => {
-            let me = need_from(&from, "人に聞くの")?;
-            let me2 = me.clone();
-            let rec = with_sessions(core, move |s, _| Ok(s.get(&me2).cloned())).await?;
-            let Some(rec) = rec.filter(|r| !r.stopped) else {
-                bail!("{me} は、本体が知っている動いているセッションでない(答えを知らせる先が分からない)");
-            };
-            let task = super::tickets::task_for(core, &me, ticket.as_deref()).await?.map(|t| (t.id, t.title));
-            let (ticket, hint) = link_ticket(core, task.as_ref().map(|t| t.0.as_str()), ticket).await?;
-            let which = super::tickets::which(core, &me, task.as_ref().map(|t| t.0.as_str())).await;
-            let hint = super::tickets::both(which, hint);
+        Op::Ask { question, background, detail, blocks, choices, effects, ticket } => {
+            let Asker { me, role, task, ticket, hint } = asker(core, &from, ticket).await?;
             let of = ticket.clone();
-            let q =
-                with_questions(core, move |q| q.add(&me, task, of, &question, background, blocks, &choices)).await?;
+            let q = with_questions(core, move |q| {
+                q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects)
+            })
+            .await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
-            Ok(Response { asks: Some(vec![q.ask()]), role: rec.role, ticket, hint, ..ok() })
+            Ok(Response { asks: Some(vec![q.ask()]), role, ticket, hint, ..ok() })
         }
+        Op::AskPermit { draft, ticket } => super::permits::ask(core, draft, ticket, from).await,
+        Op::ShowPermits { ask } => super::permits::show(core, ask, from).await,
         Op::RequestReview { draft, print, ticket } => request_review(core, draft, print, ticket, from).await,
         Op::Withdraw { ask } => {
             let me = need_from(&from, "聞いたことを取り下げるの")?;
@@ -85,6 +152,7 @@ pub(super) async fn answer_question(
     let task = q.task.clone();
     let task = with_tasks(core, move |t| Ok(task.and_then(|i| t.get(&i).cloned()))).await?;
     access::answer_question(&me, &q.by, task.as_ref())?;
+    super::permits::fresh(core, &q, &choice).await?;
     // 残っているマージの許しを取り消す(`recall`)。断られる答えでは取り消さず、受けるものは、答えより先に書く
     let again = (ask.clone(), choice.clone(), text.clone(), who.clone());
     with_questions_read(core, move |q| q.check(&again.0, &again.1, again.2, again.3).map(drop)).await??;

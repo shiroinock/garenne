@@ -1,10 +1,9 @@
 name: CI
 
 on:
-  # A draft runs x86_64-linux only, so everything runs when it stops being one (ready_for_review). Going back to draft
-  # (converted_to_draft) starts the short run again, which cancels the long one.
+  # A draft runs x86_64-linux only, so everything runs when it stops being one (ready_for_review).
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   # Once a week, everything is built without the cache.
@@ -12,8 +11,12 @@ on:
     - cron: "23 18 * * 6"
   workflow_dispatch:
 
+# A new run replaces the one before it, but a draft's short run never replaces a full one. GitHub does not promise to
+# start runs in the order things happened: when a push is followed at once by ready_for_review, the short run of the push
+# may come second. In one group it would cancel the full run, and the required checks would never come.
+# So a full run goes on when the PR goes back to draft. The next full run replaces it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -84,7 +87,9 @@ jobs:
   # GhosttyKit is headers only here, so the linker is told to leave its symbols undefined. The app built here cannot run.
   # Uses no cache and no secrets.
   # Not a required check. Before making it one, stop skipping it with `if` (see the note on the nix job).
-  apple:
+  apps:
+    # The short run must not leave a skipped check of the same name: seen last, it would hide a failure in the full run.
+    name: ${{ github.event.pull_request.draft && 'apps(not in drafts)' || 'apps(mac, iphone)' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: xcode-27
     timeout-minutes: 40
@@ -105,6 +110,10 @@ jobs:
           for conf in debug release; do
             swift build -c "$conf" --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
           done
+
+      # The trial app must stay silent and behind the desktop. These run in a sandbox without the sound server.
+      - name: Test the macOS app
+        run: swift test --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
 
       - name: Check the iPhone app
         if: ${{ !cancelled() }}

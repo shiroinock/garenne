@@ -105,7 +105,7 @@ struct KanbanEntry: Identifiable {
             out += r.verified.map { v in ["- \(v.result.look.label):\(v.did)", v.note.map { "  \($0)" }].compactMap { $0 }.joined(separator: "\n") }
         case .decision(let d): out += [d.by] + [d.body].compactMap { $0 }
         case .report(let r): out += [r.by, r.body]
-        case .ask(let a): out += [a.background].compactMap { $0 } + [a.choices.map { "- \($0.label)" }.joined(separator: "\n")]
+        case .ask(let a): out += [a.brief ?? a.background, a.detail].compactMap { $0 } + [a.choices.map { c in "- \(c.label)\(c.effect.map { ":\($0)" } ?? "")" }.joined(separator: "\n")]
         case .blocked: break
         }
         return out.joined(separator: "\n\n") + "\n"
@@ -126,7 +126,11 @@ struct KanbanEntry: Identifiable {
 }
 
 extension RunView {
-    var look: (label: String, symbol: String, color: Color) { result?.look ?? (KanbanText.notEnded, "record.circle", .accentColor) }
+    var look: (label: String, symbol: String, color: Color) {
+        // GitHub で見る分が残っているものは、手元の結果だけで済んだように見せない
+        if let resultText { return (resultText, "arrow.up.right.circle", .secondary) }
+        return result?.look ?? (KanbanText.notEnded, "record.circle", .accentColor)
+    }
 }
 
 struct KanbanDetail: View {

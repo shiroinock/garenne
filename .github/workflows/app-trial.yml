@@ -1,28 +1,101 @@
 name: App trial
 
-# Runs one screen trial of the macOS app on a GitHub-hosted Mac, to see whether trials can run there at all.
-# Started by hand only (needs write access to this repository), never by a pull request.
+# Runs the screen trials of the macOS app (docs/verify/app.md) on a GitHub-hosted Mac, one after another.
+# Every night, runs all of them on main, unless they already ran on the same commit. Can also be started by hand (needs
+# write access to this repository), and then always runs. Never started by a pull request or a push.
 # All data in the trial is made up. The pictures are public while they last, so they expire after a day.
 on:
+  schedule:
+    # 04:17 in Japan. Not on the hour, when GitHub is busy and may start late or skip a run.
+    - cron: "17 19 * * *"
   workflow_dispatch:
     inputs:
       trial:
-        description: Which trial to run
+        description: Which trial to run (the list is in scripts/verify-all.sh)
         type: choice
-        options: [phone-operate]
-        default: phone-operate
+        options:
+          - all
+          - switcher
+          - palette
+          - views
+          - asks
+          - pictures
+          - phone
+          - phone-operate
+          - notify
+          - zoom
+          - zoomback
+          - desk
+          - handed
+          - quote
+          - status
+          - monitor
+          - answer
+          - answer-out
+          - kanban
+          - image
+          - viewer
+          - "1"
+          - detach
+          - keys
+        default: all
 
 permissions:
   contents: read
+  # To check where the GhosttyKit in the cache was built
+  attestations: read
 
 cache-mode: read
 
 jobs:
-  trial:
-    # Not in forks, even when their owner starts it there.
+  # Decides by the commit, not by the time: a night is skipped only if all the trials already ran on this very commit,
+  # whether they passed or not. A run that was cancelled, that failed before the trials, or that ran only one of them does
+  # not count. If GitHub cannot be asked, this job fails, so that it does not look like a night without changes.
+  look:
+    # Not in forks, neither every night nor when their owner starts it there.
     if: ${{ github.repository == 'shiroinock/garenne' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # To read the earlier runs of this workflow
+      actions: read
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - name: Look for a run on the same commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          runs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/app-trial.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq '.workflow_runs[].id')"
+          for id in $runs; do
+            [ "$id" != "$GITHUB_RUN_ID" ] || continue
+            # The names are those of the job and the step below.
+            ran="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '.jobs[] | select(.name == "trial (all)") | .steps[]?
+                | select(.name == "Trials" and (.conclusion == "success" or .conclusion == "failure")) | .conclusion')"
+            if [ -n "$ran" ]; then
+              text="変更が無いので動かさない:main の最新のコミット $GITHUB_SHA では、もう画面テストを動かした($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id)"
+              echo "::notice title=変更が無いので動かさない::$text"
+              echo "$text" >> "$GITHUB_STEP_SUMMARY"
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+  trial:
+    # The nightly run has no inputs. "look" reads this name.
+    name: trial (${{ inputs.trial || 'all' }})
+    needs: look
+    if: ${{ needs.look.outputs.run == 'true' }}
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
@@ -32,42 +105,71 @@ jobs:
 
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
-      - name: Metal toolchain
-        run: xcodebuild -downloadComponent MetalToolchain
-
-      - name: GhosttyKit
-        run: scripts/ghosttykit.sh
-
-      - name: Build
+      # GhosttyKit as built on main (cache.yml), if it was built from the same inputs. This workflow only reads it.
+      - name: Key of GhosttyKit
+        id: ghostty-key
         run: |
-          nix develop -c cargo build
+          key="$(scripts/ghosttykit.sh key)"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Read GhosttyKit from the cache
+        id: ghostty
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-ghostty
+          key: ${{ steps.ghostty-key.outputs.key }}
+
+      # Checked before it is unpacked. If the check fails, the run fails: it does not go on to build.
+      - name: Take GhosttyKit
+        if: ${{ steps.ghostty.outputs.cache-hit == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ghosttykit.sh take /tmp/garenne-ghostty/ghostty.tar.gz
+
+      - name: Build GhosttyKit
+        if: ${{ steps.ghostty.outputs.cache-hit != 'true' }}
+        run: |
+          xcodebuild -downloadComponent MetalToolchain
+          scripts/ghosttykit.sh
+
+      # The same parts as in ci.yml, made and signed on main (cache.yml). This workflow only reads them.
+      # Exact key only: no restore-keys, so parts made from other inputs are never picked up.
+      - name: Key
+        id: key
+        run: scripts/ci-cache.sh key aarch64-darwin >> "$GITHUB_OUTPUT"
+
+      - name: Read the cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-nix-cache
+          key: ${{ steps.key.outputs.key }}
+
+      # Nix takes a part from the cache only if it carries our signature (.github/nix-cache.pub).
+      - name: Build
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          args=()
+          if [ "$HIT" = true ]; then
+            while IFS= read -r a; do args+=("$a"); done < <(scripts/ci-cache.sh args /tmp/garenne-nix-cache)
+          fi
+          nix develop ${args[@]+"${args[@]}"} -c cargo build
           swift build --package-path app
 
-      - name: Trial
+      # The table is on the summary page of the run. One failed trial does not stop the others. "look" reads this name.
+      - name: Trials
         env:
-          TRIAL: ${{ inputs.trial }}
+          TRIAL: ${{ inputs.trial || 'all' }}
         run: |
           git config --global user.name trial
           git config --global user.email trial@example.invalid
-          G="$(scripts/verify.sh new)"
-          echo "G=$G" >> "$GITHUB_ENV"
-          scripts/verify.sh answer "$G"
-          scripts/verify.sh app "$G" "$TRIAL" 60
-
-      - name: Logs
-        if: ${{ !cancelled() }}
-        run: |
-          tail -n 60 "$G"/*.log || true
-          ls -l "$G"/shots/* || true
-          grep -q 'SELFTEST done' "$G/$TRIAL.log"
-          ! grep 'SELFTEST BAD' "$G/$TRIAL.log"
-        env:
-          TRIAL: ${{ inputs.trial }}
+          scripts/verify-all.sh "$RUNNER_TEMP/trials" "$TRIAL"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: shots
-          path: ${{ env.G }}/shots/
+          name: trials
+          path: ${{ runner.temp }}/trials/
           retention-days: 1
           if-no-files-found: ignore

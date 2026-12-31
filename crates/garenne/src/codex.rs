@@ -56,6 +56,25 @@ pub fn find_codex() -> Option<std::path::PathBuf> {
         .find(|p| runnable(p))
 }
 
+/// Codex が立ち上がりに「このフォルダを信用しますか」と聞いて止まるなら、聞かれるフォルダ。設定(`config.toml` の `projects`)を
+/// 読むだけで、書かない(信用するのは人)。`dirs` は、作業フォルダ・ワークツリーの頭・元のリポジトリの順で、Codex と同じく、
+/// 初めに見つかったもので決める(0.180.0 の `tui/src/config_update.rs` の `read_remote_project_trust`。`untrusted` と
+/// 書いてあっても、手元では聞く)。設定が無いか読めなければ、分からないので None
+pub fn untrusted<'a>(home: &Path, dirs: &[&'a Path]) -> Option<&'a Path> {
+    let config: toml::Table = toml::from_str(&std::fs::read_to_string(home.join("config.toml")).ok()?).ok()?;
+    let projects = config.get("projects").and_then(|p| p.as_table());
+    let level = |p: &Path| projects?.get(p.to_str()?)?.get("trust_level")?.as_str();
+    let known = dirs.iter().find_map(|d| {
+        let real = std::fs::canonicalize(d).ok();
+        Some((*d, real.as_deref().and_then(level).or_else(|| level(d))?))
+    });
+    match known {
+        Some((_, "trusted")) => None,
+        Some((d, _)) => Some(d),
+        None => dirs.last().copied(),
+    }
+}
+
 /// Codex への声かけの文面。本体が決めたセッションの ID と、この本体のソケットとデータの置き場を入れる
 /// (Codex がシェルの環境を `include_only` などで絞って、これらの変数が落ちても、声かけを出した本体の知らせを
 /// 読めるように)。garenne も絶対パスで書く(Codex のシェルはログインシェルで PATH を作り直すので、
@@ -89,6 +108,68 @@ pub fn trusted_hash(ev: &HookEvent, command: &str) -> String {
     let digest = Sha256::digest(&bytes);
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     format!("sha256:{hex}")
+}
+
+/// 権限の要る操作を、だれが審査するか
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reviewer {
+    Person,
+    /// Codex の自動の審査(`approvals_reviewer = "auto_review"`)
+    Auto,
+}
+
+/// PermissionRequest の hook の入力から、だれが審査するか。hook は審査の前に来て、入力に審査する側は入っていないので
+/// (0.180.0 で確かめた)、Codex が会話の記録(`transcript_path`)に書く、そのターンに効いている設定を読む。分からなければ人とする
+/// (人を待っているのに黙っているより、待っていないのに言うほうがよい)。`config.toml` は、立てたときの指定やプロファイルで
+/// 変わっていることがあるので、代わりにしない
+pub fn reviewer(input: &serde_json::Value) -> Reviewer {
+    // MCP の道具は、サーバーや道具ごとに審査する側を変えられ、それは会話の記録に出ない
+    if input["tool_name"].as_str().is_none_or(|t| t.starts_with("mcp__")) {
+        return Reviewer::Person;
+    }
+    let (Some(path), Some(turn)) = (input["transcript_path"].as_str(), input["turn_id"].as_str()) else {
+        return Reviewer::Person;
+    };
+    if auto_in(Path::new(path), turn) == Some(true) { Reviewer::Auto } else { Reviewer::Person }
+}
+
+/// 設定 `v` で、権限の要る操作が自動の審査に回るか。`approvals_reviewer` のほかに、承認の方針も要る(`untrusted` などでは、
+/// 自動の審査を指していても、人に聞く)
+fn is_auto(v: &serde_json::Value) -> bool {
+    // 前の名前(guardian_subagent)も、同じ自動の審査
+    let reviewer = matches!(v["approvals_reviewer"].as_str(), Some("auto_review" | "guardian_subagent"));
+    let policy = &v["approval_policy"];
+    reviewer && (policy == "on-request" || policy["granular"].is_object())
+}
+
+/// 会話の記録の、終わりから読む長さ。hook は 10 秒で切られ、Codex はそのあいだ待つので、長い会話を全部は読まない
+const TAIL: u64 = 32 << 20;
+
+/// 会話の記録から、ターン `turn` の操作が自動の審査に回るか。そのターンの設定(`turn_context`)と、そのあとの設定の変更
+/// (`thread_settings_applied`)の、どれか1つでも人なら人とする(途中の変更が、いまのターンから効くかは分からないので)。
+/// そのターンの設定が、終わりの [`TAIL`] の中に無ければ、分からない。会話の中身は読み解かない
+fn auto_in(path: &Path, turn: &str) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL).read_to_end(&mut tail).ok()?;
+    let key = b"\"approvals_reviewer\"";
+    let mut auto = None;
+    // 途中から読んだ1行めは、JSON として読めないので飛ぶ
+    for line in tail.split(|b| *b == b'\n').filter(|l| l.windows(key.len()).any(|w| w == key)) {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+        let p = &v["payload"];
+        match (v["type"].as_str(), p["type"].as_str()) {
+            (Some("turn_context"), _) if p["turn_id"] == turn => auto = Some(auto.unwrap_or(true) && is_auto(p)),
+            (Some("event_msg"), Some("thread_settings_applied")) => {
+                auto = auto.map(|a| a && is_auto(&p["thread_settings"]));
+            }
+            _ => {}
+        }
+    }
+    auto
 }
 
 /// PermissionRequest の hook の入力から、承認を待つ説明を作る(道具の名前と、コマンドの1行目)
@@ -137,6 +218,23 @@ pub fn args(exe: &Path, session: Option<&str>) -> Result<Vec<String>> {
     out.push("-c".into());
     out.push(format!("hooks.state={{{}}}", trusted.join(",")));
     if let Some(id) = session {
+        // MCP の子には環境がそのまま渡らない。つなぎ先も渡し、試しの本体と普段の本体を混ぜない。
+        let command = serde_json::to_string(exe)?;
+        // 本体だけが落ちて立て直す場合にも、同じ持ち手と置き場を使う
+        let vars = serde_json::to_string(&[
+            crate::SESSION_ENV,
+            "GARENNE_CORE_SOCK",
+            "GARENNE_DATA_DIR",
+            "GARENNE_PTY_SOCK",
+            "GARENNE_SCREEN_SOCK",
+            "GARENNE_PTY_BIN",
+            "GARENNE_WORKTREES",
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "CODEX_HOME",
+        ])?;
+        out.push("-c".into());
+        out.push(format!(r#"mcp_servers.garenne={{command={command},args=["mcp"],env_vars={vars}}}"#));
         out.push("-c".into());
         out.push(format!("shell_environment_policy.set.{}={}", crate::SESSION_ENV, serde_json::to_string(id)?));
     }
@@ -180,6 +278,76 @@ mod tests {
         for ev in EVENTS {
             assert!(state[0].contains(&trust_key(ev)), "{}", ev.key);
         }
+    }
+
+    #[test]
+    fn an_automatic_review_is_not_waiting_for_a_person() {
+        let d = std::env::temp_dir().join(format!("garenne-reviewer-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let log = d.join("rollout.jsonl");
+        let input = json!({"transcript_path": log, "turn_id": "t2", "tool_name": "Bash"});
+        let with = |r: &str, policy: serde_json::Value| json!({"approvals_reviewer": r, "approval_policy": policy});
+        let turn = |id: &str, mut set: serde_json::Value| {
+            set["turn_id"] = id.into();
+            json!({"type": "turn_context", "payload": set})
+        };
+        let change = |set: serde_json::Value| json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": set}});
+        let (auto, person) = (with("auto_review", "on-request".into()), with("user", "on-request".into()));
+        // 会話の中に、設定らしい文があっても数えない
+        let talk = json!({"type": "response_item", "payload": {"text": "\"approvals_reviewer\"", "approvals_reviewer": "user"}});
+        let said = |lines: &[serde_json::Value]| {
+            std::fs::write(&log, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+            reviewer(&input)
+        };
+        let (a, p) = (Reviewer::Auto, Reviewer::Person);
+        assert_eq!(
+            said(&[turn("t1", person.clone()), change(auto.clone()), turn("t2", auto.clone()), talk.clone()]),
+            a
+        );
+        // ターンの途中の変更は、いまのターンに効くか分からないので、どちらかが人なら人
+        assert_eq!(said(&[turn("t2", person.clone()), change(auto.clone())]), p);
+        assert_eq!(said(&[turn("t2", auto.clone()), change(person.clone()), talk]), p);
+        // 自動の審査を指していても、承認の方針によっては、人に聞く
+        assert_eq!(said(&[turn("t2", with("auto_review", "untrusted".into()))]), p);
+        assert_eq!(said(&[turn("t2", with("auto_review", json!({"granular": {"rules": true}})))]), a);
+        // 途中で人に変えたあと、同じターンの設定がもう一度書かれても、人のまま
+        assert_eq!(said(&[turn("t2", auto.clone()), change(person), turn("t2", auto.clone())]), p);
+        // このターンの設定がまだ無ければ、前のターンのものでは決めない
+        assert_eq!(said(&[turn("t1", auto)]), p);
+        // MCP の道具は、道具ごとの設定が分からないので人
+        said(&[turn("t2", with("auto_review", "on-request".into()))]);
+        assert_eq!(reviewer(&input), a);
+        assert_eq!(reviewer(&json!({"transcript_path": log, "turn_id": "t2", "tool_name": "mcp__x__y"})), p);
+        // 記録や入力が読めなければ人
+        std::fs::remove_file(&log).unwrap();
+        assert_eq!(reviewer(&input), p);
+        assert_eq!(reviewer(&serde_json::Value::Null), p);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_folder_codex_would_ask_about() {
+        let d = std::env::temp_dir().join(format!("garenne-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (cwd, top, root) = (Path::new("/w/slot-1/sub"), Path::new("/w/slot-1"), Path::new("/w/repo"));
+        let ask = |config: &str| {
+            std::fs::write(d.join("config.toml"), config).unwrap();
+            untrusted(&d, &[cwd, top, root])
+        };
+        let table = |p: &str, level: &str| format!("[projects.\"{p}\"]\ntrust_level = \"{level}\"\n");
+        assert_eq!(ask("model = \"x\"\n"), Some(root));
+        for p in ["/w/repo", "/w/slot-1", "/w/slot-1/sub"] {
+            assert_eq!(ask(&table(p, "trusted")), None, "{p}");
+        }
+        assert_eq!(ask(&table("/w/repo", "untrusted")), Some(root));
+        // 上のフォルダを信用していても、下までは広がらない
+        assert_eq!(ask(&table("/w", "trusted")), Some(root));
+        // 近いほうで決まり、聞かれるのも、そのフォルダ
+        assert_eq!(ask(&(table("/w/slot-1", "untrusted") + &table("/w/repo", "trusted"))), Some(top));
+        // 読めない・無いなら、分からない
+        assert_eq!(ask("[["), None);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(untrusted(&d, &[cwd, top, root]), None);
     }
 
     #[test]

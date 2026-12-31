@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 /// 記録の版。行ごとに入れる
 const LINE_VERSION: u32 = 1;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     #[serde(flatten)]
@@ -24,7 +24,7 @@ struct Line {
 
 /// 前の版の本体は、知らない行を飛ばす([`parse`])。前の版に戻しても困らないように、形を変えるときは、次のとおりにする:
 /// 知らせは、名前(`notice`)と `seq` を変えない。ほかの出来事は、別の名前にして足し、`seq` の数え方に関わらせない
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Notice(Notice),
@@ -46,6 +46,33 @@ enum Event {
     Codex {
         thread: String,
     },
+}
+
+/// メインエージェント `to` の箱から、届いた知らせを読み出す([`crate::since`])。`copies` は、答えを知らせる文(文が全部同じものだけを
+/// 写しとみなす。番号で見分けると、置き直しのときに別の知らせを抜かすことがある)
+pub(crate) fn facts(to: &str, raw: &[u8], copies: &crate::since::Copies) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>(&format!("inbox/{to}"), raw, LINE_VERSION, &mut out) {
+        let Event::Notice(n) = l.ev else { continue };
+        // 人の答えの写しは、質問の記録にもとがある。エージェントを起こすだけのもの(`wake`)は、もとのチケットの出来事がある。
+        // 2度数えない
+        if copies.contains(&n.body) || n.echo || n.wake {
+            continue;
+        }
+        let within = match (&n.ticket, &n.about) {
+            (None, Some(t)) => crate::since::Within::Task(t.clone()),
+            _ => Default::default(),
+        };
+        let thing = match n.ticket {
+            Some(t) => Thing::Ticket(t),
+            None => Thing::Notice(format!("{to}/{}", n.seq)),
+        };
+        // 1行めだけを見せる(全文は、知らせの一覧で読める)
+        let note = Some(format!("{}: {}", n.from, n.body.lines().next().unwrap_or_default()));
+        out.push(Fact { line, at_ms: n.at_ms, thing, did: Did::Noticed, title: String::new(), note, within });
+    }
+    out
 }
 
 /// 宛て先ごとの状態。ファイルは開いたままにしない(宛て先が増えても、ファイル記述子が尽きないように)
@@ -171,9 +198,14 @@ impl Store {
         self.put(to, Notice { once, ..draft(from, kind, body) })
     }
 
-    /// 窓口 `to` を起こす知らせを置く
-    pub fn wake(&mut self, to: &str, from: &str, body: String) -> Result<Status> {
-        self.put(to, Notice { wake: true, ..draft(from, Kind::Info, body) })
+    /// 窓口 `to` を起こす知らせを置く。`once` は、1回の知らせごとの印([`Notice::once`])
+    pub fn wake(&mut self, to: &str, from: &str, body: String, once: Option<String>) -> Result<Status> {
+        self.put(to, Notice { wake: true, once, ..draft(from, Kind::Info, body) })
+    }
+
+    /// 印 `once` の知らせを、もう置いてあるか
+    pub fn has_once(&mut self, to: &str, once: &str) -> Result<bool> {
+        Ok(self.inbox(to)?.notices.iter().any(|n| n.once.as_deref() == Some(once)))
     }
 
     /// ほかが聞いたことに人が答えたのを、窓口 `to` にも伝える(起こさない)
@@ -476,6 +508,11 @@ pub(crate) fn check_line<T: serde::de::DeserializeOwned>(raw: &[u8], version: Op
     serde_json::from_slice::<T>(raw).map(drop).map_err(|e| format!("知らない形({e})"))
 }
 
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
+}
+
 /// 受け取り箱の記録が読めるか。飛ばす行を、番号(1 から)とわけで `skipped` に渡す。箱ごと使えなければ Err
 pub(crate) fn check_inbox(path: &Path, buf: &[u8], skipped: impl FnMut(usize, String)) -> Result<()> {
     parse(path.to_path_buf(), buf, skipped).map(drop)
@@ -625,10 +662,10 @@ mod tests {
         let mut s = Store::new(dir.clone()).unwrap();
         s.notify("desk", "claude-a", Kind::Report, "報告".into(), None, None, None).unwrap();
         s.notify("desk", "claude-a", Kind::Info, "知らせ".into(), None, None, None).unwrap();
-        s.notify("desk", "human", Kind::Info, "リードの代わりに受けた答え".into(), None, None, None).unwrap();
+        s.notify("desk", "human", Kind::Info, "タスクリードの代わりに受けた答え".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "答え".into(), Some("q-1".into()), None, None).unwrap();
-        s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into()).unwrap();
-        s.wake("desk", crate::TASK_SENDER, REPORTED.into()).unwrap();
+        s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into(), None).unwrap();
+        s.wake("desk", crate::TASK_SENDER, REPORTED.into(), None).unwrap();
         s.echo("desk", crate::TASK_SENDER, "答えの写し".into()).unwrap();
         s.notify("desk", crate::TASK_SENDER, Kind::Info, "gh のログインを確かめる".into(), None, None, None).unwrap();
         let marks = |s: &mut Store| s.peek_unread("desk").unwrap().0.iter().map(|n| n.pending).collect::<Vec<_>>();
@@ -657,7 +694,7 @@ mod tests {
         // 1件だけで上限を超えても、その1件は返す
         assert_eq!(got(&mut s, 10, 1), [(3, false)]);
         // 窓口を起こすためだけの知らせは、入れない
-        s.wake("desk", "garenne:task", REPORTED.into()).unwrap();
+        s.wake("desk", "garenne:task", REPORTED.into(), None).unwrap();
         assert_eq!(got(&mut s, 2, 1000), [(3, false), (2, false)]);
         // 見ても、済んだことにはならない
         assert_eq!(s.status("desk").unwrap().read, 2);

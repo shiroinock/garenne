@@ -177,7 +177,7 @@ pub fn note_key(data_dir: &Path, ok: bool) {
 }
 
 /// 端末ごとの、通知の届け先
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Address {
     /// Apple が端末に渡した番号。エラーにも画面にも出さない
     pub token: String,
@@ -201,7 +201,7 @@ impl Address {
 }
 
 /// 1台に、何を伝え終えたか
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default, schemars::JsonSchema)]
 pub struct Told {
     /// アイコンの数字
     pub count: u32,
@@ -263,7 +263,7 @@ impl Told {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, schemars::JsonSchema)]
 struct Entry {
     to: Address,
     #[serde(default)]
@@ -272,7 +272,7 @@ struct Entry {
 
 /// 届け先と、伝え終えたこと。`<データの置き場>/push.json`(0600)。登録の記録(`phone.jsonl`)に足すと、前の版の本体が
 /// 読めない行とみなして登録をぜんぶ捨てるので、分ける
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct Push {
     #[serde(skip)]
     path: PathBuf,
@@ -284,6 +284,11 @@ pub struct Push {
     /// 書けていない変更がある
     #[serde(skip)]
     unsaved: bool,
+}
+
+/// ファイルの形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Push>(0)
 }
 
 impl Push {
@@ -299,11 +304,11 @@ impl Push {
         use std::os::unix::fs::OpenOptionsExt;
         self.unsaved = true;
         let tmp = self.path.with_extension("json.tmp");
-        let _ = std::fs::remove_file(&tmp);
+        let _ = crate::discard::file(&tmp);
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(&serde_json::to_vec(self)?)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, &self.path).context("通知の届け先を書けない")?;
+        crate::discard::swap(&tmp, &self.path).context("通知の届け先を書けない")?;
         self.unsaved = false;
         Ok(())
     }
@@ -538,7 +543,7 @@ pub fn mark(data_dir: &Path, to: Option<Stop>) -> Result<()> {
     let done = match to {
         Some(Stop::Untold) => std::fs::write(&p, "untold\n"),
         Some(Stop::Told) => std::fs::write(&p, "told\n"),
-        None => std::fs::remove_file(&p).or_else(|e| match e.kind() {
+        None => crate::discard::file(&p).or_else(|e| match e.kind() {
             std::io::ErrorKind::NotFound => Ok(()),
             _ => Err(e),
         }),

@@ -4,6 +4,7 @@ import {
   DELIVER_MAX_CHARS,
   DRAFT_RECHECK_MS,
   NUDGE,
+  RESTART_MS,
   SUBS_RECHECK_MS,
   SUBS_TRIES,
   type Notice,
@@ -41,12 +42,19 @@ function fakeCore(
     // 動いている副エージェントと、garenne subagents の終了コード
     agents?: () => AgentInfo[]
     subagentsExit?: () => number
+    // garenne turn begun の終了コード
+    begunExit?: () => number
+    // session.start の、下の hook がすること
+    onStart?: () => Promise<void>
+    // 環境を読むあいだにすること
+    onEnv?: () => Promise<void>
   } = {},
 ) {
   const shown: string[] = []
   const given: string[] = []
   const acks: { upto: string; session: string | undefined; afterSubmits: number }[] = []
   const turns: string[] = []
+  const begun: (string | undefined)[] = []
   const contexts: (readonly string[] | undefined)[] = []
   const conversations: { id: string; session: string | undefined }[] = []
   let summaryCalls = 0
@@ -56,11 +64,19 @@ function fakeCore(
   let draft = ''
   const queue: Status[] = []
   let wake: (() => void) | undefined
-  on('env.get', async (_$, e) => ({ value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }))
+  on('env.get', async (_$, e) => {
+    await opts.onEnv?.()
+    return { value: e.name === 'GARENNE_SESSION_ID' ? (opts.session ?? '') : '' }
+  })
   on('process.run', async (_$, e) => {
     if (e.argv[1] === 'subagents') {
       const exitCode = opts.subagentsExit?.() ?? 0
       if (exitCode === 0) subagents.push(JSON.parse(String(e.init?.stdin)))
+      return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[1] === 'turn' && e.argv[2] === 'begun') {
+      begun.push(e.init?.env?.GARENNE_SESSION_ID)
+      const exitCode = opts.begunExit?.() ?? 0
       return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     }
     if (e.argv[1] === 'turn') turns.push(e.argv[2] ?? '')
@@ -106,7 +122,10 @@ function fakeCore(
   on('agent.spawn', () => ({ model: 'm', agentId: 'a' }))
   on('prompt.read', async () => ({ value: { text: draft, cursor: draft.length } }))
   // エンジンの代わりに、テストが起こす出来事に答える
-  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('session.start', async (_$, e) => {
+    await opts.onStart?.()
+    return { cwd: e.cwd }
+  })
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('turn.start', (_$, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_$, e) => ({ text: e.answer }))
@@ -127,6 +146,7 @@ function fakeCore(
     shown,
     given,
     turns,
+    begun,
     statuses,
     subagents,
     submitted,
@@ -181,6 +201,76 @@ test('ターンが動いているあいだは渡さず、終わってから渡�
   await $.turn.complete(done('t1'))
   await clock.settle()
   expect(core.submitted).toEqual([NUDGE])
+})
+
+test('最初の頼みを受け取ったら、届くまで本体に知らせ、届いたあとは知らせない', async ($, on) => {
+  const clock = mock.clock(on)
+  let exit = 1
+  const core = fakeCore(on, { session: 'lead', begunExit: () => exit })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  // サブエージェントのターンは数えない
+  await $.turn.start({ text: 'x', turnId: 't0', agentId: 'a1' })
+  await clock.settle()
+  expect(core.begun).toEqual([])
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  // 最初のターンが動いているあいだに、送り直す
+  exit = 0
+  await clock.advance(RESTART_MS)
+  expect(core.begun).toEqual(['lead', 'lead'])
+  await $.turn.complete(done('t1'))
+  await $.turn.start({ text: 'x', turnId: 't2' })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead', 'lead'])
+})
+
+test('最初のターンのあいだ続けて届かなければ、道具が終わったときに、もう一度知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  let exit = 1
+  const core = fakeCore(on, { session: 'lead', begunExit: () => exit })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await $.turn.start({ text: 'x', turnId: 't1' })
+  await clock.advance(RESTART_MS * 10)
+  const tries = core.begun.length
+  expect(tries).toBeGreaterThan(1)
+  exit = 0
+  await $.classic.PostToolUse({ tool_name: 'Bash', tool_input: {}, tool_response: {} })
+  await clock.settle()
+  expect(core.begun.length).toBe(tries + 1)
+})
+
+test('ほかの hook を待つあいだに最初のターンが始まっても、始まったと知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  const core = fakeCore(on, {
+    session: 'lead',
+    // 始まるだけでなく、終わっていても
+    onStart: async () => {
+      await $.turn.start({ text: '最初の頼み', turnId: 't1' })
+      await $.turn.complete(done('t1'))
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  expect(core.statuses.at(-1)).toEqual(['idle'])
+})
+
+test('立ち上がりの途中で最初のターンが始まっても、始まったと知らせる', async ($, on) => {
+  const clock = mock.clock(on)
+  let first = true
+  const core = fakeCore(on, {
+    session: 'lead',
+    onEnv: async () => {
+      if (!first) return
+      first = false
+      await $.turn.start({ text: '最初の頼み', turnId: 't1' })
+    },
+  })
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
+  await clock.settle()
+  expect(core.begun).toEqual(['lead'])
+  expect(core.statuses.at(-1)).toEqual(['working'])
 })
 
 test('人の割り込みのあとは、人の次の1行まで待ち、そのあと声をかけ直す', async ($, on) => {
@@ -418,7 +508,7 @@ test('ほかの hook が決めた問いは blocked にしない', async ($, on) 
 
 const human = (text: string) => ({ text, origin: { kind: 'composer' as const }, wait: false }) as never
 
-test('窓口には声をかけず、人が次に送ったときに、新しく届いた分だけ要約を添える', async ($, on) => {
+test('メインエージェントには声をかけず、人が次に送ったときに、新しく届いた分だけ要約を添える', async ($, on) => {
   const clock = mock.clock(on)
   let unread = 0
   const text = () => (unread ? `要約 ${unread} 件` : null)
@@ -452,7 +542,7 @@ test('窓口には声をかけず、人が次に送ったときに、新しく�
   expect(core.submitted).toEqual(['こんにちは', 'つぎ', 'さらに'])
 })
 
-test('窓口でなければ要約を添えず、前のとおり声をかける', async ($, on) => {
+test('メインエージェントでなければ要約を添えず、前のとおり声をかける', async ($, on) => {
   const clock = mock.clock(on)
   const core = fakeCore(on, { session: 'lead', summary: () => ({ role: 'lead', unread: 1, text: '要約' }) })
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true })
@@ -512,7 +602,7 @@ test('添えた位置は、本体が要約を作ったときの届いた数に�
   expect(core.contexts).toEqual([['要約 2'], undefined])
 })
 
-test('要約を一時に読めないときは、窓口に打ち込まないよう、声をかけずに聞き直す', async ($, on) => {
+test('要約を一時に読めないときは、メインエージェントに打ち込まないよう、声をかけずに聞き直す', async ($, on) => {
   const clock = mock.clock(on)
   let fail = true
   const core = fakeCore(on, {
@@ -595,7 +685,7 @@ test('レビューの役には、声かけの代わりに中身を引用で渡�
 
 const answer = (seq: number, body: string): Notice => ({ ...notice(seq, body, 'human'), kind: 'info', answer: `q-${seq}` })
 
-test('窓口には、人が画面で答えたものだけを中身ごと渡し、ほかの知らせは済ませない', { timeoutMs: 15_000 }, async ($, on) => {
+test('メインエージェントには、人が画面で答えたものだけを中身ごと渡し、ほかの知らせは済ませない', { timeoutMs: 15_000 }, async ($, on) => {
   const clock = mock.clock(on)
   let notices: Notice[] = []
   const core = fakeCore(on, {
@@ -652,7 +742,7 @@ test('窓口には、人が画面で答えたものだけを中身ごと渡し�
   expect(core.submitted.length).toBe(3)
 })
 
-test('窓口に、渡せるチケットの知らせを中身ごと渡し、人の答えとは混ぜない', async ($, on) => {
+test('メインエージェントに、渡せるチケットの知らせを中身ごと渡し、人の答えとは混ぜない', async ($, on) => {
   const clock = mock.clock(on)
   const tickets: Notice = { ...notice(1, '渡せるチケットが 1 件ある', 'garenne:task'), kind: 'info', wake: true }
   const notices = [answer(0, '答え:青'), tickets, notice(2, '印の無いもの', 'garenne:task')]
@@ -679,7 +769,7 @@ test('窓口に、渡せるチケットの知らせを中身ごと渡し、人�
   expect(core.given).toEqual(['0', '1'])
 })
 
-test('窓口への答えは、記録できるまで渡さず、人の送信と入れ違いになっても2度渡さない', { timeoutMs: 15_000 }, async ($, on) => {
+test('メインエージェントへの答えは、記録できるまで渡さず、人の送信と入れ違いになっても2度渡さない', { timeoutMs: 15_000 }, async ($, on) => {
   const clock = mock.clock(on)
   let fail = true
   const core = fakeCore(on, {
@@ -708,7 +798,7 @@ test('窓口への答えは、記録できるまで渡さず、人の送信と�
   expect(core.given).toEqual(['0'])
 })
 
-test('窓口への答えを、切って渡したときと、文が書き換えられたときは、渡し終えたとしない', async ($, on) => {
+test('メインエージェントへの答えを、切って渡したときと、文が書き換えられたときは、渡し終えたとしない', async ($, on) => {
   const clock = mock.clock(on)
   let notices: Notice[] = [{ ...answer(0, '長い答えの頭'), cut: true }]
   const core = fakeCore(on, {
@@ -731,7 +821,7 @@ test('窓口への答えを、切って渡したときと、文が書き換え�
   expect(core.given).toEqual([])
 })
 
-test('窓口かを聞いているあいだに外れて届いた知らせには、聞き直してから声をかける', async ($, on) => {
+test('メインエージェントかを聞いているあいだに外れて届いた知らせには、聞き直してから声をかける', async ($, on) => {
   const clock = mock.clock(on)
   let role = 'desk'
   let notices = [notice(0, '前の報告')]

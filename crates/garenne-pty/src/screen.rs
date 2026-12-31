@@ -378,19 +378,24 @@ pub(crate) fn record_owner(s: &Session, screens: usize, size: Option<(u16, u16)>
 
 /// ソケットの隣の記録(1行に1つの JSON)に足す。中身の文字は書かない。書けなくても、セッションは続ける
 fn record(s: &Session, mut v: serde_json::Value) {
+    v["session"] = s.id.as_str().into();
+    append(&s.records, v);
+}
+
+/// 記録のファイル `path` に、時刻を付けて1行足す
+pub(crate) fn append(path: &std::path::Path, mut v: serde_json::Value) {
     use std::os::unix::fs::OpenOptionsExt;
     let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     v["at_ms"] = at.into();
-    v["session"] = s.id.as_str().into();
     let res = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&s.records)
+        .open(path)
         .and_then(|mut f| f.write_all(format!("{v}\n").as_bytes()));
     if let Err(e) = res {
-        eprintln!("garenne-pty: 記録に書けない({}): {e}", s.records.display());
+        eprintln!("garenne-pty: 記録に書けない({}): {e}", path.display());
     }
 }
 

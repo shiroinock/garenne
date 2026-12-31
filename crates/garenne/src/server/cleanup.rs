@@ -213,7 +213,7 @@ pub(super) async fn clean_task(
         }
         false
     };
-    const WRITING: &str = "リードが動いていて、もう1つのタスクも持つので止められない。手が空いてから(裏の副エージェントも終わってから)片付けるか、リード本人が頼む";
+    const WRITING: &str = "タスクリードが動いていて、もう1つのタスクも持つので止められない。手が空いてから(裏の副エージェントも終わってから)片付けるか、タスクリード本人が頼む";
     if writing().await {
         if auto {
             return Err(Transient(WRITING, String::new()).into());
@@ -329,7 +329,7 @@ pub(super) async fn clean_task(
             let data = core.data_dir.clone();
             tokio::task::spawn_blocking(move || {
                 crate::worktree::free_slot(&slot, &branch, discard)?;
-                crate::target::tidy(&slot, &data);
+                crate::target::tidy(&slot, &data, super::disk::keep_now(&data));
                 anyhow::Ok(())
             })
             .await??;

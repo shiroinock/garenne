@@ -58,6 +58,16 @@ pub fn summarize(notices: &[Notice]) -> Option<String> {
     ))
 }
 
+/// 頼みの経路。呼び名などを補うための問い合わせは、コマンドの回数に含めない
+#[derive(Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    #[default]
+    Cli,
+    Mcp,
+    Lookup,
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Request {
     pub v: u32,
@@ -70,6 +80,9 @@ pub struct Request {
     /// 呼び手の作業フォルダ。タスクを2つ持つセッションの頼みが、どちらのタスクのことかを決める(前の版の呼び手には無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_dir: Option<String>,
+    /// 集計用の印。権限の判定には使わない。前の版の CLI には無い
+    #[serde(default)]
+    pub via: Via,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -354,13 +367,34 @@ pub enum Op {
         question: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<String>,
+        /// 開けば読めるところに置く、くわしいこと
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         /// 答えが出るまで止まるもの(前の版の本体は、読まずに捨てる)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocks: Option<String>,
         choices: Vec<String>,
+        /// `choices` ごとの、選ぶと何が起きるか(前の版の CLI は送らない)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effects: Vec<String>,
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,
+    },
+    // Remind も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 会話が圧縮されたか、続きから始まったセッションに足し直す、いまの役・仕事・決まり(`crate::duties`)を `text` に返す
+    Remind { source: crate::duties::Source },
+    // AskPermit と ShowPermits も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 人に許しを聞く(`crate::permission`)。欠けがあれば断る。会話に貼る全文を `text` に、質問を `asks` に返す
+    AskPermit {
+        draft: crate::permission::Draft,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ticket: Option<String>,
+    },
+    /// 呼び手が聞いて、答えを待っている許しの質問(`ask` ならそれだけ)を、PR の様子を読み直して `text` に出し直す
+    ShowPermits {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<String>,
     },
     // RequestReview も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 人にレビューを頼む(`crate::request`)。欠けがあれば断る。答えの `asks` に1つ返す。`print` なら、出さずに中身だけを返す
@@ -410,6 +444,9 @@ pub enum Op {
     // Scope も足しただけなので、口の版は上げない(前の版の本体は断る)
     /// 任せる範囲の表を見る・人が決めた表にする。答えの `scope` に、いまの表と、設定に書いてある表との違いを返す
     Scope { act: crate::scope::ScopeAct },
+    // AskRules も足しただけなので、口の版は上げない(前の版の本体は断る)
+    /// 呼び手の役を `role` に、窓口なら、答えを待っている自分の許しの質問の全文を `permits` に返す(返事を、書き終えたところで見るため)
+    AskRules,
     /// routine に頼む。答えの `routines` に、頼んだあとの様子を返す(`Run` は、書いたチケットを `tickets` に)
     Routine { act: crate::routine::RoutineAct },
     // TaskAct も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
@@ -465,6 +502,18 @@ pub enum Op {
     // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
+    // Since も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす(人だけができる)
+    Since {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        act: Option<crate::since::MarkAct>,
+        /// このタスクのものだけ
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<String>,
+    },
+    // Begun も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)が、最初の頼みを受け取った(Claude Code の mod と Codex の hook が送る。2回めからは何もしない)
+    Begun,
     // Subagents も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)の中で、いま動いている副エージェントの全部(Claude Code の mod が、変わるたびに送る)
     Subagents { report: crate::subagents::Report },
@@ -572,27 +621,27 @@ pub struct Notice {
     /// 人が画面で答えた質問(`garenne ask`)の ID。付けるのは本体だけで、ほかの知らせには無い(送り手の "human" は、
     /// ID を持たない呼び手のどれにも付くので、人の答えの印にはならない)。mod が、窓口に中身を渡してよいかを見る
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub answer: Option<String>,
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub ticket: Option<String>,
     /// 送り手の、どのタスクのことか(送り手はタスクを2つ持つことがある)。付けるのは本体だけで、前の版の記録と、タスクの外からの
     /// ものには無い
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub about: Option<String>,
     /// 1回の知らせごとの印。付けるのは本体だけ。置いたあと、知らせたと覚える前に本体が落ちても、立て直した本体が同じものを重ねない
     /// ように、置く前に決めてファイルに残す(`server/waits.rs`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub once: Option<String>,
     /// 窓口を起こす知らせ(渡せるチケットがある)。付けるのは本体だけで、文も本体が作る。mod が、窓口に中身を渡す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub wake: bool,
-    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// ほかが聞いたことに人が答えたのを、メインエージェントにも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
     /// 小さく出すことと件数から外す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub echo: bool,
@@ -600,13 +649,13 @@ pub struct Notice {
     /// 写しには付けない(版 21 から)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
-    /// 本文を途中で切った(`garenne inbox --peek --max-bytes` の出力だけ)
+    /// 本文を途中で切った(`garenne inbox --peek --max-bytes` や MCP の出力)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub cut: bool,
 }
 
-/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身をメインエージェントに渡し終えた数
 /// (済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Status {
@@ -621,6 +670,9 @@ pub struct Status {
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Response {
     pub ok: bool,
+    /// MCP からの呼び出しを本体が記録できた。前の版の本体には無い
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tool_recorded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -638,6 +690,12 @@ pub struct Response {
     /// SetRole と Start の答え:窓口を付けたときに、窓口から外れたセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unassigned: Option<String>,
+    /// Since の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<crate::since::Since>,
+    /// 立てた・知らせを置いた相手が、まだ最初の頼みを受け取っていないなら、その段(Start・Ticket の Start・Notify の答え)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::session::Stage>,
     /// Adopt の答え:本物に付ける引数(mod や hook)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -678,6 +736,9 @@ pub struct Response {
     pub routines: Option<Vec<crate::routine::RoutineView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::scope::ScopeView>,
+    /// AskRules の答え
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permits: Vec<String>,
     /// Queue・QueueRun の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<crate::queue::QueueView>,
@@ -689,6 +750,12 @@ pub struct Response {
     /// どのチケットのものとして記録したか(前の版の本体は返さないので、指したのに無ければ、記録されていない)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// Ticket の Add・Edit の答え:どこでできるかを、こう記録した(前の版の本体は返さないので、指したのに違えば、記録されていない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<crate::cloud::Where>,
+    /// Ticket の CloudBack の答え:手放した、クラウドのセッションの番号(本体からは止められない)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_go: Option<String>,
     /// 頼んだ人に見せる一言(タスクを2つ持つときの、どちらのこととして扱ったか・どのチケットのものかの付け方)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,

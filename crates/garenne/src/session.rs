@@ -31,9 +31,10 @@ impl Agent {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// 窓口。人がやり取りするセッション。本体に1つだけ
+    /// メインエージェント。人がやり取りするセッション。本体に1つだけ
+    #[value(alias = "main")]
     Desk,
-    /// リード
+    /// タスクリード
     Lead,
     /// 実装
     Implement,
@@ -87,7 +88,7 @@ pub struct SessionRec {
     pub conversation: Option<String>,
     /// この起動で持ったことのある会話(ほかのセッションに引き継がれたものも)
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub talks: std::collections::BTreeSet<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,8 +102,33 @@ pub struct SessionRec {
     pub read_only: bool,
     /// 立てたときに選んだモデル・重さと、そのわけ(人がシェルで立てたものと、前の版が書いたものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(skip)]
+    #[schemars(extend("x-record-only" = true))]
     pub pick: Option<crate::pick::Pick>,
+    /// 最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない
+    /// ので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<Stage>,
+}
+
+/// 最初の頼みを受け取るまでの段
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある。Codex は、最初の頼みを受け取るまで
+    /// 何も届けないので、入力欄が開いて待っていても、これのまま)
+    Spawned,
+    /// エージェントが始まり、最初の頼みを待っている
+    Ready,
+}
+
+impl Stage {
+    /// 人に見せる文
+    pub fn text(self) -> &'static str {
+        match self {
+            Stage::Spawned => "まだ始まっていない(エージェントから、まだ何も届いていない)",
+            Stage::Ready => "まだ始まっていない(最初の頼みを待っている)",
+        }
+    }
 }
 
 /// 読むだけの役(レビュー)の Claude Code に渡す道具(設計の文書の「6.」の「役ごとの起動の設定」)。`--allowedTools` は
@@ -110,8 +136,9 @@ pub struct SessionRec {
 pub const READ_ONLY_TOOLS: &str = "Read,Grep,Glob";
 
 /// 読むだけで立てる引数(Claude Code だけ)
-pub fn read_only_args() -> [String; 2] {
-    ["--tools".into(), READ_ONLY_TOOLS.into()]
+pub fn read_only_args() -> [String; 4] {
+    // --tools が絞るのは組み込みの道具だけ。plugin が渡す MCP の道具も外す
+    ["--tools", READ_ONLY_TOOLS, "--disallowedTools", "mcp__*"].map(String::from)
 }
 
 /// Codex が使う CODEX_HOME(`CODEX_HOME`、無ければ `$HOME/.codex`)
@@ -140,7 +167,7 @@ pub fn strip_pane_env(env: &mut BTreeMap<String, String>) {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Started(SessionRec),
@@ -161,9 +188,14 @@ enum Event {
         id: String,
         conversation: String,
     },
+    /// 立ち上がりの段が進んだ(`None` は、最初の頼みを受け取った)
+    Stage {
+        id: String,
+        stage: Option<Stage>,
+    },
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     /// 書いた時刻(前の版の行には無い)
@@ -178,6 +210,37 @@ const LINE_VERSION: u32 = 1;
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
+}
+
+/// メインエージェントの役を持ったことのあるセッションと、持っていたあいだ(始まりから、終わりの前まで)。止まっただけでは終わりと
+/// しない(止まったあとに届いた知らせも、人に向けたものなので)。ほかのセッションに移すか、役を付け替えたら終わる
+pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<String, Vec<(u64, u64)>> {
+    let mut out: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut now: Option<(String, u64)> = None;
+    for (_, l) in crate::since::rows::<Line>("sessions", raw, LINE_VERSION, lost) {
+        let (id, role) = match l.ev {
+            // 立て直しの行には役が無いことがあり、あとで付け直す。役が無いだけでは終わりとしない
+            Event::Started(r) if r.role.is_some() => (r.id, r.role),
+            Event::Role { id, role } => (id, role),
+            _ => continue,
+        };
+        let (desk, mine) = (role == Some(Role::Desk), now.as_ref().is_some_and(|(n, _)| *n == id));
+        if desk != mine {
+            if let Some((was, from)) = now.take() {
+                out.entry(was).or_default().push((from, l.at_ms));
+            }
+            now = desk.then_some((id, l.at_ms));
+        }
+    }
+    if let Some((id, from)) = now {
+        out.entry(id).or_default().push((from, u64::MAX));
+    }
+    out
 }
 
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
@@ -214,6 +277,11 @@ pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeM
             Event::Conversation { id, conversation } => {
                 assign_conversation(&mut list, &id, &conversation);
             }
+            Event::Stage { id, stage } => {
+                if let Some(r) = list.get_mut(&id) {
+                    r.stage = stage;
+                }
+            }
         }
     }
     list
@@ -226,6 +294,8 @@ pub struct Sessions {
     reserved: std::collections::BTreeSet<String>,
     /// 記録する前に届いた会話の ID(エージェントの立ち上がりが、本体の記録より先に会話を知らせたとき)
     pending_conversation: BTreeMap<String, String>,
+    /// 記録する前に届いた、立ち上がりの段
+    pending_stage: BTreeMap<String, Option<Stage>>,
     /// 記録が変わるたびに増える数(画面に一覧を流し直すきっかけにする)
     revision: u64,
 }
@@ -235,7 +305,14 @@ impl Sessions {
         let path = data_dir.join("sessions.jsonl");
         let buf = read_repaired(&path)?.unwrap_or_default();
         let list = parse(&path, &buf, |what| eprintln!("garenne: {what}"));
-        Ok(Sessions { path, list, reserved: Default::default(), pending_conversation: Default::default(), revision: 0 })
+        Ok(Sessions {
+            path,
+            list,
+            reserved: Default::default(),
+            pending_conversation: Default::default(),
+            pending_stage: Default::default(),
+            revision: 0,
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<&SessionRec> {
@@ -269,6 +346,7 @@ impl Sessions {
     pub fn release(&mut self, id: &str) {
         self.reserved.remove(id);
         self.pending_conversation.remove(id);
+        self.pending_stage.remove(id);
     }
 
     pub fn started(&mut self, rec: SessionRec) -> Result<()> {
@@ -280,7 +358,33 @@ impl Sessions {
         if let Some(conv) = self.pending_conversation.remove(&id) {
             self.set_conversation(&id, &conv)?;
         }
+        if let Some(stage) = self.pending_stage.remove(&id) {
+            self.reached(&id, stage)?;
+        }
         Ok(())
+    }
+
+    /// 立ち上がりが `stage`(`None` は、最初の頼みを受け取った)まで来た。戻ることは無い。最初の頼みを、いま初めて受け取った
+    /// なら true
+    pub fn reached(&mut self, id: &str, stage: Option<Stage>) -> Result<bool> {
+        // 「無い」がいちばん先なので、並べ替えて比べる
+        let rank = |s: Option<Stage>| (s.is_none(), s);
+        if self.reserved.contains(id) {
+            let at = self.pending_stage.entry(id.to_string()).or_insert(stage);
+            if rank(stage) > rank(*at) {
+                *at = stage;
+            }
+            return Ok(false);
+        }
+        let Some(rec) = self.list.get_mut(id) else { bail!("本体が知らないセッション: {id}") };
+        if rank(stage) <= rank(rec.stage) {
+            return Ok(false);
+        }
+        let ev = Event::Stage { id: id.to_string(), stage };
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev })?;
+        rec.stage = stage;
+        self.revision += 1;
+        Ok(stage.is_none())
     }
 
     /// 読むだけの道具で立っているかを書き換える(同じ起動のまま、立て直したとき)
@@ -325,6 +429,10 @@ impl Sessions {
 
     /// いまの会話の ID を記録する(変わったときだけ書く)
     pub fn set_conversation(&mut self, id: &str, conversation: &str) -> Result<()> {
+        // 会話の ID は、エージェントが始まると届く
+        if self.reserved.contains(id) || self.list.contains_key(id) {
+            self.reached(id, Some(Stage::Ready))?;
+        }
         // 立てている最中(予約中)なら、記録したときに付ける(resume で立て直すときは、前の記録より新しい)
         if self.reserved.contains(id) {
             self.pending_conversation.insert(id.to_string(), conversation.to_string());
@@ -618,14 +726,14 @@ pub fn claim_garenne(data: &Path, exe: &Path) -> Result<()> {
     let target = target.to_str().context("garenne の場所が UTF-8 でない")?;
     garenne_pty::create_private_dir(data)?;
     let tmp = data.join(format!(".{CURRENT_GARENNE}.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         writeln!(f, "{}\n{target}", crate::proto::VERSION)?;
     }
-    std::fs::rename(&tmp, data.join(CURRENT_GARENNE))?;
+    crate::discard::swap(&tmp, &data.join(CURRENT_GARENNE))?;
     Ok(())
 }
 
@@ -728,9 +836,9 @@ fn relink(link: &Path, target: &Path) -> Result<()> {
     }
     let dir = link.parent().context("リンクの置き場が無い")?;
     let tmp = dir.join(format!(".garenne.{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    let _ = crate::discard::file(&tmp);
     std::os::unix::fs::symlink(target, &tmp)?;
-    std::fs::rename(&tmp, link)?;
+    crate::discard::swap(&tmp, link)?;
     Ok(())
 }
 
@@ -917,7 +1025,66 @@ mod tests {
             relaunchable: false,
             read_only: false,
             pick: None,
+            stage: None,
         }
+    }
+
+    /// 前のバージョンが書いた行(役の名前を画面で替えても、記録の中の値は desk・lead のまま)
+    #[test]
+    fn records_written_with_the_old_role_values_are_read() {
+        let dir = tmp("old-roles");
+        let started = |id: &str, more: &str| {
+            format!(
+                r#"{{"v":1,"t":"started","id":"{id}","agent":"claude","pty":"p","pty_sock":"/s","cwd":"/","started_ms":0{more}}}"#
+            )
+        };
+        let lines = [
+            started("a", ""),
+            started("b", r#","role":"lead""#),
+            started("c", ""),
+            r#"{"v":1,"t":"role","id":"a","role":"desk"}"#.into(),
+            r#"{"v":1,"t":"role","id":"c","role":"lead"}"#.into(),
+            r#"{"v":1,"t":"lapsed","id":"c"}"#.into(),
+        ];
+        let log = lines.join("\n") + "\n";
+        std::fs::write(dir.join("sessions.jsonl"), &log).unwrap();
+        for l in &lines {
+            check_line(l.as_bytes()).unwrap();
+        }
+        let s = Sessions::load(&dir).unwrap();
+        let role = |id: &str| s.get(id).unwrap().role;
+        assert_eq!((role("a"), role("b"), role("c")), (Some(Role::Desk), Some(Role::Lead), None));
+        assert_eq!(s.get("c").unwrap().last_role, Some(Role::Lead));
+        // 新しく書く行も、同じ値で書く(前のバージョンに戻しても読める)
+        assert_eq!(serde_json::to_value([Role::Desk, Role::Lead]).unwrap(), serde_json::json!(["desk", "lead"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_begun_session_stays_begun_after_a_restart() {
+        let dir = tmp("stage");
+        let mut s = Sessions::load(&dir).unwrap();
+        let at = |s: &Sessions, id: &str| s.get(id).unwrap().stage;
+        s.started(SessionRec { stage: Some(Stage::Spawned), ..rec("a") }).unwrap();
+        assert_eq!(at(&Sessions::load(&dir).unwrap(), "a"), Some(Stage::Spawned));
+        s.set_conversation("a", "talk").unwrap();
+        assert_eq!(at(&s, "a"), Some(Stage::Ready));
+        // 最初の頼みを受け取ったと言うのは、1回だけ
+        assert!(s.reached("a", None).unwrap());
+        assert!(!s.reached("a", None).unwrap());
+        // 会話が変わっても、本体が起動し直しても、戻らない
+        s.set_conversation("a", "talk-2").unwrap();
+        assert_eq!(at(&s, "a"), None);
+        assert_eq!(at(&Sessions::load(&dir).unwrap(), "a"), None);
+        // 記録する前に届いたものも、なくさない
+        let id = s.mint_id(Agent::Codex, |_| false).unwrap();
+        s.reached(&id, None).unwrap();
+        s.set_conversation(&id, "talk-3").unwrap();
+        s.started(SessionRec { agent: Agent::Codex, stage: Some(Stage::Spawned), ..rec(&id) }).unwrap();
+        assert_eq!(at(&s, &id), None);
+        // 前の版が書いた記録には段が無い。始まっているとみなす
+        s.started(rec("old")).unwrap();
+        assert_eq!(at(&Sessions::load(&dir).unwrap(), "old"), None);
     }
 
     #[test]

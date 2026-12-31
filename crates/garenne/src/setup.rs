@@ -17,7 +17,7 @@ const GRACE: u64 = 3 * DAY;
 const GRACE_ENV: &str = "GARENNE_SETUP_GRACE_MS";
 
 /// 人にしか片付けられないもの
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Made {
     /// 済んだ印を付けるときの名前
     pub key: String,
@@ -36,7 +36,7 @@ pub struct Step {
 }
 
 /// 1つの機能のために、人が作るもの
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Feature {
     pub id: String,
     pub name: String,
@@ -89,7 +89,7 @@ const FEATURES: &[Known] = &[
 ];
 
 /// 1つの機能の、使っている様子と、片付けたところ
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Rec {
     feature: Feature,
     /// 初めて見た時刻
@@ -121,6 +121,11 @@ pub struct Rec {
 }
 
 type Book = BTreeMap<String, Rec>;
+
+/// ファイルの形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Book>(0)
+}
 
 /// 使っていないのに残っている設定
 #[derive(Serialize, Debug, Clone, PartialEq, Eq)]
@@ -165,7 +170,7 @@ fn edit<T>(data: &Path, f: impl FnOnce(&mut Book) -> Result<T>) -> Result<T> {
         let tmp = data.join("setup.json.tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(&book)?)?;
         std::fs::File::open(&tmp)?.sync_all()?;
-        std::fs::rename(&tmp, path(data)).context("手で作った設定の記録を書けない")?;
+        crate::discard::swap(&tmp, &path(data)).context("手で作った設定の記録を書けない")?;
     }
     Ok(got)
 }
@@ -426,7 +431,7 @@ pub fn remove(data: &Path, id: &str, yes: bool) -> Result<String> {
             });
         }
         for p in &all {
-            std::fs::remove_file(p).with_context(|| format!("{} を消せない", p.display()))?;
+            crate::discard::file(p).with_context(|| format!("{} を消せない", p.display()))?;
         }
         let rest = refresh(book, config.as_deref(), data, now_ms())?;
         let rest: Vec<String> = rest.iter().filter(|u| u.id == id).flat_map(lines).map(|l| l + "\n").collect();
@@ -508,7 +513,7 @@ mod tests {
             out += &format!("{}. {}\n", i + 1, s.how.trim().replace('\n', "\n   ").replace("\n   \n", "\n\n"));
         }
         out += &format!(
-            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
+            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、メインエージェントにも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
              `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n1. {1}\n",
             f.id,
             f.by_hand.clone().unwrap_or_else(|| format!(
@@ -586,12 +591,15 @@ mod tests {
     }
 
     /// 設定のフォルダから読むもののうち、人の好みを書くだけのもの(外に作るものは無く、消せば既定に戻る)
-    const PLAIN: [&str; 8] = [
+    const PLAIN: [&str; 11] = [
+        "cloud.toml",
+        "disk.toml",
         "merge.toml",
         "policy.toml",
         "profiles.toml",
         "queue.toml",
         "routines",
+        "runs.toml",
         "scope.toml",
         "tickets.toml",
         "workflows",

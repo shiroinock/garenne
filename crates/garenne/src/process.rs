@@ -246,6 +246,16 @@ impl Seen {
     }
 }
 
+impl Seen {
+    /// 引数 `arg` が場所なら、その本当の場所(`--manifest-path=…` のような形も。相対なら、作業フォルダから引く)
+    pub fn place(&self, arg: &str) -> Option<std::path::PathBuf> {
+        let arg = arg.split_once('=').filter(|_| arg.starts_with('-')).map_or(arg, |(_, v)| v);
+        let at = std::path::Path::new(arg);
+        let at = if at.is_absolute() { at.to_path_buf() } else { self.cwd.as_ref()?.join(at) };
+        arg.contains('/').then(|| std::fs::canonicalize(at).ok()).flatten()
+    }
+}
+
 pub(crate) fn seen() -> Vec<Seen> {
     running().into_iter().filter_map(see).collect()
 }
@@ -264,6 +274,43 @@ pub(crate) fn traces() -> Vec<String> {
         [args, cwd(r.pid).map(|d| format!("{}/", d.display()))]
     };
     running().into_iter().flat_map(one).flatten().collect()
+}
+
+/// いま動いているものと、それぞれが使っている場所。消す前に「使っているか」を見るところは、どれもこれで見る
+pub(crate) struct Now {
+    /// コマンドの行と、作業フォルダ(環境を見せないものも含む)
+    text: String,
+    /// 引数の読めたもの
+    pub all: Vec<Seen>,
+    /// 実行ファイルの本当の場所(引数や環境が読めないものも含む)
+    exes: Vec<std::path::PathBuf>,
+}
+
+impl Now {
+    pub fn look() -> anyhow::Result<Now> {
+        let text = traces().join("\n");
+        // 自分がいるはずなので、空なら読めていない
+        anyhow::ensure!(!text.is_empty(), "動いているものを調べられない");
+        let exes = running().iter().filter_map(|r| crate::client::process_exe(r.pid)).collect();
+        Ok(Now { text, all: seen(), exes })
+    }
+
+    /// `dir` の中を使っているものがあるか:中のものを指すコマンド・中を作業フォルダにしたもの・中の実行ファイルを動かしているもの
+    /// (別の名前のリンク越しでも)・中へ組み立てる cargo。`dir` そのものを引数にしただけのもの(片付けを頼むコマンドなど)は、
+    /// 数えない
+    pub fn uses(&self, dir: &std::path::Path) -> bool {
+        let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+        let named = [dir, &real].iter().any(|p| self.text.contains(&format!("{}/", p.display())));
+        named
+            || self.exes.iter().any(|e| e.starts_with(&real))
+            || self.all.iter().any(|p| {
+                let to = |n: &&str| {
+                    p.path(n).and_then(|d| std::fs::canonicalize(d).ok()).is_some_and(|d| d.starts_with(&real))
+                };
+                ["CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR"].iter().any(to)
+                    || p.argv.iter().filter_map(|a| p.place(a)).any(|a| a != real && a.starts_with(&real))
+            })
+    }
 }
 
 /// プロセスの作業フォルダ
@@ -480,10 +527,48 @@ impl Family {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::{Child, Command};
     use std::time::Duration;
+
+    /// 実行ファイルを写す。自分で写すと、並んで立った別のテストの子が、書き込み用に開いたものを受け継いでいるあいだ、起こせない
+    /// (Text file busy)ので、別のプロセスに写させる
+    pub fn copy_exe(from: &std::path::Path, to: &std::path::Path) {
+        assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success());
+    }
+
+    /// 試しに動かしておくもの。手を放すと、止めて回収する(途中で試験が落ちても残らない)
+    pub(crate) struct Kid(std::process::Child);
+
+    impl Drop for Kid {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl Kid {
+        fn new(c: &mut std::process::Command) -> Kid {
+            use std::process::Stdio;
+            c.env_remove("CARGO_TARGET_DIR").current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null());
+            Kid(c.spawn().unwrap())
+        }
+
+        /// この試験の実行ファイル(の写しか、リンク)`exe` を、親が手を放すまで待たせる。`PATH` から名前だけで立てたときのように、
+        /// 引数には場所を出さない
+        pub fn waiting(exe: &std::path::Path, env: &[(&str, &std::path::Path)]) -> Kid {
+            use std::os::unix::process::CommandExt;
+            let args = ["--exact", "claude_tmp::tests::waits_for_the_parent", "--ignored"];
+            Kid::new(std::process::Command::new(exe).arg0("tool").args(args).envs(env.iter().copied()))
+        }
+
+        /// `name` という名前で、引数 `arg` を付けて立てたように見えるもの
+        pub fn named(name: &str, arg: &str) -> Kid {
+            use std::os::unix::process::CommandExt;
+            Kid::new(std::process::Command::new("sh").arg0(name).args(["-c", "sleep 60; :", "x", arg]))
+        }
+    }
 
     fn sleep(mark: Option<&str>) -> Child {
         let mut c = Command::new("sleep");

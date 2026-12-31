@@ -1,0 +1,228 @@
+name: Release
+
+# Builds a release candidate and leaves it as a draft release. A person publishes it.
+#
+# Started only by a tag candidate-<commit>, for a commit that is already on main. GitHub runs this file as it is in
+# the tagged commit, so for any other commit the checks below prove nothing. Whoever installs a release must see for
+# themselves that the commit in the attestation is on main.
+#
+# Not too often: a candidate within 3 hours of the last one that was built, or a fifth one within 24 hours, ends here
+# without building. candidate-<commit>-urgent skips the 3 hours, not the 4 a day.
+#
+# The job that runs our code can only read. The one that can write releases and sign the attestation never checks out
+# the repository or runs anything from the files it is handed.
+on:
+  push:
+    tags: ["candidate-*"]
+
+permissions: {}
+
+# Nothing from the GitHub cache goes into a release. Third-party parts come from their pinned sources, or from
+# cache.nixos.org, signed by Nix.
+cache-mode: read
+
+jobs:
+  check:
+    if: ${{ github.repository == 'shiroinock/garenne' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - name: The commit is on main, and it is not too soon
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          stop() { echo "Not building: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "go=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo "A run is not built twice. To build again, delete the tag and push it again." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          case "$TAG" in
+            "candidate-$GITHUB_SHA") urgent= ;;
+            "candidate-$GITHUB_SHA-urgent") urgent=1 ;;
+            *) stop "the tag does not name its own commit" ;;
+          esac
+          status="$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)"
+          case "$status" in identical | behind) ;; *) stop "the commit is not on main ($status)" ;; esac
+          # When the builds of the last 24 hours started. A run that ended at this check, or was cancelled while waiting
+          # for a Mac, does not count. One that is still at the check does: it may be about to build. A failed request
+          # stops this step, and nothing is built.
+          now="$(date +%s)"
+          runs="$(gh api "repos/$GH_REPO/actions/workflows/release.yml/runs?per_page=100&created=>=$(date -u -d '48 hours ago' +%Y-%m-%dT%H:%M:%SZ)" \
+            --jq '.workflow_runs[] | [.id, .status, .created_at] | @tsv')"
+          starts=()
+          while IFS=$'\t' read -r id status created; do
+            [ -n "$id" ] && [ "$id" != "$GITHUB_RUN_ID" ] || continue
+            jobs="$(gh api "repos/$GH_REPO/actions/runs/$id/jobs?filter=all&per_page=100" \
+              --jq '[.jobs[] | select(.name == "build" and .conclusion != "skipped")
+                | select(.status != "completed" or (.steps | length) > 0)]')"
+            if [ "$jobs" != "[]" ]; then
+              while read -r at; do
+                [ -n "$at" ] && at="$(date -d "$at" +%s)" || at="$now"
+                [ $((now - at)) -ge 86400 ] || starts+=("$at")
+              done < <(jq -r '.[] | .started_at // ""' <<< "$jobs")
+            elif [ "$status" != completed ] && [ "$id" -lt "$GITHUB_RUN_ID" ]; then
+              starts+=("$(date -d "$created" +%s)")
+            fi
+          done <<< "$runs"
+          [ "${#starts[@]}" -lt 4 ] || stop "4 candidates were built in the last 24 hours"
+          if [ "${#starts[@]}" -gt 0 ] && [ -z "$urgent" ]; then
+            last="$(printf '%s\n' "${starts[@]}" | sort -n | tail -n 1)"
+            [ $((now - last)) -ge $((3 * 3600)) ] || stop "the last one started at $(date -u -d "@$last" +%H:%M) UTC, less than 3 hours ago"
+          fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    # Never when run again: the limits count runs, not the attempts of one.
+    if: ${{ needs.check.outputs.go == 'true' && github.run_attempt == 1 }}
+    # One at a time. An urgent one waits for the one being built. If another urgent one comes, it takes the place of the
+    # one waiting: both are on main, so the later one has what the earlier one has.
+    concurrency:
+      group: release-build
+      cancel-in-progress: false
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    outputs:
+      file: ${{ steps.build.outputs.file }}
+      sha256: ${{ steps.build.outputs.sha256 }}
+      build: ${{ steps.build.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The commit is on main
+        run: |
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      # What changed is counted from here. Found out before the long build, not after it.
+      - name: The last published release is older than this commit
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # A failed request stops this step. It must not look like nothing has been published.
+          set -o pipefail
+          tag="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft | not) | select(.tag_name | test("^build-[0-9]+[.][0-9]+$")) | .tag_name' \
+            | sort -t- -k2,2 -V | tail -n 1)"
+          [ -n "$tag" ] || exit 0
+          commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
+          git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+
+      - name: Metal toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
+
+      - name: GhosttyKit
+        run: scripts/ghosttykit.sh
+
+      - name: Build
+        id: build
+        env:
+          SINCE: ${{ steps.last.outputs.commit }}
+        run: |
+          scripts/release.sh build "$RUNNER_TEMP/release"
+          scripts/release-notes.sh "$SINCE" "$GITHUB_SHA" "$(jq -r .file "$RUNNER_TEMP/release/release.json")" > "$RUNNER_TEMP/release/notes.md"
+          jq -r '"file=\(.file)", "sha256=\(.sha256)", "build=\(.build)"' "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            ${{ runner.temp }}/release/*.tar.gz
+            ${{ runner.temp }}/release/notes.md
+          retention-days: 1
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    concurrency:
+      group: release-draft
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      FILE: ${{ needs.build.outputs.file }}
+      SHA256: ${{ needs.build.outputs.sha256 }}
+      BUILD: ${{ needs.build.outputs.build }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      # The names come from the other job, so they are checked before use.
+      - name: The file is the one that was built
+        run: |
+          [[ "$BUILD" =~ ^[0-9]{8}\.[0-9]{1,6}$ ]]
+          [ "$FILE" = "garenne-$BUILD-${GITHUB_SHA:0:8}-arm64.tar.gz" ]
+          [ "$(find release -mindepth 1 | sort | tr '\n' ' ')" = "release/$FILE release/notes.md " ]
+          [ "$(stat -c %s release/notes.md)" -le 100000 ]
+          echo "$SHA256  release/$FILE" | sha256sum --check --strict
+          jq -n --arg commit "$GITHUB_SHA" --arg build "$BUILD" --arg file "$FILE" --arg sha256 "$SHA256" \
+            --argjson size "$(stat -c %s "release/$FILE")" \
+            '{v: 1, commit: $commit, build: $build, file: $file, sha256: $sha256, size: $size}' > release/release.json
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/${{ needs.build.outputs.file }}
+
+      # A published release is never touched.
+      - name: Draft the release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          list() { gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq "$1"; }
+          out="$(list ".[] | select(.tag_name == \"build-$BUILD\" and (.draft | not)) | .id")"
+          [ -z "$out" ] || { echo "build-$BUILD is already published"; exit 1; }
+          # Oldest first. The time in a build number has no leading zeros, so compare by number.
+          all="$(list '.[] | select(.tag_name | test("^build-[0-9]+[.][0-9]+$")) | [(.tag_name | ltrimstr("build-")), .id, .draft] | @tsv')"
+          newest="$(printf '%s\n%s\n' "$BUILD" "$(cut -f1 <<< "$all")" | sed '/^$/d' | sort -t. -k1,1n -k2,2n | tail -n 1)"
+          [ "$newest" = "$BUILD" ] || { echo "there is a newer one already: build-$newest"; exit 1; }
+          old="$(awk -F'\t' '$3 == "true" { print $2 }' <<< "$all")"
+          gh release create "build-$BUILD" --draft --target "$GITHUB_SHA" --title "$BUILD (${GITHUB_SHA:0:7})" \
+            --notes-file release/notes.md "release/$FILE" release/release.json
+          echo "old=$(tr '\n' ' ' <<< "$old")" >> "$GITHUB_OUTPUT"
+
+      # A draft can be seen only by those who can write here. This says, to anyone who can read, that it is ready.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ready-${{ needs.build.outputs.build }}
+          path: release/release.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Delete the older drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OLD: ${{ steps.draft.outputs.old }}
+        run: |
+          # The older drafts go only after the new one is there. One may have been published in the meantime.
+          for id in $OLD; do
+            [ "$(gh api "repos/$GH_REPO/releases/$id" --jq .draft)" != true ] || gh api -X DELETE "repos/$GH_REPO/releases/$id"
+          done

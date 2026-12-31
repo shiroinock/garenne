@@ -35,6 +35,8 @@ enum SetupCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// エージェントの道具を標準入出力で提供する
+    Mcp,
     /// 本体を動かす(前に出たまま動く)
     Serve,
     /// セッションに知らせを置く。本文は引数、無いか `-` なら標準入力から
@@ -42,12 +44,12 @@ enum Cmd {
         /// 宛て先のセッションの ID
         #[arg(long, required_unless_present_any = ["to_role", "up"], conflicts_with_all = ["to_role", "up"])]
         to: Option<String>,
-        /// 宛て先の役(desk・lead・implement・review)。その役を持つ、止まっていないセッションがちょうど1つのときだけ置く
-        /// (タスクの中から lead に宛てると、そのタスクのリード)
+        /// 宛て先の役(desk・lead・implement・review。main は desk と同じ)。その役を持つ、止まっていないセッションがちょうど1つのときだけ置く
+        /// (タスクの中から lead に宛てると、そのタスクのタスクリード)
         #[arg(long, value_enum, conflicts_with = "up")]
         to_role: Option<garenne::session::Role>,
-        /// 上に送る:タスクの中ならそのタスクのリード、タスクのリードなら親のタスクのリード(無ければ窓口)、
-        /// タスクの外なら窓口。宛て先の ID を出す
+        /// 上に送る:タスクの中ならそのタスクのタスクリード、タスクリードなら親のタスクのタスクリード(無ければメインエージェント)、
+        /// タスクの外ならメインエージェント。宛て先の ID を出す
         #[arg(long)]
         up: bool,
         #[arg(long, value_enum, default_value = "info")]
@@ -69,7 +71,7 @@ enum Cmd {
         #[arg(long, conflicts_with = "follow")]
         peek: bool,
         /// 済んだことにせずに、済んでいない知らせの要約(送り手・種類・件数)と、そのセッションの役を、1行の JSON で出す
-        /// (Claude Code の mod が、窓口の人の送信に要約を添えるのに使う)
+        /// (Claude Code の mod が、メインエージェントの人の送信に要約を添えるのに使う)
         #[arg(long, conflicts_with_all = ["follow", "peek", "json"])]
         summary: bool,
         /// --follow・--peek・--summary で見るセッション(既定は自分)
@@ -79,10 +81,10 @@ enum Cmd {
         /// 中身を渡したあとに使う)
         #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
         ack: Option<u64>,
-        /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれから窓口に渡す(2度渡さない印)
+        /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれからメインエージェントに渡す(2度渡さない印)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack"])]
         shown: Vec<u64>,
-        /// --shown で渡し始めた知らせを、mod が窓口に渡し終えた(もう出さない)
+        /// --shown で渡し始めた知らせを、mod がメインエージェントに渡し終えた(もう出さない)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack", "shown"])]
         given: Vec<u64>,
         /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
@@ -100,6 +102,12 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
+    #[command(hide = true)]
+    Remind,
+    /// 返事を書き終えたところで、メインエージェントの返事が、`garenne ask permit` を通さずに許しを聞いていないかを見る(Claude Code の Stop の hook。標準入力の JSON を読む)
+    #[command(hide = true)]
+    AskStop,
     /// 中で動いている副エージェントの全部を、標準入力の JSON で本体に知らせる(Claude Code の mod が、変わるたびに使う)
     #[command(hide = true)]
     Subagents,
@@ -129,7 +137,7 @@ enum Cmd {
         /// 立てたら、そのままつなぐ
         #[arg(long)]
         attach: bool,
-        /// 付ける役(desk・lead・implement・review・none)。無ければ、動いている窓口がまだ無いときだけ窓口にする。
+        /// 付ける役(desk・lead・implement・review・none。main は desk と同じ)。無ければ、動いているメインエージェントがまだ無いときだけメインエージェントにする。
         /// review は Claude Code だけで、読むだけの道具(Read・Grep・Glob)で立てる
         #[arg(long, value_enum)]
         role: Option<RoleArg>,
@@ -144,7 +152,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: AuthCmd,
     },
-    /// タスク:worktree の枠とブランチを用意して、その中にリードのセッションを立てる
+    /// タスク:worktree の枠とブランチを用意して、その中にタスクリードのセッションを立てる
     Task {
         #[command(subcommand)]
         cmd: TaskCmd,
@@ -186,6 +194,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
+    /// 人がまだ読んでいない出来事を、同じ PR・チケット・質問ごとに1行にまとめて出す。出しただけでは、読んだことにならない。
+    /// 印を動かせるのは人だけ
+    Since {
+        /// このタスクのものだけを、まとめずに出す
+        #[arg(long, value_name = "タスクの ID")]
+        task: Option<String>,
+        /// 行ごとに、もとの出来事の全部を出す
+        #[arg(long)]
+        open: bool,
+        /// この行を読んだとする(行の終わりに出た名前を、そのまま。いくつでも)。名前を書かなければ、いま出ているものの全部
+        #[arg(long, value_name = "名前", num_args = 0.., conflicts_with_all = ["read_to", "unread_from"])]
+        read: Option<Vec<String>>,
+        /// この行までを、出ている順に、全部読んだとする
+        #[arg(long, value_name = "名前", conflicts_with = "unread_from")]
+        read_to: Option<String>,
+        /// この出来事から後(起きた順)を、読んでいないことにする。出来事の名前は、--open に出る
+        #[arg(long, value_name = "出来事の名前")]
+        unread_from: Option<String>,
+        /// 数だけを出す
+        #[arg(long)]
+        count: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// 記録から、期間ごとの数字を出す(検査とビルド・ワークフローの段・チケットと PR の流れ・人の待ち)。前の同じ長さの期間と並べる
     Stats {
         /// 今までの何日分か
@@ -215,6 +247,14 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// ディスク:garenne の作業が使っている量(枠・試しの置き場・Claude の一時フォルダ)と、この Mac の空き。最後に量ったものを出す
+    Disk {
+        /// いま量り直す(しばらくかかる)
+        #[arg(long)]
+        now: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// 試しの置き場(`scripts/verify.sh new` が作る):残っているものと大きさを出す
     Trials {
         #[arg(long)]
@@ -237,6 +277,17 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// 記録の形を JSON で出す。`--compare <前の版の garenne>` なら、この版が書いた記録を、前の版が読めるかを言う(記録そのものは読まない)。
+    /// 終了コード:0 戻せる(見えなくなるものがあっても)、3 分からない、4 戻すと失うものがある
+    Records {
+        #[arg(long, value_name = "前の版の garenne")]
+        compare: Option<std::path::PathBuf>,
+        /// 比べる相手が、前の版でなく新しい版(その版が足したものは言わない)
+        #[arg(long, requires = "compare")]
+        ahead: bool,
+        #[arg(long, requires = "compare")]
+        json: bool,
+    },
     /// 人が手で作った設定(Apple の鍵・1Password のアイテム・設定のファイルなど)の様子と、片付け方
     Setup {
         #[command(subcommand)]
@@ -252,16 +303,25 @@ enum Cmd {
     },
     /// 人に聞く(エージェントのセッションから)。ID を出してすぐ終わり、答えは知らせで届く。人は、garenne の画面で答えるか、
     /// 口で言う(言われたセッションが `garenne answer <ID> <選ぶもの> --human "<言われたこと>"` で記録する)
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Ask {
+        #[command(subcommand)]
+        cmd: Option<AskCmd>,
         /// 聞くこと(1行)
         #[arg(required_unless_present = "withdraw")]
         question: Option<String>,
-        /// 選べること(1行。2〜8 個並べる)。「どれでもない(文で答える)」は、いつも足す
-        #[arg(long = "choice", value_name = "選べること")]
+        /// 案と、選ぶと何が起きるか(困ることも)。1行ずつ。2〜8 個並べる。「どれでもない(文で答える)」は、いつも足す
+        #[arg(long = "option", num_args = 2, value_names = ["案", "効果"])]
+        options: Vec<String>,
+        /// 前の版の書き方(効果が無いので、断る)
+        #[arg(long = "choice", hide = true)]
         choices: Vec<String>,
-        /// 決めるのに要る背景(何が起きたか・それぞれの良し悪し・自分の見立て)。`-` なら標準入力から読む
+        /// 決めるのに要る背景(課題・自分の見立て。案ごとの効果は `--option` に)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
+        /// くわしいこと(閉じて出て、開けば読める)。決めるのに、初めから要らないものを書く
+        #[arg(long)]
+        detail: Option<String>,
         /// 答えが出るまで止まるもの(1行。例:「2つめの PR の見た目」)。書いたもののほかは、答えを待たずに進める
         #[arg(long, value_name = "止まるもの")]
         blocks: Option<String>,
@@ -269,10 +329,10 @@ enum Cmd {
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
         /// 聞いたことを取り下げる(もう要らなくなった)
-        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "blocks", "ticket"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "options", "choices", "background", "detail", "blocks", "ticket"])]
         withdraw: Option<String>,
     },
-    /// 変更を人に見てもらう(タスクのリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
+    /// 変更を人に見てもらう(タスクリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
     ///
     /// 確かめたことは書かない。方針の検査が今の commit で通った記録(ワークフローの段か `garenne queue run`)と、実機チェックの
     /// 結果を、本体が埋める。欠けがあれば、足りないものを並べて断る。出したものは `garenne ask --withdraw <ID>` で取り下げる
@@ -310,7 +370,7 @@ enum Cmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 決定:タスクで決めたことを記録し、あとから引く。記録できるのは、タスクのリードと窓口だけ(人の決定は、
+    /// 決定:タスクで決めたことを記録し、あとから引く。記録できるのは、タスクリードとメインエージェントだけ(人の決定は、
     /// garenne の画面から記録する。画面には、まだ入り口が無い)
     Decision {
         #[command(subcommand)]
@@ -332,11 +392,11 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// セッションに役を付ける(人と窓口が使う。窓口は1つだけで、付けるとほかのセッションから移る。窓口は、ほかの
-    /// セッションのリード・実装を付け外しできる。窓口の役を動かすのは人だけ)
+    /// セッションに役を付ける(人とメインエージェントが使う。メインエージェントは1つだけで、付けるとほかのセッションから移る。メインエージェントは、ほかの
+    /// セッションのタスクリード・実装を付け外しできる。メインエージェントの役を動かすのは人だけ)
     Role {
         id: String,
-        /// desk(窓口)・lead(リード)・implement(実装)・review(レビュー)・none(外す)
+        /// desk(メインエージェント。main でも同じ)・lead(タスクリード)・implement(実装)・review(レビュー)・none(外す)
         #[arg(value_enum)]
         role: RoleArg,
         /// レビューの役を付ける・外すときに、エージェントを止めて同じ会話で立て直してよい(読むだけの道具の縛りを
@@ -374,7 +434,11 @@ enum Cmd {
     /// 動いている本体が、画面が決めた今の garenne と違う garenne で動いていれば、止めて今の garenne で立て直す
     /// (包んだ画面が、立ち上げたときに呼ぶ)
     #[command(hide = true)]
-    RestartStaleCore,
+    RestartStaleCore {
+        /// 口の版が、この garenne より新しい本体も止める(アプリを前の版に戻すとき)
+        #[arg(long)]
+        newer_too: bool,
+    },
     /// PTY の持ち手として動く(試験で、garenne-pty の代わりに使う)
     #[command(hide = true)]
     PtyServe,
@@ -422,9 +486,7 @@ pub(crate) fn text_of(given: Option<String>, what: &str, max: usize) -> Result<O
 /// チケットとタスクの説明。リードを立てるときの引数の1つになるので、NUL も断る
 pub(crate) fn description(given: Option<String>) -> Result<Option<String>> {
     let text = text_of(given, "説明", garenne::ticket::MAX_BODY)?;
-    if text.as_ref().is_some_and(|t| t.contains('\0')) {
-        bail!("説明に、NUL が入っている");
-    }
+    garenne::ticket::check_description(text.as_deref())?;
     Ok(text)
 }
 
@@ -492,6 +554,63 @@ enum AuthCmd {
 }
 
 #[derive(Subcommand)]
+enum AskCmd {
+    /// 人に許しを聞く。項目は決まっていて、欠けていれば送らない。出た文を、そのまま返事に貼る
+    ///
+    /// PR の題・head・検査・変えたファイルは、本体が GitHub から取って書く。PR への許しは、聞いたときの中身だけのもので、動いたら
+    /// 本体が取り下げる。答えは「いいよ」「だめ」「文で答える」の3つ。
+    Permit {
+        #[command(flatten)]
+        draft: PermitArgs,
+        /// どのチケットのものか(担当しているチケットが1枚なら、書かなくてよい)
+        #[arg(long, value_name = "ID")]
+        ticket: Option<String>,
+        /// 答えを待っている許しの質問を、いまの検査の結果で出し直す(ID を書かなければ、自分の聞いたもの全部)
+        #[arg(long, value_name = "ID", num_args = 0..=1, exclusive = true)]
+        show: Option<Option<String>>,
+    },
+}
+
+/// 欠けは本体が見る(足りない項目を、一度に全部言うため)
+#[derive(clap::Args)]
+struct PermitArgs {
+    /// 対象:PR の URL・チケットの ID・文(コマンドやファイルなど)
+    #[arg(long, value_name = "対象", default_value = "", hide_default_value = true)]
+    target: String,
+    /// 聞くこと(「古いブランチを消していいですか?」のように、「…していいですか?」で終わる1文)
+    #[arg(long = "question", value_name = "聞くこと", default_value = "", hide_default_value = true)]
+    what: String,
+    /// 聞く理由:任せる範囲の表の「必ず人に聞く」の決まりの名前(`garenne scope`。2つ以上なら並べる)
+    #[arg(long = "reason", value_name = "決まり")]
+    reasons: Vec<String>,
+    /// 「いいよ」のあとに、聞いた側がすること(1行)
+    #[arg(long = "if-yes", value_name = "効果", default_value = "", hide_default_value = true)]
+    yes: String,
+    /// 「だめ」の効果:読む人に起きること(1行)
+    #[arg(long = "if-no", value_name = "効果", default_value = "", hide_default_value = true)]
+    no: String,
+    /// 答えが無いまま:`wait`(待ち続ける)か、取り下げる時刻(18:00 か "2027-01-02 09:00")。「いいよ」とみなすことはできない
+    #[arg(long, value_name = "wait か時刻", default_value = "", hide_default_value = true)]
+    silence: String,
+    /// 「いいよ」の効果:読む人に起きること(1行)
+    #[arg(long, value_name = "変わること", default_value = "", hide_default_value = true)]
+    change: String,
+    /// 「いいよ」のとき困ること(1行。無ければ「無い」と書く)
+    #[arg(long, value_name = "困ること", default_value = "", hide_default_value = true)]
+    harm: String,
+    /// 課題:いま、読む人が困っていること(1行)
+    #[arg(long = "problem", value_name = "課題", default_value = "", hide_default_value = true)]
+    trouble: String,
+}
+
+impl From<PermitArgs> for garenne::permission::Draft {
+    fn from(a: PermitArgs) -> Self {
+        let PermitArgs { target, what, reasons, yes, no, silence, change, harm, trouble } = a;
+        Self { target, what, reasons, yes, no, silence, change, harm, trouble }
+    }
+}
+
+#[derive(Subcommand)]
 enum CodexCmd {
     /// Codex を立てるときに渡す引数を、1行に1つずつ出す(SessionStart の hook と、その信頼の印の -c)
     Args,
@@ -520,6 +639,7 @@ enum CodexHookEvent {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum RoleArg {
+    #[value(alias = "main")]
     Desk,
     Lead,
     Implement,
@@ -531,12 +651,12 @@ enum RoleArg {
 #[derive(clap::Subcommand)]
 enum TaskCmd {
     /// タスクを立てる。今のフォルダ(--cwd)のリポジトリに、`~/garenne/<リポジトリ>/slot-<N>` の worktree を用意して
-    /// ブランチ `<持ち主>/<語>-<ID>` を切り、その中にリードのセッションを立てる。空いた枠は、無視しているファイル
+    /// ブランチ `<持ち主>/<語>-<ID>` を切り、その中にタスクリードのセッションを立てる。空いた枠は、無視しているファイル
     /// (依存やビルドの結果)を残したまま使い回す。タスクの ID を出す
     New {
         /// 題
         title: String,
-        /// 説明(リードに題と一緒に渡す)。`-` なら標準入力から読む
+        /// 説明(タスクリードに題と一緒に渡す)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// 枝分かれのもとのブランチ(既定は origin の既定のブランチ)
@@ -545,7 +665,7 @@ enum TaskCmd {
         /// ブランチの名前に入れる語(既定は題の英数字)
         #[arg(long)]
         name: Option<String>,
-        /// リードのエージェント(既定は claude)
+        /// タスクリードのエージェント(既定は claude)
         #[arg(long, value_enum)]
         agent: Option<garenne::session::Agent>,
         #[arg(long)]
@@ -555,10 +675,10 @@ enum TaskCmd {
         /// リポジトリの中のフォルダ(既定は今のフォルダ)
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
-        /// 人に言われたこと。リードと窓口から頼むとき、この Mac に余裕が無ければ断るので、それでも始めてよいと言われたら添える
+        /// 人に言われたこと。タスクリードとメインエージェントから頼むとき、この Mac に余裕が無ければ断るので、それでも始めてよいと言われたら添える
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
-        /// 立てたら、リードにそのままつなぐ
+        /// 立てたら、タスクリードにそのままつなぐ
         #[arg(long)]
         attach: bool,
     },
@@ -600,7 +720,7 @@ enum TaskCmd {
         /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
-    /// リードに任されて人に出ていない質問を、見立てを添えて人に上げる。止まったワークフロー(直しても片付かないもの
+    /// タスクリードに任されて人に出ていない質問を、見立てを添えて人に上げる。止まったワークフロー(直しても片付かないもの
     /// だけ)と、枠に残った変更を捨ててよいか(中身を見て、捨ててよさそうなときだけ)
     Raise {
         /// 聞いていることの ID(`garenne asks` に出る。`<タスクの ID>/flow-<回>` か `<タスクの ID>/left-<回>`)
@@ -760,7 +880,7 @@ struct MoreArgs {
     /// チケットの、最後の PR(マージされたら、本体がチケットを済みにする)
     #[arg(long)]
     last: bool,
-    /// このあとも、チケットの PR が続く(マージされても、チケットは担当ありのまま)
+    /// このあとも、チケットの PR が続く(マージされても、チケットはタスクリードありのまま)
     #[arg(long, conflicts_with = "last")]
     more: bool,
 }
@@ -918,6 +1038,8 @@ enum TurnEvent {
     Interrupted,
     /// 人が1行送った(割り込みの待ちを解く)
     HumanLine,
+    /// 最初の頼みを受け取った
+    Begun,
 }
 
 fn main() {
@@ -1322,6 +1444,7 @@ async fn run() -> Result<()> {
         Err(e) => e.exit(),
     };
     match &cli.cmd {
+        Cmd::Mcp => return garenne::mcp::serve(&sock).await,
         Cmd::Serve => return server::serve(&sock, data).await,
         // 手元だけで済むので、本体を立てない
         Cmd::Auth { cmd: AuthCmd::Check { agent, cwd } } => {
@@ -1354,6 +1477,25 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::Trials { json, cmd } => return trials_cmd(*json, cmd.as_ref()),
+        Cmd::Disk { now, json } => {
+            use garenne::disk;
+            let limits = disk::Limits::load()?;
+            let look = match disk::last(&data).filter(|_| !*now) {
+                Some(l) => l,
+                None => disk::measure(&data),
+            };
+            let free = disk::least_free(&data);
+            if *json {
+                let all = serde_json::json!({"look": look, "used": look.used(), "limits": limits, "free": free});
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else {
+                let now = garenne::routine::now();
+                print!("{}", disk::text(&look, &limits, free, now));
+                let (n, ms) = disk::waits_since(&data, now.saturating_sub(14 * 86_400_000));
+                println!("空きが足りずに、重い処理を待たせた(この14日): {n} 回・合わせて {} 分", ms / 60_000);
+            }
+            return Ok(());
+        }
         Cmd::Load { minutes, json } => {
             let now = garenne::routine::now();
             let span = u64::from(*minutes) * 60_000;
@@ -1372,6 +1514,23 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         // 本体が立たないときに使うものなので、本体を立てない
+        Cmd::Records { compare: None, .. } => {
+            println!("{}", serde_json::to_string(&garenne::records::shapes())?);
+            return Ok(());
+        }
+        Cmd::Records { compare: Some(old), ahead, json } => {
+            let a = garenne::records::ask(old, *ahead);
+            // 読み手が途中で閉じても(`| head -1` など)、「戻せる」の 0 で終わらない
+            if a.verdict.code() != 0 {
+                garenne_pty::fail_if_stdout_closes();
+            }
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&a)?);
+            } else {
+                garenne::records::print(&a, *ahead);
+            }
+            std::process::exit(a.verdict.code());
+        }
         Cmd::Doctor { json } => {
             let r = garenne::doctor::run(&data).await?;
             if *json {
@@ -1468,9 +1627,15 @@ async fn run() -> Result<()> {
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
         Cmd::Profile { cmd } => return profile(cmd),
-        Cmd::RestartStaleCore => {
+        Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
-            return match client::restart_stale_server(&sock, &data).await {
+            let done = client::restart_stale_server(&sock, &data, *newer_too).await;
+            // 前の版に戻すときは、黙って何もしないで終わると、戻したつもりで元の本体が動き続ける
+            let done = match done {
+                Ok(false) if *newer_too => client::runs_current(&sock, &data).await.map(|_| false),
+                d => d,
+            };
+            return match done {
                 Ok(true) => {
                     println!("立て直した");
                     Ok(())
@@ -1543,13 +1708,27 @@ async fn run() -> Result<()> {
                 CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse => {
                     status(State::Working, None, None, None)
                 }
-                CodexHookEvent::PermissionRequest => {
-                    let msg = codex::permission_msg(&input);
-                    status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
-                }
+                // Codex の自動の審査に回るものは、人を待っていない。何も送らない(並んで動く別の道具が人を待っていたら、
+                // working で消さないように。待っていなければ、もう working になっている)
+                CodexHookEvent::PermissionRequest => match codex::reviewer(&input) {
+                    codex::Reviewer::Auto => return Ok(()),
+                    codex::Reviewer::Person => {
+                        let msg = codex::permission_msg(&input);
+                        status(State::Blocked, Some(BlockedKind::Permission), Some(&msg), None)
+                    }
+                },
                 CodexHookEvent::Stop | CodexHookEvent::Interrupt => status(State::Idle, None, None, None),
             };
             garenne::status::send(st).await;
+            // 最初の頼みを受け取った(2回めからは、本体が何もしない)。頼みが1つだけのセッションでも届くように、道具が
+            // 済んだとき・ターンが終わったときにも送る
+            let begun =
+                matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
+            if begun && client::caller_session().is_some() {
+                let begun = client::request(&sock, Op::Begun);
+                // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;
+            }
             // 窓口なら、人の送信に、本体が作った要約(送り手・種類・件数。本文は入れない)を添える。窓口かと、前に
             // 添えたあと新しく届いたかは、本体が決める。聞けなければ添えない(hook の失敗で Codex を止めないように)
             if matches!(event, CodexHookEvent::UserPromptSubmit)
@@ -1570,6 +1749,21 @@ async fn run() -> Result<()> {
                     let shown = client::request(&sock, Op::SummaryShown { upto: st.arrived });
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(3), shown).await;
                 }
+            }
+            return Ok(());
+        }
+        Cmd::Remind => {
+            let mut raw = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+            remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
+            return Ok(());
+        }
+        Cmd::AskStop => {
+            // うまくいかなければ、止めずに通す(人への返事が出なくなるのを防ぐ)。本体も立てない
+            if let Some(me) = client::caller_session()
+                && let Some(out) = garenne::ask_stop::hook(&sock, &data, &me, garenne::ask_stop::input()).await
+            {
+                println!("{out}");
             }
             return Ok(());
         }
@@ -1595,12 +1789,15 @@ async fn run() -> Result<()> {
     client::ensure_server(&sock, &data).await?;
     match cli.cmd {
         Cmd::Serve
+        | Cmd::Mcp
         | Cmd::Auth { .. }
+        | Cmd::Remind
+        | Cmd::AskStop
         | Cmd::Codex { .. }
         | Cmd::PtyServe
         | Cmd::Far { .. }
         | Cmd::ShellSetup { .. }
-        | Cmd::RestartStaleCore
+        | Cmd::RestartStaleCore { .. }
         | Cmd::Workflow { .. }
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }
@@ -1608,7 +1805,9 @@ async fn run() -> Result<()> {
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
         | Cmd::Trials { .. }
+        | Cmd::Disk { .. }
         | Cmd::Doctor { .. }
+        | Cmd::Records { .. }
         | Cmd::Setup { .. }
         | Cmd::Review { .. }
         | Cmd::Status { .. } => unreachable!(),
@@ -1622,12 +1821,7 @@ async fn run() -> Result<()> {
         Cmd::Notify { to, to_role, up, kind, ticket, body } => {
             let body = if body.is_empty() { "-".to_string() } else { body.join(" ") };
             let body = text_of(Some(body), "本文", MAX_BODY)?.unwrap_or_default();
-            if body.trim().is_empty() {
-                bail!("本文が空");
-            }
-            if body.len() > MAX_BODY {
-                bail!("本文が長すぎる({MAX_BODY} バイトまで)。長いものはファイルに書き、その場所を送る");
-            }
+            client::check_notice(&body)?;
             let wanted = ticket.clone();
             let op = match (to, to_role) {
                 (Some(to), _) => Op::Notify { to, kind, body, answer: None, ticket, about: None, once: None },
@@ -1637,6 +1831,9 @@ async fn run() -> Result<()> {
             };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
+            if let Some(s) = res.stage {
+                eprintln!("garenne: 知らせは置いたが、相手は{}。読まれるのは、始まってから", s.text());
+            }
             // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
                 println!("{id}");
@@ -1744,6 +1941,7 @@ async fn run() -> Result<()> {
             let op = match event {
                 TurnEvent::Interrupted => Op::Interrupted,
                 TurnEvent::HumanLine => Op::HumanLine,
+                TurnEvent::Begun => Op::Begun,
             };
             client::request(&sock, op).await?;
             Ok(())
@@ -1796,7 +1994,7 @@ async fn run() -> Result<()> {
                 eprintln!("garenne: {id} の役は {}", r.name());
             }
             if let Some(prev) = res.unassigned {
-                eprintln!("garenne: {prev} は窓口でなくなった");
+                eprintln!("garenne: {prev} はメインエージェントでなくなった");
             }
             if !attach {
                 println!("{id}");
@@ -1821,7 +2019,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Asks { task, json } => {
             if let Some(id) = &task {
-                client::request(&sock, Op::Task { id: id.clone() }).await?;
+                client::lookup(&sock, Op::Task { id: id.clone() }).await?;
             }
             let (res, _) = client::request(&sock, Op::Asks).await?;
             let mut asks = res.asks.unwrap_or_default();
@@ -1842,21 +2040,60 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Ask { cmd: Some(AskCmd::Permit { draft, ticket, show }), .. } => {
+            let op = match show {
+                Some(ask) => Op::ShowPermits { ask },
+                None => Op::AskPermit { draft: draft.into(), ticket: ticket.clone() },
+            };
+            let (res, _) = client::request(&sock, op).await?;
+            print_link(&res, ticket.as_deref());
+            println!("{}", visible(&res.text.context("本体が、質問の文を返さなかった")?));
+            for a in res.asks.unwrap_or_default() {
+                // 前の版の本体は、新しい欄を読まずに捨てる
+                if a.brief.is_none() {
+                    eprintln!(
+                        "garenne: 本体が前の版なので、課題は、人に見えない。返事に書き足すか、本体が新しくなってから聞き直す"
+                    );
+                }
+                eprintln!(
+                    "garenne: 許しの質問 {id}。上の文を、そのまま返事に貼る。画面で答えれば知らせで届く。口で答えをもらったら `garenne answer {id} <yes か no。文なら other \"…\"> --human \"<言われたこと>\"`、出し直すなら `garenne ask permit --show {id}`、要らなくなったら `garenne ask --withdraw {id}`",
+                    id = a.id
+                );
+            }
+            Ok(())
+        }
         Cmd::Ask { withdraw: Some(ask), .. } => {
             client::request(&sock, Op::Withdraw { ask }).await?;
             Ok(())
         }
-        Cmd::Ask { question, choices, background, blocks, ticket, .. } => {
+        Cmd::Ask { question, options, choices, background, detail, blocks, ticket, .. } => {
+            if !choices.is_empty() {
+                bail!(
+                    "`--choice` は、`--option <案> <効果(選ぶと起きること。困ることも)>` に変わった。案ごとに書き直す"
+                );
+            }
+            // clap が2つずつに決めている
+            let (choices, effects): (Vec<String>, Vec<String>) =
+                options.chunks(2).map(|p| (p[0].clone(), p[1].clone())).unzip();
             let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
-            let stops = blocks.is_some();
-            let op = Op::Ask { question: question.unwrap_or_default(), background, blocks, choices, ticket };
+            let stops = blocks.clone();
+            let told = (Vec::clone(&effects), detail.clone());
+            let op = Op::Ask {
+                question: question.unwrap_or_default(),
+                background,
+                detail,
+                blocks,
+                choices,
+                effects,
+                ticket,
+            };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
             println!("{}", a.id);
             let how = if res.role == Some(garenne::session::Role::Desk) {
-                "人が画面で答えれば、Claude Code の窓口には答えが届く(ターンを終えて待ってよい)。Codex の窓口は、人が次に話しかけたときに `garenne inbox` で読む"
+                "人が画面で答えれば、Claude Code のメインエージェントには答えが届く(ターンを終えて待ってよい)。Codex のメインエージェントは、人が次に話しかけたときに `garenne inbox` で読む"
             } else {
                 "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
             };
@@ -1864,9 +2101,14 @@ async fn run() -> Result<()> {
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
-            if stops {
+            if !client::effects_shown(&a, &told.0, told.1.as_deref()) {
+                eprintln!(
+                    "garenne: 本体が前の版なので、案ごとの効果とくわしいことは、人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)"
+                );
+            }
+            if let Some(blocks) = stops {
                 // 前の版の本体は、止まるものを読まずに捨てる
-                match a.background.is_some_and(|b| b.starts_with(garenne::question::STOPS)) {
+                match client::blocks_shown(&a, &blocks) {
                     true => eprintln!("garenne: 止まるもののほかは、答えを待たずに進める"),
                     false => eprintln!(
                         "garenne: 本体が前の版なので、止まるものは人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)。ほかは、答えを待たずに進める"
@@ -1915,6 +2157,40 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Decision { cmd } => decision_cmd(&sock, cmd).await,
+        Cmd::Since { task, open, read, read_to, unread_from, count, json } => {
+            use garenne::since::{self, MarkAct, Since};
+            let ask = async |act| -> Result<Since> {
+                let (res, _) = client::request(&sock, Op::Since { act, task: task.clone() }).await?;
+                res.since.context("本体が、読んでいない出来事を返さなかった")
+            };
+            let act = match (read_to, unread_from, read) {
+                (_, Some(key), _) => Some(MarkAct::UnreadFrom { key }),
+                (Some(to), ..) => Some(MarkAct::Rows { names: vec![to], upto: true }),
+                // いま出ているものの全部(頼むあいだに起きたものは、残る)
+                (.., Some(names)) if names.is_empty() => {
+                    Some(MarkAct::Read { keys: ask(None).await?.unread.into_iter().map(|e| e.key).collect() })
+                }
+                (.., Some(names)) => Some(MarkAct::Rows { names, upto: false }),
+                _ => None,
+            };
+            let s = ask(act).await?;
+            if let Some(k) = &s.undo {
+                eprintln!(
+                    "garenne: 読んだとした。戻すなら `garenne since --unread-from {k}`(その出来事から後の全部が、読んでいないことに戻る)"
+                );
+            }
+            if count {
+                s.unknown
+                    .iter()
+                    .for_each(|u| eprintln!("garenne: 読めない記録(数に入っていない): {}", garenne::visible_line(u)));
+                println!("{}", s.unread.len());
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                since::print(&s, task.as_deref(), open);
+            }
+            Ok(())
+        }
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
             let list = res.sessions.unwrap_or_default();
@@ -1925,6 +2201,7 @@ async fn run() -> Result<()> {
                     let state = match (s.rec.stopped, s.state.as_str(), s.exit) {
                         (_, "exited", Some(c)) => format!("exited({c})"),
                         (true, "running", _) => "stopping".into(),
+                        (_, "running", _) if s.rec.stage.is_some() => "not-begun".into(),
                         (_, st, _) => st.into(),
                     };
                     let role = s.rec.role.map_or("-", |r| r.name());
@@ -1937,7 +2214,7 @@ async fn run() -> Result<()> {
             let (res, _) =
                 client::request(&sock, Op::SetRole { id: id.clone(), role: role_of(role), relaunch }).await?;
             if let Some(prev) = res.unassigned {
-                eprintln!("garenne: {prev} は窓口でなくなった");
+                eprintln!("garenne: {prev} はメインエージェントでなくなった");
             }
             if res.relaunching {
                 eprintln!("garenne: {id} の立て直しを頼んだ(役は、同じ会話で立て直したときに付く)");
@@ -1990,6 +2267,23 @@ fn print_notices(notices: &[garenne::proto::Notice], json: bool, marked: bool) -
     Ok(())
 }
 
+/// SessionStart の hook の入力を見て、会話が圧縮されたか続きから始まったのなら、足し直す文を出す(標準出力が、そのまま文脈に入る)。
+/// 聞けなければ、何も出さない(セッションを止めないように)
+async fn remind(sock: &std::path::Path, input: &serde_json::Value) {
+    let source = input.get("source").and_then(|v| v.as_str()).and_then(garenne::duties::Source::read);
+    let (Some(source), Some(_)) = (source, client::caller_session()) else { return };
+    let ask = client::request(sock, Op::Remind { source });
+    match tokio::time::timeout(std::time::Duration::from_secs(5), ask).await {
+        Ok(Ok((res, _))) => {
+            if let Some(t) = res.text {
+                println!("{}", visible(&t));
+            }
+        }
+        Ok(Err(e)) => eprintln!("garenne: 決まりを足し直せない: {}", visible(&format!("{e:#}"))),
+        Err(_) => eprintln!("garenne: 本体が答えないので、決まりを足し直せない"),
+    }
+}
+
 /// Codex の SessionStart の hook:標準入力の JSON の session_id を、このセッションの Codex のスレッドとして届け出る
 async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> Result<()> {
     // garenne のセッションでなければ何もしない(全体に入ってしまっても動かないように)
@@ -2002,6 +2296,7 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
     client::ensure_server(sock, data).await?;
     client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await?;
+    remind(sock, &input).await;
     Ok(())
 }
 
@@ -2043,14 +2338,17 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: human };
             let (res, _) = client::request(sock, op).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
-            let lead = res.session.context("本体がリードの ID を返さなかった")?;
+            let lead = res.session.context("本体がタスクリードの ID を返さなかった")?;
             eprintln!(
                 "garenne: タスク {} の worktree は {}(ブランチ {})",
                 t.id,
                 visible(&t.worktree),
                 visible(&t.branch)
             );
-            eprintln!("garenne: リードは {lead}");
+            eprintln!("garenne: タスクリードは {lead}");
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible(h));
+            }
             if !attach {
                 println!("{}", t.id);
                 return Ok(());
@@ -2074,13 +2372,20 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Show { id, json } => {
             let (res, _) = client::request(sock, Op::Task { id }).await?;
             let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
+            let (res, _) = client::request(sock, Op::Sessions).await?;
+            let lead = res.sessions.unwrap_or_default().into_iter().find(|s| Some(&s.rec.id) == t.lead.as_ref());
+            let stage = lead.filter(|s| s.state == "running").and_then(|s| s.rec.stage);
             if json {
-                println!("{}", serde_json::to_string_pretty(&t)?);
+                let mut v = serde_json::to_value(&t)?;
+                if let (Some(s), Some(o)) = (stage, v.as_object_mut()) {
+                    o.insert("lead_stage".into(), serde_json::to_value(s)?);
+                }
+                println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
             }
             // 人に出しているかは、本体が決める(知らせる先がいるかも見るので)
             let (res, _) = client::request(sock, Op::Asks).await?;
-            print_task(&t, &res.quiet.unwrap_or_default());
+            print_task(&t, &res.quiet.unwrap_or_default(), stage);
             Ok(())
         }
         TaskCmd::Pr { cmd } => {
@@ -2143,7 +2448,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 FlowCmd::Retry { task } => (task, TaskAct::FlowRetry),
                 FlowCmd::Stop { task } => (task, TaskAct::FlowStop),
                 FlowCmd::Log { n, task } => {
-                    let (res, _) = client::request(sock, Op::Task { id: task_id(sock, task).await? }).await?;
+                    let res = client::lookup(sock, Op::Task { id: task_id(sock, task).await? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
                     let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
@@ -2159,7 +2464,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                     return Ok(());
                 }
                 FlowCmd::Evidence { n, to, task } => {
-                    let (res, _) = client::request(sock, Op::Task { id: task_id(sock, task).await? }).await?;
+                    let res = client::lookup(sock, Op::Task { id: task_id(sock, task).await? }).await?;
                     let t = res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")?;
                     let run = t.flow.as_ref().and_then(|f| f.runs.iter().find(|r| r.n == n));
                     let run = run.with_context(|| format!("動かした段 {n} が無い"))?;
@@ -2307,7 +2612,7 @@ async fn decision_cmd(sock: &std::path::Path, cmd: DecisionCmd) -> Result<()> {
 
 /// どのチケットのものかを付けられなかったことを出す。`wanted` は、指したチケット(前の版の本体は、読み飛ばして成功を返す)
 fn print_link(res: &garenne::proto::Response, wanted: Option<&str>) {
-    if let Some(id) = wanted.filter(|_| res.ticket.is_none()) {
+    if let Some(id) = wanted.filter(|id| !client::ticket_recorded(res, id)) {
         eprintln!(
             "garenne: 頼んだことは済んだが、チケット {} のものだとは記録されていない(動いている本体が前の版)。本体を新しくしてから頼んだものに付く",
             visible(id)
@@ -2329,7 +2634,7 @@ async fn task_act(sock: &std::path::Path, id: String, act: garenne::proto::TaskA
     res.tasks.and_then(|v| v.into_iter().next()).context("本体がタスクを返さなかった")
 }
 
-fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
+fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet], stage: Option<garenne::session::Stage>) {
     println!("タスク {}{}", t.id, if t.closed { "(終わった)" } else { "" });
     println!("題: {}", visible(&t.title));
     if let Some(b) = &t.body {
@@ -2344,7 +2649,8 @@ fn print_task(t: &garenne::task::TaskRec, quiet: &[garenne::ask::Quiet]) {
     if let Some(p) = &t.parent {
         println!("親のタスク: {p}");
     }
-    println!("リード: {}", t.lead.as_deref().unwrap_or("-"));
+    let at = stage.map_or(String::new(), |s| format!("({})", s.text()));
+    println!("タスクリード: {}{at}", t.lead.as_deref().unwrap_or("-"));
     if !t.sessions.is_empty() {
         println!("セッション: {}", t.sessions.join(" "));
     }
@@ -2454,19 +2760,24 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         let title = a.title.as_ref().map(|t| format!("「{}」", visible(t))).unwrap_or_default();
         let from = a.from.as_ref().map(|f| format!("({f} から)")).unwrap_or_default();
         println!("{}\t{}{title}{from}", a.id, visible(&a.question));
-        for l in a.background.iter().flat_map(|b| b.lines()) {
+        for l in a.brief.as_ref().or(a.background.as_ref()).iter().flat_map(|b| b.lines()) {
             println!("  {}", visible(l));
+        }
+        if let Some(d) = &a.detail {
+            println!("  くわしく:");
+            d.lines().for_each(|l| println!("    {}", visible(l)));
         }
         if a.human {
             println!("  人が決める(画面で答えるか、人に言われたことを --human に添えて答える)");
         }
         if a.stuck {
-            println!("  リードだけでは片付かないので、人にも出している(直せたら、リードも答えられる)");
+            println!("  タスクリードだけでは片付かないので、人にも出している(直せたら、タスクリードも答えられる)");
         }
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
             let human = if a.needs_human(&c.key) && !a.human { "(人が決める。--human が要る)" } else { "" };
-            println!("  - {}{text}\t{}{human}", c.key, visible(&c.label));
+            let effect = c.effect.as_ref().map(|e| format!(":{}", visible(e))).unwrap_or_default();
+            println!("  - {}{text}\t{}{effect}{human}", c.key, visible(&c.label));
         }
     }
 }
@@ -2511,18 +2822,16 @@ fn print_flow(t: &garenne::task::TaskRec) {
         println!("  今の段: 役 {}、重さ {}", role.name(), tier.name());
     }
     for r in &f.runs {
-        let what = match r.result {
+        let what = r.on_ci_text().unwrap_or_else(|| match r.result {
             None if f.judging().is_some_and(|(n, _)| n == r.n) => "指摘の判定を待っている",
             None => "動かしている",
-            Some(RunResult::Passed) if !r.on_ci.is_empty() => "手元の分は通った。GitHub でも見る",
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
             Some(RunResult::Void) => "数えない",
-            Some(RunResult::Skipped) if !r.on_ci.is_empty() => "GitHub で見る",
             Some(RunResult::Skipped) => "流さずに通した",
             Some(RunResult::Waived) => "人が進めると決めた",
-        };
+        });
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);

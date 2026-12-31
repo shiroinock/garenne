@@ -14,9 +14,15 @@ pub(super) fn step_timeout() -> Duration {
     Duration::from_millis(ms)
 }
 
+/// 前に流したコマンドがいなくなるのを待つ長さ(`GARENNE_STEP_LEFT_MS`)
+fn left_wait() -> Duration {
+    let ms = std::env::var("GARENNE_STEP_LEFT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
+    Duration::from_millis(ms)
+}
+
 /// 前に流したコマンドが、子も含めていなくなるのを、少し待つ。いなくならなければ、残っているものの説明を返す
 pub(super) async fn command_left(p: &crate::flow::Proc) -> Option<String> {
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    let until = tokio::time::Instant::now() + left_wait();
     loop {
         // 前の本体がいなくなれば、見張り役がコマンドを止めて終わる
         let left = if !proc_gone(p.pid, p.start) {
@@ -213,12 +219,13 @@ impl<'a> StepCtx<'a> {
                 || running(lock().get(&id), n),
             );
             let got = read(&c.data_dir, &file);
-            let _ = std::fs::remove_file(&file);
+            let _ = crate::discard::file(&file);
             // 終わり方によらず、段が残した試しの置き場から、組み立てたものを消す(まだ動いているものは、触らずに残る)
             crate::trial::trim_step(&mark);
-            crate::trial::tidy();
+            let keep = super::disk::keep_now(&c.data_dir);
+            crate::trial::tidy(keep);
             // 使わなくなった古い組み立ての残りを消す
-            crate::target::tidy(&dir, &c.data_dir);
+            crate::target::tidy(&dir, &c.data_dir, keep);
             match ended {
                 // 終わったことにしない。残ったものを記録し、次に流す前に、いなくなったかを確かめる
                 Err(e) if e.is::<crate::runner::Left>() => {
@@ -234,13 +241,13 @@ impl<'a> StepCtx<'a> {
         })
         .await?;
         drop(turn);
-        // 終わった Claude の一時フォルダも片付ける(段は待たせない)
-        tokio::spawn(tidy_claude(self.core.clone()));
+        // 終わった Claude の一時フォルダも片付け、量を残し、線を越えていればきつくする(段は待たせない)
+        tokio::spawn(super::disk::after_step(self.core.clone()));
         got
     }
 
     /// worktree が `head` から変わっていれば、`when`(変わったかもしれない間)を付けて、そのわけ(記録した commit で通ったとは言えない)
-    async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
+    pub(super) async fn moved(&self, head: &str, when: &str) -> Result<Option<String>> {
         let d = self.dir();
         Ok(match tokio::task::spawn_blocking(move || clean_head(&d)).await? {
             Ok(Ok(now)) if now == head => None,
@@ -281,10 +288,10 @@ fn failed_check(file: &Path) -> Option<usize> {
     text.trim_end().lines().last()?.strip_prefix("garenne: 検査 ")?.strip_suffix(" が落ちた")?.parse().ok()
 }
 
-/// 今の段よりあとに、PR の検査を見る段(関門かマージ)があるか
+/// 今の段よりあとに、方針が GitHub で見るとした検査を確かめる段(関門かマージ)があるか
 fn guarded(f: &Flow) -> Result<bool> {
     let wf = crate::workflow::parse(&f.def)?;
-    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::guards))
+    Ok(wf.steps.iter().skip_while(|x| x.id != f.at).any(crate::workflow::Step::sees_policy_ci))
 }
 
 /// スクリプトの段:コマンドを流し、終了コードで次を決める。`argv` が無ければ、方針の `checks` を集めて流す
@@ -302,7 +309,7 @@ pub(super) async fn script_step(s: &StepCtx<'_>, argv: Option<Vec<String>>) -> R
                 // 済んだあとに、だれも GitHub の結果を見ないまま終わらないように
                 Ok((_, on_ci)) if !on_ci.is_empty() && !guarded(s.f)? => {
                     let why = format!(
-                        "方針が GitHub で見るとした検査({})を、このワークフローは見ない。このあとに gate か merge の段を足す",
+                        "方針が GitHub で見るとした検査({})を、このワークフローは見ない。このあとに gate の段を足す",
                         on_ci.join("・")
                     );
                     return s.void(n, "を流せない", why, None, None).await;
@@ -429,11 +436,11 @@ struct Prepared {
 }
 
 /// 本体が立てた Claude のうち、もう動いていないものの一時フォルダを片付ける。動いているか分からないものには触らない
-async fn tidy_claude(core: Arc<Core>) {
+pub(super) async fn tidy_claude(core: Arc<Core>, keep: crate::disk::Keep, now: bool) {
     // 中のファイルまで見るので、続けて何度も流さない
     static LAST: tokio::sync::Mutex<Option<tokio::time::Instant>> = tokio::sync::Mutex::const_new(None);
     let Ok(mut last) = LAST.try_lock() else { return };
-    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+    if !now && last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
         return;
     }
     *last = Some(tokio::time::Instant::now());
@@ -462,7 +469,7 @@ async fn tidy_claude(core: Arc<Core>) {
     let got = with_tasks(&core, move |t| Ok((t.finished(&groups), groups.into_keys().collect()))).await;
     if let Ok((done, ended)) = got {
         let _ = tokio::task::spawn_blocking(move || {
-            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done });
+            crate::claude_tmp::tidy(&crate::claude_tmp::Known { ended, done }, keep);
         })
         .await;
     }
@@ -709,6 +716,21 @@ fn prepare_verify(
 pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) -> Result<bool> {
     use crate::verify::{SkipReason, Verdict};
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    // 前の commit の CI が通ったことで、今の中身を動かし始めない
+    if crate::gate::before_draft_ci(s.f, &head) {
+        let wf = crate::workflow::parse(&s.f.def)?;
+        let why =
+            "いまの commit では、下書きの PR の CI がまだ通っていない(止まっているあいだに中身が変わった)".to_string();
+        return s
+            .end(n, move |f| {
+                let next = match f.back(&wf) {
+                    Some(step) => Next::Step { step },
+                    None => Next::Ask { reason: why.clone(), limit: false },
+                };
+                FlowEvent::ended(n, RunResult::Void, why, next)
+            })
+            .await;
+    }
     let purpose = match s.purpose().await {
         Ok(p) => p,
         Err(e) => return s.unverified(n, format!("{e:#}"), None, None).await,
@@ -886,10 +908,10 @@ impl StepCtx<'_> {
         let desk = holder_of(self.core, crate::session::Role::Desk)
             .await
             .ok()
-            .map(|d| (d, "窓口に伝えた。戻すかが決まるまで、流し直さない"));
+            .map(|d| (d, "メインエージェントに伝えた。戻すかが決まるまで、流し直さない"));
         let lead = contact_lead(self.core, self.t)
             .await
-            .map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝え、戻すかが決まるまで、流し直さない"));
+            .map(|l| (l, "メインエージェントに届かないので、タスクリードに伝えた。人かメインエージェントに伝え、戻すかが決まるまで、流し直さない"));
         for (to, said) in desk.into_iter().chain(lead) {
             let kind = crate::proto::Kind::Report;
             match core_notify_as(self.core, crate::TASK_SENDER, to, kind, body.clone(), None).await {
@@ -897,7 +919,7 @@ impl StepCtx<'_> {
                 Err(e) => eprintln!("garenne: 共用の設定が変わったことを、伝えられない: {e:#}"),
             }
         }
-        format!("{why}(だれにも伝えられなかった。人か窓口に伝える)")
+        format!("{why}(だれにも伝えられなかった。人かメインエージェントに伝える)")
     }
 
     /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の

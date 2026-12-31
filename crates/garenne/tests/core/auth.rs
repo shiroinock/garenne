@@ -11,15 +11,15 @@ const API_KEY: &str = r#"echo '{"loggedIn":true,"authMethod":"api_key","apiProvi
 
 #[test]
 fn refuses_other_credentials_and_tells_the_desk() {
-    let l = Launcher::with_env(&[("GARENNE_AUTH_TIMEOUT_MS", "10000")]);
+    let l = Launcher::new();
     let desk = ok(&l.cli(&["start", "claude"])).trim().to_string();
     let before = l.sessions().len();
+    // 時間切れは、上限の短い別の本体で、下で見る
     for (agent, sh, want) in [
         ("claude", API_KEY, "API キー"),
         ("codex", API_KEY, "API キー"),
         ("claude", "echo sk-secret; echo sk-secret >&2; exit 0", "確かめられない"),
         ("codex", "echo sk-secret; echo sk-secret >&2; exit 0", "確かめられない"),
-        ("claude", "sleep 60", "時間内(10 秒)に答えない"),
         ("codex", "echo 'Not logged in' >&2; exit 1", "`codex login`"),
     ] {
         answer(&l, sh);
@@ -45,6 +45,39 @@ fn refuses_other_credentials_and_tells_the_desk() {
     std::fs::remove_file(l.core.dir.join("auth.sh")).unwrap();
     ok(&l.cli(&["start", "codex", "--role", "implement"]));
     assert!(l.out("codex").iter().any(|a| a == "model_provider=\"openai\""));
+    times_out_and_tells_the_desk();
+}
+
+/// 答えが時間内に来なければ、断って、窓口に同じわけを1件知らせ、セッションを増やさない
+fn times_out_and_tells_the_desk() {
+    let mut l = Launcher::new();
+    // 窓口は、いつもの上限で立てておく(短い上限だと、遅い機械で窓口まで時間切れになる)
+    let desk = ok(&l.cli(&["start", "claude"])).trim().to_string();
+    l.crash();
+    l.restart_with(&[("GARENNE_AUTH_TIMEOUT_MS", "5000")]);
+    let before = l.sessions().len();
+    assert!(inbox_json(&l.core, &desk).is_empty());
+    answer(&l, "sleep 60");
+    // codex は、確かめる前に git を流さないので、時間切れになるのは CLI の答えだけ
+    let o = l.cli(&["start", "codex", "--role", "implement"]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(!o.status.success() && err.contains("codex が時間内(5 秒)に答えない"), "{err}");
+    let got = inbox_json(&l.core, &desk);
+    assert_eq!(got.len(), 1, "時間切れをメインエージェントに知らせる: {got:?}");
+    let body = got[0]["body"].as_str().unwrap();
+    let why = body.lines().next().unwrap();
+    assert!(why.contains("codex が時間内(5 秒)に答えない") && err.contains(why), "{body}\n{err}");
+    assert_eq!(l.sessions().len(), before);
+    assert!(!l.core.dir.join("codex.out").exists(), "断ったのに立っている");
+    // 答えが戻れば、時間切れになった本体でも立つ。混んだ機械では、ふつうの答えも 5 秒を過ぎうるので、時間切れのときだけ聞き直す
+    std::fs::remove_file(l.core.dir.join("auth.sh")).unwrap();
+    let started = (0..12).any(|_| {
+        let o = l.cli(&["start", "codex", "--role", "implement"]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success() || err.contains("codex が時間内(5 秒)に答えない"), "{err}");
+        o.status.success()
+    });
+    assert!(started, "時間切れのあと、同じ本体で立たない");
 }
 
 #[test]

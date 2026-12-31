@@ -202,6 +202,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 priority,
                 after: Vec::new(),
                 said: None,
+                place: Default::default(),
             }),
             ScreenOp::TicketPick { ticket, seen } => {
                 Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })
@@ -269,7 +270,14 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 }),
                 Ask::Op(op @ Op::Peek { .. }) => {
                     let c = core.clone();
-                    let req = Request { v: proto::VERSION, from: None, data: None, from_dir: None, op };
+                    let req = Request {
+                        v: proto::VERSION,
+                        from: None,
+                        data: None,
+                        from_dir: None,
+                        via: Default::default(),
+                        op,
+                    };
                     match tokio::task::spawn_blocking(move || answer(&c, req)).await {
                         Ok(r) => r,
                         Err(e) => Err(anyhow::anyhow!("本体の中で失敗した: {e}")),

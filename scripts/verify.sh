@@ -103,7 +103,7 @@ EOF
       GIT_CONFIG_NOSYSTEM 1 GIT_CONFIG_GLOBAL "$g/gitconfig" GIT_ALLOW_PROTOCOL file \
       XDG_CONFIG_HOME "$g/config" XDG_STATE_HOME "$g/state" XDG_CACHE_HOME "$g/cache" \
       GARENNE_FAKE_TAILSCALED "$g/tailscaled.sock" GARENNE_PHONE_PORT 0 GARENNE_WINDOWS_POLL_MS 0 GARENNE_REVERTS_POLL_MS 0 \
-      GARENNE_NAMES_POLL_MS 0 \
+      GARENNE_NAMES_POLL_MS 0 GARENNE_DISK_POLL_MS 0 \
       GARENNE_FAKE_MAC "$g/mac.json" \
       GARENNE_BIN "$root/target/debug/garenne" \
       GARENNE_PTY "$root/target/debug/garenne-pty" GARENNE_PTY_BIN "$root/target/debug/garenne-pty" \
@@ -112,6 +112,16 @@ EOF
   # 作ったチェックアウトと、作った段(本体が、段の終わりに片付けるのに使う)
   printf 'garenne trial 1\n%s\n%s\n' "$root" "${GARENNE_STEP_MARK:-}" > "$g/.garenne-trial"
   echo "$g"
+}
+
+# タスク $1 の項目 $2(lead・worktree など)。人に見せる文は、言葉も添えるものも変わるので、切り出さずに JSON から取る。無ければ失敗する
+task_field() {
+  "$GARENNE_BIN" task show "$1" --json | python3 -I -c '
+import json, sys
+v = json.load(sys.stdin).get(sys.argv[1])
+if not isinstance(v, str) or not v:
+    sys.exit(f"タスクに {sys.argv[1]} が無い")
+print(v)' "$2"
 }
 
 # 立っている試しの画面の置き場
@@ -141,12 +151,12 @@ take_turn() {
 give_turn() { [ -z "$have_turn" ] || rmdir "$turn" 2>/dev/null || true; have_turn=; }
 
 app() {
-  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="${app_built:-$root/app/.build/debug/Garenne}" watcher="$root/app/.build/debug/trialwatch" bin pid
+  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="${app_built:-$root/app/.build/debug/Garenne}" watcher="$root/app/.build/debug/trialwatch" hush="$root/app/.build/debug/libhush.dylib" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
-  { [ -x "$built" ] && [ -x "$watcher" ]; } || die "$built か $watcher が無い。先に swift build --package-path app を流す"
+  { [ -x "$built" ] && [ -x "$watcher" ] && [ -f "$hush" ]; } || die "$built か $watcher か $hush が無い。先に swift build --package-path app を流す"
   # 試しの入っていないふつうの版は、窓を人の画面に出してしまう
   grep -aq GARENNE_SELFTEST_SHOTS "$built" || die "$built には試しが入っていない(-Xswiftc -DDEBUG を付けてビルドする)"
   case "$keep" in '' | keep) ;; *) die "4つ目に渡せるのは keep だけ: $keep" ;; esac
@@ -175,7 +185,9 @@ app() {
     grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
   fi
   touch "$G/began"
-  env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
+  # 警告音を鳴らさずに、鳴らそうとしたことを記録に残す部品を読み込ませる。env や nohup は DYLD_ で始まる変数を次に渡さない
+  # ことがあるので、アプリのすぐ手前で付ける
+  env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup env DYLD_INSERT_LIBRARIES="$hush" "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
   echo "$pid" > "$G/app.last"
@@ -192,6 +204,9 @@ app() {
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
   if grep -q 'SELFTEST BAD 知らない試し' "$G/$mode.log"; then die "試しの名前が違う: $mode"; fi
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
+  grep -q 'BACKSTAGE 音を止める用意ができた' "$G/$mode.log" || { stop_app; die "音を止める部品が読み込まれていない(記録: $G/$mode.log)"; }
+  # 受け手のいないキーを送っているなど、試しの側の間違いの手がかりになる
+  grep 'BACKSTAGE 止めた 音' "$G/$mode.log" | cut -c1-200 || echo "鳴らそうとした音: 無い"
   # 残すときは、止めるまで見張り続ける
   if [ -z "$keep" ]; then
     stop_app
@@ -249,8 +264,8 @@ EOF
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
   k="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket add 一覧に絞り込みを足す --human それをやって --cwd "$G/show" --body $'目的:多いときに、見たいものだけを出せるようにする。\n- 題で絞る\n- 状態で絞る\n- 閉じたら、絞り込みは外す\n- 速さは変えない')"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
-  slot="$("$GARENNE_BIN" task show "$t" | sed -n 's/^worktree: //p')"
+  lead="$(task_field "$t" lead)"
+  slot="$(task_field "$t" worktree)"
   export GARENNE_SESSION_ID="$lead"
   "$GARENNE_BIN" task flow start show --task "$t"
   sleep 1
@@ -266,7 +281,8 @@ EOF
 - 検査は全部通った
 - 画像:$G/window.png
 - もう無い画像:$G/none.png"
-  for ((i = 0; i < 30; i++)); do
+  # 混んだ Mac では、30 秒で終わらないことがある
+  for ((i = 0; i < 90; i++)); do
     if "$GARENNE_BIN" task show "$t" | grep -q '最後まで済んだ'; then echo "用意した: $t"; return; fi
     sleep 1
   done
@@ -279,7 +295,7 @@ kanban() {
   lead="$GARENNE_SESSION_ID"
   # リードが書いたものは候補、人が書いたものは TODO
   for n in $(seq 1 14); do "$GARENNE_BIN" ticket add "候補 $n:知らせの一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" > /dev/null; done
-  "$GARENNE_BIN" ask 絞り込みの欄は、いつも出しておくか --choice いつも出す --choice 押したら出す --background "いつも出すと、1行分だけ一覧が短くなる。
+  "$GARENNE_BIN" ask 絞り込みの欄は、いつも出しておくか --option いつも出す "すぐ絞り込める。一覧に出るのが1行減る" --option 押したら出す "一覧が1行広い。絞り込むたびに、1回多く押す" --background "いつも出すと、1行分だけ一覧が短くなる。
 
 $G/window.png" > /dev/null
   unset GARENNE_SESSION_ID
@@ -300,7 +316,7 @@ $G/window.png" > /dev/null
   done
   m="$("$GARENNE_BIN" ticket add 'Docker の試しの続き' --cwd "$G/show")"
   "$GARENNE_BIN" ticket give "$m" --to "$t" --why 同じところを触る
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$(task_field "$t" lead)"
   GARENNE_SESSION_ID="$lead" "$GARENNE_BIN" notify --up --kind report どちらのチケットのことか書いていない報告
   "$GARENNE_BIN" task new --cwd "$G/show" チケット無しで始めたタスク > /dev/null
   echo "看板に出すものを用意した"
@@ -316,18 +332,18 @@ many() {
   # 説明の長さは、人のもの(130〜1900 字。真ん中は 600 字)に合わせ、1行を 70 字ほどにして、行の数で変える
   text() { local i; for ((i = 0; i < 2 + ($1 * 7) % 15 + ($1 % 18 == 0 ? 12 : 0); i++)); do echo "- $((i + 1)). $line"; done; }
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
-  k="$("$GARENNE_BIN" ticket add '担当 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
+  k="$("$GARENNE_BIN" ticket add 'タスクリード 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --human それをやって --why 手が空いた)"
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$(task_field "$t" lead)"
   for n in $(seq 1 25); do
-    k="$("$GARENNE_BIN" ticket add "担当 $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
+    k="$("$GARENNE_BIN" ticket add "タスクリード $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
     "$GARENNE_BIN" ticket give "$k" --to "$t" --why 続き > /dev/null
     [ "$n" -le 13 ] || "$GARENNE_BIN" ticket done "$k" > /dev/null
   done
   for n in $(seq 1 23); do "$GARENNE_BIN" ticket add "未着手 $n:ペインを分けたときに、題が長いと右の印が隠れるのを直す" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
   export GARENNE_SESSION_ID="$lead"
   for n in $(seq 1 18); do "$GARENNE_BIN" ticket add "候補 $n:知らせの一覧を、送り手ごとにまとめて既読にできるようにする" --cwd "$G/show" --body="$(text "$n")" > /dev/null; done
-  for n in $(seq 1 6); do "$GARENNE_BIN" ask "質問 $n:一覧の並びは、新しいものを上にするか" --choice 上にする --choice 今のまま --background="$(text "$n")" > /dev/null; done
+  for n in $(seq 1 6); do "$GARENNE_BIN" ask "質問 $n:一覧の並びは、新しいものを上にするか" --option 上にする "新しいものがすぐ見つかる" --option 今のまま "場所が変わらない。新しいものは下まで探す" --background="$(text "$n")" > /dev/null; done
   for n in $(seq 1 100); do "$GARENNE_BIN" notify --up --kind report "報告 $n
 $(text "$n")" > /dev/null; done
   echo "多いときの中身を用意した"
@@ -337,10 +353,12 @@ answer() {
   local lead n
   task "$@"
   lead="$GARENNE_SESSION_ID"
-  "$GARENNE_BIN" ask 設定の画面の並べ方を、どちらにするか --choice 左に分類 --choice 1列に並べる --background "項目が増えて、1枚に収まらなくなった。左に分類がよい。
+  "$GARENNE_BIN" ask 設定の画面の並べ方を、どちらにするか --option 左に分類 "目当ての設定に早く着く。窓を狭くすると、分類が隠れる" --option 1列に並べる "狭い窓でも全部見える。下まで送って探す" --background "項目が増えて、1枚に収まらなくなった。左に分類がよい。
+
+$G/window.png" --detail "いまの項目は 34 個。いちばん長い分類は「通知」の 11 個。
 
 $G/window.png" > /dev/null
-  "$GARENNE_BIN" ask 一覧の絞り込みは、いつも出しておくか --choice いつも出す --choice 押したら出す --background "いつも出すと、1行分だけ一覧が短くなる。" > /dev/null
+  "$GARENNE_BIN" ask 一覧の絞り込みは、いつも出しておくか --option いつも出す "すぐ絞り込める。一覧に出るのが1行減る" --option 押したら出す "一覧が1行広い。絞り込むたびに、1回多く押す" --background "いつも出すと、1行分だけ一覧が短くなる。" > /dev/null
   unset GARENNE_SESSION_ID
   # 引用を受け取れるエージェント(受けたものは got-*.bin に残る)
   mv "$G/bin/claude" "$G/bin/claude.old"
@@ -348,11 +366,11 @@ $G/window.png" > /dev/null
   chmod +x "$G/bin/claude"
   cp "$G/window.png" "$G/絵 の 1.png"
   n="$("$GARENNE_BIN" start claude --role none --cwd "$G/work" hi)"
-  GARENNE_SESSION_ID="$n" "$GARENNE_BIN" ask 通知の音を、どれにするか --choice 鈴 --choice 木琴 --choice 鳴らさない --background "鈴は、ほかのアプリと似ている。
+  GARENNE_SESSION_ID="$n" "$GARENNE_BIN" ask 通知の音を、どれにするか --option 鈴 "小さくても気付きやすい。ほかのアプリの音と間違えやすい" --option 木琴 "garenne の音だと分かる。静かな所では目立つ" --option 鳴らさない "音で邪魔されない。画面を見ていないと、気付くのが遅れる" --background "鈴は、ほかのアプリと似ている。
 
 $G/絵 の 1.png
 $G/window.png" > /dev/null
-  echo "人への質問を用意した(リード $lead)"
+  echo "人への質問を用意した(タスクリード $lead)"
 }
 
 handed() {
@@ -418,7 +436,7 @@ stop_app() {
   rm -f "$G/began"
   if [ -n "$fell" ]; then
     (unwatch) || true
-    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、窓口に上げる: $fell"
+    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、メインエージェントに上げる: $fell"
   fi
   unwatch
 }
@@ -454,7 +472,7 @@ unwatch() {
   rm -f "$G/watch.pid"
   sed 's/^/見張り: /' "$G/watch.log"
   grep -q 'WATCH end' "$G/watch.log" || die "見張りが途中で終わったので、出ていなかったとは言えない(記録: $G/watch.log)"
-  ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、窓口に上げる(記録: $G/watch.log)"
+  ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、メインエージェントに上げる(記録: $G/watch.log)"
 }
 
 stop() {

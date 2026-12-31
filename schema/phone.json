@@ -50,10 +50,17 @@
     "AskShown": {
       "properties": {
         "agent": {
-          "description": "ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)",
+          "description": "ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)",
           "type": "boolean"
         },
         "background": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "brief": {
+          "description": "選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)",
           "type": [
             "string",
             "null"
@@ -65,6 +72,13 @@
           },
           "type": "array"
         },
+        "detail": {
+          "description": "閉じておき、開けば読めるようにする、くわしいこと",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -75,7 +89,7 @@
           "type": "array"
         },
         "mine": {
-          "description": "人の番(でなければ、リードが対応中)",
+          "description": "人の番(でなければ、タスクリードが対応中)",
           "type": "boolean"
         },
         "question": {
@@ -140,6 +154,13 @@
     "Choice": {
       "description": "選べること",
       "properties": {
+        "effect": {
+          "description": "選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "key": {
           "type": "string"
         },
@@ -192,6 +213,14 @@
     "ImageShown": {
       "description": "背景に書かれた画像",
       "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "key": {
           "description": "`/api/image/` に続ける名前",
           "type": "string"
@@ -202,6 +231,15 @@
         "text": {
           "description": "書いてあったとおりの場所",
           "type": "string"
+        },
+        "width": {
+          "description": "縦横の画素の数(PNG だけ)。読み込む前から場所を取り、読み込んだときに選ぶところがずれて、押し間違えないように",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -703,7 +741,7 @@
               "type": "null"
             }
           ],
-          "description": "窓口の様子(いなければ無し)"
+          "description": "メインエージェントの様子(いなければ無し)"
         },
         "leads": {
           "items": {
@@ -857,7 +895,7 @@
         },
         {
           "const": "todo",
-          "description": "未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)",
+          "description": "未着手。人が着手してよいと言ったもの(人が書いた・選んだ・メインエージェントが人の言葉を添えた・人がオンにした routine が書いた)",
           "type": "string"
         },
         {

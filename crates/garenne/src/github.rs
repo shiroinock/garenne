@@ -105,7 +105,7 @@ pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
         if now.as_deref() != Some(was) {
             bail!(
                 "push する先が、タスクを立てたとき({was})と違う(今は {})。共用の設定(`.git/config` の remote と url)が書き換わっていないかを見る。\
-                 取り違えなら、人か窓口が戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
+                 取り違えなら、人かメインエージェントが戻す。今の送り先のほうが正しい(人が決めて変えた、立てたときに書き換わっていた)なら、\
                  このタスクは手で push・マージするか、立て直す",
                 now.as_deref().unwrap_or("GitHub のリポジトリでない")
             );
@@ -133,6 +133,39 @@ pub fn login(dir: &Path, at: &Slug) -> Result<String> {
     Ok(name.trim().into())
 }
 
+/// `dir` の origin の、github.com の `持ち主/名前`。書いてある URL でなく、実際の接続先(`insteadOf` などの置き換えのあと)で決める
+/// (社内の GitHub の「公開」は、外に公開しているのではないので、github.com だけ)
+pub fn on_github(dir: &Path) -> Result<String> {
+    let at = origin(dir)?;
+    let real = git(dir, &["remote", "get-url", "origin"])?;
+    if at.host != "github.com" || resolved(&real).as_ref() != Some(&at) {
+        bail!("origin の実際の接続先({})が、github.com のリポジトリでない", without_login(&real));
+    }
+    Ok(format!("{}/{}", at.owner, at.repo))
+}
+
+/// github.com のリポジトリ
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hub {
+    /// `持ち主/名前`(改名すると変わり、空いた名前は、別のリポジトリにも付けられる)
+    pub name: String,
+    /// GitHub の付けた番号(改名しても変わらず、使い回されない)
+    pub id: u64,
+}
+
+/// github.com の `repo`(`持ち主/名前`)の番号と、公開か。確かめられなければ Err
+pub fn identify(dir: &Path, repo: &str) -> Result<(u64, bool)> {
+    let at = format!("repos/{repo}");
+    let seen = gh(dir, &["api", "--hostname=github.com", &at, "--jq", r#""\(.id) \(.visibility)""#])?;
+    let (id, seen) = seen.trim().split_once(' ').context("gh の答えが読めない")?;
+    let public = match seen.to_ascii_lowercase().as_str() {
+        "public" => true,
+        "private" | "internal" => false,
+        _ => bail!("gh の答えが読めない"),
+    };
+    Ok((id.parse().context("gh の答えの番号が読めない")?, public))
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Listed {
@@ -141,12 +174,14 @@ pub struct Listed {
     pub head_ref_oid: String,
     pub base_ref_name: String,
     pub is_cross_repository: bool,
+    #[serde(default)]
+    pub is_draft: bool,
 }
 
 /// ブランチ `branch` から出した PR(フォークの同じ名前のブランチのものは除く)
 pub fn prs_of(dir: &Path, at: &Slug, branch: &str) -> Result<Vec<Listed>> {
     let repo = at.to_string();
-    let fields = "url,state,headRefOid,baseRefName,isCrossRepository";
+    let fields = "url,state,headRefOid,baseRefName,isCrossRepository,isDraft";
     let args = ["pr", "list", "-R", &repo, "--head", branch, "--state", "all", "--limit", "100", "--json", fields];
     let all: Vec<Listed> = serde_json::from_str(&gh(dir, &args)?).context("gh の PR の一覧が読めない")?;
     Ok(all.into_iter().filter(|p| !p.is_cross_repository).collect())
@@ -187,6 +222,16 @@ pub fn reverts(dir: &Path) -> Result<Vec<Revert>> {
     Ok(all.into_iter().filter_map(made).filter(|r| !r.undone.is_empty()).collect())
 }
 
+/// `.github/workflows/` の `file` が、決まった時刻に動いた近ごろの回と、そのリポジトリ
+pub fn scheduled_runs(dir: &Path, file: &str) -> Result<(Slug, Vec<crate::runs::Run>)> {
+    let at = origin(dir)?;
+    let (repo, file) = (at.to_string(), format!("--workflow={file}"));
+    let args = ["run", "list", &file, "-R", &repo, "--event", "schedule", "--limit", "50"];
+    let args = [&args[..], &["--json", "number,databaseId,status,conclusion"]].concat();
+    let runs = serde_json::from_str(&gh(dir, &args)?).context("gh の実行の一覧が読めない")?;
+    Ok((at, runs))
+}
+
 /// 取り消しの PR のブランチの名前(`revert-<番号>-…`)と、本文(`Reverts owner/repo#<番号>`)から、元の PR の番号を読む
 fn undone(at: &Slug, branch: &str, body: &str) -> Vec<u64> {
     let digits = |s: &str| s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok();
@@ -208,14 +253,51 @@ pub fn push(dir: &Path, head: &str, branch: &str) -> Result<()> {
         .map(drop)
 }
 
-/// PR を作り、URL を返す。`body` は本文のファイル
-pub fn create(dir: &Path, at: &Slug, branch: &str, base: &str, title: &str, body: &Path) -> Result<String> {
+/// PR を作り、URL を返す。`body` は本文のファイル。`draft` なら下書きで作る(下書きを使えないリポジトリなら、ふつうに作る)
+pub fn create(
+    dir: &Path,
+    at: &Slug,
+    branch: &str,
+    base: &str,
+    title: &str,
+    body: &Path,
+    draft: bool,
+) -> Result<String> {
     let (repo, body) = (at.to_string(), body.to_str().context("本文のファイルの場所が UTF-8 でない")?);
     // 値が - で始まっても、別の指定に読まれないように、= でつなぐ
     let (title, head, base) = (format!("--title={title}"), format!("--head={branch}"), format!("--base={base}"));
-    let out = gh(dir, &["pr", "create", "-R", &repo, &title, &head, &base, "--body-file", body])?;
+    let args = ["pr", "create", "-R", &repo, &title, &head, &base, "--body-file", body];
+    let out = match draft {
+        true => gh(dir, &[&args[..2], &["--draft"], &args[2..]].concat())
+            .or_else(|e| if no_drafts(&e) { gh(dir, &args) } else { Err(e) }),
+        false => gh(dir, &args),
+    }?;
     let url = out.lines().rev().map(str::trim).find(|l| l.starts_with("https://") && l.contains("/pull/"));
     url.map(Into::into).with_context(|| format!("gh pr create が、PR の URL を返さなかった: {out}"))
+}
+
+/// 下書きを使えないリポジトリなので断られたか(無料の組織の非公開リポジトリなど)
+pub fn no_drafts(e: &anyhow::Error) -> bool {
+    format!("{e:#}").to_lowercase().contains("draft pull requests are not supported")
+}
+
+/// PR の下書きを外す(`draft` なら、下書きに戻す)
+pub fn set_draft(dir: &Path, at: &Slug, url: &str, draft: bool) -> Result<()> {
+    let (n, repo) = (number(at, url)?.to_string(), at.to_string());
+    let mut args = vec!["pr", "ready", &n, "-R", &repo];
+    args.extend(draft.then_some("--undo"));
+    gh(dir, &args).map(drop)
+}
+
+/// GitHub の時刻と、文字のまま比べられる形(UTC の「2026-12-30T09:00:00Z」)
+pub fn stamp(ms: u64) -> Option<String> {
+    let secs = libc::time_t::try_from(ms / 1000).ok()?;
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::gmtime_r(&secs, &mut t) }.is_null() {
+        return None;
+    }
+    let (y, m, d) = (t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+    Some(format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", t.tm_hour, t.tm_min, t.tm_sec))
 }
 
 /// CI の1つ
@@ -227,6 +309,8 @@ pub struct Check {
     pub ok: Option<bool>,
     /// GitHub が、流さずに済ませた(`ok` は通ったものとして返る)
     pub skipped: bool,
+    /// 途中で取り消された(`ok` は落ちたものとして返る)。新しい回に置き換わる途中のことが多い
+    pub cancelled: bool,
     /// 始まった時刻(GitHub が返した形のまま。分からなければ無し)
     pub started: Option<String>,
 }
@@ -344,10 +428,11 @@ fn read_seen(out: &str) -> Result<Seen> {
         };
         let started = c["startedAt"].as_str().or(c["createdAt"].as_str()).map(Into::into);
         let skipped = matches!(c["conclusion"].as_str(), Some("NEUTRAL" | "SKIPPED"));
+        let cancelled = c["conclusion"] == "CANCELLED";
         // 見せる形にして変わった名前は、方針に書いた別の名前と同じにならないように印を付ける
         let shown = one_line(&name);
         let name = if shown == name { shown } else { shown + "…" };
-        checks.push(Check { name, required, ok, skipped, started });
+        checks.push(Check { name, required, ok, skipped, cancelled, started });
     }
     let running = list(suites).iter().filter(|s| !s["workflowRun"].is_null() && s["status"] != "COMPLETED").count();
     Ok(Seen {
@@ -361,6 +446,55 @@ fn read_seen(out: &str) -> Result<Seen> {
         checks,
         running,
     })
+}
+
+/// 人に見せる、PR の様子
+#[derive(Debug, Clone)]
+pub struct PrCard {
+    pub url: String,
+    pub title: String,
+    pub seen: Seen,
+    /// 変えたファイル
+    pub files: Vec<String>,
+    /// 名前を変えたものの、元の名前
+    pub before: Vec<String>,
+}
+
+/// PR `url` を、GitHub から読む。読むあいだに head が動いたか、読み切れなければ断る
+pub fn card(dir: &Path, url: &str) -> Result<PrCard> {
+    let at =
+        url.trim_end_matches('/').rsplit_once("/pull/").and_then(|(repo, _)| slug(repo)).context("PR の URL でない")?;
+    let n = number(&at, url)?;
+    let path = format!("repos/{}/{}/pulls/{n}", at.owner, at.repo);
+    let pr = gh(dir, &["api", &path, "--hostname", &at.host])?;
+    let pr: serde_json::Value = serde_json::from_str(&pr).context("gh の答えが読めない")?;
+    let list = format!("{path}/files?per_page=100");
+    let names = ".[] | [.filename, .previous_filename // empty]";
+    let out = gh(dir, &["api", &list, "--hostname", &at.host, "--paginate", "--jq", &format!("{names} | tojson")])?;
+    let rows = out.lines().filter(|l| !l.trim().is_empty()).map(serde_json::from_str::<Vec<String>>);
+    let rows = rows.collect::<std::result::Result<Vec<_>, _>>().context("gh の、変えたファイルの一覧が読めない")?;
+    if pr["changed_files"].as_u64() != Some(rows.len() as u64) {
+        bail!("PR の変えたファイルを、全部は読めない({} 個まで読めた)", rows.len());
+    }
+    let seen = see(dir, &at, url)?;
+    if pr["head"]["sha"].as_str() != Some(&seen.head) {
+        bail!("読んでいるあいだに、PR の head が動いた。もう一度頼む");
+    }
+    let title = pr["title"].as_str().context("gh の答えに、題が無い")?.to_string();
+    let (mut files, mut before) = (Vec::new(), Vec::new());
+    for row in rows {
+        let mut row = row.into_iter();
+        files.extend(row.next());
+        before.extend(row);
+    }
+    // 渡された URL には、ログインの情報や、余計な語が付いていることがある
+    Ok(PrCard { url: format!("https://{at}/pull/{n}"), title, seen, files, before })
+}
+
+/// PR `url` の今の head(閉じたか、マージされていれば None)
+pub fn open_head(dir: &Path, url: &str) -> Result<Option<String>> {
+    let g = crate::worktree::gh_pr(dir, url)?;
+    Ok(g.head.filter(|_| g.state == PrState::Open))
 }
 
 /// PR をマージする(マージコミットだけ。許しの commit から動いていたら、GitHub が断る)

@@ -129,7 +129,15 @@ final class Workspace: ObservableObject {
 
     private init() {
         let saved = Self.load()
-        let away = (saved?.detached ?? []).filter { !Launch.Closing.contains($0) }
+        // 並べ方があるのに読めなければ(前の版に戻した・壊れた、など)、立っているシェルを全部、離しておいたものとして残す。
+        // 並べ方に無いシェルとして片付けると、中で動いているエージェントごと止まる(Launch.finishClosing)
+        let unread = saved == nil && FileManager.default.fileExists(atPath: Self.file.path)
+        if unread {
+            let kept = Self.file.deletingLastPathComponent().appendingPathComponent("layout.unread.json")
+            try? FileManager.default.removeItem(at: kept)
+            try? FileManager.default.copyItem(at: Self.file, to: kept)
+        }
+        let away = (unread ? Launch.shellKeys() : saved?.detached ?? []).filter { !Launch.Closing.contains($0) }
         detached = away
         if let saved, !Self.restorable(saved).isEmpty {
             // 片付け中のシェルのペインは戻さない(閉じたあと、並べ方を書き出す前に終わったとき)。
@@ -1191,6 +1199,10 @@ enum SelfTest {
             PaletteTest.run()
             return
         }
+        if mode == "shortcuts" {
+            SheetTest.run()
+            return
+        }
         if mode == "views" {
             PaletteTest.views()
             return
@@ -1237,6 +1249,10 @@ enum SelfTest {
         }
         if mode == "phone-operate" {
             Task { await phoneOperate() }
+            return
+        }
+        if mode == "answer-list" {
+            Task { await answerList() }
             return
         }
         if mode == "answer-out" {
@@ -1439,7 +1455,7 @@ extension SelfTest {
             type("ls -la /usr/share | head -30\n")
             key("o", 31, .command)
         }
-        step(4) { ws.newSpace(); ws.rename(ws.current, "リードの作業") }
+        step(4) { ws.newSpace(); ws.rename(ws.current, "タスクリードの作業") }
         step(5) { ws.open(.session("claude-work")) }
         step(6) { ws.newSpace(); ws.open(.session("claude-ask")) }
         step(7) { ws.newSpace(); ws.split(.vertical) }
@@ -1714,8 +1730,16 @@ extension SelfTest {
         func pinch(_ amounts: [Double], at: NSPoint) async -> Bool {
             guard let w = window(), let scroll = shown()?.scrollForTest else { return false }
             // NSScrollView は、出来事の場所でなく、いまのマウスの場所を中心にする。人のマウスは動かさず、窓のほうを動かして合わせる
-            let mouse = NSEvent.mouseLocation
-            w.setFrameOrigin(NSPoint(x: mouse.x - at.x, y: mouse.y - at.y))
+            /// 頼んだ所から、窓がどれだけずれたか
+            func meet() -> CGFloat {
+                let mouse = NSEvent.mouseLocation, want = NSPoint(x: mouse.x - at.x, y: mouse.y - at.y)
+                w.setFrameOrigin(want)
+                return hypot(w.frame.minX - want.x, w.frame.minY - want.y)
+            }
+            _ = meet()
+            await pause(0.1)
+            // 待つあいだに人のマウスが動いているかもしれないので、送る直前に合わせ直す
+            log("SELFTEST pinch ずれ=\(Int(meet())) マウス=\(NSEvent.mouseLocation) 窓=\(w.frame)")
             for (phase, amount) in [(1, 0.0)] + amounts.map({ (2, $0) }) + [(4, 0.0)] {
                 guard let e = CGEvent(source: nil) else { return false }
                 e.type = CGEventType(rawValue: 29)!
@@ -1848,16 +1872,21 @@ extension SelfTest {
         // 幅と高さを em で書いたアイコンは、字の大きさ(16)で出す
         await open("em.svg")
         check("em のアイコンは 16x16", shown()?.scrollForTest.documentView?.frame.size == NSSize(width: 16, height: 16))
-        // ↓ を押し続けたように、読み終わる前に続けて選ぶ。読むのは、始めのものと最後のもの(とその間に始まった1つ)まで
+        // ↓ を押し続けたように、読み終わる前に続けて選ぶ。読むのは、始めのものと最後のものだけ
         let reads = ImageFile.readsForTest, passed = ["huge.jpg", "photo.jpg", "shot.png", "edge.png", "alpha.png", "huge-alpha.png"]
-        for n in passed {
+        // 遅い Mac では、選んでいるあいだに読み終わって次が始まるので、選び終わるまで、始めのものを読み終わらせない
+        ImageFile.heldForTest = true
+        viewer()?.selectForTest("\(files)/\(passed[0])")
+        await until("始めの絵を読み始める") { ImageFile.readsForTest > reads }
+        for n in passed.dropFirst() + ["small.png"] {
             viewer()?.selectForTest("\(files)/\(n)")
             await pause(0.02)
         }
+        ImageFile.heldForTest = false
         await open("small.png")
         await pause(0.3)
         check("続けて \(passed.count + 1) 枚選んで、読んだのは \(ImageFile.readsForTest - reads) 枚",
-              ImageFile.readsForTest - reads <= 3 && viewer()?.place.file == "\(files)/small.png" && shown() != nil)
+              ImageFile.readsForTest - reads == 2 && viewer()?.place.file == "\(files)/small.png" && shown() != nil)
         let before = ImageFile.readsForTest
         await open("giant.png")
         log("SELFTEST \(viewer()?.display is QuickLookDisplay && ImageFile.readsForTest == before ? "ok" : "BAD") 500 MB を超える画像は、読まずに Quick Look で出す")

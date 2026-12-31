@@ -9,6 +9,10 @@
 //! - [`built`]:作り直せるもの。中に git の作業も、git で管理しているファイルも無い
 //! - [`work`]:作業の入りうるもの。ほかに無い git の変更が無い
 //!
+//! ファイル1つは、[`file`](自分が書いた控えと、人が名指しで消すと言ったもの)・[`socket`]・[`swap`](書き終えた控えを、本番に差し替える)だけで扱う。どれもフォルダには効かない。
+//!
+//! ほかのファイルで直接に消したり名前を変えたりすると、`tests/deletes.rs` が落ちる。
+//!
 //! どれも、リンクをたどらず、自分の持ち物だけを消す。見分けられないものは残す。
 
 use anyhow::{Context, Result, bail, ensure};
@@ -26,6 +30,31 @@ pub(crate) const FROM: &str = ".from";
 pub(crate) const GONE: &str = ".gone-";
 /// git に聞くときに付けるもの:リポジトリの設定に書いてあるコマンドを動かさず、中のファイルも書き換えない
 const SAFE: [&str; 5] = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+
+/// 自分が書いた控えか、人が名指しで消すと言ったファイル `p` を消す(リンクなら、リンクだけを外す)
+pub fn file(p: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(p)?.is_dir() {
+        return Err(std::io::Error::other(format!("ファイルでない: {}", p.display())));
+    }
+    std::fs::remove_file(p)
+}
+
+/// もう待っている人のいないソケット `p` を消す
+pub fn socket(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    if !std::fs::symlink_metadata(p)?.file_type().is_socket() {
+        return Err(std::io::Error::other(format!("ソケットでない: {}", p.display())));
+    }
+    std::fs::remove_file(p)
+}
+
+/// 書き終えた控えのファイル `tmp` を、`to` に差し替える(読む人に、書きかけを見せない)
+pub fn swap(tmp: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(tmp)?.is_dir() {
+        return Err(std::io::Error::other(format!("ファイルでない: {}", tmp.display())));
+    }
+    std::fs::rename(tmp, to)
+}
 
 /// 自分が作ったフォルダ。手を放すと、中身ごと消える(見られるように残すなら [`Made::keep`])
 #[derive(Debug)]
@@ -178,6 +207,8 @@ fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<b
     if busy(p)? {
         return Ok(false);
     }
+    // 済むまで、続きを片付けるもの([`resume`])に触らせない(本体が落ちれば、この鍵は外れる)
+    let _turn = Turn::with(root)?;
     let mark = crate::session::random_base36(8)?;
     let (held, gone) = (root.join(format!("{HELD}{mark}")), root.join(format!("{GONE}{mark}")));
     // 確かめているあいだに本体が終わっても、次の回に戻せるように、元の場所を指すリンクを置いておく(ディスクが
@@ -188,8 +219,11 @@ fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<b
     let used = busy(&held);
     if matches!(used, Ok(false)) && !p.exists() {
         std::fs::rename(&held, &gone)?;
-        let _ = std::fs::remove_file(&from);
+        // 印も付け替える。途中で本体が終わったとき、印のあるものだけを、続きとして消す(名前だけでは、人の置いたものかもしれない)
+        let mine = root.join(format!("{GONE}{mark}{FROM}"));
+        std::fs::rename(&from, &mine)?;
         remove(&gone)?;
+        let _ = std::fs::remove_file(&mine);
         return Ok(true);
     }
     ensure!(!p.exists(), "片付けているあいだに作り直されたので、前のものを {} に残した", held.display());
@@ -198,9 +232,40 @@ fn take(root: &Path, p: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<b
     used.map(|_| false)
 }
 
+/// フォルダ `root` の、片付けの順番(ほかの本体とも)。放すか、プロセスが終わるまで持つ
+struct Turn(std::fs::File);
+
+impl Turn {
+    /// 脇に置く側。同時に何人いてもよい
+    fn with(root: &Path) -> Result<Turn> {
+        let f = std::fs::File::open(root)?;
+        f.lock_shared()?;
+        Ok(Turn(f))
+    }
+
+    /// 続きを片付ける側。ほかにだれかいれば None
+    fn alone(root: &Path) -> Result<Option<Turn>> {
+        let f = std::fs::File::open(root)?;
+        match f.try_lock() {
+            Ok(()) => Ok(Some(Turn(f))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // 閉じるだけだと、ちょうど立てている途中の子が、鍵を持ったままになることがある
+        let _ = self.0.unlock();
+    }
+}
+
 /// 前に、消している途中で本体が終わったものを片付ける:脇に置いただけのものは元の場所に戻し(ふさがっていれば、触らない)、消すと決めた
-/// ものは消す。`busy` は、いま使っているものか
+/// ものは消す。どちらも、脇に置いたときの印(元の場所を指すリンク)があるものだけ。`busy` は、いま使っているものか
 pub fn resume(root: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<()> {
+    // いま脇に置いているところのものは、途中で止まったものではない。次の回にする
+    let Some(_turn) = Turn::alone(root)? else { return Ok(()) };
     for from in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
         let name = from.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let Some(held) = name.strip_suffix(FROM).filter(|n| n.starts_with(HELD)).map(|n| root.join(n)) else {
@@ -211,17 +276,31 @@ pub fn resume(root: &Path, busy: impl Fn(&Path) -> Result<bool>) -> Result<()> {
             eprintln!("garenne: 片付けの途中のものを戻せない: {}(元は {})", held.display(), to.display());
             continue;
         }
+        // 消すと決めたあと、印を付け替える前に終わった
+        let mark = name.trim_start_matches(HELD).trim_end_matches(FROM);
+        if !held.exists() && root.join(format!("{GONE}{mark}")).exists() {
+            std::fs::rename(&from, root.join(format!("{GONE}{mark}{FROM}")))?;
+            continue;
+        }
         std::fs::remove_file(&from)?;
     }
-    for p in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
-        let gone = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(GONE));
-        // 1つ消せなくても、残りは片付ける
-        if gone
-            && !busy(&p)?
-            && let Err(e) = remove(&p)
-        {
-            eprintln!("garenne: {e:#}");
+    for mine in std::fs::read_dir(root)?.flatten().map(|e| e.path()) {
+        let name = mine.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let Some(p) = name.strip_suffix(FROM).filter(|n| n.starts_with(GONE)).map(|n| root.join(n)) else { continue };
+        if !std::fs::read_link(&mine).is_ok_and(|to| to.starts_with(root)) {
+            continue;
         }
+        // 1つ消せなくても、残りは片付ける
+        if std::fs::symlink_metadata(&p).is_ok() {
+            if busy(&p)? {
+                continue;
+            }
+            if let Err(e) = remove(&p) {
+                eprintln!("garenne: {e:#}");
+                continue;
+            }
+        }
+        std::fs::remove_file(&mine)?;
     }
     Ok(())
 }
@@ -422,6 +501,44 @@ mod tests {
         assert!(saved(&d).is_ok());
         git(&["remote", "set-url", "origin", "/tmp/r.git"]);
         assert!(saved(&d).is_err(), "この Mac の中だけ");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 途中で本体が終わったものの続きは、印のあるものだけ。名前が似ているだけの、人が置いたものは消さない
+    #[test]
+    fn only_marked_leftovers_are_finished() {
+        let d = dir("marked");
+        let put = |n: &str| {
+            std::fs::create_dir_all(d.join(n)).unwrap();
+            std::fs::write(d.join(n).join("src.rs"), "x").unwrap();
+        };
+        let mark = |n: &str| std::os::unix::fs::symlink(d.join("slot/target"), d.join(n)).unwrap();
+        [".gone-backup", ".gone-a", ".gone-b"].into_iter().for_each(put);
+        mark(".gone-a.from");
+        // 消すと決めて、印を付け替える前に終わった
+        mark(".held-b.from");
+        resume(&d, |_| Ok(false)).unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, [".gone-backup"], "印の無いものを消したか、印のあるものが残った");
+        assert!(d.join(".gone-backup/src.rs").exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// 脇に置いているあいだに、続きを片付けるものが流れても、途中で止まったものと間違えない
+    #[test]
+    fn a_removal_in_progress_is_not_taken_for_a_leftover() {
+        let d = dir("turn");
+        let p = d.join("slot");
+        std::fs::create_dir(&p).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let got = take(&d, &p, |_| {
+            asked.set(asked.get() + 1);
+            resume(&d, |_| Ok(false))?;
+            Ok(false)
+        });
+        assert_eq!((got.ok(), asked.get()), (Some(true), 2), "脇に置いたものを、続きの片付けが戻した");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -638,6 +755,33 @@ mod tests {
         unit(&t, &a).unwrap();
         unit(&t, &b).unwrap();
         assert!(!a.exists() && !b.exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// ファイル1つの関数は、フォルダにも、種類の違うものにも、リンクの先にも効かない
+    #[test]
+    fn single_files_only() {
+        let d = dir("file");
+        let write = |n: &str| {
+            std::fs::write(d.join(n), n).unwrap();
+            d.join(n)
+        };
+        let (a, b) = (write("a"), write("b"));
+        let sub = d.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let link = d.join("link");
+        std::os::unix::fs::symlink(&b, &link).unwrap();
+        assert!(file(&sub).is_err() && socket(&sub).is_err() && swap(&sub, &d.join("x")).is_err());
+        assert!(swap(&a, &sub).is_err() && socket(&a).is_err() && a.exists() && sub.exists());
+        file(&link).unwrap();
+        assert!(b.exists() && std::fs::symlink_metadata(&link).is_err());
+        swap(&a, &b).unwrap();
+        assert!(!a.exists() && std::fs::read_to_string(&b).unwrap() == "a");
+        assert_eq!(file(&a).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let s = PathBuf::from(format!("/tmp/gds-{}", std::process::id()));
+        drop(std::os::unix::net::UnixListener::bind(&s).unwrap());
+        socket(&s).unwrap();
+        assert!(!s.exists());
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

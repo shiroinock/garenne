@@ -12,7 +12,7 @@ extension TicketState {
         switch self {
         case .candidate: "候補"
         case .todo: "未着手"
-        case .assigned: "担当あり"
+        case .assigned: "タスクリードあり"
         case .done: "済み"
         case .cancelled: "取りやめ"
         }

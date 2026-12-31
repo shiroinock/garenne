@@ -22,7 +22,7 @@ fn doctor(l: &Launcher, args: &[&str]) -> String {
     ok(&o)
 }
 
-fn look(l: &Launcher) -> serde_json::Value {
+pub fn look(l: &Launcher) -> serde_json::Value {
     serde_json::from_str(&doctor(l, &["--json"])).unwrap()
 }
 
@@ -47,6 +47,7 @@ fn elsewhere(dir: &Path, task: &str) -> Kill {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();

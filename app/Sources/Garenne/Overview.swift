@@ -1,8 +1,12 @@
 import AppKit
 import CoreImage
+import GarenneLogic
 import GhosttyKit
 import IOSurface
 import SwiftUI
+#if DEBUG
+import WindowShot
+#endif
 
 // ワークスペースの一覧:開いているワークスペースを、窓いっぱいのタイルで出して切り替える。タイルには、ペインの並びのままの縮小した絵
 // (隠れているものは、最後に見えていたとき)を出す。
@@ -71,7 +75,11 @@ final class OverviewState: ObservableObject {
     /// タイルの絵の、枠の内側の余白
     static let inset: CGFloat = 3
 
-    func toggle() { isOpen ? close() : open() }
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
+    func toggle() {
+        SwitcherState.closeSearch()
+        isOpen ? close() : open()
+    }
 
     func open() {
         guard !isOpen else { return }
@@ -666,17 +674,17 @@ private struct OverviewKeys: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             let state = OverviewState.shared
-            switch event.keyCode {
-            case 123: state.move(-1)
-            case 124: state.move(1)
-            case 125: state.move(state.columns)
-            case 126: state.move(-state.columns)
-            case 36, 76: state.pick(state.selected)
-            case 53: state.close()
-            default:
-                // 数字は、そのワークスペースへ(⌘1〜⌘9 と同じ番号)
-                if event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
-                   let n = Int(event.charactersIgnoringModifiers ?? ""), n >= 1, n <= Workspace.shared.spaces.count { state.pick(Workspace.shared.spaces[n - 1].id) }
+            let chars = event.charactersIgnoringModifiers
+            switch OverviewKey(code: event.keyCode, chars: chars, plain: event.modifierFlags.isDisjoint(with: [.command, .control, .option])) {
+            case .left: state.move(-1)
+            case .right: state.move(1)
+            case .down: state.move(state.columns)
+            case .up: state.move(-state.columns)
+            case .open: state.pick(state.selected)
+            case .close: state.close()
+            // 数字は、そのワークスペースへ(⌘1〜⌘9 と同じ番号)
+            case .go: if let n = Int(chars ?? ""), n <= Workspace.shared.spaces.count { state.pick(Workspace.shared.spaces[n - 1].id) }
+            case nil: break
             }
         }
     }
@@ -706,6 +714,17 @@ extension SelfTest {
             log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) mounted=\(st.mounted) scale=\(st.camera.scale) reveal=\(st.reveal) space=\(ws.space.name) "
                 + "responder=\(main()?.firstResponder.map { "\(Swift.type(of: $0))" } ?? "-")")
         }
+        /// `t` 秒から、`ok` になるのを `limit` 秒まで待って確かめる(遅い Mac では、決まった時刻にはまだ届いていないことがある)
+        func soon(_ t: Double, _ limit: Double, _ name: String, _ ok: @escaping @MainActor () -> Bool) {
+            step(t) {
+                let end = Date().addingTimeInterval(limit)
+                @MainActor func look() {
+                    if ok() || Date() > end { return check(name, ok()) }
+                    RunLoop.main.add(Timer(timeInterval: 0.02, repeats: false) { _ in MainActor.assumeIsolated { look() } }, forMode: .common)
+                }
+                look()
+            }
+        }
         let normal = OverviewState.duration, frames = FrameWatch()
         var ids: [UUID] = [], sizes: [NSSize] = []
         log("SELFTEST start")
@@ -726,7 +745,8 @@ extension SelfTest {
         for (i, t) in [7.75, 8.0, 8.3, 8.7].enumerated() { step(t) { shot("1-opening-\(i)") } }
         step(10.2) { shot("2-open"); check("open", st.isOpen && st.camera == .init()) }
         step(10.6) { st.pick(ids[1]) }
-        step(10.7) { check("picked", st.mounted && ws.current == ids[1] && surface() === main()?.firstResponder) }
+        // キーは、絵が広がり終わる(2秒)のを待たずに渡る
+        soon(10.7, 1.2, "picked") { st.mounted && ws.current == ids[1] && surface() === main()?.firstResponder }
         for (i, t) in [10.9, 11.2, 11.6, 12.2].enumerated() { step(t) { shot("3-picking-\(i)") } }
         step(13.35) { shot("4-after"); check("settled", !st.mounted) }
         step(13.6) { OverviewState.duration = normal; ws.switchTo(ids[0]) }
@@ -765,7 +785,7 @@ extension SelfTest {
         step(26.7) { st.selected = nil }
         step(27) { shot("6-scrolled") }
         step(27.4) { OverviewState.duration = 2; st.close() }
-        step(27.5) { check("far-back", st.camera.offset.height > 0 && st.camera.scale > 1) }
+        soon(27.5, 1.2, "far-back") { st.camera.offset.height > 0 && st.camera.scale > 1 }
         step(27.6) { shot("7-far-back") }
         step(30) { check("far-settled", !st.mounted && ws.current == ids[0]); OverviewState.duration = normal; log("SELFTEST done") }
     }
@@ -798,16 +818,18 @@ extension SelfTest {
             await rest(1.1)
             let k = w.backingScaleFactor, area = st.area.applying(CGAffineTransform(scaleX: k, y: k))
             let got = await r.stop(into: "\(shots)/\(name)", zero: zero, area: area)
-            // 広がり終わりに、一度明るくなってから暗く沈まないか(終わりの明るさより明るい分は、数えない)と、重なったあとに変わらないか
-            // (流れ続ける出力の分は残る)
+            // 広がり終わりに、一度明るくなってから暗く沈まないか(終わりの明るさより明るい分は、数えない)
             let end = got.last?.light ?? 0
             var top = 0.0, dip = 0.0
             for f in got where f.ms >= 100 {
                 top = max(top, min(f.light, end))
                 if f.ms > 200 { dip = max(dip, top - f.light) }
             }
-            let left = got.filter { $0.ms >= 340 }.map(\.diff).max() ?? 99
-            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (left < 1 || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) left=\(left) area=\(area)")
+            // 重なったら、もう変わらないか(流れ続ける出力の分は残る)と、ずれた所で止まってから替わっていないか。遅い Mac でも、0.8 秒
+            // までには重なる
+            let look = Settling(got.filter { $0.ms >= 0 }.map { ($0.ms, $0.diff) }, before: got.last { $0.ms < 0 }?.diff)
+            let settled = look.map { $0.isClean && $0.landed <= 800 } == true
+            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (settled || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) landed=\(look.map { "\($0.landed)ms" } ?? "-") left=\(look?.left ?? 99) stuck=\(look?.stuck ?? 0)ms area=\(area)")
         }
         log("SELFTEST start")
         await rest(1.5)

@@ -3,7 +3,7 @@
 use super::*;
 use crate::scope::{self, Kind, Level, Scope, ScopeAct, ScopeView};
 
-async fn with_scope<T: Send + 'static>(
+pub(super) async fn with_scope<T: Send + 'static>(
     core: &Arc<Core>,
     f: impl FnOnce(&mut Scope) -> Result<T> + Send + 'static,
 ) -> Result<T> {
@@ -28,7 +28,7 @@ pub(super) async fn scope_op(core: &Arc<Core>, act: ScopeAct, from: Option<Strin
 pub(super) async fn scope_text(core: &Arc<Core>) -> Result<String> {
     let text = with_scope(core, |s| Ok(s.table().text())).await?;
     Ok(format!(
-        "{text}\n「{}」のものは、人に聞くか、窓口に上げてから進める。どれに当たるか迷ったら、慎重なほうに合わせる。\
+        "{text}\n「{}」のものは、人に聞くか、メインエージェントに上げてから進める。どれに当たるか迷ったら、慎重なほうに合わせる。\
          「{}」の範囲で大事なことを決めたら、`garenne decision add <要約> --body <わけ> --scope <表の名前>` で残す。\
          表はあとで変わることがあり、いまのものは `garenne scope` で見る。",
         Level::Ask.label(),
@@ -114,7 +114,9 @@ pub(super) async fn tell_scope_reset(core: Arc<Core>) {
             let kind = crate::proto::Kind::Report;
             match core_notify_as(&core, crate::TASK_SENDER, desk, kind, body.into(), None).await {
                 Ok(_) => return,
-                Err(e) => eprintln!("garenne: 任せる範囲を慎重にしていることを、窓口に知らせられない: {e:#}"),
+                Err(e) => {
+                    eprintln!("garenne: 任せる範囲を慎重にしていることを、メインエージェントに知らせられない: {e:#}")
+                }
             }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;

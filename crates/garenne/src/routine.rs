@@ -25,7 +25,7 @@ pub struct Config {
     /// どうなっていてほしいか(チケットの説明になる)
     pub goal: String,
     /// いつ(rrule のうち、毎日と曜日だけ)
-    #[schemars(with = "String")]
+    #[schemars(with = "String", extend("x-words" = WORDS))]
     pub when: When,
     /// 手元のリポジトリの場所(絶対パスか `~/`)
     pub repo: String,
@@ -61,7 +61,7 @@ impl Config {
 
 /// いつ。`FREQ=DAILY;BYHOUR=9` か `FREQ=WEEKLY;BYDAY=SA;BYHOUR=10`(`BYDAY` と `BYHOUR` は `,` で並べられる。`BYMINUTE` は無ければ 0)。
 /// 時刻はこの Mac の時刻
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(try_from = "String", into = "String")]
 pub struct When {
     /// 日曜から
@@ -70,6 +70,10 @@ pub struct When {
     hours: Vec<u8>,
     minute: u8,
 }
+
+/// 使える書き方。値の範囲も含めて、変えたらここも変える(前の版が読めるかを、[`crate::records`] が比べる)
+const WORDS: [&str; 5] =
+    ["FREQ=DAILY", "FREQ=WEEKLY", "BYDAY=SU,MO,TU,WE,TH,FR,SA", "BYHOUR=0〜23(, で並べる)", "BYMINUTE=0〜59(1つ)"];
 
 const DAYS: [(&str, &str); 7] =
     [("SU", "日"), ("MO", "月"), ("TU", "火"), ("WE", "水"), ("TH", "木"), ("FR", "金"), ("SA", "土")];
@@ -155,6 +159,40 @@ fn local(ms: u64) -> Option<libc::tm> {
     (!unsafe { libc::localtime_r(&secs, &mut t) }.is_null()).then_some(t)
 }
 
+/// 人に見せる時刻(この Mac の、月/日 時:分)
+pub(crate) fn clock(ms: u64) -> String {
+    local(ms).map_or_else(|| "-".into(), |t| format!("{}/{} {:02}:{:02}", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min))
+}
+
+/// 人の書いた、これからの時刻:`18:00`(次に来る 18 時)か `2027-01-02 09:00`。読めないか、もう過ぎていれば None
+pub(crate) fn parse_time(s: &str, now: u64) -> Option<u64> {
+    let (day, clock) = s.trim().split_once(' ').map_or((None, s.trim()), |(d, c)| (Some(d), c.trim()));
+    let num =
+        |s: &str, len: usize| (s.len() == len && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?;
+    let (h, m) = clock.split_once(':')?;
+    let (h, m): (i32, i32) = (num(h, 2).or_else(|| num(h, 1))?, num(m, 2)?);
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let at = |days: i32| {
+        let mut t = local(now)?;
+        (t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_isdst) = (t.tm_mday + days, h, m, 0, -1);
+        let date = match day {
+            None => None,
+            Some(d) => {
+                let mut p = d.split('-');
+                let date = (num(p.next()?, 4)? - 1900, num(p.next()?, 2)? - 1, num(p.next()?, 2)?);
+                (t.tm_year, t.tm_mon, t.tm_mday) = date;
+                p.next().is_none().then_some(Some(date))?
+            }
+        };
+        let ms = u64::try_from(unsafe { libc::mktime(&mut t) }).ok()? * 1000;
+        // mktime は、2月30日のような無い日を、ある日に直してしまう
+        (ms > now && date.is_none_or(|d| d == (t.tm_year, t.tm_mon, t.tm_mday))).then_some(ms)
+    };
+    at(0).or_else(|| day.is_none().then(|| at(1))?)
+}
+
 /// 時と分だけ(例:10:00)
 pub fn clock_label(ms: u64) -> String {
     local(ms).map_or("-".into(), |t| format!("{}:{:02}", t.tm_hour, t.tm_min))
@@ -225,7 +263,7 @@ pub struct Skipped {
     pub why: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line {
     v: u32,
     at_ms: u64,
@@ -234,7 +272,7 @@ struct Line {
     ev: Event,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Event {
     /// 人がオンにした(そのときの中身)
@@ -297,6 +335,11 @@ impl Known {
 /// 1行を、この版の本体が読めるか(`garenne doctor` が使う)
 pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<Line>(raw, Some(LINE_VERSION))
+}
+
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line>(LINE_VERSION)
 }
 
 pub struct Routines {

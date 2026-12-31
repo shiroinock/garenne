@@ -57,7 +57,7 @@ pub struct Evidence {
 }
 
 /// 確かめたこと1件を、人に見せる言葉で書いたもの
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Plain {
     /// 何をしてみたか
     pub tried: String,
@@ -79,7 +79,7 @@ impl Plain {
 }
 
 /// 確かめたこと1件
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Check {
     /// どの手順のものか(渡した手順の番号。1 から)
     pub procedure: u32,
@@ -125,7 +125,7 @@ pub enum Plan {
 }
 
 /// 手順が無いので飛ばすわけ
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     /// 方針に `verify` を書いた規則の当たらないファイルがある(人には「動かして確かめていない」と伝える)
@@ -189,7 +189,7 @@ impl Material {
     /// 指示の文。`evidence` は証拠を置くフォルダ
     pub fn prompt(&self, evidence: &Path, purpose: &crate::review::Purpose) -> String {
         let mut s = format!(
-            "作業フォルダのリポジトリの変更を、実際に動かして確かめる。直すのは別の担当の仕事なので、見つけた不具合は直さずに報告する。\n\n\
+            "作業フォルダのリポジトリの変更を、実際に動かして確かめる。直すのは別のエージェントの仕事なので、見つけた不具合は直さずに報告する。\n\n\
              # 対象\n\
              - {} から {} までの変更(`git diff {}..{}` で見られる)\n\n\
              # 変更の目的\n{}\n\n\
@@ -232,7 +232,7 @@ impl Material {
              \x20 - actual: 実際はどうだったか。unverified なら、何が邪魔をして確かめられなかったか。例:「元の場所に戻ってしまった」\n\
              \x20 - effect: 直さずにこのまま出すと、使う人に何が起きるか。例:「並べ替えはできないまま出る」。unverified なら、\
              何が分からないまま出るか。例:「色が合っているか分からないまま出る」\n\
-             \x20 - 人が使っている呼び名(窓口・リードなど)は、そのまま使う。「任されたエージェント」のように、だれのことか分からない言い方に替えない。\n\
+             \x20 - 人が使っている呼び名(メインエージェント・タスクリードなど)は、そのまま使う。「任されたエージェント」のように、だれのことか分からない言い方に替えない。\n\
              - failed と unverified で、画面の見た目に関わるものは、その画像を証拠に入れる(人への質問に、そのまま並べて見せる)。\
              直す前と後の両方があれば、両方を入れる。\n\
              - 日本語で書く。\n",

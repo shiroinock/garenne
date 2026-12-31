@@ -1,40 +1,43 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
-// 答えるモード:人を待っているものを、窓いっぱいに重ねた3列(一覧・質問・それを書いたリードのターミナル)で片付ける。⌘⇧A で開き、
-// もう一度押すと、元のペインに戻る。狭い窓では、ターミナルから先に畳む。
+// 答えるモード:人を待っているものを、窓いっぱいに重ねて片付ける。左に一覧、右に選んだ質問を出し、聞き直すときだけ、
+// 質問の右に、それを書いたセッションのターミナルを足す。⌘⇧A で開き、もう一度押すと、元のペインに戻る。
 
 /// 答えるモードで見せる言葉(ほかのところに直に書かない)
 enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
-    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
-    static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
+    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "タスクリードが対応中", later = "あとで", answered = "答えたもの"
+    static let close = "閉じる(⌘⇧A)", talk = "タスクリードに聞く", talkHelp = "質問を書いたセッションのターミナルを出して、そこに移る(⌘])"
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
-    static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
+    static let back = "ターミナルを閉じる", backHelp = "ターミナルを閉じて、質問に戻る(⌘[)"
+    /// ショートカットの一覧に出す、答えるモードでの ⌘D・⌘N・⌘]・⌘[ の名前
+    static let moveToPane = "質問をペインに出す", moveToSpace = "質問を新しいワークスペースに出す", talkKey = "ターミナルに移る", backKey = "ターミナルを閉じる・前の列に戻る"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
     static let undo = "取り消す"
     static func sent(_ label: String) -> String { "「\(label)」と答えた" }
     static let empty = "待っているものは無い", finished = "全部済んだ"
     static func left(_ n: Int) -> String { "あとに回したものが \(n) 件ある" }
-    static let gone = "もう答えを待っていない。話の中でリードが受け取ったか、ほかで答えたか、取り下げられた"
+    static let gone = "もう答えを待っていない。話の中でタスクリードが受け取ったか、ほかで答えたか、取り下げられた"
     static let offline = "本体につながっていない。つながり直すのを待っている"
     static let unsent = "本体につながっていないので、答えを送れなかった。書いたものは残してある"
     static func late(_ label: String) -> String { "「\(label)」は送らなかった。その質問は、もう答えを待っていない" }
     static func refused(_ label: String, _ why: String) -> String { "「\(label)」という答えは通らなかった(\(why))" }
     static func again(_ why: String) -> String { "通っていない答えがある(\(why))。⌘⇧A で開いて、答え直す" }
     static let through = "もう待っていない"
-    static let inPane = "右のターミナルで、承認か答えを待っている"
-    static let nobody = "話せる相手がいない。リードも窓口も動いていない"
+    static let inPane = "ターミナルで、承認か答えを待っている"
+    static let nobody = "話せる相手がいない。タスクリードもメインエージェントも動いていない"
     static let away = "いま開いていないシェルの中で動いている", bringBack = "シェルをペインに戻す"
     /// いまいる列で効くキー
     static func keys(_ c: AnswerState.Column, list: Bool) -> String {
         switch c {
         case .list: "↑↓ 質問を選ぶ   → 質問へ   ⌘↩ 答えて次へ   ⌘] ターミナルに打つ"
-        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
-        case .terminal: "⌘[ 質問に戻る   ほかのキーは、全部ターミナルに届く"
+        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   0 くわしく   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
+        case .terminal: "⌘[ ターミナルを閉じる   ほかのキーは、全部ターミナルに届く"
         }
     }
 }
@@ -61,10 +64,18 @@ final class AnswerState: ObservableObject {
     private var place = 0
     /// 選んでいる質問の、最後に見えた中身(閉じたあとも、次へ進むまでは出しておく)
     @Published private(set) var shown: Ask?
+    /// 読み返している、答えたもの(読むだけ)
+    @Published private(set) var past: AnsweredAsk?
     @Published private(set) var skipped: Set<String> = []
     @Published private(set) var pending: Pending?
-    /// 狭い窓で、一覧の代わりにターミナルを出しているか
-    @Published private(set) var talking = false
+    /// 質問の右に、ターミナルを出しているか。答えるときは質問に集中できるように、聞き直すときだけ出す。
+    /// 3列は入らない幅では、一覧の代わりに出す
+    var talking: Bool { terminal.isOpen }
+    @Published private var terminal = TerminalColumn()
+    /// 「答えたもの」を開いているか(読み返すときだけ開く)
+    @Published var answeredOpen = false
+    /// 開いたばかりで、まだ幅が分からないか
+    private var unsized = false
     /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
     var narrow = false
     /// どの列にいるか(いつも1つだけ。枠で見せる)
@@ -74,9 +85,21 @@ final class AnswerState: ObservableObject {
     @Published private(set) var column = Column.question
     @Published private(set) var spot = Spot.choice(0)
     /// 一覧と質問とターミナルを、3列とも出せる幅か
-    var wide = false
+    var wide = false { didSet { if unsized { follow() } } }
+    /// 質問の左の端(ターミナルを出しても動かないことを、画面テストで見る)
+    var left: CGFloat = 0
     /// 一覧が見えているか
     var listShown: Bool { wide || (!narrow && !talking) }
+    /// 選んだものに合わせて、ターミナルを出すか閉じる
+    private func follow() {
+        unsized = false
+        terminal.pick(waits: shown == nil && model.waiting.contains { $0.id == picked }, wide: wide)
+    }
+    /// ターミナルを出す。閉じていたのを出したときだけ、聞き直した回数に数える。いつも出しておくほうがよいかを、答えた回数(answer)と
+    /// 比べて決める。打った中身は残さない
+    private func openTalk() {
+        if terminal.ask() { ViewerLog.write("ask-lead", to: "answer.jsonl", [:]) }
+    }
     /// キーを受けているのがターミナルか
     var typing: Bool { column == .terminal }
     /// ターミナルに受け手を移すよう頼んだ回数
@@ -116,11 +139,13 @@ final class AnswerState: ObservableObject {
     private func isSent(_ a: Ask) -> Bool { model.drafts[a.id].map { $0.sent || $0.sending } ?? false }
 
     /// 選んでいる質問が、まだ答えを待っているか
-    var stillAsked: Bool { shown.map { a in model.asks.contains { $0.id == a.id } } ?? false }
+    var stillAsked: Bool { past == nil && shown.map { a in model.asks.contains { $0.id == a.id } } ?? false }
 
     // MARK: 開け閉め
 
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
     func toggle() {
+        SwitcherState.closeSearch()
         guard !isOpen else { return close() }
         // 質問のペインからは、その質問を選んで開く
         if case .ask(let id) = Workspace.shared.focusedPane?.content { open(id) } else { open() }
@@ -164,12 +189,13 @@ final class AnswerState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             KanbanState.shared.close()
-            (isOpen, talking, column, opened) = (true, false, .question, Date())
+            (isOpen, terminal, column, opened) = (true, TerminalColumn(), .question, Date())
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()
             SwitcherState.releaseKeys()
             ViewerLog.write("open", to: "answer.jsonl", ["asks": mine.count, "chosen": id != nil])
             pick(id.flatMap(has) ?? order.first)
+            unsized = true
         } else if let id = id.flatMap(has) {
             // 答えたばかりのものを開き直したら、まだ送っていない答えを取り消す(前の答えが先に届かないように)
             if id == pending?.ask.id { undo() } else { pick(id) }
@@ -182,7 +208,7 @@ final class AnswerState: ObservableObject {
     func close() {
         guard isOpen else { return }
         flush()
-        (isOpen, talking, column) = (false, false, .question)
+        (isOpen, terminal, column) = (false, TerminalColumn(), .question)
         PicturePick.shared.clear()
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
         TerminalStore.shared.giveBack()
@@ -203,11 +229,21 @@ final class AnswerState: ObservableObject {
     func pick(_ id: String?, in column: Column = .question) {
         if let at = order.firstIndex(where: { $0 == id }) { place = at }
         picked = id
+        past = nil
         shown = model.asks.first { $0.id == id }
         if let id { skipped.remove(id) }
         spot = home
         toQuestion(keepTalking: true)
+        follow()
         if column == .list, listShown { self.column = .list }
+    }
+
+    /// 答えたものを、読むだけの形で出す
+    func read(_ a: AnsweredAsk) {
+        pick(nil)
+        (past, shown) = (a, a.full)
+        // 同じ ID で聞き直されていても、読んでいるのは前に答えたほう
+        ViewerLog.write("read", to: "answer.jsonl", [:])
     }
 
     func move(_ step: Int) {
@@ -250,7 +286,17 @@ final class AnswerState: ObservableObject {
         guard model.linked else { return }
         skipped.formIntersection(model.asks.map(\.id))
         if let now = model.asks.first(where: { $0.id == picked }) { if now != shown { shown = now } }
-        else if picked == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
+        // 答えたものを読み返しているあいだは、新しい質問が届いても移らない
+        else if picked == nil, past == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
+    }
+
+    /// 「くわしく」を開いている質問
+    @Published var unfolded: String?
+
+    /// 「くわしく」を開け閉めする
+    func unfold() {
+        guard let a = shown, a.detail != nil else { return }
+        unfolded = unfolded == a.id ? nil : a.id
     }
 
     /// `n` 番目の選択肢を選ぶ(送るのは ⌘↩)
@@ -338,7 +384,7 @@ final class AnswerState: ObservableObject {
     func fit() { if column == .list, !listShown { column = .question } }
 
     /// 1列しか出せない幅になったら、いた列を見せる(質問にいるのに、ターミナルだけが見えないように)
-    func narrowed() { if narrow, column != .terminal, moved == moves { talking = false } }
+    func narrowed() { if narrow, column != .terminal, moved == moves { terminal.close() } }
 
     func toList() {
         SwitcherState.closeSearch()
@@ -497,7 +543,7 @@ final class AnswerState: ObservableObject {
 
     /// 出している相手のターミナル(狭い窓で畳んでいれば、出してつながるのを少し待つ)
     func openTerminal() async -> TerminalNSView? {
-        if !talking { talking = true }
+        openTalk()
         fit()
         for i in 0..<30 {
             if let s = partner, let p = pane(of: s), let v = TerminalStore.shared.existing(p.id) as? TerminalNSView,
@@ -524,7 +570,7 @@ final class AnswerState: ObservableObject {
     func toTerminal() {
         guard isOpen, partner != nil else { return }
         SwitcherState.closeSearch()
-        if !talking { talking = true }
+        openTalk()
         fit()
         moves += 1
         ViewerLog.write("talk", to: "answer.jsonl", [:])
@@ -535,8 +581,9 @@ final class AnswerState: ObservableObject {
         // 移る途中(ターミナルがつながるのを待っている)なら、ターミナルにいるのと同じ
         switch moved == moves ? column : .terminal {
         case .terminal: toQuestion()
-        case .question: if listShown { toList() } else { toQuestion() }
-        case .list: break
+        // ターミナルを出したまま質問や一覧に移っていたら、まずターミナルを閉じる
+        case .question: if talking || !listShown { toQuestion() } else { toList() }
+        case .list: terminal.close()
         }
     }
 
@@ -544,7 +591,7 @@ final class AnswerState: ObservableObject {
     func toQuestion(keepTalking: Bool = false) {
         SwitcherState.closeSearch()
         // 見えない質問を、キーで動かさないように
-        if !keepTalking || narrow { talking = false }
+        if !keepTalking || narrow { terminal.close() }
         moved = moves
         column = .question
         if spot == .text || spot == .note { spot = home }
@@ -577,7 +624,7 @@ struct AnswerView: View {
             let w = geo.size.width
             let wide = w >= Self.three, list = wide || (w >= Self.two && !state.talking)
             VStack(spacing: 0) {
-                header(wide: wide)
+                header
                 Divider()
                 HStack(spacing: 0) {
                     if list {
@@ -587,10 +634,11 @@ struct AnswerView: View {
                     if w >= Self.two || !state.talking {
                         AnswerQuestion(narrow: w < Self.two, model: model)
                             .modifier(ColumnFrame(on: state.column == .question))
-                            .frame(width: wide ? max(400, (w - 280) * 0.42) : state.talking ? w * 0.42 : nil)
-                            .frame(maxWidth: wide || state.talking ? nil : .infinity)
+                            .frame(width: !state.talking ? nil : wide ? max(400, (w - 280) * 0.42) : w * 0.42)
+                            .frame(maxWidth: state.talking ? nil : .infinity)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minX }) { state.left = $0 }
                     }
-                    if wide || state.talking {
+                    if state.talking {
                         AnswerTerminal(model: model).frame(maxWidth: .infinity).modifier(ColumnFrame(on: state.column == .terminal))
                     }
                 }
@@ -622,11 +670,11 @@ struct AnswerView: View {
         })
     }
 
-    private func header(wide: Bool) -> some View {
+    private var header: some View {
         HStack(spacing: 10) {
             Text(AnswerText.rest(state.fresh.count + model.waiting.count)).font(.title3.bold())
             Spacer(minLength: 0)
-            if !wide, state.talking || state.partner != nil {
+            if state.talking || state.partner != nil {
                 if state.talking {
                     Button(AnswerText.back) { state.toQuestion() }.help(AnswerText.backHelp)
                 } else {
@@ -729,7 +777,7 @@ private struct AnswerList: View {
         let on = state.picked == id
         return Button { state.pick(id, in: .list) } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(.medium).lineLimit(3)
+                Text(title).fontWeight(.medium).lineLimit(2)
                 if let from, !from.isEmpty { Text(from).font(.callout).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary)).lineLimit(1) }
                 if error { Label("答えが通らなかった", systemImage: "exclamationmark.triangle").font(.callout) }
             }
@@ -748,23 +796,40 @@ private struct AnswerList: View {
 /// 答えた跡(読むだけ。文を選べると、質問の文を押したのと区別がつかない)
 private struct AnsweredList: View {
     let answered: [AnsweredAsk]
+    @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
         if !answered.isEmpty {
-            Text(AnswerText.answered).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
+            DisclosureGroup(isExpanded: $state.answeredOpen) { rows } label: {
+                Text("\(AnswerText.answered)(\(answered.count))").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            // 中の行は、選んだ色の端が切れないように、見出しより外まで使う
+            .padding(.top, 10)
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 2) {
             ForEach(answered) { a in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").fontWeight(.medium)
-                        Spacer(minLength: 0)
-                        Text(ShortTime.text(a.atMs)).font(.callout).fixedSize()
+                let on = state.past?.id == a.id
+                Button { state.read(a) } label: { VStack(alignment: .leading, spacing: 2) {
+                    Text(a.question).lineLimit(2)
+                    HStack(spacing: 4) {
+                        Text(AskLine.answer(a.choice)).lineLimit(1).help(a.choice ?? "")
+                        // 名前が長くても、時刻は隠さない
+                        Text("· \(ShortTime.text(a.atMs))").fixedSize()
+                        // 添えた文があるものだけ。文は、上に載せると出る
+                        if let s = a.said { Image(systemName: "text.bubble").help(s).accessibilityLabel("ひとこと:\(s)") }
                     }
-                    Text(a.question).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    if let s = a.said { Text(s).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                    .font(.callout).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
                 }
-                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 7)
+                .foregroundStyle(on ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help("押すと、質問とほかの選択肢を読み返せる")
                 .accessibilityElement(children: .combine)
             }
         }
@@ -778,6 +843,8 @@ private struct AnswerQuestion: View {
     @ObservedObject private var state = AnswerState.shared
     private enum Field { case text, note }
     @FocusState private var field: Field?
+    /// 質問を出しているところの高さ
+    @State private var height: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -800,6 +867,9 @@ private struct AnswerQuestion: View {
                         .onChange(of: state.tops) { proxy.scrollTo("top", anchor: .top) }
                     }
                     .scrollBounceBehavior(.basedOnSize)
+                    // 画像は、選ぶところも少し見えるくらいまでにする
+                    .environment(\.pictureCap, height * 0.7)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
                     // 別の質問に移ったら、上から見せる
                     .id(a.id)
                 } else if !model.linked {
@@ -841,7 +911,7 @@ private struct AnswerQuestion: View {
 
     private var next: some View {
         Button(AnswerText.next) { state.next() }.buttonStyle(.borderedProminent)
-            .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+            .keyboardShortcut(state.typing ? nil : CommandKey.send.shortcut)
     }
 
     @ViewBuilder private var undo: some View {
@@ -851,12 +921,29 @@ private struct AnswerQuestion: View {
                 Spacer(minLength: 8)
                 Button(AnswerText.undo) { state.undo() }
                     // 書いている途中の ⌘Z は、書いた文を戻すほうに使う
-                    .keyboardShortcut(state.typing || field != nil ? nil : KeyboardShortcut("z"))
+                    .keyboardShortcut(state.typing || field != nil ? nil : CommandKey.undo.shortcut)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         } else {
             Color.clear
+        }
+    }
+
+    /// 答えたものを読み返すときの、選んだものと、ほかの選択肢
+    private func answered(_ r: AnsweredAsk) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(r.full.choices, id: \.key) { c in
+                let mine = c.key == r.key
+                Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
+                    .foregroundStyle(mine ? .primary : .secondary)
+                    .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)
+            }
+            if let s = r.said {
+                Text("あなたのひとこと").font(.callout).foregroundStyle(.secondary).padding(.top, 4)
+                Text(s).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("\(ShortTime.text(r.atMs)) に答えた").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -867,13 +954,18 @@ private struct AnswerQuestion: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(a.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let b = a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let b = a.brief ?? a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let more = a.detail {
+                DisclosureGroup("くわしく", isExpanded: Binding(get: { state.unfolded == a.id }, set: { state.unfolded = $0 ? a.id : nil })) {
+                    NoticeBody(text: more, cwd: model.cwd(of: a)).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if state.stillAsked {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(a.choices.enumerated()), id: \.element.key) { i, c in
                         // 1つずつ別の Picker にする(まとめると、↑↓ で移っただけで選ばれてしまい、いるところの枠も付けられない)
                         Picker(c.label, selection: Binding(get: { d.choice }, set: { draft.wrappedValue.choice = $0; state.go(.choice(i)) })) {
-                            Text("\(i + 1). \(c.label)").tag(String?.some(c.key))
+                            c.shown("\(i + 1). \(c.label)").tag(String?.some(c.key))
                         }
                         .pickerStyle(.radioGroup).labelsHidden().disabled(d.sending)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -899,11 +991,13 @@ private struct AnswerQuestion: View {
                     Spacer(minLength: 0)
                     Button(d.sending ? AnswerText.sending : AnswerText.send) { state.answer() }
                         .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(state.typing ? nil : KeyboardShortcut(.return))
+                        .keyboardShortcut(state.typing ? nil : CommandKey.send.shortcut)
                         .disabled(!AnswerState.ready(a, d))
                         .modifier(SpotRing(on: state.column == .question && state.spot == .send, outside: 3))
                 }
                 .id("send")
+            } else if let r = state.past {
+                answered(r)
             } else if !model.linked {
                 Label(AnswerText.offline, systemImage: "bolt.horizontal.circle").foregroundStyle(.secondary)
             } else {
@@ -959,7 +1053,7 @@ private struct AnswerTerminal: View {
 }
 
 /// 質問のほうのキーを受けるところ。何も書いていないあいだは、ここが受ける
-/// 答えるモードで押した return か space の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
+/// 答えるモードで押した return か space と、ショートカットの一覧を閉じた esc の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
 /// 読む前に通してしまう。シェルをペインに戻すときは、このモードが閉じたあとも続くので、画面の部品には持たせない
 @MainActor
 enum HeldKey {
@@ -1066,32 +1160,34 @@ struct AnswerKeys: NSViewRepresentable {
         /// 扱ったら true
         private func handle(_ event: NSEvent) -> Bool {
             guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
-            let state = AnswerState.shared, code = event.keyCode
+            let state = AnswerState.shared, chars = event.charactersIgnoringModifiers, shift = event.modifierFlags.contains(.shift)
+            let key = AnswerKey(code: event.keyCode, chars: chars, shift: shift)
             // 選んだ文を伸び縮みさせるキーは、奪わない
-            if event.modifierFlags.contains(.shift), (123...126).contains(code) { return false }
+            if key == nil, shift, (123...126).contains(event.keyCode) { return false }
             // 押し続けて、何段も進まないように
-            if [36, 76, 49].contains(code) {
+            if key == .press {
                 if event.isARepeat { return true }
-                HeldKey.hold(code)
+                HeldKey.hold(event.keyCode)
             }
             // 狭い窓でターミナルだけが見えているあいだは、見えない質問を動かさない
             if state.narrow, state.talking {
-                if event.keyCode == 53 { state.toQuestion() }
+                if key == .close { state.toQuestion() }
                 return true
             }
-            switch event.keyCode {
-            case 53: state.close()
-            case 125: state.column == .list ? state.move(1) : state.step(1)
-            case 126: state.column == .list ? state.move(-1) : state.step(-1)
+            switch key {
+            case .close: state.close()
+            case .down: state.column == .list ? state.move(1) : state.step(1)
+            case .up: state.column == .list ? state.move(-1) : state.step(-1)
             // 一覧が出ていなければ、← と → で前後の質問へ
-            case 123: state.listShown ? state.toList() : state.move(-1)
+            case .left: state.listShown ? state.toList() : state.move(-1)
             // 一覧からは、→ か return で質問に入る
-            case 124: if state.column == .list { state.toQuestion(keepTalking: true) } else if !state.listShown { state.move(1) }
-            case 36, 76, 49: state.column == .list ? state.toQuestion(keepTalking: true) : state.press()
-            case 48: state.tab(event.modifierFlags.contains(.shift) ? -1 : 1)
-            default:
-                guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
-                state.choose(n)
+            case .right: if state.column == .list { state.toQuestion(keepTalking: true) } else if !state.listShown { state.move(1) }
+            case .press: state.column == .list ? state.toQuestion(keepTalking: true) : state.press()
+            case .nextStop: state.tab(1)
+            case .previousStop: state.tab(-1)
+            case .detail: state.unfold()
+            case .choose: chars.flatMap { Int($0) }.map(state.choose)
+            case nil: return false
             }
             return true
         }

@@ -16,18 +16,16 @@ final class PaletteState: ObservableObject {
 
     func toggle() { isOpen ? close() : open() }
 
-    /// 開く前にキーを受けていたもの
-    private weak var before: NSResponder?
+    private let keys = KeyReturn()
 
     /// 後ろの画面(答えるモード・看板・ワークスペースの一覧)は閉じずに、上に重ねる。使った操作が、メニューから使ったのと
     /// 同じところで、同じように動くように(⌘P は、移る先を選ぶ画面なので閉じる)
     func open() {
         guard !isOpen else { return }
         SwitcherState.shared.close()
-        let r = window?.firstResponder
-        // 書く欄は、打つあいだだけ窓の共用の欄を借りているので、欄そのものを覚える
-        before = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate as? NSResponder : nil } ?? r
-        Quote.shared.hold()
+        let from = SheetState.shared.isOpen
+        SheetState.shared.close()
+        keys.hold(from: from)
         (query, selected, isOpen) = ("", nil, true)
         SwitcherState.releaseKeys()
     }
@@ -35,19 +33,9 @@ final class PaletteState: ObservableObject {
     func close() {
         guard isOpen else { return }
         (isOpen, query) = (false, "")
-        // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
-        if let v = before as? NSView, let w = v.window, w === window, !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
-        } else if SwitcherState.takesKeys {
-            window?.makeFirstResponder(nil)
-        } else {
-            Workspace.shared.refocus()
-        }
-        before = nil
-        // 選んであった文は、この回に使う分だけ(`run` は、このあとすぐに動かす)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { MainActor.assumeIsolated { if !self.isOpen { Quote.shared.release() } } }
+        // `run` は、このあとすぐに動かす
+        keys.giveBack(keep: 0.5)
     }
-
-    private var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
 
     /// 閉じて、元のところにキーが戻ってから動かす
     func run(_ c: AppCommand, _ openWindow: OpenWindowAction) {
@@ -61,9 +49,50 @@ final class PaletteState: ObservableObject {
     private func whenFocused(_ tries: Int = 10, _ f: @escaping @MainActor () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
             MainActor.assumeIsolated {
-                let w = self.window
+                let w = KeyReturn.window
                 if tries == 0 || !(w?.firstResponder == nil || w?.firstResponder === w) { f() } else { self.whenFocused(tries - 1, f) }
             }
+        }
+    }
+}
+
+/// 窓に重ねて出すあいだ、キーを受けていたものと選んであった文を覚えておき、閉じたら戻す(コマンドパレットとショートカットの一覧)
+@MainActor
+final class KeyReturn {
+    private weak var before: NSResponder?
+    /// 書く欄で選んでいたところ(カーソルの位置)
+    private var selection: NSRange?
+    static var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
+
+    /// `from`:もう片方の重ねたものから、直に移ったか
+    func hold(from other: Bool) {
+        let r = Self.window?.firstResponder
+        // 書く欄は、打つあいだだけ窓の共用の欄を借りているので、欄そのものを覚える
+        let editor = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
+        before = editor?.delegate as? NSResponder ?? r
+        selection = editor?.selectedRange()
+        Quote.shared.hold(keeping: other)
+    }
+
+    /// 作業の窓か、その吹き出しか
+    static func covers(_ w: NSWindow?) -> Bool { w != nil && (w === window || w?.parent === window) }
+
+    /// 閉じたことにしてから呼ぶ。選んであった文は、`keep` 秒だけ残す(選んだ操作が、あとから動くとき)
+    func giveBack(keep: Double) {
+        let window = Self.window
+        // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
+        if let v = before as? NSView, let w = v.window, Self.covers(w), !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
+            // 欄に戻しただけだと、書いた文の全部が選ばれ、続けて打つと消える
+            if let at = selection, let t = w.firstResponder as? NSTextView, t.isFieldEditor, NSMaxRange(at) <= (t.string as NSString).length { t.setSelectedRange(at) }
+        } else if SwitcherState.takesKeys {
+            window?.makeFirstResponder(nil)
+        } else {
+            Workspace.shared.refocus()
+        }
+        (before, selection) = (nil, nil)
+        // 選んであった文は、この回に使う分だけ
+        DispatchQueue.main.asyncAfter(deadline: .now() + keep) {
+            MainActor.assumeIsolated { if !PaletteState.shared.isOpen, !SheetState.shared.isOpen { Quote.shared.release() } }
         }
     }
 }
@@ -119,6 +148,7 @@ struct PaletteOverlay: View {
     // 使えるか・ワークスペースの名前・入り切りの印が変わったら、描き直す
     @ObservedObject private var ws = Workspace.shared
     @ObservedObject private var model = SessionsModel.shared
+    @ObservedObject private var answer = AnswerState.shared
     @Environment(\.openWindow) private var openWindow
 
     struct Section: Identifiable {

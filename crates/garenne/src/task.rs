@@ -127,7 +127,7 @@ pub struct Refused {
 }
 
 /// マージに口を出したものが、何か
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SpokeBy {
     /// 人がしたこと・言ったこと
@@ -225,7 +225,7 @@ pub struct HoldDone {
 }
 
 /// 人への質問の、リードが書いた文。題と本文の頭に出し、事実と選択肢は本体のものを出す
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Worded {
     pub ask: String,
     /// 題(何を決めてほしいか)
@@ -312,7 +312,7 @@ pub struct Answering {
 
 /// 決定(設計の文書の「8. タスクと積み上がる場所」の「決定を残す」)。決めたのはセッション(リードか窓口)で、
 /// 人の決定は画面の入り口からだけ記録する(画面の入り口は、まだ無い)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Decision {
     /// 決定の ID(`d-` に英小文字と数字)
     pub id: String,
@@ -331,7 +331,7 @@ pub struct Decision {
 }
 
 /// プロジェクトの索引の1行(タスクの記録から作り直せる)
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct IndexedDecision {
     pub v: u32,
     pub task: String,
@@ -440,7 +440,7 @@ impl PlannedPr {
 }
 
 /// タスクを作ったときに残すもの
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Created {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -459,7 +459,7 @@ pub struct Created {
     pub by: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 struct Line<E> {
     v: u32,
     at_ms: u64,
@@ -467,7 +467,7 @@ struct Line<E> {
     ev: E,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
     Created(Created),
@@ -745,14 +745,14 @@ impl Tasks {
             bail!("{lead} は、もうタスクを {} つ持っている", held.len());
         }
         if held.is_empty() || held.iter().any(|t| t.lead.as_deref() != Some(lead)) {
-            bail!("{lead} は、開いているタスクのリードでない");
+            bail!("{lead} は、開いているタスクのタスクリードでない");
         }
         let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
         if t.closed {
             bail!("タスク {id} はもう終わっている");
         }
         if let Some(other) = &t.lead {
-            bail!("タスク {id} には、もうリード {other} がいる");
+            bail!("タスク {id} には、もうタスクリード {other} がいる");
         }
         self.record(id, Event::Joined { session: lead.to_string(), lead: true })
     }
@@ -1849,6 +1849,133 @@ pub(crate) fn check_decision(raw: &[u8]) -> Result<(), String> {
     crate::store::check_line::<IndexedDecision>(raw, Some(LINE_VERSION))
 }
 
+/// 1行の形([`crate::records`])
+pub(crate) fn shape() -> crate::records::Form {
+    crate::records::of::<Line<Event>>(LINE_VERSION)
+}
+
+pub(crate) fn decision_shape() -> crate::records::Form {
+    crate::records::of::<IndexedDecision>(LINE_VERSION)
+}
+
+/// 記録から、PR と質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(どの種類の行で変わっても、
+/// 答えと一緒に書いた続きで変わっても、漏らさないように)
+pub(crate) fn facts(
+    id: &str,
+    raw: &[u8],
+    copies: &mut crate::since::Copies,
+    names: &mut BTreeMap<String, String>,
+) -> Result<Vec<crate::since::Fact>> {
+    use crate::flow::RunResult;
+    use crate::since::{Did, Fact, Thing, Within};
+    let mut out = Vec::new();
+    // 前の行までの、段の終わり方・聞いていること(と、人の番か)と、段の名前
+    let mut ran: Vec<(u32, Option<RunResult>)> = Vec::new();
+    let mut asks: Vec<(bool, crate::ask::Ask)> = Vec::new();
+    let mut steps: BTreeMap<(u64, String), String> = BTreeMap::new();
+    let mut rec: Option<TaskRec> = None;
+    for (line, l) in crate::since::rows::<Line<Event>>(&format!("tasks/{id}"), raw, LINE_VERSION, &mut out) {
+        let at_ms = l.at_ms;
+        let Some(t) = rec.as_mut() else {
+            if let Event::Created(c) = l.ev {
+                let (thing, title) = (Thing::Task(id.into()), c.title.clone());
+                let within = Within::Task(id.into());
+                out.push(Fact { line, at_ms, thing, did: Did::TaskStarted, title, note: None, within });
+                rec = Some(from_created(id, at_ms, c));
+                continue;
+            }
+            bail!("{line} 行目が、作る前にある");
+        };
+        if matches!(l.ev, Event::Created(_)) {
+            bail!("{line} 行目で、作り直している");
+        }
+        let prs: BTreeMap<u32, PrState> = t.prs.iter().map(|p| (p.n, p.state)).collect();
+        // 人の番か(リードに任せているあいだと、返事を待つあいだは違う)。だれも動かないので時間がたって人に出したことは、記録に
+        // 無いので分からない
+        let turns = |t: &TaskRec| -> Vec<_> { t.asks().into_iter().map(|a| (t.quiet(&a.id).is_none(), a)).collect() };
+        let answered = t.answers.len();
+        let (done, closed) = (t.done, t.closed);
+        apply(t, at_ms, l.ev);
+        let mut add = |thing, did, title: &str, note| {
+            out.push(Fact { line, at_ms, thing, did, title: title.to_string(), note, within: Within::Task(id.into()) });
+        };
+        if t.done && !done {
+            add(Thing::Task(id.into()), Did::TaskDone, &t.title, None);
+        }
+        if t.closed && !closed {
+            add(Thing::Task(id.into()), Did::TaskClosed, &t.title, t.closed_reason.clone());
+        }
+        for p in &t.prs {
+            let was = prs.get(&p.n).copied().unwrap_or(PrState::NotCreated);
+            let did = match p.state {
+                _ if was == p.state => continue,
+                // 予定に戻すことは無い
+                PrState::NotCreated => continue,
+                PrState::Open => Did::PrOpened,
+                PrState::Merged => Did::PrMerged,
+                PrState::Closed => Did::PrClosed,
+                PrState::Superseded | PrState::Cancelled => Did::PrDropped,
+            };
+            let pr = p.url.clone().unwrap_or_else(|| format!("{id}#{}", p.n));
+            add(Thing::Pr(pr), did, &p.title, None);
+        }
+        for a in &t.answers[answered.min(t.answers.len())..] {
+            let said = a.text.as_ref().unwrap_or(&a.label);
+            add(Thing::Ask(a.ask.clone()), Did::Answered, &a.question, Some(said.clone()));
+        }
+        let now = turns(t);
+        let done = &t.answers[answered.min(t.answers.len())..];
+        for (_, a) in asks.iter().filter(|(_, a)| !now.iter().any(|(_, b)| b.id == a.id)) {
+            if !done.iter().any(|d| d.ask == a.id) {
+                add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
+            }
+        }
+        for (human, a) in &now {
+            // 同じ ID のまま、返事を添えて出し直したものと、リードが人に上げたものも、聞いたとする
+            let did = match (asks.iter().find(|(_, b)| b.id == a.id), human) {
+                (None | Some((false, _)), true) => Did::Asked,
+                (None, false) => Did::AskedAgent,
+                (Some(_), _) => continue,
+            };
+            add(Thing::Ask(a.id.clone()), did, &a.question, None);
+        }
+        // あとから足した種類なので、1行の中では、いちばん後ろに並べる(crate::since の KINDS)
+        // 段は、始まりと終わりだけを出す(途中の、だれに知らせたか・どのプロセスかなどは、段の様子を変えない)
+        let runs: &[crate::flow::StepRun] = t.flow.as_ref().map_or(&[], |f| &f.runs);
+        // ほとんどの行では変わらないので、先に比べる
+        let changed = !runs.iter().map(|r| (r.n, r.result)).eq(ran.iter().copied());
+        for r in runs.iter().filter(|_| changed) {
+            let was = ran.binary_search_by_key(&r.n, |(n, _)| *n).ok().map(|i| ran[i].1);
+            if was == Some(r.result) {
+                continue;
+            }
+            let Some(f) = &t.flow else { continue };
+            let title = steps.entry((f.started_ms, r.step.clone()));
+            let title = title.or_insert_with(|| crate::ask_words::step_name(&f.def, &r.step));
+            let thing = Thing::Step(format!("{id}/{}", r.step));
+            if was.is_none() {
+                add(thing.clone(), Did::StepStarted, title, None);
+            }
+            let did = match r.result {
+                None => continue,
+                Some(RunResult::Passed) => Did::StepPassed,
+                Some(RunResult::Failed) => Did::StepFailed,
+                Some(RunResult::Skipped | RunResult::Waived) => Did::StepSkipped,
+                Some(RunResult::Interrupted | RunResult::Void) => Did::StepCut,
+            };
+            let note = r.note.as_ref().and_then(|n| n.lines().next()).map(String::from);
+            add(thing, did, title, note);
+        }
+        if changed {
+            ran = runs.iter().map(|r| (r.n, r.result)).collect();
+        }
+        asks = now;
+    }
+    names.extend(rec.iter().map(|t| (id.to_string(), t.title.clone())));
+    copies.extend(rec.iter().flat_map(|t| t.answers.iter().map(|a| a.notice(&t.id, &t.title))));
+    Ok(out)
+}
+
 fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
     let Some(buf) = read_repaired(path)? else { return Ok(None) };
     parse(id, path, &buf, |what| eprintln!("garenne: {what}"))
@@ -1957,7 +2084,7 @@ mod tests {
         t.create(&b, created("2")).unwrap();
         // 1つのセッションは1つのタスクにだけ入る
         assert!(t.join(&b, "claude-bbbbbb", false).is_err());
-        t.close(&b, "リードを立てられなかった").unwrap();
+        t.close(&b, "タスクリードを立てられなかった").unwrap();
         assert_eq!(t.used_worktrees(), [PathBuf::from("/w/slot-1")].into());
 
         // 途中で切れた最後の行は捨てて読み直す
@@ -1983,7 +2110,7 @@ mod tests {
         assert_eq!(again.here("claude-bbbbbb", None).unwrap().map(|t| t.id.as_str()), Some(a.as_str()));
         let rb = again.get(&b).unwrap();
         assert!(rb.closed);
-        assert_eq!(rb.closed_reason.as_deref(), Some("リードを立てられなかった"));
+        assert_eq!(rb.closed_reason.as_deref(), Some("タスクリードを立てられなかった"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -2134,7 +2261,7 @@ mod tests {
         t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
         t.discard(&a, "one", to(4)).unwrap();
         t.found_left(&a, "two", vec!["変更: z2".into()], false).unwrap();
-        assert!(ids(&t) == left(5) && quiet(&t, 5), "変わったものは、まずリードが見直す");
+        assert!(ids(&t) == left(5) && quiet(&t, 5), "変わったものは、まずタスクリードが見直す");
         assert_eq!(t.keep(&a, me()).unwrap().discarded, None);
         t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
         assert_eq!(ids(&t), left(6));
@@ -2360,7 +2487,7 @@ mod tests {
             ),
             ("マージを許さなかった", Some("merge"), "flow-1", json!({"choice": "stop"}), true),
             (
-                "窓口が、人の言葉なしでやり直した",
+                "メインエージェントが、人の言葉なしでやり直した",
                 Some("merge"),
                 "flow-1",
                 json!({"choice": "retry", "by": "s-1"}),

@@ -5,8 +5,9 @@ use crate::workflow::Tier;
 use serde::{Deserialize, Serialize};
 
 /// 選んだわけ
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "by", rename_all = "snake_case")]
+#[schemars(extend("x-other" = true))]
 pub enum Why {
     /// 頼んだ側が、エージェントかモデルを名指しした
     Named,
@@ -50,7 +51,7 @@ impl Why {
 }
 
 /// 選んだもの。モデルと effort は、無ければ CLI の既定
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Pick {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -77,7 +78,7 @@ impl Pick {
 }
 
 /// 段を、だれが進めたか(レビューと動かして確かめる段は、流したエージェント。答えを読めなくても残るように、始めるときに書く)
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Made {
     /// 一覧に出るセッション(レビューと動かして確かめる段には無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
