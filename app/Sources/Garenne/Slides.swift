@@ -364,18 +364,19 @@ private struct SlideCard: View {
             HStack(spacing: 8) {
                 Text(SlidesText.stand(slide.stand)).fontWeight(.bold).foregroundStyle(SlidesText.color(slide.stand))
                 if let r = slide.repo { Label(r, systemImage: "folder").foregroundStyle(.secondary) }
-                if let w = slide.work { Text(w).foregroundStyle(.secondary).lineLimit(1).help(w) }
+                if ask == nil, let w = slide.work { Text(w).foregroundStyle(.secondary).lineLimit(1).help(w) }
                 Spacer(minLength: 0)
                 if state.done.contains(slide.id) { Button(SlidesText.unread) { state.putBack() }.fixedSize() }
                 if let s = lead { Button(SlidesText.toLead) { state.close(); model.show(s) }.fixedSize() }
             }
             if ask == nil {
-                Text(slide.title).font(.title.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(slide.title).font(.largeTitle.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 20) {
                     if let ask { AskCard(model: model, ask: ask) } else if slide.ask != nil { Text(SlidesText.answered).foregroundStyle(.secondary) }
-                    ForEach(slide.items, id: \.id) { SlideItemView(item: $0, alone: $0.title == slide.title, detailed: state.detailed) }
+                    // 質問そのものを出していれば、「人に聞いた」だけの行は要らない
+                    ForEach(ask != nil && !state.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: $0.title == slide.title, detailed: state.detailed) }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
@@ -385,7 +386,7 @@ private struct SlideCard: View {
                 hint("→", SlidesText.next)
                 hint("←", SlidesText.previous)
                 Spacer(minLength: 0)
-                Button { state.toggleDetail() } label: { hint("↓", state.detailed ? SlidesText.fewer : SlidesText.events) }.buttonStyle(.plain)
+                Button { state.toggleDetail() } label: { state.detailed ? hint("esc", SlidesText.fewer) : hint("↓", SlidesText.events) }.buttonStyle(.plain)
             }
             .font(.callout)
         }
@@ -441,7 +442,8 @@ private struct SlideItemView: View {
                 if let n = item.events.last?.note { Text(n).lineLimit(3).textSelection(.enabled).padding(.leading, 16) }
             }
         }
-        .font(.body)
+        // 1枚だけを大きく見せる画面なので、一覧より大きい字にする
+        .font(.title3)
     }
 
     /// 起きたことの並び(「開いた → CI が通った」)。続けて同じなら、回数を添える
