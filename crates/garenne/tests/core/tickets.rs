@@ -444,19 +444,17 @@ fn reports_wake_the_desk_without_their_text() {
         ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
     };
 
-    // 続けて送っても、間が空けば、通知は分かれることがある。次の通知が出てよいのは、前の通知のあとに届いたものがあるときだけ
+    // 続けて送っても、間が空けば、通知は分かれることがある。次の通知が出てよいのは、前の通知との間に届いたものがあるときだけ
     let settle = || {
         until(&l, "起こさない", || !wakes().is_empty());
+        let mut woke = wakes()[0]["seq"].as_u64().unwrap();
         loop {
-            let woke = wakes()[0]["seq"].as_u64().unwrap();
-            let after = |n: &Value| n["from"] == imp.as_str() && n["seq"].as_u64().unwrap() > woke;
-            let newer = unread(&l, &desk).iter().any(after);
             hand_over();
             quiet();
-            if wakes().is_empty() {
-                break;
-            }
-            assert!(newer, "同じもので繰り返した: {:?}", wakes());
+            let Some(next) = wakes().first().map(|n| n["seq"].as_u64().unwrap()) else { break };
+            let between = |n: &Value| n["from"] == imp.as_str() && (woke..next).contains(&n["seq"].as_u64().unwrap());
+            assert!(unread(&l, &desk).iter().any(between), "同じもので繰り返した: {:?}", wakes());
+            woke = next;
         }
     };
 
