@@ -94,6 +94,11 @@ FAILURES = {
 }
 
 
+def gone_wrong_outside(text):
+    """通信などの失敗で落ちたか。取り直すと言っている行は、そのあと済んだかもしれないので数えない"""
+    return any(OUTSIDE.search(line) and "retrying in" not in line for line in text.splitlines())
+
+
 def unbuilt(text):
     """nix が、自分のせいで組み立たなかったと言うもの(ほかを待っていて作れなかっただけのものは除く)の名前"""
     lines, out = text.splitlines(), set()
@@ -172,10 +177,11 @@ def read_log(text, conclusion):
     failed = "fail" in log.tests.values()
     unmade = unbuilt(text)
     if conclusion != "success":
-        log.failed_as = "test" if failed else broke[0] if broke else "outside" if OUTSIDE.search(text) else "other"
+        log.failed_as = "test" if failed else broke[0] if broke else "outside" if gone_wrong_outside(text) else "other"
         # nix は、1つ落ちると、並べて流していた別のパッケージを途中で止める。自分が落ちて切れたものは、読めていない
         guilty = red | unmade | ({broke[1]} if broke else set())
-        cut = {p: t for p, t in cut.items() if not (guilty - {p})}
+        # 次の push などで止められたジョブは、切れていて正しい(fetch が残すのは、落ちたテストの見えているものだけ)
+        cut = {p: t for p, t in cut.items() if not (guilty - {p}) and conclusion != "cancelled"}
     if not text.strip():
         log.why = "空"
     elif wrong or cut:
@@ -575,9 +581,11 @@ def fetch(folder, repo, workflow, last):
     """main の直近の回と、そのあいだの PR の回(同じ中身を何度か流しているので、揺れが分かる)のログを取る"""
     (folder / "logs").mkdir(parents=True, exist_ok=True)
     base = f"repos/{repo}/actions/workflows/{workflow}/runs"
+    # 途中で止めた回の中にも、落ち終えたジョブがある。やり直している最中の回にも、前の失敗がある。1度目が動いている回だけを外す
+    ended = lambda r: r["conclusion"] or r.get("run_attempt", 1) > 1  # noqa: E731
     picked, since = [], None
     for r in pages(f"{base}?branch=main&event=push", "workflow_runs"):
-        if r["conclusion"]:
+        if ended(r):
             picked.append(("main", r))
             since = r["created_at"]
         if len(picked) == last:
@@ -587,8 +595,7 @@ def fetch(folder, repo, workflow, last):
         looked += 1
         if since is None or r["created_at"] < since:
             break
-        # 途中で止めた回の中にも、落ち終えたジョブがある。まだ終わっていない回だけを外す
-        if r["conclusion"]:
+        if ended(r):
             picked.append(("pr", r))
     else:
         if looked >= MOST:
@@ -599,12 +606,16 @@ def fetch(folder, repo, workflow, last):
         ends = [datetime.fromisoformat(j[k]) for k in ("started_at", "completed_at") if j.get(k)]
         return (ends[1] - ends[0]).total_seconds() / 60 if len(ends) == 2 else 0
 
+    def stopped(kind, j):
+        """PR で、次の push などで止められたジョブ。落ちたテストがログに見えていれば、その失敗だけは使う"""
+        return j["conclusion"] == "cancelled" and kind == "pr" and lasted(j) < LIMIT_MINUTES
+
     def unsure(kind, j):
         """結果の分からないジョブなら、そのわけ。数えなくてよいものは None"""
         if j["conclusion"] in ("success", "failure", "skipped", "neutral", None):
             known = SYSTEM.match(j["name"]) or APPS.match(j["name"])
             return f"知らないジョブ {j['name']} が落ちた" if j["conclusion"] == "failure" and not known else None
-        if j["conclusion"] == "cancelled" and kind == "pr" and lasted(j) < LIMIT_MINUTES:
+        if stopped(kind, j):
             return None
         return f"{j['name']} が、終わる前に止まった({j['conclusion']})"
 
@@ -613,7 +624,8 @@ def fetch(folder, repo, workflow, last):
         # やり直して通ったジョブの、前の失敗も取る(filter=all)
         listed = pages(f"repos/{repo}/actions/runs/{r['id']}/jobs?filter=all", "jobs")
         done = lambda j: j["conclusion"] in ("success", "failure") and (SYSTEM.match(j["name"]) or APPS.match(j["name"]))  # noqa: E731
-        return [(kind, r, j) for j in listed if done(j) or unsure(kind, j)]
+        read = lambda j: SYSTEM.match(j["name"]) and stopped(kind, j) and j.get("started_at")  # noqa: E731
+        return [(kind, r, j) for j in listed if done(j) or unsure(kind, j) or read(j)]
 
     def take(item):
         kind, r, j = item
@@ -628,6 +640,8 @@ def fetch(folder, repo, workflow, last):
         except subprocess.CalledProcessError as e:
             print(f"ログを取れない({j['id']}): {e.stderr.decode(errors='replace').strip()[:200]}", file=sys.stderr)
             text = ""
+        if stopped(kind, j) and "fail" not in read_log(text, "cancelled").tests.values():
+            return None
         (folder / path).write_text(text)
         m = TESTED.search(text)
         commit = m and m.group(1)
@@ -641,7 +655,7 @@ def fetch(folder, repo, workflow, last):
 
     with ThreadPoolExecutor(12) as pool:
         all_jobs = [j for js in pool.map(jobs, picked) for j in js]
-        runs = list(pool.map(take, all_jobs))
+        runs = [r for r in pool.map(take, all_jobs) if r]
         trees = dict(pool.map(tree, {r["commit"] for r in runs if r.get("commit")}))
     for r in runs:
         r["tree"] = trees.get(r.get("commit"))

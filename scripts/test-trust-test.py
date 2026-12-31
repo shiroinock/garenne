@@ -141,6 +141,15 @@ class Trust(unittest.TestCase):
         retried = "warning: error: unable to download 'https://x': HTTP error 502; retrying in 300 ms\n"
         for text in [own, own + waited, retried + own]:
             self.assertIsNotNone(trust.read_log(text, "failure").why, text)
+        self.assertIsNotNone(trust.read_log(retried, "failure").why)
+        other = trust.read_log(retried + "error: Cannot build '/nix/store/abc-garenne-spec.drv'.\n", "failure")
+        self.assertEqual((other.failed_as, other.why), ("other", None))
+
+    def a_failure_seen_in_an_unreadable_log_is_still_listed(self):
+        whole = ci_log(a="ok", b="FAILED", c="ok")
+        r = measured(("t1", ci_log(a="ok", b="ok", c="ok")), ("t1", whole[: whole.index("test c")]))
+        self.assertEqual([t["test"] for t in r["flaky"]], ["core(tests/core/main.rs)::b"])
+        self.assertEqual((r["numbers"]["flaky_tests"]["value"], r["numbers"]["flaky_tests"]["seen"]), (None, 1))
 
     def a_run_of_unknown_code_makes_the_count_unknown(self):
         good = ("t1", ci_log(a="ok"))
@@ -207,16 +216,22 @@ class Trust(unittest.TestCase):
 
     def fetch_takes_every_finished_job(self):
         """やり直す前の失敗・止めた回の中の失敗・アプリのジョブ・2ページ目を取り落とさない"""
-        pr = [*(ran(100 + n, "success") for n in range(100)), ran(2, "cancelled"), ran(3, None), ran(4, "success", OLD)]
+        again = ran(5, None) | {"run_attempt": 2}
+        pr = [*(ran(100 + n, "success") for n in range(100)), ran(2, "cancelled"), ran(3, None), again, ran(4, "success", OLD)]
         listed = {
             1: [job(11, "success"), job(12, "failure", "apps(mac, iphone)")],
-            2: [job(21, "failure"), job(22, "cancelled", "nix(aarch64-linux)", 39)],
+            2: [job(21, "failure"), job(22, "cancelled", "nix(aarch64-linux)", 39), job(23, "cancelled", minutes=5)],
+            3: [job(31, "failure"), job(32, None)],
+            5: [job(51, "failure"), job(52, None)],
         }
-        r = self.fetched([ran(1, "failure", FIRST)], pr, listed, lambda p: ci_log(a="FAILED" if "/21/" in p else "ok"))
-        self.assertEqual(r["failures"], {"main": {"jobs": 2, "apps": 1}, "pr": {"jobs": 1, "test": 1}})
+        # 止められたジョブは、落ちたテストが見えていれば、切れていても使う
+        cut = ci_log(b="FAILED", c="ok")
+        logs = {"21": ci_log(a="FAILED"), "51": ci_log(a="FAILED"), "23": cut[: cut.index("test c")]}
+        r = self.fetched([ran(1, "failure", FIRST)], pr, listed, lambda p: logs.get(p.split("/")[-2], ci_log(a="ok", b="ok")))
+        self.assertEqual(r["failures"], {"main": {"jobs": 2, "apps": 1}, "pr": {"jobs": 3, "test": 3}})
         n = r["numbers"]
         self.assertEqual((n["main_failed_rate"]["value"], n["main_red_rate"]["value"]), (1, 0))
-        self.assertEqual((n["flaky_tests"]["value"], n["unread_logs"]["value"]), (1, 0))
+        self.assertEqual((n["flaky_tests"]["value"], n["unread_logs"]["value"]), (2, 0))
 
     def what_fetch_cannot_see_is_unknown(self):
         def lost(_):
