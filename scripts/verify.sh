@@ -114,6 +114,16 @@ EOF
   echo "$g"
 }
 
+# タスク $1 の項目 $2(lead・worktree など)。人に見せる文は、言葉も添えるものも変わるので、切り出さずに JSON から取る。無ければ失敗する
+task_field() {
+  "$GARENNE_BIN" task show "$1" --json | python3 -I -c '
+import json, sys
+v = json.load(sys.stdin).get(sys.argv[1])
+if not isinstance(v, str) or not v:
+    sys.exit(f"タスクに {sys.argv[1]} が無い")
+print(v)' "$2"
+}
+
 # 立っている試しの画面の置き場
 running() {
   ps -axo command= | awk -v t="$trials/" -v a="$short/" -v e=/app/Garenne \
@@ -254,8 +264,8 @@ EOF
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
   k="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket add 一覧に絞り込みを足す --human それをやって --cwd "$G/show" --body $'目的:多いときに、見たいものだけを出せるようにする。\n- 題で絞る\n- 状態で絞る\n- 閉じたら、絞り込みは外す\n- 速さは変えない')"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --why 手が空いた)"
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
-  slot="$("$GARENNE_BIN" task show "$t" | sed -n 's/^worktree: //p')"
+  lead="$(task_field "$t" lead)"
+  slot="$(task_field "$t" worktree)"
   export GARENNE_SESSION_ID="$lead"
   "$GARENNE_BIN" task flow start show --task "$t"
   sleep 1
@@ -306,7 +316,7 @@ $G/window.png" > /dev/null
   done
   m="$("$GARENNE_BIN" ticket add 'Docker の試しの続き' --cwd "$G/show")"
   "$GARENNE_BIN" ticket give "$m" --to "$t" --why 同じところを触る
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$(task_field "$t" lead)"
   GARENNE_SESSION_ID="$lead" "$GARENNE_BIN" notify --up --kind report どちらのチケットのことか書いていない報告
   "$GARENNE_BIN" task new --cwd "$G/show" チケット無しで始めたタスク > /dev/null
   echo "看板に出すものを用意した"
@@ -324,7 +334,7 @@ many() {
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
   k="$("$GARENNE_BIN" ticket add '担当 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --human それをやって --why 手が空いた)"
-  lead="$("$GARENNE_BIN" task show "$t" | sed -n 's/^リード: //p')"
+  lead="$(task_field "$t" lead)"
   for n in $(seq 1 25); do
     k="$("$GARENNE_BIN" ticket add "担当 $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
     "$GARENNE_BIN" ticket give "$k" --to "$t" --why 続き > /dev/null

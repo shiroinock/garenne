@@ -175,6 +175,7 @@ pub fn shapes() -> Shapes {
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
+        one("wake-telling.json", "窓口に知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
     ];
     for r in &mut records {

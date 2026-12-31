@@ -2761,18 +2761,16 @@ fn print_flow(t: &garenne::task::TaskRec) {
         println!("  今の段: 役 {}、重さ {}", role.name(), tier.name());
     }
     for r in &f.runs {
-        let what = match r.result {
+        let what = r.on_ci_text().unwrap_or_else(|| match r.result {
             None if f.judging().is_some_and(|(n, _)| n == r.n) => "指摘の判定を待っている",
             None => "動かしている",
-            Some(RunResult::Passed) if !r.on_ci.is_empty() => "手元の分は通った。GitHub でも見る",
             Some(RunResult::Passed) => "通った",
             Some(RunResult::Failed) => "落ちた",
             Some(RunResult::Interrupted) => "途中で止まった",
             Some(RunResult::Void) => "数えない",
-            Some(RunResult::Skipped) if !r.on_ci.is_empty() => "GitHub で見る",
             Some(RunResult::Skipped) => "流さずに通した",
             Some(RunResult::Waived) => "人が進めると決めた",
-        };
+        });
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);

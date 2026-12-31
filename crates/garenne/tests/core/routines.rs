@@ -305,3 +305,67 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     assert!(stats["now"]["spare"].is_object(), "{stats}");
     let _ = std::fs::remove_file(clock);
 }
+
+/// クラウドに頼んだもの・これから頼むものは、手元で待っているものに数えない(#244 の指摘 13)
+#[test]
+fn work_for_the_cloud_does_not_keep_a_spare_routine_from_starting() {
+    let clock = std::env::temp_dir().join(format!("garenne-clock-cloud-{}", std::process::id()));
+    let set = |ms: u64| {
+        let new = clock.with_extension("new");
+        std::fs::write(&new, ms.to_string()).unwrap();
+        std::fs::rename(new, &clock).unwrap();
+    };
+    set(T + 2 * DAY);
+    let l = Launcher::with_env(&[
+        ("GARENNE_ROUTINE_CLOCK", clock.to_str().unwrap()),
+        ("GARENNE_ROUTINE_POLL_MS", "50"),
+        ("GARENNE_USAGE_POLL_MS", "999999999999"),
+        ("GARENNE_CLOUD_POLL_MS", "200"),
+    ]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = repo_with_origin(&dir);
+    git_in(&repo, &["remote", "set-url", "origin", "https://github.com/o/pub.git"]);
+    std::fs::write(dir.join("gh-prs/pub"), "PUBLIC\n").unwrap();
+    let resets = (T + 7 * DAY) / 1000;
+    let script = format!(
+        "#!/bin/sh\nread a; read b; read c\necho '{{\"id\":2,\"result\":{{\"rateLimits\":{{\"primary\":{{\"usedPercent\":5,\"windowDurationMins\":10080,\"resetsAt\":{resets}}}}}}}}}'\nexec sleep 600\n"
+    );
+    let codex = dir.join("core-bin/codex");
+    std::fs::write(codex.with_extension("new"), script).unwrap();
+    std::fs::set_permissions(codex.with_extension("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::rename(codex.with_extension("new"), &codex).unwrap();
+    let conf = dir.join("config/garenne/routines");
+    std::fs::create_dir_all(&conf).unwrap();
+    let text = format!(
+        "title = \"care\"\ngoal = \"直す\"\nwhen = \"FREQ=DAILY;BYHOUR=0,6,12,18\"\nrepo = \"{}\"\n[spare]\nagents = [\"codex\"]\n",
+        repo.display()
+    );
+    std::fs::write(conf.join("care.toml"), text).unwrap();
+    // 1日より前の数字(余りの見込みに要る)
+    let before = serde_json::json!({ "at_ms": T + 2 * DAY, "agent": "codex", "windows": [{ "name": "週", "used": 5, "resets_ms": resets * 1000 }] });
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(l.core.data().join("usage.jsonl")).unwrap();
+    std::io::Write::write_all(&mut f, format!("{before}\n").as_bytes()).unwrap();
+    // 1つは頼んであり、1つはこれから頼む
+    let add = |title: &str| {
+        let args = ["ticket", "add", title, "--place", "anywhere", "--cwd", repo.to_str().unwrap()];
+        let id = ok(&l.cli(&args)).trim().to_string();
+        until(&l, "クラウドに頼む番にならない", || {
+            tickets(&l).iter().any(|t| t["id"] == id.as_str() && t["cloud"].is_object())
+        });
+        id
+    };
+    let sent = add("Alpha");
+    ok(&l.cli(&["ticket", "cloud", &sent, "--sent", "s1", "--branch", "o/x"]));
+    add("Beta");
+
+    ok(&l.cli(&["routine", "on", "care"]));
+    set(T + 5 * DAY);
+    let looked = || {
+        let text = std::fs::read_to_string(l.core.data().join("routines.jsonl")).unwrap();
+        let all = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap());
+        all.filter(|v| v["t"] != "on").collect::<Vec<_>>()
+    };
+    until(&l, "見ない", || !looked().is_empty());
+    assert_eq!(looked()[0]["t"], "wrote", "{}", looked()[0]);
+    let _ = std::fs::remove_file(clock);
+}
