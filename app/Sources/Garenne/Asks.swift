@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
 // 答え待ちの画面(設計の文書(非公開)の「5. 画面」)。ツールバーの「○ 件が人を待っている」から開き、質問に答える・
@@ -8,9 +9,9 @@ extension Ask: Identifiable {
     /// 人が決めることか(そうでなければ、リードか窓口が決めてよい)
     var onlyHuman: Bool { human ?? false || stuck ?? false }
 
-    /// 何についての、誰からのものか
+    /// どこの、何の話か
     @MainActor func source(_ model: SessionsModel) -> String {
-        [task.map { title ?? $0 }, from.map { "\(model.name(of: $0)) から" }].compactMap { $0 }.joined(separator: " · ")
+        AskLine.about(repo: repo, about: about, from: from.map { "\(model.name(of: $0)) から" })
     }
 }
 
@@ -55,9 +56,13 @@ struct AnsweredAsk: Identifiable, Equatable {
     let question: String
     /// 選んだもの(文だけで答えたなら無し)
     let choice: String?
+    /// 選んだもののキー(同じ名前の選択肢があっても、見分けられるように)
+    let key: String
     /// 添えた文
     let said: String?
     let atMs: UInt64
+    /// 答えたときの質問の全部(背景・ほかの選択肢)。あとから読み返せるように
+    let full: Ask
 }
 
 /// ツールバーの、人を待っているものの印。押すと答えるモードを開く。待っているものが無ければ出さない

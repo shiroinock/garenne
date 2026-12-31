@@ -76,6 +76,10 @@ pub(super) async fn tell_desk(
     if !a.from_human() {
         return;
     }
+    // 人の言葉を伝えただけのものは、人が見たとは限らない(エージェントが印を動かせることにもなる)
+    if a.screen || a.by.is_none() {
+        super::questions::touched(core, crate::since::Thing::Ask(a.ask.clone())).await;
+    }
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
     // 窓口が聞いた・窓口が人の言葉を伝えた・リードの代わりに窓口に届いたものは、もう知っている
     if knows == Some(desk.as_str()) || a.by.as_ref() == Some(&desk) {
@@ -287,6 +291,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Conversation { .. }
         | Op::Model { .. }
         | Op::Begun
+        | Op::Since { .. }
         | Op::Subagents { .. }
         | Op::ScreenSocket
         | Op::TaskNew { .. }

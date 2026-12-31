@@ -197,6 +197,30 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<QueueCmd>,
     },
+    /// 人がまだ読んでいない出来事を、同じ PR・チケット・質問ごとに1行にまとめて出す。出しただけでは、読んだことにならない。
+    /// 印を動かせるのは人だけ
+    Since {
+        /// このタスクのものだけを、まとめずに出す
+        #[arg(long, value_name = "タスクの ID")]
+        task: Option<String>,
+        /// 行ごとに、もとの出来事の全部を出す
+        #[arg(long)]
+        open: bool,
+        /// この行を読んだとする(行の終わりに出た名前を、そのまま。いくつでも)。名前を書かなければ、いま出ているものの全部
+        #[arg(long, value_name = "名前", num_args = 0.., conflicts_with_all = ["read_to", "unread_from"])]
+        read: Option<Vec<String>>,
+        /// この行までを、出ている順に、全部読んだとする
+        #[arg(long, value_name = "名前", conflicts_with = "unread_from")]
+        read_to: Option<String>,
+        /// この出来事から後(起きた順)を、読んでいないことにする。出来事の名前は、--open に出る
+        #[arg(long, value_name = "出来事の名前")]
+        unread_from: Option<String>,
+        /// 数だけを出す
+        #[arg(long)]
+        count: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// 記録から、期間ごとの数字を出す(検査とビルド・ワークフローの段・チケットと PR の流れ・人の待ち)。前の同じ長さの期間と並べる
     Stats {
         /// 今までの何日分か
@@ -2167,6 +2191,40 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Decision { cmd } => decision_cmd(&sock, cmd).await,
+        Cmd::Since { task, open, read, read_to, unread_from, count, json } => {
+            use garenne::since::{self, MarkAct, Since};
+            let ask = async |act| -> Result<Since> {
+                let (res, _) = client::request(&sock, Op::Since { act, task: task.clone() }).await?;
+                res.since.context("本体が、読んでいない出来事を返さなかった")
+            };
+            let act = match (read_to, unread_from, read) {
+                (_, Some(key), _) => Some(MarkAct::UnreadFrom { key }),
+                (Some(to), ..) => Some(MarkAct::Rows { names: vec![to], upto: true }),
+                // いま出ているものの全部(頼むあいだに起きたものは、残る)
+                (.., Some(names)) if names.is_empty() => {
+                    Some(MarkAct::Read { keys: ask(None).await?.unread.into_iter().map(|e| e.key).collect() })
+                }
+                (.., Some(names)) => Some(MarkAct::Rows { names, upto: false }),
+                _ => None,
+            };
+            let s = ask(act).await?;
+            if let Some(k) = &s.undo {
+                eprintln!(
+                    "garenne: 読んだとした。戻すなら `garenne since --unread-from {k}`(その出来事から後の全部が、読んでいないことに戻る)"
+                );
+            }
+            if count {
+                s.unknown
+                    .iter()
+                    .for_each(|u| eprintln!("garenne: 読めない記録(数に入っていない): {}", garenne::visible_line(u)));
+                println!("{}", s.unread.len());
+            } else if json {
+                println!("{}", serde_json::to_string_pretty(&s)?);
+            } else {
+                since::print(&s, task.as_deref(), open);
+            }
+            Ok(())
+        }
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
             let list = res.sessions.unwrap_or_default();
