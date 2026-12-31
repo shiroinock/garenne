@@ -1135,6 +1135,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせを置く"), "{said}");
     // どの一覧でも、始まったとは言わない
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    assert!(ok(&l.cli(&["sessions"])).lines().any(|l| l.split_whitespace().any(|w| w == lead)), "{lead}");
     let v = &leads(&l)["tasks"][0];
     assert_eq!((&v["stage"], &v["free"]), (&"spawned".into(), &false.into()), "{v}");
     assert!(ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
@@ -1160,5 +1161,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let lead_of = |t: &str| leads(&l)["tasks"].as_array().unwrap().iter().find(|v| v["task"] == t).unwrap().clone();
     assert!(lead_of(&task)["stage"].is_null());
     assert!(task_json(&l, &task)["lead_stage"].is_null());
+    // scripts/verify.sh は、ここから担当の ID を読む。始まる前も後も、ID だけが入っている
+    assert_eq!(task_json(&l, &task)["lead"], lead);
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }
