@@ -126,8 +126,9 @@ async fn send(sock: &Path, from: Option<String>, op: Op, via: Via) -> Result<(Re
 /// 本体は、ソケットの相手の PID から見つけ、その実行ファイルで比べる(口の版に寄らない。前の版の本体は、新しい頼みを
 /// 読めないので)。止めないのは、ほかのデータの置き場の本体と、口の版が今の garenne より新しい本体(それを止めると、
 /// その版で動いているセッションの頼みが通らなくなるので)。本体を止めても、セッションは持ち手の中で動き続ける
-/// (mod と画面はつなぎ直す)
-pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
+/// (mod と画面はつなぎ直す)。`newer_too` は、人がアプリを前の版に戻すとき(`scripts/app-swap.sh`)だけ:口の版が新しい本体も
+/// 止める(その版で動いているセッションは、立て直すまで本体を呼べない)
+pub async fn restart_stale_server(sock: &Path, data: &Path, newer_too: bool) -> Result<bool> {
     let Some(current) = crate::session::garenne_for_core(data) else { return Ok(false) };
     // 印が自分を指しているときだけ(画面が今のものにできなかったまま、前の印で入れ替えないように)
     let me = std::env::current_exe()?.canonicalize()?;
@@ -136,7 +137,13 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     }
     // 段の中からは立て直せないので、止める前に断る
     garenne_pty::refuse_in_step(sock)?;
-    let Ok(stream) = UnixStream::connect(sock).await else { return Ok(false) };
+    let Ok(stream) = UnixStream::connect(sock).await else {
+        // 本体が落ちたあとに戻すときも、動いているセッションが打つ garenne を、戻した版にそろえる
+        if newer_too {
+            crate::session::relink_session_bins(data, &me)?;
+        }
+        return Ok(false);
+    };
     let cred = stream.peer_cred().context("ソケットの相手を確かめられない")?;
     if cred.uid() != unsafe { libc::getuid() } {
         bail!("ソケットの相手が別のユーザー(uid {})なので止めない: {}", cred.uid(), sock.display());
@@ -156,16 +163,28 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     let exe = exe.map_or_else(|| "場所が分からない".to_string(), |e| e.display().to_string());
     // 口の版とデータの置き場を確かめる。同じ版なら、置き場の違う本体は頼みを断る。版が違えば、断りの文面から本体の
     // 版を読む(読めなければ、版を持つ前の古い本体とする)。違う版の本体は置き場を見ずに断るので、置き場は鍵で見る
-    match request_as(sock, None, Op::ScreenSocket).await {
-        Ok(_) => {}
-        Err(e) => {
+    // 固まっている本体は答えない。前の版に戻すときは、それも止める(ふつうの立て直しでは、答えるのを待つ)
+    let asked = request_as(sock, None, Op::ScreenSocket);
+    let answer = match newer_too {
+        true => tokio::time::timeout(Duration::from_secs(5), asked).await.ok(),
+        false => Some(asked.await),
+    };
+    match answer {
+        Some(Ok(_)) => {}
+        None => {
+            if !core_lock_held(data) {
+                return Ok(false);
+            }
+            eprintln!("garenne: 本体が答えない。終わるのを 45 秒まで待ち、終わらなければ落とす");
+        }
+        Some(Err(e)) => {
             let msg = format!("{e:#}");
             let theirs = msg
                 .split_once("口の版が合わない(本体 ")
                 .and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
             match theirs {
-                // 古い版の本体:置き場は鍵で見る
-                Some(v) if v < proto::VERSION => {
+                // 古い版の本体と、止めてよいと言われた新しい版の本体:置き場は鍵で見る
+                Some(v) if v < proto::VERSION || newer_too => {
                     if !core_lock_held(data) {
                         return Ok(false);
                     }
@@ -186,9 +205,17 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     unsafe { libc::kill(pid, libc::SIGTERM) };
     // 終わるのを 45 秒まで待つ(本体は、受けた頼みが済むのを 30 秒まで待ってから終わる)。終わらなければ諦める(重ねて
     // 立てないように)
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut killed = false;
     while !core_ended(sock, data, pid).await {
         if std::time::Instant::now() >= deadline {
+            // 前の版に戻すときは、終わらない本体を落とす(記録は、途中で落ちても読めるように書いている)
+            if newer_too && !killed && crate::process::process_start(pid as u32) == Some(started) {
+                killed = true;
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                deadline += Duration::from_secs(5);
+                continue;
+            }
             bail!("前の版の本体(PID {pid})が 45 秒で終わらない");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -203,6 +230,15 @@ pub async fn restart_stale_server(sock: &Path, data: &Path) -> Result<bool> {
     // 口の版が合わないと断られるので)
     crate::session::relink_session_bins(data, &me)?;
     Ok(true)
+}
+
+/// 動いている本体が、今の garenne のものか。動いていなければ、それでよい(次に呼ばれたときに、今の garenne で立つ)
+pub async fn runs_current(sock: &Path, data: &Path) -> Result<()> {
+    let current = crate::session::garenne_for_core(data).context("どれが今の garenne かが決まっていない")?;
+    if UnixStream::connect(sock).await.is_err() {
+        return Ok(());
+    }
+    server_runs(sock, &current).await.map_err(|why| anyhow::anyhow!("本体を替えなかった:{why}"))
 }
 
 /// 止めた本体(`pid`)が終わり、口と鍵を手放したか。
