@@ -759,7 +759,7 @@ private struct AnswerList: View {
         let on = state.picked == id
         return Button { state.pick(id, in: .list) } label: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(.medium).lineLimit(3)
+                Text(title).fontWeight(.medium).lineLimit(2)
                 if let from, !from.isEmpty { Text(from).font(.callout).foregroundStyle(on ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary)).lineLimit(1) }
                 if error { Label("答えが通らなかった", systemImage: "exclamationmark.triangle").font(.callout) }
             }
@@ -784,15 +784,14 @@ private struct AnsweredList: View {
             Text(AnswerText.answered).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
             ForEach(answered) { a in
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Label(a.choice ?? "文で答えた", systemImage: "checkmark.circle").fontWeight(.medium)
-                        Spacer(minLength: 0)
-                        Text(ShortTime.text(a.atMs)).font(.callout).fixedSize()
+                    Text(a.question).lineLimit(2)
+                    HStack(spacing: 4) {
+                        Text(AskLine.answered(a.choice, at: ShortTime.text(a.atMs))).lineLimit(1)
+                        // 添えた文があるものだけ。文は、上に載せると出る
+                        if let s = a.said { Image(systemName: "text.bubble").help(s).accessibilityLabel("ひとこと:\(s)") }
                     }
-                    Text(a.question).font(.callout).fixedSize(horizontal: false, vertical: true)
-                    if let s = a.said { Text(s).font(.callout).fixedSize(horizontal: false, vertical: true) }
+                    .font(.callout).foregroundStyle(.secondary)
                 }
-                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 7)
                 .accessibilityElement(children: .combine)

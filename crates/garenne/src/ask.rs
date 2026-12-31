@@ -27,6 +27,12 @@ pub struct Ask {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// どのリポジトリの話か(名前だけ。分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// 何の話か:チケットの題。チケットが無ければ、聞いた側が書いた「止まるもの」。タスクがはじめに受けた仕事の題では代えない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
@@ -363,6 +369,8 @@ impl TaskRec {
             title: Some(self.title.clone()),
             from: None,
             ticket: None,
+            repo: None,
+            about: None,
             question,
             background,
             brief: None,

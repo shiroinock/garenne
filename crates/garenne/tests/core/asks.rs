@@ -288,3 +288,35 @@ fn a_question_says_what_it_holds_up() {
     let o = l.cli_as(Some(&id), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
 }
+
+/// 質問には、リポジトリと、関係するチケットの題が付く。タスクがはじめに受けた仕事の題では代えない
+#[test]
+fn the_header_names_the_ticket_the_question_is_about() {
+    let l = Launcher::new();
+    let repo = l.core.dir.join("shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    ok(&std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&repo).output().unwrap());
+    let ticket = ok(&l.cli(&["ticket", "add", "値段の並べ方", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let id = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
+    let ask = |more: &[&str]| {
+        let base = [
+            "ask",
+            "並びは",
+            "--option",
+            "安い順",
+            "安い順になる",
+            "--option",
+            "名前順",
+            "名前順になる",
+            "--blocks",
+            "一覧の画面",
+        ];
+        let q = ok(&l.cli_as(Some(&id), &[&base[..], more].concat())).trim().to_string();
+        let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
+        (q["repo"].clone(), q["about"].clone())
+    };
+    assert_eq!(ask(&["--ticket", &ticket]), ("shop".into(), "値段の並べ方".into()));
+    // チケットが無ければ、止まるもの
+    assert_eq!(ask(&[]), (serde_json::Value::Null, "一覧の画面".into()));
+}

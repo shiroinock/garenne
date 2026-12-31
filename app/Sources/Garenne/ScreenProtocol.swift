@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 32
+let screenRevision: UInt32 = 33
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -41,6 +41,8 @@ struct AgentUsage: Codable, Equatable, Sendable {
 
 /// 答えを待っていること
 struct Ask: Codable, Equatable, Sendable {
+    /// 何の話か:チケットの題。チケットが無ければ、聞いた側が書いた「止まるもの」。タスクがはじめに受けた仕事の題では代えない
+    var about: String?
     var background: String?
     /// 選ぶ所の上に出す、短い本文。あれば `background` の代わりに出し、案ごとの `effect` は選ぶ所の横に、`detail` は閉じて出す
     /// (`background` には、これらを知らない画面のために、全部が入っている)
@@ -60,6 +62,8 @@ struct Ask: Codable, Equatable, Sendable {
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
     var id: String
     var question: String
+    /// どのリポジトリの話か(名前だけ。分からなければ無し)
+    var repo: String?
     /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
     /// リードも答えられる
     var stuck: Bool?
