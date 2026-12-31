@@ -693,7 +693,15 @@ pub(super) async fn tell_begun(core: &Arc<Core>, lead: &str) {
             continue;
         }
         let body = format!("「{title}」のタスクリードが、最初の頼みを受け取って始まった。");
-        if let Err(e) = super::deliver::core_notify_once(core, &by, body, format!("begun:{lead}:{ticket}")).await {
+        if let Err(e) = super::deliver::core_notify_once(
+            core,
+            &by,
+            crate::proto::Kind::Info,
+            body,
+            format!("begun:{lead}:{ticket}"),
+        )
+        .await
+        {
             eprintln!("garenne: タスクリードが始まったことを {by} に知らせられない: {e:#}");
         }
     }

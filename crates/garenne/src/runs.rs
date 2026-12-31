@@ -4,7 +4,7 @@
 use crate::routine::When;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,9 +14,11 @@ pub type Seen = BTreeMap<String, Looked>;
 /// 前に見たところ
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Looked {
-    /// 最後に見た回の番号(終わった回がまだ無ければ、無し)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub number: Option<u64>,
+    /// 見た中で、いちばん新しい回の番号(回がまだ無ければ 0)
+    pub number: u64,
+    /// `number` までの回のうち、見たときに終わっていなかったもの(終わったら、結果を見る)
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub open: BTreeSet<u64>,
     /// GitHub の結果を最後に読めた時刻(ミリ秒)
     #[serde(default)]
     pub at_ms: u64,
@@ -117,17 +119,27 @@ impl Run {
     }
 }
 
-/// 最後に見た回 `seen` より後の、終わった回を、古い順に。成功しなかったものには、どう終わったかを付ける。
-/// 初めて見るときは、終わった中でいちばん新しい回だけにする(前からある失敗を、まとめて伝えない)。
-/// まだ終わっていない回があれば、そこから先は次に見る(終わる前に通り過ぎて、結果を見落とさないように)
-pub fn fresh(mut runs: Vec<Run>, seen: Option<u64>) -> Vec<(Run, Option<&'static str>)> {
+/// 前に見たところ `last` から後に終わった回を、古い順に。成功しなかったものには、どう終わったかを付ける。
+/// 終わっていない回は `open` に残し、あとの回は待たせない。返す [`Looked`] は、全部を伝え終えたあとのもの(`at_ms` は `now`)。
+/// 初めて見るとき(番号が前より小さくなり、数え直されたときも)は、終わった中でいちばん新しい回だけを見る
+/// (前からある失敗を、まとめて伝えない)
+pub fn fresh(mut runs: Vec<Run>, last: Option<&Looked>, now: u64) -> (Vec<(Run, Option<&'static str>)>, Looked) {
     let done = |r: &Run| r.status == "completed";
     runs.sort_by_key(|r| r.number);
-    let Some(from) = seen.or_else(|| Some(runs.iter().rfind(|r| done(r))?.number.saturating_sub(1))) else {
-        return Vec::new();
+    let newest = runs.last().map(|r| r.number);
+    let last = last.filter(|l| newest.is_none_or(|n| n >= l.number));
+    let first = runs.iter().rfind(|r| done(r)).map(|r| r.number);
+    let new = |r: &Run| match last {
+        Some(l) => r.number > l.number || l.open.contains(&r.number),
+        None => Some(r.number) == first,
     };
-    let new = runs.into_iter().filter(|r| r.number > from).take_while(done);
-    new.map(|r| (r.clone(), r.trouble())).collect()
+    let looked = Looked {
+        number: newest.or(last.map(|l| l.number)).unwrap_or(0),
+        open: runs.iter().filter(|r| !done(r) && (last.is_none() || new(r))).map(|r| r.number).collect(),
+        at_ms: now,
+    };
+    let over = runs.iter().filter(|r| done(r) && new(r)).map(|r| (r.clone(), r.trouble())).collect();
+    (over, looked)
 }
 
 #[cfg(test)]
@@ -139,29 +151,49 @@ mod tests {
         Run { number, database_id: number + 1000, status: status.into(), conclusion: conclusion.into() }
     }
 
-    fn seen(runs: &[Run], from: Option<u64>) -> Vec<(u64, Option<&'static str>)> {
-        fresh(runs.to_vec(), from).into_iter().map(|(r, t)| (r.number, t)).collect()
+    fn at(number: u64, open: &[u64]) -> Looked {
+        Looked { number, open: open.iter().copied().collect(), at_ms: 1 }
+    }
+
+    /// 伝える回(番号と、どう終わったか)と、次に渡す様子
+    fn look(runs: &[Run], last: Option<&Looked>) -> (Vec<(u64, Option<&'static str>)>, Looked) {
+        let (over, next) = fresh(runs.to_vec(), last, 1);
+        (over.into_iter().map(|(r, t)| (r.number, t)).collect(), next)
     }
 
     #[test]
     fn each_run_is_looked_at_once_in_order() {
         let runs = [run(4, "cancelled"), run(3, "success"), run(2, "failure"), run(1, "failure")];
-        assert_eq!(
-            seen(&runs, Some(1)),
-            [(2, Some("失敗した")), (3, None), (4, Some("途中で取り消された"))],
-            "見ていない回を、古い順に"
-        );
-        assert_eq!(seen(&runs, Some(4)), []);
-        assert_eq!(seen(&runs, None), [(4, Some("途中で取り消された"))], "初めては、いちばん新しい回だけ");
-        assert_eq!(seen(&[], None), []);
+        let all = vec![(2, Some("失敗した")), (3, None), (4, Some("途中で取り消された"))];
+        assert_eq!(look(&runs, Some(&at(1, &[]))), (all, at(4, &[])), "見ていない回を、古い順に");
+        assert_eq!(look(&runs, Some(&at(4, &[]))), (vec![], at(4, &[])));
+        assert_eq!(look(&runs, None), (vec![(4, Some("途中で取り消された"))], at(4, &[])), "初めは、新しい回だけ");
+        assert_eq!(look(&[], Some(&at(4, &[]))), (vec![], at(4, &[])));
     }
 
     #[test]
-    fn a_run_that_is_not_over_is_left_for_later() {
-        let runs = [run(5, "failure"), run(4, ""), run(3, "failure")];
-        assert_eq!(seen(&runs, Some(2)), [(3, Some("失敗した"))]);
-        assert_eq!(seen(&runs, Some(3)), []);
-        assert_eq!(seen(&[run(1, "")], None), [], "1つも終わっていない");
+    fn a_run_that_is_not_over_waits_without_holding_others() {
+        let runs = [run(3, "failure"), run(4, ""), run(5, "failure")];
+        let (over, next) = look(&runs, Some(&at(2, &[])));
+        assert_eq!((over, &next), (vec![(3, Some("失敗した")), (5, Some("失敗した"))], &at(5, &[4])));
+        assert_eq!(look(&runs, Some(&next)), (vec![], at(5, &[4])));
+        let runs = [run(3, "failure"), run(4, "failure"), run(5, "failure")];
+        assert_eq!(look(&runs, Some(&next)), (vec![(4, Some("失敗した"))], at(5, &[])));
+    }
+
+    #[test]
+    fn nothing_is_lost_when_nothing_was_over_at_first() {
+        let two = [run(1, "failure"), run(2, "success")];
+        let all = vec![(1, Some("失敗した")), (2, None)];
+        for (first, begun) in [(vec![run(1, "")], at(1, &[1])), (vec![], at(0, &[]))] {
+            assert_eq!(look(&first, None), (vec![], begun.clone()));
+            assert_eq!(look(&two, Some(&begun)), (all.clone(), at(2, &[])));
+        }
+    }
+
+    #[test]
+    fn numbers_that_start_over_are_seen_as_new() {
+        assert_eq!(look(&[run(1, "failure")], Some(&at(120, &[]))), (vec![(1, Some("失敗した"))], at(1, &[])));
     }
 
     #[test]
@@ -169,7 +201,7 @@ mod tests {
         let w = Watched { name: "x".into(), repo: "/r".into(), file: "a.yml".into(), when: morning() };
         let day = 24 * 3600 * 1000;
         let six = w.when.next_after(1_798_000_000_000).unwrap();
-        let at = |at_ms| Looked { number: None, at_ms };
+        let at = |at_ms| Looked { at_ms, ..Looked::default() };
         assert!(w.due(None, six), "見たことが無い");
         assert!(!w.due(Some(&at(six - 1)), six - 1));
         assert!(w.due(Some(&at(six - 1)), six));

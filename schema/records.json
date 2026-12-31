@@ -8240,12 +8240,21 @@
               "number": {
                 "format": "uint64",
                 "minimum": 0,
-                "type": [
-                  "integer",
-                  "null"
-                ]
+                "type": "integer"
+              },
+              "open": {
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
               }
             },
+            "required": [
+              "number"
+            ],
             "type": "object"
           }
         },

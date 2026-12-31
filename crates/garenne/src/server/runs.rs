@@ -5,7 +5,7 @@
 //! 回の番号で決める。
 
 use super::*;
-use crate::runs::{Looked, Seen, Watched, backoff, fresh};
+use crate::runs::{Seen, Watched, backoff, fresh};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -39,7 +39,9 @@ async fn look(core: &Arc<Core>, first: Duration, failing: &mut Failing) -> Resul
         return Ok(());
     }
     // 伝える相手がいなければ、いるようになってから見る
-    let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return Ok(()) };
+    if holder_of(core, crate::session::Role::Desk).await.is_err() {
+        return Ok(());
+    }
     let file = core.data_dir.join("runs-seen.json");
     let mut seen: Seen = match std::fs::read(&file) {
         Ok(b) => serde_json::from_slice(&b).with_context(|| format!("{} が壊れている", file.display()))?,
@@ -52,7 +54,7 @@ async fn look(core: &Arc<Core>, first: Duration, failing: &mut Failing) -> Resul
         if !w.due(seen.get(&key), now) || failing.get(&key).is_some_and(|(_, again)| Instant::now() < *again) {
             continue;
         }
-        match look_at(core, &desk, &w, &key, now, &mut seen, &file).await {
+        match look_at(core, &w, &key, now, &mut seen, &file).await {
             Ok(()) => drop(failing.remove(&key)),
             // 1つを見られなくても、ほかを見る
             Err(e) => {
@@ -69,7 +71,6 @@ async fn look(core: &Arc<Core>, first: Duration, failing: &mut Failing) -> Resul
 
 async fn look_at(
     core: &Arc<Core>,
-    desk: &str,
     w: &Watched,
     key: &str,
     now: u64,
@@ -78,23 +79,28 @@ async fn look_at(
 ) -> Result<()> {
     let (dir, name) = (PathBuf::from(&w.repo), w.file.clone());
     let (at, runs) = tokio::task::spawn_blocking(move || crate::github::scheduled_runs(&dir, &name)).await??;
-    let last = seen.get(key).cloned().unwrap_or_default();
-    let mut number = last.number;
-    for (run, trouble) in fresh(runs, last.number) {
-        if let Some(how) = trouble {
-            let body = format!(
-                "GitHub で決まった時刻に動く「{}」が、{how}:https://{at}/actions/runs/{}\n\
-                 原因を調べて、人に報告する。撮った画像などは早く消えることがあるので、先に取り出す。",
-                w.name, run.database_id
-            );
-            core_notify_as(core, crate::TASK_SENDER, desk.into(), crate::proto::Kind::Report, body, None).await?;
-            // 知らせるたびに書く。あいだで落ちると、もう1度知らせる(知らせ損ねるより、よい)
-            seen.insert(key.into(), Looked { number: Some(run.number), at_ms: last.at_ms });
-            write(seen, file).await?;
-        }
-        number = Some(run.number);
+    let was = seen.get(key).map_or(0, |l| l.at_ms);
+    let (over, next) = fresh(runs, seen.get(key), now);
+    let mut left: Vec<_> = over.into_iter().filter_map(|(r, how)| Some((r, how?))).collect();
+    while !left.is_empty() {
+        let (run, how) = left.remove(0);
+        let url = format!("https://{at}/actions/runs/{}", run.database_id);
+        let body = format!(
+            "GitHub で決まった時刻に動く「{}」が、{how}:{url}\n\
+             原因を調べて、人に報告する。撮った画像などは早く消えることがあるので、先に取り出す。",
+            w.name
+        );
+        // 宛て先は、GitHub の答えを待つあいだに替わることがあるので、ここで見る
+        let desk = holder_of(core, crate::session::Role::Desk).await?;
+        core_notify_once(core, &desk, crate::proto::Kind::Report, body, format!("run {url}")).await?;
+        // 知らせるたびに書く。残りは、終わっていない回と同じに扱い、途中で落ちても次に見る
+        let mut part = next.clone();
+        part.open.extend(left.iter().map(|(r, _)| r.number));
+        part.at_ms = was;
+        seen.insert(key.into(), part);
+        write(seen, file).await?;
     }
-    seen.insert(key.into(), Looked { number, at_ms: now });
+    seen.insert(key.into(), next);
     write(seen, file).await
 }
 
