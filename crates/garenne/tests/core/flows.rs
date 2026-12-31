@@ -1288,7 +1288,8 @@ fn checks_come_from_the_policy() {
     assert_eq!(f["runs"][1]["result"], "skipped");
 }
 
-/// GitHub の振り:PR を1つ持ち、頼まれたことを `gh.calls` に残す。`ci` と `head` のファイルで、CI と PR の head を決める
+/// GitHub の振り:PR を1つ持ち、頼まれたことを `gh.calls` に残す。`ci` と `head` のファイルで、CI と PR の head を決める。
+/// `ci` の終わりに `#UNKNOWN` を付けると、マージできるかを GitHub がまだ調べている(1つのファイルなので、[`swap_ci`] で同時に替わる)
 fn fake_github(l: &Launcher, slot: &Path) -> PathBuf {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let origin = dir.join("origin.git");
@@ -1308,7 +1309,7 @@ case "$1 $2" in
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false}]" || echo '[]';;
 'pr create') while [ -e making ]; do sleep 0.02; done; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; echo https://github.com/me/proj/pull/$(cat no);;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
-'api graphql') [ -p look ] && cat look > /dev/null; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo CLEAN)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$(cat ci)]}}}}]}}}}}";;
+'api graphql') [ -p look ] && cat look > /dev/null; ci=$(cat ci); can=CLEAN; case "$ci" in *'#UNKNOWN') can=UNKNOWN; ci=${ci%'#UNKNOWN'};; esac; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":false,\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo $can)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$ci]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; while [ -e hold ]; do sleep 0.02; done; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
 'api repos/me/proj/issues/2') echo open;;
 'api repos/me/proj/pulls/7') echo "{\"head\":{\"sha\":\"$head\",\"ref\":\"$branch\",\"repo\":{\"full_name\":\"me/proj\"}},\"base\":{\"ref\":\"$(cat base 2>/dev/null || echo main)\",\"repo\":{\"default_branch\":\"main\",\"full_name\":\"me/proj\"}}}";;
@@ -1326,6 +1327,12 @@ fn ci(status: &str, conclusion: &str) -> String {
     format!(
         r#"{{"__typename":"CheckRun","name":"nix","status":"{status}","conclusion":"{conclusion}","isRequired":false}}"#
     )
+}
+
+/// CI の結果とマージできるかを、1度に替える。動いている途中の `gh` は、替える前か後のどちらかだけを読む
+fn swap_ci(dir: &Path, text: &str) {
+    std::fs::write(dir.join("ci.new"), text).unwrap();
+    std::fs::rename(dir.join("ci.new"), dir.join("ci")).unwrap();
 }
 
 const PR_STEPS: &str = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
@@ -2528,12 +2535,11 @@ fn what_a_lead_waits_for_is_recorded() {
     let waits = |on| last("on", on);
     waits(serde_json::json!(["ci"]));
     // CI が通れば、GitHub がマージできるかを調べているあいだも、マージを待っている。まだマージできるとは書かない
-    let gh = std::fs::read_to_string(dir.join("gh")).unwrap();
-    std::fs::write(dir.join("gh"), gh.replace("CLEAN", "UNKNOWN")).unwrap();
-    std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    let passed = ci("COMPLETED", "SUCCESS");
+    swap_ci(&dir, &format!("{passed}#UNKNOWN"));
     waits(serde_json::json!(["merge"]));
     assert!(lines().iter().all(|v| v["t"] != "ready"), "{:?}", lines());
-    std::fs::write(dir.join("gh"), gh).unwrap();
+    swap_ci(&dir, &passed);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while lines().iter().all(|v| v["t"] != "ready") {
         assert!(std::time::Instant::now() < deadline, "マージできると書かない: {:?}", lines());
