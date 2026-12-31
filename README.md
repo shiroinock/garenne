@@ -1411,3 +1411,4 @@ garenne-pty open --id-file ~/.local/state/my.id -- zsh   # ファイルの ID �
 ## ライセンス
 
 [MIT](LICENSE)。同梱する部品は、それぞれのライセンスに従う(端末の描画に使う Ghostty は [MIT](app/ThirdParty/ghostty/LICENSE))。
+<!-- tk-5flfap CI probe -->
