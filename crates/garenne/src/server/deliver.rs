@@ -300,6 +300,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::NotifyRole { .. }
         | Op::NotifyUp { .. }
         | Op::Conversation { .. }
+        | Op::Model { .. }
         | Op::Begun
         | Op::Since { .. }
         | Op::Subagents { .. }

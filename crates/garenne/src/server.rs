@@ -754,6 +754,7 @@ async fn handle_op(
         | Op::RelaunchSession { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
+        | Op::Model { .. }
         | Op::Begun
         | Op::Subagents { .. } => {
             let from = req.from.clone();

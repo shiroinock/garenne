@@ -760,7 +760,7 @@ fn the_last_review_goes_to_the_other_agent_when_it_has_not_seen_the_fix() {
     let step = "id = \"eye\"\nkind = \"review\"\ntier = \"light\"\nother_agent = true\non_fail = \"impl\"\nmax_rounds = 1\n\
                 on_limit = \"pass\"\n[[step]]\nid = \"rev\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\nmax_rounds = 3\n";
     let (id, lead, slot) = task_with(&l, step);
-    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]"#;
+    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "gpt-6-x" }]"#;
     let text = format!("default = \"p\"\n[profile.p]\nlight = {both}\nstandard = {both}\nheavy = {both}\n");
     std::fs::write(l.core.dir.join("config/garenne/profiles.toml"), text).unwrap();
     let flow = |args: &[&str]| ok(&l.cli_as(Some(&lead), &[&["task", "flow"], args, &["--task", &id]].concat()));
@@ -828,6 +828,7 @@ fn answer_verify(l: &Launcher, before: &str, checks: &[(u32, &str, &[&str])]) {
         .collect();
     let out = serde_json::json!({
         "type": "result", "subtype": "success", "is_error": false, "structured_output": { "checks": checks },
+        "modelUsage": { "claude-opus-5-6": { "outputTokens": 5 } },
     });
     let sh = format!(
         "ev=; for a in \"$@\"; do [ \"$ev\" = next ] && ev=$a; [ \"$a\" = --add-dir ] && ev=next; done\n{before}\ncat <<'EOF'\n{out}\nEOF\n"
@@ -873,6 +874,8 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let f = asked(4);
     assert_eq!((&f["status"]["limit"], &f["runs"][3]["result"]), (&false.into(), &"void".into()), "{f}");
     assert_eq!(f["runs"][3]["made"]["pick"]["tier"], "light", "{f}");
+    // 使えない答えでも、実際のモデルは残す
+    assert_eq!(f["runs"][3]["made"]["pick"]["ran"], "claude-opus-5-6", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("a.log を受け取れない: ファイルが無い"), "{f}");
     let got = inbox();
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");
@@ -911,6 +914,9 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    // 答えを読んで分かった実際のモデルも、段の行に出る
+    let shown = ok(&l.cli(&["task", "show", &id]));
+    assert!(shown.lines().any(|l| l.contains("\tver\t") && l.contains("claude-opus-5-6")), "{shown}");
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
     assert_eq!((&f["runs"][5]["result"], &f["runs"][5]["head"]), (&"waived".into(), &head.as_str().into()), "{f}");
 

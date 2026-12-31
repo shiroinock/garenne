@@ -149,6 +149,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         read_only: false,
         skills: None,
         pick: None,
+        model: None,
         environment: None,
     };
     // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
@@ -290,6 +291,7 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
     let (role, sid, version) = (p.role, id.clone(), handed.version);
     let (prev, unassigned) = with_sessions(core, move |s, _| {
         let prev = s.get(&sid).and_then(|r| r.role);
+        s.renew(&sid)?;
         s.set_read_only(&sid, role == Some(session::Role::Review))?;
         s.set_skills(&sid, version)?;
         Ok((prev, s.set_role(&sid, role)?))

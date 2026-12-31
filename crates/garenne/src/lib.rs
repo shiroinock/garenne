@@ -31,6 +31,7 @@ mod leftover;
 pub mod load;
 pub mod mcp;
 pub mod merge;
+pub mod models;
 pub mod monitor;
 pub mod naming;
 pub mod operate;
@@ -147,6 +148,13 @@ pub fn config_dir() -> Option<PathBuf> {
     absolute_env("XDG_CONFIG_HOME")
         .or_else(|| absolute_env("HOME").map(|h| h.join(".config")))
         .map(|d| d.join("garenne"))
+}
+
+/// 呼んだ人の環境 `env` での、人が書く設定の置き場(`config_dir` と同じ決め方)。どちらの変数も `env` に無ければ、自分の環境で決める
+pub fn config_dir_of(env: &std::collections::BTreeMap<String, String>) -> Option<PathBuf> {
+    let dir = |k: &str| env.get(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let theirs = dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|h| h.join(".config")));
+    theirs.map(|d| d.join("garenne")).or_else(config_dir)
 }
 
 /// 人が書く設定のファイルを読む。無ければ None。途中のフォルダも含めて、リンクはあるのに先が無いときは断る

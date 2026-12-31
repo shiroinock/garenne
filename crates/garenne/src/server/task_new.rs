@@ -46,6 +46,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             super::start::check_trust(core, t, &from, None).await?;
         }
     }
+    super::start::check_lead_model(agent, &model, &env)?;
     let rec = make_task(core, Plan { title, body, cwd, base, name, take: None }, &from).await?;
     let id = rec.id.clone();
 

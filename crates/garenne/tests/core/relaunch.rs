@@ -102,6 +102,33 @@ fn a_relaunched_session_keeps_its_id_conversation_role_and_task() {
     assert!(peek.contains("まだ読んでいない"), "{peek}");
 }
 
+/// 実際に使ったモデルを、ターンの終わりの hook と同じ頼みで知らせる
+fn used(l: &Launcher, id: &str, model: &str) {
+    let (v, from) = (garenne::proto::VERSION, Some(id.to_string()));
+    let op = Op::Model { model: model.into() };
+    let r = raw(&l.core.sock(), &Request { v, from, data: None, from_dir: None, via: Default::default(), op });
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+/// 前のプロセスが使ったモデルを、起動し直したものの、実際のモデルとしない(知らせてきてから出す)
+#[test]
+fn a_relaunched_session_does_not_keep_the_model_the_old_process_used() {
+    let l = Launcher::new();
+    let id = ok(&cli(&l, None, &["start", "claude", "--role", "lead", "--model", "opus", "x"])).trim().to_string();
+    ready(&l, &id);
+    let used = |model: &str| used(&l, &id, model);
+    let picked = || view(&l, &id)["picked"].as_str().unwrap().to_string();
+    used("claude-opus-5-6");
+    assert!(picked().contains("opus(実際は claude-opus-5-6)"), "{}", picked());
+    forget(&l, &id);
+    ok(&relaunch(&l, &id));
+    let out = l.out_of("claude", &id);
+    assert!(out.windows(2).any(|w| w == ["--model", "opus"]), "{out:?}");
+    assert!(picked().contains("モデル opus") && !picked().contains("実際は"), "{}", picked());
+    used("claude-opus-5-6");
+    assert!(picked().contains("実際は claude-opus-5-6"), "{}", picked());
+}
+
 #[test]
 fn a_relaunched_session_gets_the_installed_skill_version() {
     let l = Launcher::new();
@@ -291,9 +318,13 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
     // 人が割り込んだままでも、起動し直すと、読んでいない通知をまた知らせる
     ok(&l.cli_as(Some(&id), &["turn", "interrupted"]));
     assert_eq!(view(&l, &id)["status"]["held"], true);
+    // 途中で替えたモデルは、起動し直したものの実際のモデルにしない
+    used(&l, &id, "claude-sonnet-5-6");
+    assert_eq!(view(&l, &id)["picked"], "claude、実際のモデル claude-sonnet-5-6");
     forget(&l, &id);
     ok(&relaunch(&l, &id));
     assert_eq!(view(&l, &id)["status"]["held"], false);
+    assert!(view(&l, &id)["picked"].is_null(), "{}", view(&l, &id));
     let out = l.out_of("claude", &id);
     let has = |k: &str, v: &str| out.windows(2).any(|w| w[0] == k && w[1] == v);
     assert!(has("--resume", &format!("conv-{id}")) && has("--model", "opus"), "{out:?}");

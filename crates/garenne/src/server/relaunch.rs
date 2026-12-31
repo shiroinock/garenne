@@ -220,7 +220,7 @@ pub(super) async fn prepare(
     let cmd = session::argv(&session::Launch {
         id,
         agent: rec.agent,
-        model: pick.and_then(|p| p.model.as_deref()),
+        model: pick.and_then(|p| p.model_arg()),
         effort: pick.and_then(|p| p.effort.as_deref()),
         prompt: None,
         resume: Some(conv),
@@ -291,7 +291,7 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
         stage: None,
         skills,
         conversation: Some(conv.to_string()),
-        ..was.clone()
+        ..was.clone().renewed()
     };
     let recorded = with_sessions(core, move |s, _| {
         let mut rec = rec;
