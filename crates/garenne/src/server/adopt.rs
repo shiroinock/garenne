@@ -194,8 +194,8 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // 引き継いだロールの手順も渡す
     let handed = hand(core, agent, carried_role).await;
-    args.extend(handed.args);
     let hint = handed.note();
+    args.extend(handed.args);
     let (sid, version) = (id.clone(), handed.version);
     if let Err(e) = with_sessions(core, move |s, _| s.set_skills(&sid, version)).await {
         eprintln!("garenne: 渡した skill のバージョンを記録できない({id}): {e:#}");

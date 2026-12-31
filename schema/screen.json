@@ -1388,6 +1388,13 @@
             "null"
           ]
         },
+        "hint": {
+          "description": "できたが、人に伝えること(API の 37 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "format": "uint64",
           "minimum": 0,
@@ -2750,7 +2757,7 @@
           "description": "エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる"
         },
         "old_skills": {
-          "description": "いま使うものより前の skill のバージョンで動いている(画面の API の 36 から)",
+          "description": "いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)",
           "type": "boolean"
         },
         "pane": {
@@ -2780,7 +2787,7 @@
           "type": "boolean"
         },
         "relaunching": {
-          "description": "起動し直している途中(画面の API の 36 から)",
+          "description": "起動し直している途中(画面の API の 37 から)",
           "type": "boolean"
         },
         "role": {

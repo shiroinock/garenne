@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 36
+let screenRevision: UInt32 = 37
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -615,6 +615,8 @@ struct Reply: Codable, Equatable, Sendable {
     /// describe の答え
     var describe: Describe?
     var error: String?
+    /// できたが、人に伝えること(API の 37 から)
+    var hint: String?
     var id: UInt64
     /// monitor の答え
     var monitor: Monitor?
@@ -1286,7 +1288,7 @@ struct SessionView: Codable, Equatable, Sendable {
     var id: String
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     var lastRole: Role?
-    /// いま使うものより前の skill のバージョンで動いている(画面の API の 36 から)
+    /// いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)
     var oldSkills: Bool?
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
@@ -1301,7 +1303,7 @@ struct SessionView: Codable, Equatable, Sendable {
     /// シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、
     /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
     var relaunchable: Bool?
-    /// 起動し直している途中(画面の API の 36 から)
+    /// 起動し直している途中(画面の API の 37 から)
     var relaunching: Bool?
     /// 人が付けた役
     var role: Role?

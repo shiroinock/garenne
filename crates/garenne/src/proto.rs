@@ -608,10 +608,10 @@ pub struct SessionView {
     /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked: Option<String>,
-    /// いま使うものより前の skill のバージョンで動いている(画面の API の 36 から)
+    /// いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub old_skills: bool,
-    /// 起動し直している途中(画面の API の 36 から)
+    /// 起動し直している途中(画面の API の 37 から)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub relaunching: bool,
 }
