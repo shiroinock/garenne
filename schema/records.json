@@ -8237,6 +8237,12 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "id": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
               "number": {
                 "format": "uint64",
                 "minimum": 0,

@@ -16,6 +16,9 @@ pub type Seen = BTreeMap<String, Looked>;
 pub struct Looked {
     /// 見た中で、いちばん新しい回の番号(回がまだ無ければ 0)
     pub number: u64,
+    /// その回の、GitHub 全体での ID(数え直しても、前より大きくなる)
+    #[serde(default)]
+    pub id: u64,
     /// `number` までの回のうち、見たときに終わっていなかったもの(終わったら、結果を見る)
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub open: BTreeSet<u64>,
@@ -126,18 +129,24 @@ impl Run {
 pub fn fresh(mut runs: Vec<Run>, last: Option<&Looked>, now: u64) -> (Vec<(Run, Option<&'static str>)>, Looked) {
     let done = |r: &Run| r.status == "completed";
     runs.sort_by_key(|r| r.number);
-    let newest = runs.last().map(|r| r.number);
-    let last = last.filter(|l| newest.is_none_or(|n| n >= l.number));
+    // 番号が戻ったのに ID が進んでいれば、数え直し。ID も戻っていれば、新しい回が消されただけなので、続きから見る
+    let restarted = |l: &Looked| runs.last().is_some_and(|r| r.number < l.number && r.database_id > l.id);
+    let last = last.filter(|l| !restarted(l));
     let first = runs.iter().rfind(|r| done(r)).map(|r| r.number);
     let new = |r: &Run| match last {
         Some(l) => r.number > l.number || l.open.contains(&r.number),
         None => Some(r.number) == first,
     };
-    let looked = Looked {
-        number: newest.or(last.map(|l| l.number)).unwrap_or(0),
-        open: runs.iter().filter(|r| !done(r) && (last.is_none() || new(r))).map(|r| r.number).collect(),
-        at_ms: now,
-    };
+    let mut open: BTreeSet<u64> =
+        runs.iter().filter(|r| !done(r) && (last.is_none() || new(r))).map(|r| r.number).collect();
+    let mut looked = Looked { at_ms: now, ..last.cloned().unwrap_or_default() };
+    // 待っていた回が一覧に出てこなければ、まだ待つ。一覧のいちばん古い回より前のものは、もう出てこないので、あきらめる
+    let oldest = runs.first().map_or(0, |r| r.number);
+    open.extend(looked.open.iter().filter(|n| **n > oldest && runs.iter().all(|r| r.number != **n)));
+    looked.open = open;
+    if let Some(r) = runs.last().filter(|r| r.number >= looked.number) {
+        (looked.number, looked.id) = (r.number, r.database_id);
+    }
     let over = runs.iter().filter(|r| done(r) && new(r)).map(|r| (r.clone(), r.trouble())).collect();
     (over, looked)
 }
@@ -152,7 +161,12 @@ mod tests {
     }
 
     fn at(number: u64, open: &[u64]) -> Looked {
-        Looked { number, open: open.iter().copied().collect(), at_ms: 1 }
+        Looked {
+            number,
+            id: if number == 0 { 0 } else { number + 1000 },
+            open: open.iter().copied().collect(),
+            at_ms: 1,
+        }
     }
 
     /// 伝える回(番号と、どう終わったか)と、次に渡す様子
@@ -193,7 +207,24 @@ mod tests {
 
     #[test]
     fn numbers_that_start_over_are_seen_as_new() {
-        assert_eq!(look(&[run(1, "failure")], Some(&at(120, &[]))), (vec![(1, Some("失敗した"))], at(1, &[])));
+        let again = Run { database_id: 5000, ..run(1, "failure") };
+        let next = Looked { id: 5000, ..at(1, &[]) };
+        assert_eq!(look(&[again], Some(&at(120, &[118]))), (vec![(1, Some("失敗した"))], next));
+    }
+
+    #[test]
+    fn a_deleted_run_does_not_start_over() {
+        let runs = [run(117, "failure"), run(118, "failure"), run(119, "failure")];
+        let all = vec![(118, Some("失敗した")), (119, Some("失敗した"))];
+        assert_eq!(look(&runs, Some(&at(120, &[118, 119]))), (all, at(120, &[])));
+        assert_eq!(look(&runs, Some(&at(120, &[]))), (vec![], at(120, &[])));
+    }
+
+    #[test]
+    fn a_waited_run_missing_from_the_list_is_kept() {
+        assert_eq!(look(&[], Some(&at(5, &[4]))), (vec![], at(5, &[4])));
+        assert_eq!(look(&[run(3, "success"), run(5, "success")], Some(&at(5, &[4]))), (vec![], at(5, &[4])));
+        assert_eq!(look(&[run(5, "success")], Some(&at(5, &[4]))), (vec![], at(5, &[])), "古くて、もう出てこない");
     }
 
     #[test]
