@@ -90,6 +90,8 @@ const COUNTED: &[&str] = &[
     "disk.jsonl",
     // きつく片付けた前後の量
     "tight.jsonl",
+    // 重い処理を待たせた回数と長さ
+    "disk-wait.jsonl",
     // 読めなければ、手の空いた時間を、立ち上がったところから数える
     "acted.json",
 ];
@@ -118,13 +120,27 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
     // 許しの質問と、そこにだけ付くこと。前の版では質問が見えず、答えられない(許しは出ない)だけで、新しい版に戻れば続きから聞ける。
-    // `asked` の行には、`permit` を書かない
-    ("questions.jsonl", &["asked_permit", "lapsed", "lapse_told", "refreshed", "asked の permit"]),
+    // `asked` の行には、`permit` を書かない。`detail` と、案の `effect` は、前の版では見えないだけ
+    (
+        "questions.jsonl",
+        &[
+            "asked_permit",
+            "lapsed",
+            "lapse_told",
+            "refreshed",
+            "asked の permit",
+            "asked の detail",
+            "asked の choices の effect",
+        ],
+    ),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
+    // 前の版は skill を渡さないだけで、書き換えない。新しい版に戻れば、また渡る
+    ("skills.json", &["*"]),
+    ("preset.json", &["*"]),
     // 読めなければ、窓口の同じ返事を、もう1度書き足させることがあるだけ
     ("ask-stops.jsonl", &["*"]),
 ];
@@ -151,18 +167,23 @@ pub fn shapes() -> Shapes {
         one("inbox.jsonl", "知らせ", Skip, crate::store::shape()),
         one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
         one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
-        one("waits.jsonl", "リードの待ち", Skip, crate::waits::shape()),
-        one("ask-stops.jsonl", "窓口の返事を見た結果", Skip, crate::ask_stop::shape()),
-        one("starts.jsonl", "リードを始めた記録", Skip, crate::room::shape()),
+        one("waits.jsonl", "タスクリードの待ち", Skip, crate::waits::shape()),
+        one("ask-stops.jsonl", "メインエージェントの返事を見た結果", Skip, crate::ask_stop::shape()),
+        one("starts.jsonl", "タスクリードを始めた記録", Skip, crate::room::shape()),
         one("subagents.jsonl", "副エージェント", Skip, crate::subagents::shape()),
         one("usage.jsonl", "使用量", Skip, crate::usage::shape()),
         one("scope.jsonl", "任せる範囲の表", Careful, crate::scope::shape()),
         one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
+        one("skills.json", "インストールした skill のバージョン", Careful, crate::skills::shape()),
+        one("preset.json", "インストールした skill の一覧", Careful, crate::skills::preset_shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
+        one("read.json", "人が読んだ所", Halt, crate::since::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
+        one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
+        one("runs-seen.json", "決まった時刻に動くワークフローの、最後に見た回", Halt, of::<crate::runs::Seen>(0)),
     ];
     for r in &mut records {
         r.rewritten = r.name.ends_with(".json");
@@ -222,6 +243,12 @@ pub struct Answer {
 
 /// `new` の版が書いたものを、`old` の版が読むと何が起きるか
 pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
+    compare_toward(old, new, false)
+}
+
+/// `new` の版が書いたものを、`to` の版が読むと何が起きるか。`ahead` なら、`to` は新しい版:いまの版が書かない記録と欄は、
+/// `to` が足したもので、無い前提で読めるように作ってあるので、言わない
+fn compare_toward(old: &Shapes, new: &Shapes, ahead: bool) -> Answer {
     let (mut verdict, mut notes) = (Verdict::Clean, Vec::new());
     let mut add = |v: Verdict, note: String| {
         verdict = verdict.max(v);
@@ -276,14 +303,14 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
             };
             add(v, format!("{}:前の版が使わない欄や値がある({}){what}", n.label, few(&d.lost)));
         }
-        if !d.gone.is_empty() {
+        if !d.gone.is_empty() && !ahead {
             let light = o.on_unknown == OnUnknown::Skip && d.gone.iter().all(|g| is_light(n, g));
             let v = if light { Verdict::Hides } else { Verdict::Loses };
             let at = few(&d.gone);
             add(v, format!("{}:いまの版がもう書かない欄がある({at})。前の版は、無いものとして読む", n.label));
         }
     }
-    for o in old.records.iter().filter(|o| new.records.iter().all(|n| n.name != o.name)) {
+    for o in old.records.iter().filter(|o| !ahead && new.records.iter().all(|n| n.name != o.name)) {
         let note = format!("{}:いまの版は、もう書いていない。前の版は、入れ替えたときの古い中身から続ける", o.label);
         add(Verdict::Loses, note);
     }
@@ -291,9 +318,9 @@ pub fn compare(old: &Shapes, new: &Shapes) -> Answer {
 }
 
 /// 前の版の garenne に記録の形を聞いて、比べる
-pub fn ask(old: &Path) -> Answer {
+pub fn ask(old: &Path, ahead: bool) -> Answer {
     match shapes_of(old) {
-        Ok(s) => compare(&s, &shapes()),
+        Ok(s) => compare_toward(&s, &shapes(), ahead),
         Err(e) => Answer { verdict: Verdict::Unknown, notes: vec![format!("{e:#}")] },
     }
 }
@@ -307,17 +334,20 @@ fn shapes_of(garenne: &Path) -> Result<Shapes> {
     serde_json::from_slice(&out.stdout).context("前の版の出した形が読めない")
 }
 
-pub fn print(a: &Answer) {
+pub fn print(a: &Answer, ahead: bool) {
     println!(
         "{}",
         match a.verdict {
+            Verdict::Clean | Verdict::Hides if ahead => "新しい版に進める",
+            Verdict::Unknown if ahead => "新しい版に進めるか、分からない",
+            Verdict::Loses if ahead => "新しい版に進むと、失うものがある",
             Verdict::Clean => "前の版に戻せる",
             Verdict::Hides => "前の版に戻せる。戻しているあいだ、見えなくなるものがある(新しい版に戻れば、また見える)",
             Verdict::Unknown => "前の版に戻せるか、分からない",
             Verdict::Loses => "前の版に戻すと、失うものがある",
         }
     );
-    a.notes.iter().for_each(|n| println!("- {n}"));
+    a.notes.iter().for_each(|n| println!("- {}", if ahead { n.replace("前の版", "その版") } else { n.clone() }));
 }
 
 /// 比べて出た所 `at`(`種類 の 欄 の …`)が、知らないまま進めても困らないものか([`LIGHT`])
@@ -932,6 +962,33 @@ mod tests {
         assert_eq!(gone::<One<u32>, Had>(), Vec::<String>::new());
         // 種類が減るのは困らない。種類の中の欄(v2 の made の new)が減るのは言う
         assert_eq!(gone::<v2::Line, v1::Line>(), ["made の new"]);
+    }
+
+    /// 新しい版に進むときは、その版が足した欄と記録を言わない。いまの版が書くものを読めないときと、口の版は言う
+    #[test]
+    fn going_ahead_asks_only_what_is_written() {
+        let now = shapes();
+        let ahead = |change: &dyn Fn(&mut Shapes)| {
+            let mut to = now.clone();
+            change(&mut to);
+            compare_toward(&to, &now, true).verdict
+        };
+        let ticket = |s: &mut Shapes| s.records.iter().position(|r| r.name == "tickets.jsonl").unwrap();
+        assert_eq!(
+            ahead(&|s| {
+                let i = ticket(s);
+                s.records[i].reads["properties"]["added"] = json!({"type": "string"});
+                let more = Shape { name: "added.jsonl".into(), ..s.records[0].clone() };
+                s.records.push(more);
+            }),
+            Verdict::Clean
+        );
+        let lacks = |s: &mut Shapes| {
+            let i = ticket(s);
+            s.records[i].reads["oneOf"].as_array_mut().unwrap().pop();
+        };
+        assert_eq!(ahead(&lacks), Verdict::Loses);
+        assert_eq!(ahead(&|s| s.holder += 1), Verdict::Loses);
     }
 
     /// 知らない値を「分からない」と読む版には、値が増えても困らない

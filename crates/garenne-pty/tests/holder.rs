@@ -520,9 +520,18 @@ fn slow_reader_catches_up_without_gaps() {
     let (res, mut r) = send(&h.sock, proto::VERSION, Op::Attach { id, cols: 80, rows: 24, follow: false });
     assert!(res.ok);
     std::thread::sleep(Duration::from_millis(800));
-    let got = read_until(&mut r, "line-1999");
-    for i in [0, 500, 1000, 1500, 1999] {
-        assert!(got.contains(&format!("line-{i}\r\n")), "line-{i} が抜けた");
+    // macOS は、garenne-pty が PTY を読むのが遅れて満ちると、改行を `\r\r\n` と1文字多く出す(garenne を通さなくても起きる)ので、
+    // `\r` は見ない
+    let mut got = read_until(&mut r, "line-1999");
+    while !got.ends_with('\n') {
+        let (kind, more) = read_frame(&mut r).expect("最後の改行の前に切れた");
+        assert_eq!(kind, proto::OUT_DATA);
+        got += &String::from_utf8_lossy(&more);
+    }
+    let got = got.replace('\r', "");
+    let mut lines = got.lines().skip_while(|l| !l.starts_with("line-"));
+    for i in 0..2000 {
+        assert_eq!(lines.next(), Some(format!("line-{i}").as_str()), "抜けたか、並びが違う");
     }
 }
 
@@ -671,11 +680,11 @@ fn exited_sessions_are_pruned_without_new_spawns() {
     loop {
         let ss = list(&h.sock);
         let alive = ss.iter().filter(|s| s.exit.is_none()).count();
-        if alive == 0 {
-            assert!(ss.len() <= 16, "{} 残った", ss.len());
+        // 片付けるのは、終わったと分かってから、残りの出力を読み終えたあと
+        if alive == 0 && ss.len() <= 16 {
             break;
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "動いているもの {alive}・全部で {} 残った", ss.len());
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = ids;

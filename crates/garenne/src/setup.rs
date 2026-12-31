@@ -513,7 +513,7 @@ mod tests {
             out += &format!("{}. {}\n", i + 1, s.how.trim().replace('\n', "\n   ").replace("\n   \n", "\n\n"));
         }
         out += &format!(
-            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
+            "\n## 片付け\n\n設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、メインエージェントにも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、\
              `garenne setup keep {0} \"<わけ>\"` で、残すと書いておく。\n\n1. {1}\n",
             f.id,
             f.by_hand.clone().unwrap_or_else(|| format!(
@@ -591,13 +591,15 @@ mod tests {
     }
 
     /// 設定のフォルダから読むもののうち、人の好みを書くだけのもの(外に作るものは無く、消せば既定に戻る)
-    const PLAIN: [&str; 9] = [
+    const PLAIN: [&str; 11] = [
+        "cloud.toml",
         "disk.toml",
         "merge.toml",
         "policy.toml",
         "profiles.toml",
         "queue.toml",
         "routines",
+        "runs.toml",
         "scope.toml",
         "tickets.toml",
         "workflows",

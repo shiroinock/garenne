@@ -44,6 +44,7 @@ pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_AL
 /// 試験で garenne を立てる、ただ1つの入口。試験を流した人の環境(鍵が入っていることがある)と設定を渡さないように、環境を
 /// 空にして、要るものだけを入れる
 pub fn garenne() -> Command {
+    pause();
     clean(env!("CARGO_BIN_EXE_garenne"))
 }
 
@@ -59,7 +60,24 @@ pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// 遅い機械の代わりに、garenne を立てる前と、終わったあとに待つ(長さは `GARENNE_TEST_SLOW_MS`。ふだんは待たない)。速さに頼った
+/// テストを見つけるのに使う
+fn pause() {
+    static MS: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(0, |v| v.parse().unwrap()));
+    std::thread::sleep(Duration::from_millis(*MS));
+}
+
+struct PauseAfter;
+
+impl Drop for PauseAfter {
+    fn drop(&mut self) {
+        pause();
+    }
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
+    let _after = PauseAfter;
     let mut c = garenne();
     c.args(args)
         .envs(LOCAL_GIT)
@@ -68,9 +86,11 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_WINDOWS_POLL_MS", "0")
         .env("GARENNE_REVERTS_POLL_MS", "0")
+        .env("GARENNE_RUNS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_DISK_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .env("GARENNE_LEFTOVER_POLL_MS", "0")
         .env("GARENNE_TRIALS", dir.join("garenne/trials"))
         .env_remove("GARENNE_SESSION_ID");
@@ -95,9 +115,11 @@ pub fn spawn_core(dir: &Path) -> Child {
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_WINDOWS_POLL_MS", "0")
         .env("GARENNE_REVERTS_POLL_MS", "0")
+        .env("GARENNE_RUNS_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_DISK_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .env("GARENNE_LEFTOVER_POLL_MS", "0")
         .env("GARENNE_TRIALS", dir.join("garenne/trials"))
         .stderr(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("log")).unwrap())
@@ -240,10 +262,14 @@ impl Launcher {
                      printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\nENV CLAUDE_CODE_TMPDIR=%s\\n' \
                      \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" \"$CLAUDE_CODE_TMPDIR\" >> \"$out.$$\"\n\
                      cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
-                     if [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
+                     if [ -e '{hook}' ]; then garenne codex hook user-prompt-submit < /dev/null; for f in '{hook}'*; do garenne codex hook permission-request < \"$f\"; done; : > '{done}'; elif [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne turn begun; garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
                      case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
                     dir.join(format!("{name}.out")).display(),
-                    auth = dir.join("auth.sh").display()
+                    auth = dir.join("auth.sh").display(),
+                    // Codex の PermissionRequest の hook の入力。あれば、状態は hook に送らせる
+                    // (続けて送るものは、名前のうしろに番号を付けて並べる)。送り終えたら、印のファイルを置く
+                    hook = dir.join("permission.json").display(),
+                    done = dir.join("hooks-sent").display()
                 ),
             );
         }
@@ -263,12 +289,14 @@ impl Launcher {
             );
         }
         // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す。
-        // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる
+        // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる。
+        // `gh api --hostname=<所> repos/<持ち主>/<名前>` には、リポジトリの番号(gh-prs/<名前>.id。無ければ、名前ごとに決まる数)も付けて返す
         std::fs::create_dir(dir.join("gh-prs")).unwrap();
         exe(
             &dir.join("gh"),
             format!(
-                "#!/bin/sh\nf='{}'/\"$(basename -- \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\ncat \"$f\"\n",
+                "#!/bin/sh\nf='{}'/\"$(basename -- \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\n\
+                 case \"$1 $3\" in 'api repos/'*) if [ -f \"$f.id\" ]; then cat \"$f.id\"; else printf %s \"$3\" | cksum | cut -d' ' -f1; fi | tr '\\n' ' ';; esac\ncat \"$f\"\n",
                 dir.join("gh-prs").display()
             ),
         );
@@ -284,10 +312,14 @@ impl Launcher {
         // 報告が届いたことを窓口に知らせるのは、それを確かめる試験だけにする(ほかの試験の、知らせの数を変えないように)
         cmd.env("GARENNE_REPORT_WAKE_MS", "3600000");
         // 使用量を聞くのも、それを確かめる試験だけにする
-        cmd.env("GARENNE_USAGE_POLL_MS", "0").env("GARENNE_WINDOWS_POLL_MS", "0").env("GARENNE_REVERTS_POLL_MS", "0");
+        cmd.env("GARENNE_USAGE_POLL_MS", "0")
+            .env("GARENNE_WINDOWS_POLL_MS", "0")
+            .env("GARENNE_REVERTS_POLL_MS", "0")
+            .env("GARENNE_RUNS_POLL_MS", "0");
         cmd.env("GARENNE_ROOM_POLL_MS", "0");
         cmd.env("GARENNE_WAITS_POLL_MS", "0");
         cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
+        cmd.env("GARENNE_CLOUD_POLL_MS", "0");
         cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
@@ -339,9 +371,11 @@ impl Launcher {
             cmd.env("GARENNE_USAGE_POLL_MS", "0")
                 .env("GARENNE_WINDOWS_POLL_MS", "0")
                 .env("GARENNE_REVERTS_POLL_MS", "0")
+                .env("GARENNE_RUNS_POLL_MS", "0")
                 .env("GARENNE_ROOM_POLL_MS", "0")
                 .env("GARENNE_WAITS_POLL_MS", "0");
             cmd.env("GARENNE_LOAD_POLL_MS", "0").env("GARENNE_DISK_POLL_MS", "0").env("GARENNE_NAMES_POLL_MS", "0");
+            cmd.env("GARENNE_CLOUD_POLL_MS", "0");
             cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
             cmd.envs(env.iter().copied());
             Self::serve(cmd, &self.core.dir)
@@ -374,6 +408,7 @@ impl Launcher {
     }
 
     fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
+        let _after = PauseAfter;
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = garenne();
@@ -548,6 +583,12 @@ pub fn raw<T: serde::Serialize>(sock: &Path, req: &T) -> serde_json::Value {
 
 pub fn task_json(l: &Launcher, id: &str) -> serde_json::Value {
     serde_json::from_slice(&ok(&l.cli(&["task", "show", id, "--json"])).into_bytes()).unwrap()
+}
+
+/// 実行ファイルを写す。自分で写すと、並んで立った別のテストの子が、書き込み用に開いたものを受け継いでいるあいだ、起こせない
+/// (Text file busy)ので、別のプロセスに写させる
+pub fn copy_exe(from: &Path, to: &Path) {
+    assert!(Command::new("cp").arg(from).arg(to).status().unwrap().success());
 }
 
 pub fn git_in(dir: &Path, args: &[&str]) -> String {

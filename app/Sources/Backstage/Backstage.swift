@@ -49,6 +49,16 @@ public enum Backstage {
         holdDrags()
     }
 
+    /// 音を止める部品(Hush)が読み込まれているか
+    public nonisolated static var isHushed: Bool { dlsym(UnsafeMutableRawPointer(bitPattern: -2), "garenne_hush") != nil }
+
+    /// 裏で動かすのに部品が無ければ、窓を作る前に終わる(人の Mac で警告音を鳴らさないように)
+    public static func needHush() {
+        guard isOn, !isHushed else { return }
+        FileHandle.standardError.write(Data("BACKSTAGE 音を止める部品が無いので動かさない。scripts/verify.sh app で動かす\n".utf8))
+        exit(1)
+    }
+
     /// 引き始めを受け取る、試しの側の口。無ければ、引き始めは止めるだけにする
     public static var onDrag: (([NSDraggingItem], any NSDraggingSource) -> NSDraggingSession)?
     /// 最後に通った、引き始めの入り口の名前
@@ -235,9 +245,8 @@ public enum Backstage {
         drop(NSCursor.self, "push")
         drop(NSCursor.self, "pop")
         drop(object_getClass(NSCursor.self)!, "pop")
+        // 警告音(NSBeep)は、ここでは止めない(NSWindow・NSMenu など、鳴らす所が多くて漏れる)。Hush が、どこから鳴らしても止める
         drop(NSSound.self, "play")
-        // 受け手のいないキーで鳴る音
-        drop(NSResponder.self, "noResponderFor:")
     }
 
     /// 何もしない(値を返すものは 0・false・nil を返す)

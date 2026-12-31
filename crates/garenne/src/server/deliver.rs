@@ -9,7 +9,7 @@ pub(super) async fn contact(core: &Arc<Core>, t: &crate::task::TaskRec) -> Optio
     }
     let desk = holder_of(core, crate::session::Role::Desk).await.ok();
     if desk.is_none() {
-        eprintln!("garenne: タスク {} のことを知らせる先(リードか窓口)が無い", t.id);
+        eprintln!("garenne: タスク {} のことを知らせる先(タスクリードかメインエージェント)が無い", t.id);
     }
     desk
 }
@@ -39,7 +39,23 @@ pub(super) async fn tell_once(
     body: String,
     once: String,
 ) -> bool {
-    let kind = crate::proto::Kind::Info;
+    match core_notify_once(core, to, crate::proto::Kind::Info, body, once).await {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
+            false
+        }
+    }
+}
+
+/// 本体から、印 `once` を付けて知らせを置く(同じ印のものがもう届いていれば、重ねない)
+pub(super) async fn core_notify_once(
+    core: &Arc<Core>,
+    to: &str,
+    kind: crate::proto::Kind,
+    body: String,
+    once: String,
+) -> Result<()> {
     let op = Op::Notify { to: to.into(), kind, body, answer: None, ticket: None, about: None, once: Some(once) };
     let req = Request {
         v: proto::VERSION,
@@ -50,13 +66,7 @@ pub(super) async fn tell_once(
         op,
     };
     let c = core.clone();
-    match tokio::task::spawn_blocking(move || answer(&c, req)).await.map_err(Into::into).flatten() {
-        Ok(_) => true,
-        Err(e) => {
-            eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
-            false
-        }
-    }
+    tokio::task::spawn_blocking(move || answer(&c, req)).await?.map(drop)
 }
 
 /// 窓口でないところが聞いたことに人が答えたのを、窓口にも知らせる。`knows` は、答えがもう届いているセッション。
@@ -71,6 +81,10 @@ pub(super) async fn tell_desk(
     if !a.from_human() {
         return;
     }
+    // 人の言葉を伝えただけのものは、人が見たとは限らない(エージェントが印を動かせることにもなる)
+    if a.screen || a.by.is_none() {
+        super::questions::touched(core, crate::since::Thing::Ask(a.ask.clone())).await;
+    }
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
     // 窓口が聞いた・窓口が人の言葉を伝えた・リードの代わりに窓口に届いたものは、もう知っている
     if knows == Some(desk.as_str()) || a.by.as_ref() == Some(&desk) {
@@ -83,7 +97,7 @@ pub(super) async fn tell_desk(
             let _ = core.changed.send(status);
             core.touch();
         }
-        Err(e) => eprintln!("garenne: {} に人が答えたことを窓口に知らせられない: {e:#}", a.ask),
+        Err(e) => eprintln!("garenne: {} に人が答えたことをメインエージェントに知らせられない: {e:#}", a.ask),
     }
 }
 
@@ -120,7 +134,7 @@ pub(super) async fn notify_from(
     ticket: Option<String>,
 ) -> Result<Response> {
     let (about, ticket, hint) = super::tickets::link_notice(core, &from, kind, ticket).await?;
-    let c = core.clone();
+    let (c, dest) = (core.clone(), to.clone());
     let req = Request {
         v,
         from,
@@ -130,7 +144,8 @@ pub(super) async fn notify_from(
         op: Op::Notify { to, kind, body, answer: None, ticket: ticket.clone(), about, once: None },
     };
     let res = tokio::task::spawn_blocking(move || answer(&c, req)).await??;
-    Ok(Response { ticket, hint, ..res })
+    let stage = super::tickets::stage_of(core, Some(&dest)).await;
+    Ok(Response { ticket, hint, stage, ..res })
 }
 
 /// タスクのリードが、今もリードの役で動いていれば、その ID
@@ -170,7 +185,7 @@ pub(super) async fn up_from(core: &Arc<Core>, me: &str, task: Option<crate::task
     {
         return Ok(l);
     }
-    holder_of(core, crate::session::Role::Desk).await.context("上に送る先(リードか窓口)が無い")
+    holder_of(core, crate::session::Role::Desk).await.context("上に送る先(タスクリードかメインエージェント)が無い")
 }
 
 pub(super) fn need_from(from: &Option<String>, what: &str) -> Result<String> {
@@ -279,6 +294,8 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::NotifyRole { .. }
         | Op::NotifyUp { .. }
         | Op::Conversation { .. }
+        | Op::Begun
+        | Op::Since { .. }
         | Op::Subagents { .. }
         | Op::ScreenSocket
         | Op::TaskNew { .. }

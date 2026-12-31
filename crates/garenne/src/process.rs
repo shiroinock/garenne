@@ -532,6 +532,12 @@ pub(crate) mod tests {
     use std::process::{Child, Command};
     use std::time::Duration;
 
+    /// 実行ファイルを写す。自分で写すと、並んで立った別のテストの子が、書き込み用に開いたものを受け継いでいるあいだ、起こせない
+    /// (Text file busy)ので、別のプロセスに写させる
+    pub fn copy_exe(from: &std::path::Path, to: &std::path::Path) {
+        assert!(std::process::Command::new("cp").arg(from).arg(to).status().unwrap().success());
+    }
+
     /// 試しに動かしておくもの。手を放すと、止めて回収する(途中で試験が落ちても残らない)
     pub(crate) struct Kid(std::process::Child);
 
@@ -546,7 +552,15 @@ pub(crate) mod tests {
         fn new(c: &mut std::process::Command) -> Kid {
             use std::process::Stdio;
             c.env_remove("CARGO_TARGET_DIR").current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null());
-            Kid(c.spawn().unwrap())
+            let kid = Kid(c.spawn().unwrap());
+            // Linux では、立てた直後の引数が、空か、別のものに見えることがある(混んだ機械で、10 回に1回ほど)。渡したものが見えるまで待つ
+            let last = c.get_args().last().unwrap().to_str().unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(60);
+            while !argv(kid.0.id()).is_some_and(|a| a.iter().any(|a| a == last)) {
+                assert!(std::time::Instant::now() < until, "引数が見えない");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            kid
         }
 
         /// この試験の実行ファイル(の写しか、リンク)`exe` を、親が手を放すまで待たせる。`PATH` から名前だけで立てたときのように、

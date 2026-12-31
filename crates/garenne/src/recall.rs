@@ -26,7 +26,7 @@ pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: State) -> Result<()> {
     let all = old.assignee().is_some() && now != State::Assigned;
     // いまの様子は書かない(あとで戻しても残るので、食い違う。離れたままなら、[`note_tickets`] が出す)
     let why = format!(
-        "マージしてよいと答えたあとに、チケット「{}」の担当か様子が変わった(関わりがあるかもしれないので、念のため、もう一度聞く)",
+        "マージしてよいと答えたあとに、チケット「{}」のタスクリードか様子が変わった(関わりがあるかもしれないので、念のため、もう一度聞く)",
         old.title
     );
     tasks.take_back(&why, |t| all || of(t, old))
@@ -36,8 +36,8 @@ pub fn by_ticket(tasks: &mut Tasks, old: &Ticket, now: State) -> Result<()> {
 fn off(now: State) -> Option<&'static str> {
     match now {
         State::Cancelled => Some("取りやめた"),
-        State::Assigned => Some("ほかの担当に渡した"),
-        State::Todo | State::Candidate => Some("担当から外した"),
+        State::Assigned => Some("ほかのタスクリードに渡した"),
+        State::Todo | State::Candidate => Some("タスクリードから外した"),
         State::Done => None,
     }
 }
@@ -392,7 +392,7 @@ mod tests {
             assert!(p.go("h"));
             p.to(&y, State::Todo, None);
             assert!(!p.go("h"));
-            assert!(shown(&p).unwrap().starts_with("チケット「Y」を担当から外した。"));
+            assert!(shown(&p).unwrap().starts_with("チケット「Y」をタスクリードから外した。"));
             p.allow("h");
             assert!(p.go("h"));
         }

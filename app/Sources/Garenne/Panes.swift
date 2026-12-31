@@ -129,7 +129,15 @@ final class Workspace: ObservableObject {
 
     private init() {
         let saved = Self.load()
-        let away = (saved?.detached ?? []).filter { !Launch.Closing.contains($0) }
+        // 並べ方があるのに読めなければ(前の版に戻した・壊れた、など)、立っているシェルを全部、離しておいたものとして残す。
+        // 並べ方に無いシェルとして片付けると、中で動いているエージェントごと止まる(Launch.finishClosing)
+        let unread = saved == nil && FileManager.default.fileExists(atPath: Self.file.path)
+        if unread {
+            let kept = Self.file.deletingLastPathComponent().appendingPathComponent("layout.unread.json")
+            try? FileManager.default.removeItem(at: kept)
+            try? FileManager.default.copyItem(at: Self.file, to: kept)
+        }
+        let away = (unread ? Launch.shellKeys() : saved?.detached ?? []).filter { !Launch.Closing.contains($0) }
         detached = away
         if let saved, !Self.restorable(saved).isEmpty {
             // 片付け中のシェルのペインは戻さない(閉じたあと、並べ方を書き出す前に終わったとき)。
@@ -1191,6 +1199,10 @@ enum SelfTest {
             PaletteTest.run()
             return
         }
+        if mode == "shortcuts" {
+            SheetTest.run()
+            return
+        }
         if mode == "views" {
             PaletteTest.views()
             return
@@ -1237,6 +1249,10 @@ enum SelfTest {
         }
         if mode == "phone-operate" {
             Task { await phoneOperate() }
+            return
+        }
+        if mode == "answer-list" {
+            Task { await answerList() }
             return
         }
         if mode == "answer-out" {
@@ -1439,7 +1455,7 @@ extension SelfTest {
             type("ls -la /usr/share | head -30\n")
             key("o", 31, .command)
         }
-        step(4) { ws.newSpace(); ws.rename(ws.current, "リードの作業") }
+        step(4) { ws.newSpace(); ws.rename(ws.current, "タスクリードの作業") }
         step(5) { ws.open(.session("claude-work")) }
         step(6) { ws.newSpace(); ws.open(.session("claude-ask")) }
         step(7) { ws.newSpace(); ws.split(.vertical) }

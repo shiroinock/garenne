@@ -188,7 +188,7 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     // 役を付け替える
     let r = s.ask(serde_json::json!({"op": "set_role", "session": id, "role": "lead"}));
     assert_eq!(r["ok"], true, "{r}");
-    s.snapshot_until("リードの役", |l| l[0]["role"] == "lead");
+    s.snapshot_until("タスクリードの役", |l| l[0]["role"] == "lead");
     // 購読を送り直すと、変わっていなくても今の一覧がもう一度届く
     assert_eq!(s.ask(serde_json::json!({"op": "subscribe"}))["ok"], true);
     s.snaps.clear();
@@ -288,11 +288,15 @@ fn resume_carries_the_id_role_and_unread_notices() {
     ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "続き"]));
 
     // 同じ会話を resume で立て直すと、同じ ID と役を引き継ぐ
+    ok(&l.cli(&["skill", "install"]));
     let v = adopt(&p1, Some("conv-1"));
     assert_eq!(
         (v["session"].as_str(), v["resumed"].as_bool(), v["role"].as_str()),
         (Some(a.as_str()), Some(true), Some("lead"))
     );
+    // 引き継いだ役の手順も渡す
+    let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
+    assert!(args.iter().any(|a| a.contains("/presets/") && a.ends_with("/lead")), "{args:?}");
     assert_eq!(role(&a), "lead");
     let peek: Vec<serde_json::Value> =
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();
