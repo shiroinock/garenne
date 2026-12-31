@@ -166,8 +166,8 @@ fn the_end_of_a_step_keeps_what_a_running_test_may_still_start() {
     at(1);
     ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
     at(3);
-    // 空きが足りなければ、段の終わりのあとに、もう1度、段を待たせずに片付ける。それが済んでも残っているかを見る(済む前に止めると、
-    // 遅れて動いた片付けが、もう使われていないとみて消す)
+    // 空きが足りなければ、段や列とは別に、裏でも片付ける。それが済んでも残っているかを見る(済む前に止めると、遅れて動いた片付けが、
+    // もう使われていないとみて消す)
     let tight = l.core.data().join("tight.jsonl");
     wait_until(&l, "段のあとの片付けが済まない", || {
         std::fs::read_to_string(&tight).is_ok_and(|t| t.ends_with('\n'))
