@@ -70,6 +70,8 @@ enum Commands {
                    words: "こーでっくすをたてる start new codex agent") { _ in SessionsModel.shared.start(.codex) },
         AppCommand(id: "phone", title: PhoneState.menuTitle, about: "スマホのアプリをつなぐための窓を出す", group: .session, place: .sessionSettings,
                    words: "すまほにつなぐ phone mobile") { $0(id: PhoneState.window) },
+        AppCommand(id: "skills", title: SkillsState.menuTitle, about: "skill のインストール・更新と、どこに何が入っているかを見る", group: .session, place: .sessionSettings,
+                   words: "えーじぇんとにいれるもの すきる いんすとーる skill install update plugin") { $0(id: SkillsState.window) },
         AppCommand(id: "notify", title: "答えを待っているときに通知する", about: "答えを待っているものがあると、macOS の通知を出す", group: .session, place: .sessionSettings,
                    words: "こたえをまっているときにつうちする notifications alert", isOn: { Notifier.isOn }) { _ in
             let on = !Notifier.isOn

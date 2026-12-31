@@ -210,6 +210,7 @@ final class SessionsModel: ObservableObject {
         MonitorState.shared.ask = { [screen] in try await screen.ask($0, timeout: 20) }
         BoardState.shared.sync(snap.board) { [screen] in try await screen.ask($0, timeout: $1) }
         PhoneState.shared.ask = { [screen] in try await screen.ask($0, timeout: $1) }
+        if back { SkillsState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) } }
         TaskPageState.shared.sync { [screen] in try await screen.ask($0, timeout: $1) }
     }
 
@@ -381,6 +382,8 @@ final class SessionsModel: ObservableObject {
                     .start(ScreenRequestStart(agent: agent, cols: 80, cwd: NSHomeDirectory(), env: env, rows: 24)),
                     timeout: 60)
                 error = nil
+                // 渡せるはずの skill を渡せなかったら、ツールバーに出る
+                SkillsState.shared.refresh()
                 guard let id = r.session else { return }
                 // 立てた本人が開くので、一覧に載るのを待たずにつなぐ(すぐ終わっても、そのエラーの出力が見られる)
                 attached.insert(id)

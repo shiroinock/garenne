@@ -79,6 +79,11 @@ struct GarenneApp: App {
             .defaultLaunchBehavior(.suppressed)
             .restorationBehavior(.disabled)
             .commandsRemoved()
+        Window(SkillsState.title, id: SkillsState.window) { SkillsWindow() }
+            .windowResizability(.contentSize)
+            .defaultLaunchBehavior(.suppressed)
+            .restorationBehavior(.disabled)
+            .commandsRemoved()
     }
 }
 
@@ -90,6 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static func isMain(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix("main") ?? false }
     /// スマホの口の窓か(題は、ターミナルの中のプログラムが同じものにできるので、題では見分けない)
     @MainActor static func isPhone(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(PhoneState.window) ?? false }
+    /// エージェントに入れるもののウィンドウか
+    @MainActor static func isSkills(_ w: NSWindow?) -> Bool { w?.identifier?.rawValue.hasPrefix(SkillsState.window) ?? false }
+    /// 作業のウィンドウの横に出す、設定のウィンドウか
+    @MainActor static func isSide(_ w: NSWindow?) -> Bool { isPhone(w) || isSkills(w) }
 
     func applicationWillFinishLaunching(_ notification: Notification) { MainActor.assumeIsolated { HandedInbox.shared.start() } }
 
@@ -105,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { n in
             MainActor.assumeIsolated {
                 guard Self.isMain(n.object as? NSWindow) else { return }
-                NSApp.windows.filter(Self.isPhone).forEach { $0.close() }
+                NSApp.windows.filter(Self.isSide).forEach { $0.close() }
             }
         }
         MainActor.assumeIsolated { Notifier.shared.start() }
@@ -234,6 +243,7 @@ struct MainView: View {
                     .sharedBackgroundVisibility(.hidden)
                 }
                 ToolbarItem(placement: .primaryAction) { if badge { OperatingBadge(model: model) } }
+                ToolbarItem(placement: .primaryAction) { SkillsBadge() }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }

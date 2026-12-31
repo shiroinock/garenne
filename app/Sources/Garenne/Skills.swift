@@ -1,0 +1,194 @@
+import AppKit
+import GarenneLogic
+import SwiftUI
+
+// エージェントに入れるもののウィンドウ(メニューの「セッション」→「エージェントに入れるもの…」):skill のインストール・更新・外すことと、
+// どこに何が入っているか。文とボタンは GarenneLogic の SkillPage が決める。
+
+@MainActor
+final class SkillsState: ObservableObject {
+    static let shared = SkillsState()
+    static let window = "skills"
+    static let title = "エージェントに入れるもの"
+    static let menuTitle = title + "…"
+
+    @Published private(set) var view: SkillsView?
+    /// 頼んだことが断られた理由(次にうまくいくまで残す)
+    @Published private(set) var error: String?
+    @Published private(set) var busy = false
+
+    /// サーバーに頼む方法(つながると渡される)
+    private var ask: ((ScreenRequestOp, TimeInterval) async throws -> Reply)?
+
+    /// つながったとき。更新があるかを、ツールバーに出す
+    func sync(_ ask: @escaping (ScreenRequestOp, TimeInterval) async throws -> Reply) {
+        self.ask = ask
+        refresh()
+    }
+
+    func refresh() { send(.skills) }
+
+    func act(_ a: SkillPage.Act) { send(a == .install ? .skillsInstall : .skillsRemove) }
+
+    private func send(_ op: ScreenRequestOp) {
+        guard !busy, let ask else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                guard let got = try await ask(op, 20).skills else { return error = "サーバーが前のバージョン。アプリを終了して、開き直す" }
+                if view != got { view = got }
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+extension SkillsView {
+    var page: SkillPage {
+        let s: SkillPage.State = switch state {
+        case .absent: .absent
+        case .outdated: .outdated
+        case .latest: .latest
+        case .broken: .broken
+        }
+        return SkillPage(s, count: skills.count, version: version, bundled: bundled, trouble: trouble)
+    }
+}
+
+/// することがあるときだけ、ツールバーに出す
+struct SkillsBadge: View {
+    @ObservedObject private var state = SkillsState.shared
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if let text = state.view?.page.badge {
+            Button { openWindow(id: SkillsState.window) } label: { Label(text, systemImage: "shippingbox").labelStyle(.titleAndIcon) }
+                .help("\(SkillsState.title)を開く")
+        }
+    }
+}
+
+struct SkillsWindow: View {
+    @ObservedObject private var state = SkillsState.shared
+
+    var body: some View {
+        Form {
+            if let v = state.view {
+                let page = v.page
+                Section {
+                    LabeledContent {
+                        Button(page.button) { state.act(page.act) }
+                            .modifier(Prominent(on: page.act == .install))
+                            .disabled(state.busy)
+                    } label: {
+                        Text(page.title).font(.title3.bold())
+                        Text(page.detail).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                    if let e = state.error {
+                        Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Section("skill") {
+                    if let p = v.path { PlaceRow(title: page.place, path: p) }
+                    ForEach(v.skills, id: \.title) { s in
+                        LabeledContent {
+                            Text(s.roles)
+                        } label: {
+                            Text(s.title)
+                            Text(s.about)
+                        }
+                    }
+                }
+                Section {
+                    ForEach(v.always, id: \.title) { a in PlaceRow(title: a.title, about: a.about, path: a.path) }
+                } header: {
+                    Text("いつも入っているもの")
+                } footer: {
+                    Text("無いと garenne が動かないので、外せない。")
+                }
+            } else {
+                Text(state.error ?? "サーバーにつながるのを待っている").foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 640)
+        .frame(minHeight: 720)
+        .task { state.refresh() }
+    }
+}
+
+/// 名前と場所。Finder で開ける
+private struct PlaceRow: View {
+    let title: String
+    var about: String?
+    let path: String
+
+    var body: some View {
+        LabeledContent {
+            Button("Finder で表示") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+        } label: {
+            Text(title)
+            if let about { Text(about) }
+            Text((path as NSString).abbreviatingWithTildeInPath).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                .textSelection(.enabled).help(path)
+        }
+    }
+}
+
+private struct Prominent: ViewModifier {
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.buttonStyle(.borderedProminent) } else { content.buttonStyle(.bordered) }
+    }
+}
+
+#if DEBUG
+extension SelfTest {
+    /// インストールの画面(GARENNE_SELFTEST=skills)。試し用のサーバーに、本当にインストールして、外す
+    static func skills() async {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let state = SkillsState.shared
+        func until(_ what: String, _ ok: () -> Bool) async {
+            for _ in 0..<100 where !ok() { try? await Task.sleep(for: .milliseconds(100)) }
+            log("SELFTEST \(ok() ? "ok" : "BAD") \(what)")
+        }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && AppDelegate.isSkills($0) } }
+        func item(_ m: NSMenu?) -> (NSMenu, Int)? {
+            for (i, x) in (m?.items ?? []).enumerated() {
+                if x.title == SkillsState.menuTitle, let m { return (m, i) }
+                if let got = item(x.submenu) { return got }
+            }
+            return nil
+        }
+        func rest() async { try? await Task.sleep(for: .seconds(1)) }
+        await until("absent") { state.view?.state == .absent }
+        await rest()
+        let main = NSApp.windows.first(where: AppDelegate.isMain)
+        shoot(main, "\(shots)/1-toolbar.png")
+        if let (menu, i) = item(NSApp.mainMenu) { menu.performActionForItem(at: i) } else { log("SELFTEST BAD no-menu") }
+        await until("window") { window() != nil }
+        await rest()
+        shoot(window(), "\(shots)/2-absent.png")
+        state.act(.install)
+        await until("installed") { state.view?.state == .latest && state.view?.path != nil && !state.busy }
+        await rest()
+        shoot(window(), "\(shots)/3-latest.png")
+        shoot(main, "\(shots)/4-toolbar-quiet.png")
+        // 入れたものが読めなくなったら、わけが出て、ツールバーにも戻る
+        if let p = state.view?.path { try? FileManager.default.moveItem(atPath: p, toPath: p + ".away") }
+        state.refresh()
+        await until("broken") { state.view?.state == .broken && !state.busy }
+        await rest()
+        shoot(window(), "\(shots)/5-broken.png")
+        state.act(.install)
+        await until("installed again") { state.view?.state == .latest && !state.busy }
+        state.act(.remove)
+        await until("removed") { state.view?.state == .absent && !state.busy }
+        window()?.close()
+        log("SELFTEST done")
+    }
+}
+#endif
