@@ -199,6 +199,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         model: model.as_deref(),
         effort: effort.as_deref(),
         prompt: prompt.as_deref(),
+        resume: None,
         exe: &exe,
         claude_mod: claude_mod.as_deref(),
         skills: &handed.args,
@@ -268,6 +269,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         last_role: None,
         relaunchable: false,
         read_only,
+        skills: handed.version,
         pick: Some(pick),
         stage: Some(session::Stage::Spawned),
     };
@@ -368,7 +370,7 @@ async fn by_room(
 
 /// 立てる前に、認証がサブスクリプションかを確かめる。違えば窓口に理由を知らせて断る。ID を決める前・タスクに入れる前に
 /// する(CLI の答えを待つあいだ、枠の鍵を持たないように)
-async fn check_auth(
+pub(super) async fn check_auth(
     core: &Arc<Core>,
     agent: crate::session::Agent,
     env: &std::collections::BTreeMap<String, String>,

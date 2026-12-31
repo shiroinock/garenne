@@ -3,3 +3,5 @@ id = "claude"
 command = ["claude"]
 model_flag = ["--model", "{model}"]
 effort_flag = ["--effort", "{effort}"]
+# 会話を続きから始める(空なら、できない)
+resume_flag = ["--resume", "{conversation}"]

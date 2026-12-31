@@ -422,6 +422,9 @@ enum Cmd {
     },
     /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
     Stop { id: String },
+    /// 動いているセッションを止め、同じ会話・同じロールのまま起動し直す(更新した skill を渡すときなど)。手が空いているときだけ。
+    /// 人だけができる。Claude Code だけ
+    Relaunch { id: String },
     /// 画面用の口のソケットの場所を出す(画面が使う。本体が動いていなければ立てる)
     ScreenSocket,
     /// 本体が立てたセッションにつなぐ
@@ -2243,24 +2246,43 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Stop { id }).await?;
             Ok(())
         }
+        Cmd::Relaunch { id } => {
+            let env =
+                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+            let (cols, rows) = garenne_pty::client::terminal_size();
+            let (res, _) = client::request(&sock, Op::RelaunchSession { id: id.clone(), env, cols, rows }).await?;
+            match res.relaunching {
+                true => eprintln!("garenne: {id} の起動し直しを、ペインのラッパーに頼んだ"),
+                false => eprintln!("garenne: {id} を起動し直した"),
+            }
+            if let Some(h) = res.hint {
+                eprintln!("garenne: {h}");
+            }
+            Ok(())
+        }
         Cmd::Attach { id } => attach_to(&sock, &id).await,
     }
 }
 
 /// 本体が立てたセッションの持ち手につなぎ、離れるか終わるまで待つ。終わったら、その終了コードで終わる
 async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
-    let (res, _) = client::request(sock, Op::Sessions).await?;
-    let s = res
-        .sessions
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s.rec.id == id)
-        .with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
+    let look = async || {
+        let (res, _) = client::request(sock, Op::Sessions).await?;
+        anyhow::Ok(res.sessions.unwrap_or_default().into_iter().find(|s| s.rec.id == id))
+    };
+    let mut s = look().await?.with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
     if s.rec.pane {
         bail!("{id} はシェルのペインで立てたエージェント。そのペインで使う(シェルの持ち手に二重につながないように)");
     }
-    if let Some(code) = garenne_pty::client::attach(std::path::Path::new(&s.rec.pty_sock), &s.rec.pty).await? {
-        std::process::exit(code as i32);
+    while let Some(code) = garenne_pty::client::attach(std::path::Path::new(&s.rec.pty_sock), &s.rec.pty).await? {
+        // 起動し直したのなら、新しいほうにつなぎ直す
+        s = loop {
+            match look().await.ok().flatten() {
+                Some(n) if n.rec.pty != s.rec.pty => break n,
+                Some(n) if n.relaunching => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+                _ => std::process::exit(code as i32),
+            }
+        };
     }
     Ok(())
 }

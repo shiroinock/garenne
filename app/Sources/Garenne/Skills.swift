@@ -53,6 +53,22 @@ final class SkillsState: ObservableObject {
         }
     }
 
+    /// セッションを1つ、同じ会話のまま起動し直す
+    func relaunch(_ id: String) {
+        guard !busy, let ask else { return }
+        busy = true
+        Task {
+            do {
+                // 前のプロセスが終わるのを待ち、動き始めるまで見るので、期限は長めにする
+                _ = try await ask(.relaunch(ScreenRequestRelaunch(cols: 80, env: GarenneCLI.env, rows: 24, session: id)), 90)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+
     /// 頼んで、様子を受け取る。だめなら、そのわけを返す
     private func send(_ op: ScreenRequestOp) async -> String? {
         guard let ask else { return "サーバーにつながっていない" }
@@ -110,6 +126,7 @@ struct SkillsBadge: View {
 
 struct SkillsWindow: View {
     @ObservedObject private var state = SkillsState.shared
+    @ObservedObject private var model = SessionsModel.shared
 
     var body: some View {
         Form {
@@ -137,6 +154,23 @@ struct SkillsWindow: View {
                     Text("いつも入っているもの")
                 } footer: {
                     Text("無いと garenne が動かないので、外せない。")
+                }
+                let old = model.oldSkills
+                if !old.isEmpty {
+                    Section {
+                        ForEach(old) { r in
+                            LabeledContent {
+                                Button(SkillRelaunch.button) { state.relaunch(r.id) }.disabled(!r.enabled || state.busy)
+                            } label: {
+                                Text(r.name)
+                                Text(r.note)
+                            }
+                        }
+                    } header: {
+                        Text(SkillRelaunch.header)
+                    } footer: {
+                        Text(SkillRelaunch.footer)
+                    }
                 }
             } else {
                 Text(state.unread ?? "サーバーにつながるのを待っている").foregroundStyle(.secondary)

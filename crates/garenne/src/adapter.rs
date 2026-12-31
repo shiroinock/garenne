@@ -14,6 +14,9 @@ pub struct Adapter {
     pub command: Vec<String>,
     model_flag: Vec<String>,
     effort_flag: Vec<String>,
+    /// 会話を続きから始める引数。無ければ、まだできない
+    #[serde(default)]
+    resume_flag: Vec<String>,
 }
 
 impl Adapter {
@@ -28,6 +31,11 @@ impl Adapter {
 
     pub fn effort_args(&self, effort: &str) -> Vec<String> {
         fill(&self.effort_flag, "{effort}", effort)
+    }
+
+    /// 会話 `conversation` を続きから始める引数(空なら、できない)
+    pub fn resume_args(&self, conversation: &str) -> Vec<String> {
+        fill(&self.resume_flag, "{conversation}", conversation)
     }
 }
 

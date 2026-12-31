@@ -142,6 +142,17 @@ pub(super) async fn pty_list(core: &Arc<Core>, sock: &str) -> Option<Vec<garenne
     ask_pty(sock).await
 }
 
+/// サーバーが始めたセッション `rec` を、PTY ホストがもう知らないか(ホストごと終わったものも)。聞けなければ false
+pub(super) async fn pty_forgot(rec: &crate::session::SessionRec) -> bool {
+    let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
+    match tokio::time::timeout(Duration::from_secs(3), ask).await {
+        Ok(Ok((res, _))) => res.sessions.is_some_and(|l| l.iter().all(|i| i.id != rec.pty)),
+        _ if !Path::new(&rec.pty_sock).exists() => true,
+        Ok(Err(e)) => e.to_string().starts_with("持ち手につなげない"),
+        Err(_) => false,
+    }
+}
+
 /// 持ち手 `sock` に一覧を直に聞く(期限付き)。ソケットが無ければ持ち手ごと終わったとして空、聞けなければ None
 pub(super) async fn ask_pty(sock: &str) -> Option<Vec<garenne_pty::proto::SessionInfo>> {
     // 固まった持ち手で一覧ごと止まらないよう、期限を付ける

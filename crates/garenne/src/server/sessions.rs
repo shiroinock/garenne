@@ -114,6 +114,9 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
     })
     .await?
     .into_iter();
+    let data = core.data_dir.clone();
+    let skills = tokio::task::spawn_blocking(move || crate::skills::current(&data)).await?;
+    let again = core.again.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut ended = Vec::new();
     let mut without = Vec::new();
     let views: Vec<proto::SessionView> = recs
@@ -143,6 +146,8 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
             let rec = SessionRec { status_token: None, ..rec };
             proto::SessionView {
+                relaunching: again.contains(&rec.id),
+                old_skills: state == "running" && skills.is_some() && rec.skills.is_some() && rec.skills != skills,
                 picked: rec.pick.as_ref().map(|p| p.text(rec.agent)),
                 rec,
                 state: state.into(),
@@ -221,6 +226,9 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         op @ Op::Adopt { .. } => adopt(core, op, from, exe).await,
         Op::Release => release(core, from).await,
         Op::Relaunch => relaunch(core, from, exe).await,
+        Op::RelaunchSession { id, env, cols, rows } => {
+            relaunch::relaunch_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await
+        }
         Op::Stop { id } => stop(core, id).await,
         Op::SetRole { id, role, relaunch } => set_role(core, id, role, relaunch, from).await,
         _ => unreachable!(),

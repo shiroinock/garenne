@@ -5023,6 +5023,13 @@
                   }
                 ]
               },
+              "skills": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
+              },
               "stage": {
                 "anyOf": [
                   {

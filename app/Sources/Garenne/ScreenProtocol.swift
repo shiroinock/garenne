@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 35
+let screenRevision: UInt32 = 36
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -865,6 +865,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case start(ScreenRequestStart)
     /// 本体が立てたセッションを止める
     case stop(ScreenRequestStop)
+    /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
+    case relaunch(ScreenRequestRelaunch)
     /// 役を付ける(`role` が無ければ外す)
     case setRole(ScreenRequestSetRole)
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
@@ -931,6 +933,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "subscribe": self = .subscribe
         case "start": self = .start(try ScreenRequestStart(from: decoder))
         case "stop": self = .stop(try ScreenRequestStop(from: decoder))
+        case "relaunch": self = .relaunch(try ScreenRequestRelaunch(from: decoder))
         case "set_role": self = .setRole(try ScreenRequestSetRole(from: decoder))
         case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
         case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
@@ -978,6 +981,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .stop(let v):
             try c.encode("stop", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .relaunch(let v):
+            try c.encode("relaunch", forKey: TagKey("op"))
             try v.encode(to: encoder)
         case .setRole(let v):
             try c.encode("set_role", forKey: TagKey("op"))
@@ -1091,6 +1097,14 @@ struct ScreenRequestStart: Codable, Equatable, Sendable {
 
 /// 本体が立てたセッションを止める
 struct ScreenRequestStop: Codable, Equatable, Sendable {
+    var session: String
+}
+
+/// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
+struct ScreenRequestRelaunch: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var env: [String: String]
+    var rows: UInt16
     var session: String
 }
 
@@ -1243,6 +1257,8 @@ struct SessionView: Codable, Equatable, Sendable {
     var id: String
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     var lastRole: Role?
+    /// いま使うものより前の skill のバージョンで動いている(画面の API の 36 から)
+    var oldSkills: Bool?
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
     var pane: Bool?
@@ -1256,6 +1272,8 @@ struct SessionView: Codable, Equatable, Sendable {
     /// シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、
     /// 送ると終わってしまう。立て直しは、これがあるものにだけ頼む
     var relaunchable: Bool?
+    /// 起動し直している途中(画面の API の 36 から)
+    var relaunching: Bool?
     /// 人が付けた役
     var role: Role?
     /// 最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない
@@ -1285,12 +1303,14 @@ struct SessionView: Codable, Equatable, Sendable {
         case exit
         case id
         case lastRole = "last_role"
+        case oldSkills = "old_skills"
         case pane
         case picked
         case pty
         case ptySock = "pty_sock"
         case readOnly = "read_only"
         case relaunchable
+        case relaunching
         case role
         case stage
         case startedMs = "started_ms"
