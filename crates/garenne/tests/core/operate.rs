@@ -328,7 +328,7 @@ fn a_terminal_is_seen_and_typed_into() {
     tell(&mut ws, json!({"t": "list"}));
     let all = answer(&mut ws, "sessions");
     let one = all["sessions"].as_array().unwrap().iter().find(|s| s["id"] == desk.as_str()).unwrap();
-    assert!(one["name"].as_str().unwrap().contains("窓口"), "{all}");
+    assert!(one["name"].as_str().unwrap().contains("メインエージェント"), "{all}");
     // 仕事に属さないものは、場所で見分ける
     let dir = l.core.dir.join("betsu");
     std::fs::create_dir(&dir).unwrap();
@@ -362,7 +362,9 @@ fn a_terminal_is_seen_and_typed_into() {
             assert!(Instant::now() < end, "{}", snap["operating"]);
         }
     };
-    seen(&mut s, &|o| o[0]["device"] == p.id.as_str() && o[0]["session"] == desk.as_str() && o[0]["who"] == "窓口");
+    seen(&mut s, &|o| {
+        o[0]["device"] == p.id.as_str() && o[0]["session"] == desk.as_str() && o[0]["who"] == "メインエージェント"
+    });
 
     // Mac の画面が大きさを決めたら知らせ、触ると、この端末の大きさに戻る
     let view = |c: u16, r: u16| {

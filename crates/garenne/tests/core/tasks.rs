@@ -42,7 +42,7 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
     // 頼んだ人のフォルダの PWD を持ち込まない
     assert!(out.contains(&format!("ENV RAW_PWD={}", slot1.display())), "{out:?}");
     let all = out.join("\n");
-    assert!(all.contains(&format!("タスク {id} のリード")) && all.contains("題: Fix the cleanup"), "{out:?}");
+    assert!(all.contains(&format!("タスク {id} のタスクリード")) && all.contains("題: Fix the cleanup"), "{out:?}");
     assert!(all.contains("片付けの説明"), "{out:?}");
     assert_eq!(l.sessions().into_iter().find(|v| v["id"] == lead.as_str()).unwrap()["role"], "lead");
 
@@ -57,7 +57,7 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
     // タスクを頼めるのは、人・窓口・リードだけ。リードが頼むと子のタスクになる
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
     let o = l.cli_as(Some(&imp), &["task", "new", "--cwd", repo_s, "実装から"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("人・窓口・リードだけ"), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("人・メインエージェント・タスクリードだけ"), "{o:?}");
     std::fs::remove_file(dir.join("claude.out")).ok();
     let child =
         ok(&l.cli_as(Some(&lead), &["task", "new", "--cwd", repo_s, "--name", "child", "子"])).trim().to_string();
@@ -83,7 +83,7 @@ fn task_new_makes_a_worktree_and_starts_a_lead_in_it() {
     // 入れ直すのは、本体が立ち上がってから持ち手に聞いたあと
     let deadline = Instant::now() + Duration::from_secs(60);
     while task_json(&l, &id)["lead"] != lead.as_str() {
-        assert!(Instant::now() < deadline, "リードを入れ直さない: {}", task_json(&l, &id));
+        assert!(Instant::now() < deadline, "タスクリードを入れ直さない: {}", task_json(&l, &id));
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
@@ -127,7 +127,7 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     // 予定を足せるのは、人・窓口・そのタスクのリード
     let other = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
     let o = l.cli_as(Some(&other), &["task", "pr", "plan", "--task", &id, "よそから"]);
-    assert!(err(&o).contains("そのタスクのリードだけ"), "{o:?}");
+    assert!(err(&o).contains("そのタスクのタスクリードだけ"), "{o:?}");
     assert_eq!(ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "--task", &id, "本体"])).trim(), "1");
 
     // 作業を commit して push し、PR を結び付ける
@@ -214,7 +214,7 @@ fn task_clean_waits_for_the_planned_prs_and_frees_the_slot() {
     ok(&l.cli_as(Some(&lead2), &["task", "clean", &id2]));
     let deadline = Instant::now() + Duration::from_secs(60);
     while l.sessions().into_iter().find(|s| s["id"] == lead2.as_str()).unwrap()["stopped"] != true {
-        assert!(Instant::now() < deadline, "片付けを頼んだリードが止まらない");
+        assert!(Instant::now() < deadline, "片付けを頼んだタスクリードが止まらない");
         std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(task_json(&l, &id2)["closed"], true);
@@ -290,7 +290,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
     refused(l.cli(&["answer", &pr_ask, "retry"]), "選べるのは replace・cancel");
     refused(l.cli(&["task", "raise", &pr_ask, "x"]), "人に上げるものでない");
     refused(l.cli(&["answer", &pr_ask, "replace"]), "題を添える");
-    refused(l.cli_as(Some(&lead), &["answer", &pr_ask, "cancel"]), "そのタスクのリードだけ");
+    refused(l.cli_as(Some(&lead), &["answer", &pr_ask, "cancel"]), "そのタスクのタスクリードだけ");
     // 人が文で答えたら、PR はそのまま。窓口が返事を添えて出し直すと、伝えた文と返事が付く
     ok(&l.cli(&["answer", &pr_ask, "other", "なぜ閉じたのか教えて"]));
     assert_eq!(task_json(&l, &id)["prs"][0]["state"], "closed");
@@ -402,7 +402,7 @@ fn a_leads_sessions_join_its_task_and_report_up() {
     assert_eq!(task_json(&l, &id)["sessions"], serde_json::json!([lead, imp]));
     // リードの役のセッションは、タスクの中に立てられない
     let o0 = l.cli_as(Some(&lead), &["start", "claude", "--role", "lead", "--cwd", &slot]);
-    assert!(err(&o0).contains("リードの役のセッションを立てられない"), "{o0:?}");
+    assert!(err(&o0).contains("タスクリードの役のセッションを立てられない"), "{o0:?}");
     // タスクの外のセッションが立てたものは入らない
     let o = ok(&l.cli_as(Some(&other), &["start", "claude", "--role", "none"])).trim().to_string();
     assert!(!task_json(&l, &id)["sessions"].as_array().unwrap().iter().any(|s| s == o.as_str()));
@@ -441,7 +441,7 @@ fn a_leads_sessions_join_its_task_and_report_up() {
     let o5 = l.cli_as(Some(&lead), &["role", &imp, "review"]);
     assert!(!o5.status.success(), "{o5:?}");
     let o6 = l.cli_as(Some(&imp), &["role", &other, "implement"]);
-    assert!(err(&o6).contains("そのタスクのリードだけ"), "{o6:?}");
+    assert!(err(&o6).contains("そのタスクのタスクリードだけ"), "{o6:?}");
 
     // 片付けると、リードの立てたセッションも止まる
     ok(&l.cli_as(Some(&lead), &["task", "done", &id]));
@@ -467,7 +467,7 @@ fn leads_and_the_desk_record_decisions_and_anyone_can_look_them_up() {
     assert!(err(&o).contains("画面の入り口"), "{o:?}");
     // そのタスクのリードと窓口だけが記録できる
     let o = l.cli_as(Some(&other), &["decision", "add", "--task", &id, "よそから"]);
-    assert!(err(&o).contains("リードと窓口だけ"), "{o:?}");
+    assert!(err(&o).contains("タスクリードとメインエージェントだけ"), "{o:?}");
     let d1 =
         ok(&l.cli_as(Some(&lead), &["decision", "add", "--task", &id, "--body", "依存を残すため", "枠を使い回す"]))
             .trim()
@@ -550,7 +550,7 @@ fn a_lead_removed_while_github_answers_can_no_longer_change_the_task() {
         ok(&off);
         asked.join().unwrap()
     });
-    assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのリードだけ"), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("そのタスクのタスクリードだけ"), "{o:?}");
     assert_eq!(task_json(&l, &id)["closed"], serde_json::Value::Null);
     assert!(slot.join("junk.txt").exists());
 }
@@ -588,7 +588,7 @@ fn a_task_with_only_dropped_plans_is_cleaned_only_after_agreeing() {
     }
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     while !ok(&l.cli_as(Some(&desk), &["inbox"])).contains("人のひとこと:要らない") {
-        assert!(Instant::now() < until, "窓口に知らせない: {}", l.log());
+        assert!(Instant::now() < until, "メインエージェントに知らせない: {}", l.log());
         std::thread::sleep(Duration::from_millis(50));
     }
 }

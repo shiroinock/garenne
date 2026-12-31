@@ -119,13 +119,13 @@ pub(super) async fn check_room(
     me: Option<&str>,
 ) -> Result<Option<Look>> {
     let human = human && spent.is_none();
-    let what = if me.is_some() { "2つ目" } else { "新しいリード" };
+    let what = if me.is_some() { "2つ目" } else { "新しいタスクリード" };
     let look = match look_to_start(core, agent, me).await {
         // 通しても、窓口に伝えたことの覚えは消さない(リードからの頼みかもしれず、始めた直後はまた余裕が無くなるので)
         Ok(l) if l.open() || human => return Ok(Some(l)),
         Ok(l) => l,
         Err(e) if human => {
-            eprintln!("garenne: 空き具合が分からないまま、人の言葉でリードを始める: {e:#}");
+            eprintln!("garenne: 空き具合が分からないまま、人の言葉でタスクリードを始める: {e:#}");
             return Ok(None);
         }
         Err(e) => return Err(e.context(format!("{what}を始めてよいかが分からないので、始めない"))),
@@ -139,15 +139,17 @@ pub(super) async fn check_room(
     if me.is_some() {
         bail!(
             "いまは2つ目を始めない:{why}。元の仕事の待ちが終わるのを待つか、しばらくしてから、もう一度 `garenne ticket take` で頼む\
-             (チケットは未着手のまま残り、空いたら窓口に知らせる)。人がそれでも始めてよいと言ったら、その言葉を --human に添える"
+             (チケットは未着手のまま残り、空いたらメインエージェントに知らせる)。人がそれでも始めてよいと言ったら、その言葉を --human に添える"
         );
     }
     let wait = match ticket {
-        Some(_) => "空くのを待つ(チケットは未着手のまま残り、空いたら窓口に知らせる)",
-        None => "空くのを待つ(`garenne ticket add` で書いておけば、渡せるチケットは、空いたら窓口に知らせる)",
+        Some(_) => "空くのを待つ(チケットは未着手のまま残り、空いたらメインエージェントに知らせる)",
+        None => {
+            "空くのを待つ(`garenne ticket add` で書いておけば、渡せるチケットは、空いたらメインエージェントに知らせる)"
+        }
     };
     bail!(
-        "いまは新しいリードを始めない:{why}。今いるリードに続けて頼む(`garenne ticket give`)か、{wait}。\
+        "いまは新しいタスクリードを始めない:{why}。今いるタスクリードに続けて頼む(`garenne ticket give`)か、{wait}。\
          人がそれでも始めてよいと言ったら、その言葉を --human に添える"
     )
 }
