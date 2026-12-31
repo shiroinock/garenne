@@ -148,6 +148,9 @@ def undone(prs):
     取り消した側は、相手も `prs` にあるときだけ入る(使う人には、どちらも届いていない)。前に公開したものの取り消しは、変わったこと"""
     gone, by, here = set(), set(), {pr["number"] for pr in prs}
     for pr in prs:
+        # 取り消した PR のブランチにマージしてあった PR も、一緒に取り消されている
+        if pr["number"] and pr.get("via") in gone:
+            gone.add(pr["number"])
         if pr["number"] in gone:
             continue
         said = [re.fullmatch(rf"(?i)Reverts (?:{REPO})?#(\d+)\.?", l.strip()) for l, code in visible(pr["body"]) if not code]
@@ -244,23 +247,33 @@ def collect(root, since, commit):
     if not since:
         return "最初のバージョンです。"
     subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", since, commit], check=True)
-    log = lambda *a: [tuple(l.split("\0")) for l in git("log", "--topo-order", "--format=%H%x00%s", *a, f"{since}..{commit}").splitlines()]
-    found = merged(log(), {h for h, _ in log("--first-parent")}, {h for h, _ in log("--merges")})
-    return changes([pull(n) if n else {"number": "", "title": title, "body": None, "author": None, "branch": None} for n, title in found])
+    line = []
+    for h in git("log", "--first-parent", "--format=%H", f"{since}..{commit}").splitlines():
+        subject, parents = git("log", "-1", "--format=%s%x00%P", h).rstrip("\n").split("\0")
+        both = " " in parents
+        line.append((subject, both, git("log", "--merges", "--topo-order", "--format=%s", f"{h}^1..{h}^2").splitlines() if both else []))
+    return changes([{**pull(n), "via": via} if n else {"number": "", "title": title, "body": None, "author": None, "branch": None} for n, title, via in merged(line)])
 
 
-def merged(commits, main, merges):
-    """入った PR の番号と、PR を通さずに main に入ったコミットの題。`commits` は新しい順の (hash, 題)、`main` は main に直に並ぶもの。
+def merged(line):
+    """main に入った PR の番号・PR を通さずに入ったコミットの題・一緒に入った先の PR の番号。
 
-    ほかの PR のブランチにマージしてから、一緒に main に入った PR も拾う"""
+    `line` は、main に直に並ぶコミットを新しい順に:題・マージか・そのマージが連れてきたマージの題。ほかの PR のブランチにマージしてから、
+    一緒に main に入った PR も拾う"""
     out, seen = [], set()
-    for h, subject in commits:
-        m = h in merges and re.match(rf"Merge pull request #(\d+) from {REPO.split('/')[0]}/", subject)
-        if m and m[1] not in seen:
+    for subject, both, brought in line:
+        m = re.match(r"Merge pull request #(\d+) from ", subject) if both else None
+        if not m:
+            out.append(("", subject, None))
+        elif m[1] not in seen:
             seen.add(m[1])
-            out.append((m[1], ""))
-        elif not m and h in main:
-            out.append(("", subject))
+            out.append((m[1], "", None))
+        for inner in brought:
+            # ほかのリポジトリの履歴を取り込んだときの、同じ形の題は、このリポジトリの PR の番号ではない
+            i = re.match(rf"Merge pull request #(\d+) from {REPO.split('/')[0]}/", inner)
+            if i and i[1] not in seen:
+                seen.add(i[1])
+                out.append((i[1], "", m and m[1]))
     return out
 
 
@@ -325,8 +338,13 @@ def selftest():
     same("取りやめました。 (#2)" in changes([away]), True)
     # ほかの PR のブランチに重ねてマージした PR も拾う
     at = f"from {REPO.split('/')[0]}/x"
-    line = [("e", "直に入れた"), ("d", f"Merge pull request #7 {at}"), ("c", f"Merge pull request #6 {at}"), ("b", "Merge remote-tracking branch 'origin/main'"), ("a", f"Merge pull request #5 {at}(書いただけ)")]
-    same(merged(line, {"e", "d"}, {"d", "c", "b"}), [("", "直に入れた"), ("7", ""), ("6", "")])
+    line = [("直に入れた", False, []), ("Merge pull request #8 from alice/x", True, []),
+            (f"Merge pull request #7 {at}", True, [f"Merge pull request #6 {at}", "Merge remote-tracking branch 'origin/main'", "Merge pull request #99 from other/y"])]
+    same(merged(line), [("", "直に入れた", None), ("8", "", None), ("7", "", None), ("6", "", "7")])
+    # 取り消した PR と一緒に入った PR も、取り消したとみなす
+    outer, inner = pr("6", h + "外を足しました。"), {**pr("5", h + "中を足しました。"), "via": "6"}
+    same("足しました" in changes([pr("7", f"Reverts {REPO}#6\n\n{h}なし"), outer, inner]), False)
+    same("中を足しました。 (#5)" in changes([outer, inner]), True)
     # 例として書いた行や、一部だけの取り消しは、取り消しとみなさない
     for text in ("```\nReverts #1\n```", "<!-- Reverts #1 -->", "Reverts #1 の一部"):
         same("足しました" in changes([pr("2", f"{text}\n\n{h}なし"), first]), True)
