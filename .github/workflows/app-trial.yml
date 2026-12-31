@@ -1,9 +1,13 @@
 name: App trial
 
 # Runs the screen trials of the macOS app (docs/verify/app.md) on a GitHub-hosted Mac, one after another.
-# Started by hand only (needs write access to this repository), never by a pull request.
+# Runs all of them every night on main. Can also be started by hand (needs write access to this repository). Never
+# started by a pull request or a push.
 # All data in the trial is made up. The pictures are public while they last, so they expire after a day.
 on:
+  schedule:
+    # 04:17 in Japan. Not on the hour, when GitHub is busy and may start late or skip a run.
+    - cron: "17 19 * * *"
   workflow_dispatch:
     inputs:
       trial:
@@ -45,7 +49,7 @@ cache-mode: read
 
 jobs:
   trial:
-    # Not in forks, even when their owner starts it there.
+    # Not in forks, neither every night nor when their owner starts it there.
     if: ${{ github.repository == 'shiroinock/garenne' }}
     runs-on: xcode-27
     timeout-minutes: 120
@@ -113,7 +117,8 @@ jobs:
       # The table is on the summary page of the run. One failed trial does not stop the others.
       - name: Trials
         env:
-          TRIAL: ${{ inputs.trial }}
+          # The nightly run has no inputs.
+          TRIAL: ${{ inputs.trial || 'all' }}
         run: |
           git config --global user.name trial
           git config --global user.email trial@example.invalid

@@ -68,7 +68,7 @@ scripts/verify.sh app <置き場> asks 16
 | `detach` | デタッチして戻す | コードの `detach()` を見る。並びが読めないときにシェルを止めないことは、1回流したあとで、置き場の `layout.json` を読めない中身に書き替えて、もう1回流し、`kept mark=still-here` が出るのを見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
 
-上の試しは、GitHub の Mac でもまとめて流せる(`kanban-speed` と `prompt` のほか。GitHub の画面の Actions から「App trial」を手で始め、1つか `all` を選ぶ。`scripts/verify-all.sh`)。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
+上のテストは、`kanban-speed` と `prompt` のほかの全部が、毎晩、日本時間の午前4時17分ごろに、GitHub の Mac で main に対して動く(`.github/workflows/app-trial.yml` と `scripts/verify-all.sh`)。手で動かすときは、GitHub の画面の Actions から「App trial」を始め、1つか `all` を選ぶ。撮った画像と記録は1日で消えるので、失敗を調べるなら、その日のうちに取り出す。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
 
 `keys` は届いた文字を、`detach` は切り替えの試し(`switcher`)のあとに流したときの結果を、当てにしない(届いた文字は残らず、画面の並びは前の試しから残る)。
 
