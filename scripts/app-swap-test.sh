@@ -316,6 +316,9 @@ echo 20260106.1 > "$rel/core/share/garenne/build"; pack; refuses other-core "版
 echo 20260107.80000 > "$rel/core/share/garenne/build"
 echo x > "$rel/Garenne.app/Contents/余分"; pack; refuses broken-app "署名が合わない"
 rm "$rel/Garenne.app/Contents/余分"; pack
+# このターミナルだけで置き場を変えていると、Finder から開いたアプリからは見えない
+if (unset GARENNE_DATA_DIR; XDG_DATA_HOME="$g/only-here" release) > "$g/out" 2>&1; then bad only-here; fi
+has only-here "$(cat "$g/out")" "自分の本体を見つけられない"
 touch "$g/fake/draft"; refuses draft "公開されていない版"; rm "$g/fake/draft"
 # 入れた形で、自分の本体を見つけられない版(20261231.81122 まで)
 cp -R "$rel" "$g/rel-ok"
@@ -388,6 +391,10 @@ core_was="$(core_pid)"
 "$g/b/bin/garenne" shell-setup --current > /dev/null
 "$g/b/bin/garenne" restart-stale-core > /dev/null 2>&1
 [ "$(core_pid)" != "$core_was" ] || bad core-left
+# ほかの場所にも置いてあれば、使っていなくても消さない(その本体は、ここにしか無い)。無くなれば消える
+"$swap" install "$g/b/Garenne.app" "$app"
+[ -x "$ours/core/bin/garenne" ] && ok placed-stays || bad placed-stays
+rm -rf "$g/home/無い/Garenne.app" "$g/home/展開/Garenne.app"
 "$swap" install "$g/b/Garenne.app" "$app"
 [ -d "$ours" ] && bad unused-goes || ok unused-goes
 
