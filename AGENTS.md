@@ -34,7 +34,7 @@ CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwi
   ```
 
 - `ios/`・`schema/phone.json`・`scripts/ios.sh` を変えた PR では、CI の `apps(mac, iphone)` の結果も報告に書く(`apps(mac, iphone)` が使えないときは、手元で `scripts/ios.sh check` を流す)。
-- マージできる状態の報告(束ね役・窓口への ask など)に、その結果を書く:確かめた head の SHA、それぞれのコマンドが通ったか、落ちたなら落ちた検査とその要旨。
+- マージできる状態の報告(束ね役・メインエージェントへの ask など)に、その結果を書く:確かめた head の SHA、それぞれのコマンドが通ったか、落ちたなら落ちた検査とその要旨。
 - head が動いたら(レビューの直しなど)、動いたあとのコミットの結果を見る。
 - どの環境で落ちても、マージできる状態にしない。
 - main が aarch64-darwin で落ちているのに気付いたら、ほかの作業より先に直す。

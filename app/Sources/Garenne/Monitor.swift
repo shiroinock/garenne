@@ -441,7 +441,7 @@ extension SelfTest {
                     LoadTop(cpu: 22, kind: .app, memoryMb: 2150, name: "見本のアプリ")]
         let running = [QueueItem(cmd: "nix develop --max-jobs 1 -c cargo test", endsMs: now + 3 * min, heavy: true, id: 1, name: "見本の仕事 A", queuedMs: ago(12), startedMs: ago(9))]
         let waiting = [QueueItem(cmd: "scripts/verify.sh app", heavy: true, id: 2, name: "見本の仕事 B", queuedMs: ago(32), startsMs: now + 4 * min),
-                       QueueItem(cmd: "swift build", heavy: true, id: 3, name: "窓口", queuedMs: ago(24))]
+                       QueueItem(cmd: "swift build", heavy: true, id: 3, name: "メインエージェント", queuedMs: ago(24))]
         let bands = busy.map { LoadBand(endMs: $0.1.map(ago), heavy: $0.2, startMs: ago($0.0)) }
         let peak = LoadSpike(atMs: points.max { $0.load < $1.load }!.atMs, load: points.map(\.load).max()!, tops: [tops[1], tops[3]])
         let full = Monitor(bands: bands, cores: 8, nowMs: now, points: points, pressure: 1, running: running, spikes: [peak], tops: tops, topsMs: now, waiting: waiting)
