@@ -295,6 +295,7 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         cloud: None,
         stay: None,
         returned: false,
+        conditions: None,
         // 人が中身を見てオンにした(か、今すぐ流すと言った)ものなので、着手してよい
         state: State::Todo,
         created_ms: 0,

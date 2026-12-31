@@ -76,6 +76,7 @@ fn tickets_are_written_picked_given_and_finished() {
     refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", " "]), "理由");
 
     // 新しいリードに渡す
+    crate::harness::allow_without_conditions(&l, &a);
     let task = run(&l, desk_, &["start", &a, "--why", "どのタスクリードとも重ならない"]);
     let t = task_json(&l, &task);
     let lead = t["lead"].as_str().unwrap().to_string();
@@ -111,6 +112,7 @@ fn tickets_are_written_picked_given_and_finished() {
     }
 
     // 続けて頼む:知らせで届き、理由が残る
+    crate::harness::allow_without_conditions(&l, &c);
     run(&l, desk_, &["give", &c, "--to", &task, "--why", "同じファイルを触っている"]);
     let n = unread(&l, &lead);
     assert_eq!(n[0]["from"], desk.as_str());
@@ -133,6 +135,7 @@ fn tickets_are_written_picked_given_and_finished() {
     // 上限を超えるなら、人の言葉が要る
     std::fs::create_dir_all(dir.join("config/garenne")).unwrap();
     std::fs::write(dir.join("config/garenne/tickets.toml"), "max_leads = 1\n[room]\ngap_minutes = 0\n").unwrap();
+    crate::harness::allow_without_conditions(&l, &b);
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "急ぎ"]), "上限(1 人)");
     let task2 = run(&l, desk_, &["start", &b, "--why", "急ぎ", "--human", "増やしてよい"]);
     // 担当を変えてよいという言葉だけでは、上限を超えられない
@@ -227,6 +230,7 @@ fn a_new_lead_waits_until_the_mac_has_room() {
     until(&l, "起きない", || {
         unread(&l, &desk).iter().any(|n| n["body"].as_str().unwrap().contains("始めない:5分の負荷"))
     });
+    crate::harness::allow_without_conditions(&l, &a);
     refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]), "5分の負荷が 30.0(10.0 までで始める)");
     let m = leads(&l);
     assert_eq!(m["room"]["lacks"][0]["kind"], "cpu", "{m}");
@@ -353,6 +357,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     assert_eq!(ticket(&l, &a)["state"], "todo");
 
     // 担当がいるものは、担当のリードが伝える
+    crate::harness::allow_without_conditions(&l, &b);
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
     refused(done(&desk, &b, &url(&mine, 1)), "もうタスクリードに渡してある");
     // 担当を外してから、ほかの PR で済みにしたら、前の担当の仕事とは見ず、その仕事の札も消さない
@@ -376,6 +381,7 @@ fn a_cleaned_up_task_settles_its_tickets() {
         let mut c = garenne();
         let d = &l.core.dir;
         let path = format!("{}:{}", d.join("bin").display(), std::env::var("PATH").unwrap());
+        crate::harness::allow_without_conditions(&l, &id);
         let o = c.args(["ticket", "start", &id, "--why", "試す"]).env_remove("GARENNE_SESSION_ID");
         let o = o.env("GARENNE_CORE_SOCK", d.join("core.sock")).env("GARENNE_DATA_DIR", d.join("data"));
         let o = o.env("PATH", path).env("GARENNE_FAKE_IDLE", "1").output().unwrap();
@@ -408,6 +414,7 @@ fn a_cleaned_up_task_settles_its_tickets() {
     // 直に立てた仕事なら、チケットを足しても、立てたときの説明が画面に残る。終わった仕事は、画面の一覧から選べる
     let t = ok(&l.cli(&["task", "new", "--cwd", repo, "Zeta", "--body", "説明"])).trim().to_string();
     let z = ok(&l.cli(&["ticket", "add", "Eta", "--cwd", repo])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &z);
     ok(&l.cli(&["ticket", "give", &z, "--to", &t, "--why", "続けて"]));
     let mut s = Screen::subscribed(&l.core.dir);
     let r = s.ask(serde_json::json!({"op": "task", "task": t}));
@@ -419,10 +426,12 @@ fn a_cleaned_up_task_settles_its_tickets() {
     // あとから渡したものは、済ませたと伝えないまま片付ければ、未着手に戻る。完了と決めたタスクには渡せない
     let (d, td) = start("Delta");
     let e = ok(&l.cli(&["ticket", "add", "Epsilon", "--cwd", repo])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &e);
     ok(&l.cli(&["ticket", "give", &e, "--to", &td, "--why", "続けて"]));
     ok(&l.cli(&["task", "done", &td]));
     refused(l.cli(&["ticket", "give", &b, "--to", &td, "--why", "x"]), "もう済み");
     let f = ok(&l.cli(&["ticket", "add", "Zeta", "--cwd", repo])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &f);
     refused(l.cli(&["ticket", "give", &f, "--to", &td, "--why", "x"]), "完了と決めて");
     ok(&l.cli(&["task", "clean", &td]));
     assert_eq!((&ticket(&l, &d)["state"], &ticket(&l, &e)["state"]), (&"done".into(), &"todo".into()));
@@ -555,6 +564,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
     hand_over();
     // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
+    crate::harness::allow_without_conditions(&l, &a);
     let task = ok(&l.cli_as(Some(&desk), &["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &a, "--why", "x"]));
@@ -568,6 +578,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
         ok(&l.cli(&["task", "pr", "drop", "--task", t, "1"]));
         ok(&l.cli_as(who, &["task", "clean", t]));
     };
+    crate::harness::allow_without_conditions(&l, &d);
     let other = ok(&l.cli_as(Some(&desk), &["ticket", "start", &d, "--why", "x"])).trim().to_string();
     clean(Some(&desk), &other);
     assert_eq!(ticket(&l, &d)["state"], "todo");
@@ -612,6 +623,7 @@ fn work_is_linked_to_its_ticket() {
     ok(&l.cli_as(Some(&desk), &["turn", "begun"]));
     let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let (a, b, c) = (add("Alpha"), add("Beta"), add("Gamma"));
+    crate::harness::allow_without_conditions(&l, &a);
     let task = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     let me = Some(lead.as_str());
@@ -634,6 +646,7 @@ fn work_is_linked_to_its_ticket() {
     assert_eq!(asks(), [a.as_str()]);
 
     // 2枚になったら、推し量らずに付け方を出す。指せば付く
+    crate::harness::allow_without_conditions(&l, &b);
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
     assert!(run(&["task", "pr", "plan", "--last", "二", "--task", &task]).contains("--ticket"));
     run(&["task", "pr", "plan", "--last", "三", "--task", &task, "--ticket", &b]);
@@ -686,6 +699,7 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
     let board = || Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "board"}))["board"].take();
     // 頼んだタスクを、あとからチケットにすることはできないので、チケット無しのままになる
     let bare = ok(&l.cli(&["task", "new", "--cwd", repo, "Loose"])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &a);
     let task = ok(&l.cli(&["ticket", "start", &a, "--why", "手が空いた"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     let run = |args: &[&str]| ok(&l.cli_as(Some(&lead), args));
@@ -732,6 +746,7 @@ fn a_card_shows_the_steps_and_prs_of_its_ticket() {
     // 受けたものを全部済ませたら、済みの札だけ。済ませていないものが外れたら、前に済ませたものがあっても、また自分の札になる
     let give = |name: &str| {
         let id = ok(&l.cli(&["ticket", "add", name, "--cwd", repo])).trim().to_string();
+        crate::harness::allow_without_conditions(&l, &id);
         ok(&l.cli(&["ticket", "give", &id, "--to", &task, "--why", "続き"]));
         id
     };
@@ -790,6 +805,7 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     };
     let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let (a, b) = (add("Alpha"), add("Beta"));
+    crate::harness::allow_without_conditions(&l, &a);
     let task = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     let me = Some(lead.as_str());
@@ -876,6 +892,7 @@ fn a_ticket_is_done_when_its_last_pr_is_merged() {
     until(&l, "済みに戻らない", || state(&a) == "done");
 
     // 続きがあると言ってあれば、全部マージされても担当ありのまま。最後だと言い直せば済む
+    crate::harness::allow_without_conditions(&l, &b);
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
     let five = plan(&["三", "--more"]);
     link(&five, 5);
@@ -935,6 +952,7 @@ fn what_the_former_holder_said_does_not_bind_the_next() {
     let text = serde_json::json!({ "url": url, "state": "MERGED", "headRefOid": "" }).to_string();
     std::fs::write(dir.join("gh-prs/1"), text).unwrap();
     let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &a);
     let start = || ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let first = start();
     ok(&l.cli(&["task", "pr", "plan", "一", "--more", "--task", &first]));
@@ -971,6 +989,7 @@ fn earlier_prs_do_not_finish_a_ticket_given_later() {
     ok(&l.cli(&["task", "pr", "link", "1", "1", "--task", &task]));
     std::thread::sleep(Duration::from_millis(5));
     let b = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &b);
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
     // 渡したあとに出し直しても、前の仕事のまま
     gh("CLOSED");
@@ -990,6 +1009,7 @@ fn a_done_ticket_with_a_later_plan_is_reopened_after_a_crash() {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let repo = repo_with_origin(&dir);
     let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &a);
     let task = ok(&l.cli(&["ticket", "start", &a, "--why", "x"])).trim().to_string();
     ok(&l.cli(&["ticket", "done", &a]));
     ok(&l.cli(&["task", "pr", "plan", "続き", "--last", "--task", &task]));
@@ -1085,6 +1105,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     refused(l.cli(&["ticket", "start", &a, "--why", "x"]), "クラウドに未依頼");
 
     // 頼む文。未依頼でないものの文は出さない
+    crate::harness::allow_without_conditions(&l, &a);
     let o = l.cli_as(desk_, &["ticket", "cloud", &a]);
     let text = ok(&o);
     assert!(text.contains(body) && text.contains(&format!("o/cloud-{a}")) && text.contains("マージしない"), "{text}");
@@ -1148,6 +1169,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let desk_ = Some(desk.as_str());
     let a = ok(&l.cli(&["ticket", "add", "Alpha", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &a);
     let o = l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]);
     let task = ok(&o).trim().to_string();
     let said = String::from_utf8(o.stderr).unwrap();
@@ -1163,6 +1185,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(unread(&l, &desk).is_empty());
     // 人が始めたものは、知らせる先が無いので、見かたを言う
     let b = ok(&l.cli(&["ticket", "add", "Beta", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &b);
     let o = l.cli(&["ticket", "start", &b, "--why", "x"]);
     ok(&o);
     let said = String::from_utf8(o.stderr).unwrap();
@@ -1295,4 +1318,90 @@ fn one_act_marks_everything_up_to_now_as_read() {
     assert_eq!(count(), "0");
     ok(&l.cli_as(Some("impl-a"), &["notify", "--to", &desk, "x"]));
     assert_eq!(count(), "1");
+}
+
+fn without_conditions() -> (Launcher, String) {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
+    let id = ok(&l.cli(&["ticket", "add", "調査", "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    (l, id)
+}
+
+#[test]
+fn start_is_refused_without_conditions() {
+    let (l, id) = without_conditions();
+    refused(l.cli(&["ticket", "start", &id, "--why", "調査", "--human", "開始"]), "完了条件");
+    assert_eq!(ticket(&l, &id)["state"], "todo");
+}
+
+#[test]
+fn give_is_refused_without_conditions() {
+    let (l, id) = without_conditions();
+    refused(l.cli(&["ticket", "give", &id, "--to", "t-none", "--why", "調査"]), "完了条件");
+}
+
+#[test]
+fn the_assignee_cannot_write_or_change_its_own_conditions() {
+    let (l, id) = without_conditions();
+    allow_without_conditions(&l, &id);
+    let task = ok(&l.cli(&["ticket", "start", &id, "--why", "調査"]));
+    let t = task_json(&l, task.trim());
+    let lead = t["lead"].as_str().unwrap();
+    let args = ["ticket", "conditions", &id, r#"[{"kind":"script","script":"false"}]"#, "--why", "変更"];
+    refused(l.cli_as(Some(lead), &args), "人とメインエージェントだけ");
+    ok(&l.cli(&args));
+    assert!(ticket(&l, &id)["conditions"]["human"].is_null());
+}
+
+#[test]
+fn only_the_human_can_waive_conditions() {
+    let (l, id) = without_conditions();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"]));
+    let args = ["ticket", "conditions", &id, "--human", "条件なしでよい", "--why", "調査"];
+    refused(l.cli_as(Some(desk.trim()), &args), "人だけ");
+    ok(&l.cli(&args));
+    assert_eq!(ticket(&l, &id)["conditions"]["human"], "条件なしでよい");
+}
+
+#[test]
+fn stats_count_what_is_not_computed() {
+    let (l, id) = without_conditions();
+    let items = r#"[{"kind":"ai","check":"訳の確認","reason":"自然な表現を選ぶ"},{"kind":"human","check":"色の確認","reason":"好みで選ぶ"},{"kind":"script","script":"false"}]"#;
+    ok(&l.cli(&["ticket", "conditions", &id, items, "--why", "確認"]));
+    let records = garenne::stats::Records::load(&l.core.dir.join("data")).unwrap();
+    let counts = records.period(0, u64::MAX).numbers.auxiliary;
+    assert_eq!(counts.len(), 2);
+    assert!(counts.keys().any(|k| k.starts_with("ai ")));
+    assert!(counts.keys().any(|k| k.starts_with("human ")));
+    assert_eq!(counts.values().sum::<usize>(), 2);
+}
+
+#[test]
+fn conditions_use_the_main_run_and_survive_a_restart() {
+    let (mut l, id) = without_conditions();
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let repo = dir.join("proj");
+    let main = git_in(&repo, &["rev-parse", "origin/main"]);
+    git_in(&repo, &["remote", "set-url", "origin", "https://github.com/o/proj.git"]);
+    let gh = dir.join("gh-prs");
+    std::fs::write(gh.join("-R"), r#"[{"databaseId":42,"status":"completed"}]"#).unwrap();
+    let set = ["ticket", "conditions", &id, r#"[{"kind":"test","name":"a::b"}]"#, "--why", "回帰の確認"];
+    let check = ["ticket", "check", &id];
+    let give = ["ticket", "give", &id, "--to", "t-none", "--why", "確認"];
+    ok(&l.cli(&set));
+    refused(l.cli(&give), "ticket check");
+    std::fs::write(gh.join("42"), "test a::b ... ignored").unwrap();
+    refused(l.cli(&check), "実行できない");
+    std::fs::write(gh.join("42"), "test a::b ... ok").unwrap();
+    refused(l.cli(&check), "すでに満たしている");
+    std::fs::write(gh.join("42"), "test a::b ... FAILED").unwrap();
+    ok(&l.cli(&check));
+    let run = &ticket(&l, &id)["conditions"]["run"];
+    assert_eq!(run["main"], main.trim());
+    assert_eq!(run["hash"].as_str().unwrap().len(), 64);
+    l.crash();
+    l.restart_with(&[]);
+    refused(l.cli(&give), "t-none");
+    ok(&l.cli(&["ticket", "conditions", &id, r#"[{"kind":"script","script":"false"}]"#, "--why", "変更"]));
+    refused(l.cli(&give), "ticket check");
 }

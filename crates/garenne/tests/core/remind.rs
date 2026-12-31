@@ -34,6 +34,7 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
     let repo = repo.to_str().unwrap();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let k = ok(&l.cli(&["ticket", "add", "一覧を速くする", "--cwd", repo])).trim().to_string();
+    crate::harness::allow_without_conditions(&l, &k);
     let task = ok(&l.cli_as(Some(&desk), &["ticket", "start", &k, "--why", "x"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     let q = ok(&l.cli_as(Some(&lead), &["ask", "色は", "--option", "赤", "赤になる", "--option", "青", "青になる"]))

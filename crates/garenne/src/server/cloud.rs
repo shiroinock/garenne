@@ -57,6 +57,9 @@ pub(super) async fn ask_cloud(
 ) -> Result<Response> {
     let said = crate::ask::check_note(said)?;
     let t = may_ask(core, &from, &id, said.as_deref()).await?;
+    if let Some((session, _)) = &sent {
+        t.check_worker(session)?;
+    }
     if let Some((session, branch)) = sent.clone().filter(|_| t.asked()) {
         let _one = core.giving.lock().await;
         // 待つあいだに手元に戻っていれば、下の決まりで決め直すように、頼み直してもらう
@@ -104,6 +107,10 @@ pub(super) async fn ask_cloud(
             bail!("{e:#}{stop}");
         }
     };
+    t.require_conditions()?;
+    if let Some((session, _)) = &sent {
+        t.check_worker(session)?;
+    }
     let Some((session, branch)) = sent else {
         // 改名していれば、記録の名前でなく、いま確かめた名前
         let repo = name.as_deref().context("GitHub のリポジトリが分からない")?;

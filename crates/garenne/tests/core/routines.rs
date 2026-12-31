@@ -282,6 +282,7 @@ fn a_spare_routine_starts_only_when_the_week_would_end_with_quota_left() {
     assert!(ok(&l.cli(&["ticket", "show", &id])).contains("codex の週の枠が余りそう"));
 
     // 余っていないほうのモデルの名前では立てず、余っていないほうのリードにも(人の言葉が無ければ)渡さない
+    crate::harness::allow_without_conditions(&l, &id);
     let start = ["ticket", "start", &id, "--why", "x", "--model", "opus"];
     refused(&l, None, &start, "--agent codex も付けて");
     let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "claude の仕事"])).trim().to_string();
@@ -355,6 +356,7 @@ fn work_for_the_cloud_does_not_keep_a_spare_routine_from_starting() {
         id
     };
     let sent = add("Alpha");
+    crate::harness::allow_without_conditions(&l, &sent);
     ok(&l.cli(&["ticket", "cloud", &sent, "--sent", "s1", "--branch", "o/x"]));
     add("Beta");
 

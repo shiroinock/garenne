@@ -16,6 +16,7 @@ pub mod client;
 pub mod cloud;
 pub mod codex;
 pub mod codex_gate;
+pub mod conditions;
 mod discard;
 pub mod disk;
 pub mod doctor;

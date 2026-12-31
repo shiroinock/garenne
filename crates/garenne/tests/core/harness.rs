@@ -637,3 +637,8 @@ pub fn wait_dead_within(pid: i64, limit: Duration) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// 着手後の動きを見るテストで、人が条件なしの着手を許可する。
+pub fn allow_without_conditions(l: &Launcher, id: &str) {
+    ok(&l.cli(&["ticket", "conditions", id, "--human", "条件なしで始めてよい", "--why", "調査のため"]));
+}

@@ -13,6 +13,17 @@ const SHOW_FILES: usize = 30;
 
 #[derive(Subcommand)]
 pub enum TicketCmd {
+    /// 完了条件を JSON 配列で書き替える。条件なしの許可は人だけが --human に書ける
+    Conditions {
+        id: String,
+        items: Option<String>,
+        #[arg(long)]
+        human: Option<String>,
+        #[arg(long)]
+        why: String,
+    },
+    /// 完了条件を origin/main で確かめる
+    Check { id: String },
     /// 書いて、ID を出す。人が書いたものは未着手(着手してよいもの。すぐ渡せる)、ほかは候補(人が選ぶまで渡せない)から
     /// 始まる。メインエージェントは、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
     Add {
@@ -277,6 +288,9 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(t)?);
             } else {
+                if let Some(c) = &t.conditions {
+                    println!("完了条件 {}", serde_json::to_string_pretty(c)?);
+                }
                 print_ticket(t, &waiting(t, &list), &Names::load(sock, Some(&list)).await?);
             }
         }
@@ -296,6 +310,13 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after・--place)");
             }
             check_place(&ask(sock, TicketAct::Edit { id, edit }).await?, place);
+        }
+        TicketCmd::Conditions { id, items, human, why } => {
+            let items = serde_json::from_str(items.as_deref().unwrap_or("[]"))?;
+            ask(sock, TicketAct::Conditions { id, items, human, why }).await?;
+        }
+        TicketCmd::Check { id } => {
+            ask(sock, TicketAct::Check { id }).await?;
         }
         TicketCmd::Cloud { id, sent, branch, human, again, back, why } => {
             match (sent.zip(branch), why.filter(|_| back)) {

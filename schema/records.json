@@ -3234,6 +3234,28 @@
             ],
             "type": "object"
           },
+          "Baseline": {
+            "properties": {
+              "hash": {
+                "type": "string"
+              },
+              "main": {
+                "type": "string"
+              },
+              "results": {
+                "items": {
+                  "$ref": "#/$defs/Outcome"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "main",
+              "hash",
+              "results"
+            ],
+            "type": "object"
+          },
           "By": {
             "oneOf": [
               {
@@ -3286,6 +3308,164 @@
                 "type": "string"
               }
             ]
+          },
+          "Condition": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "script",
+                    "type": "string"
+                  },
+                  "script": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "script"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "test",
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "name"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "pr",
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "url"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "check": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "human",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "check": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "ai",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "check": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "time",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "check",
+                  "reason"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "Conditions": {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/Condition"
+                },
+                "type": "array"
+              },
+              "run": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Baseline"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "items",
+              "why"
+            ],
+            "type": "object"
           },
           "Did": {
             "oneOf": [
@@ -3599,6 +3779,52 @@
             ],
             "type": "object"
           },
+          "Outcome": {
+            "oneOf": [
+              {
+                "enum": [
+                  "auxiliary"
+                ],
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "holds": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "holds"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "fails": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fails"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "unavailable": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "unavailable"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "Ran": {
             "properties": {
               "at": {
@@ -3724,6 +3950,16 @@
                 "anyOf": [
                   {
                     "$ref": "#/$defs/Out"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "conditions": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Conditions"
                   },
                   {
                     "type": "null"
@@ -3949,6 +4185,26 @@
           }
         },
         "oneOf": [
+          {
+            "properties": {
+              "conditions": {
+                "$ref": "#/$defs/Conditions"
+              },
+              "id": {
+                "type": "string"
+              },
+              "t": {
+                "const": "conditions",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id",
+              "conditions"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "t": {

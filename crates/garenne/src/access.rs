@@ -610,6 +610,7 @@ mod tests {
             cloud: None,
             stay: None,
             returned: false,
+            conditions: None,
             state: State::Todo,
             created_ms: 0,
             moves: Vec::new(),

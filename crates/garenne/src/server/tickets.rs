@@ -170,6 +170,29 @@ pub(super) async fn ticket_op(
     from: Option<String>,
     screen: bool,
 ) -> Result<Response> {
+    if let TicketAct::Check { id } = act {
+        access::give_ticket(&caller(core, &from).await?)?;
+        let t = get(core, &id).await?;
+        let old = t.conditions.context("完了条件が無い")?;
+        let mut next = old.clone();
+        let next = tokio::task::spawn_blocking(move || -> Result<_> {
+            next.check(Path::new(&t.repo))?;
+            Ok(next)
+        })
+        .await??;
+        let _one = core.giving.lock().await;
+        access::give_ticket(&caller(core, &from).await?)?;
+        let checked = with_tickets(core, move |ts| {
+            if ts.get(&id)?.conditions.as_ref() != Some(&old) {
+                bail!("実行中に完了条件が変わった。確かめ直す")
+            }
+            ts.conditions(&id, next)
+        })
+        .await?;
+        core.touch();
+        checked.require_conditions()?;
+        return Ok(Response { ok: true, ..Default::default() });
+    }
     if matches!(act, TicketAct::List | TicketAct::Leads) {
         return change(core, act, from.clone(), caller(core, &from).await?, screen, Origin::default()).await;
     }
@@ -282,6 +305,21 @@ async fn change(
 ) -> Result<Response> {
     let one = |t: Ticket| Response { ok: true, tickets: Some(vec![t]), ..Default::default() };
     match act {
+        TicketAct::Check { .. } => unreachable!(),
+        TicketAct::Conditions { id, items, human, why } => {
+            access::give_ticket(&who)?;
+            if human.is_some() && !who.human() {
+                bail!("条件なしでの着手を許可できるのは人だけ")
+            }
+            let conditions = crate::conditions::Conditions::new(items, human, from.clone(), why)?;
+            let t = with_tickets(core, move |ts| {
+                ts.get(&id)?.check_writer(conditions.by.as_deref())?;
+                ts.conditions(&id, Box::new(conditions))
+            })
+            .await?;
+            tell_holder(core, &t, &from, &format!("完了条件が変わった。garenne ticket show {} で確認する", t.id)).await;
+            Ok(one(t))
+        }
         TicketAct::List => {
             let all = with_tickets(core, |t| Ok(t.all().into_iter().cloned().collect())).await?;
             Ok(Response { ok: true, tickets: Some(all), ..Default::default() })
@@ -333,6 +371,7 @@ async fn change(
                 cloud: None,
                 stay: None,
                 returned: false,
+                conditions: None,
                 state,
                 created_ms: 0,
                 moves: Vec::new(),
@@ -509,6 +548,7 @@ async fn change(
                 }
             }
             // 先に記録する(届いたのに、誰の担当でもないままにしないように)。届けられなければ、元に戻す
+            old.check_worker(&lead)?;
             let to = Assignee { task: task.clone(), lead: Some(lead.clone()), added: true };
             let mut m = moved(State::Assigned, &from, Some(why.clone()), said);
             m.assignee = Some(to);
@@ -554,6 +594,8 @@ async fn change(
             if !waiting.is_empty() {
                 bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
             }
+            old.require_conditions()?;
+            old.check_worker(&me)?;
             let me2 = me.clone();
             let agent = with_sessions(core, move |s, _| Ok(s.get(&me2).map(|r| r.agent))).await?;
             let agent = agent.with_context(|| format!("{me} の記録が無い"))?;
@@ -813,6 +855,9 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
     }
     if !waiting.is_empty() {
         bail!("チケット {id} の前に済ませるものが残っている: {}", waiting.join("・"));
+    }
+    if t.state != State::Assigned || t.conditions.is_some() {
+        t.require_conditions()?;
     }
     Ok((t, asked))
 }

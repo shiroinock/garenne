@@ -186,6 +186,10 @@ pub(super) async fn merge_step(s: &StepCtx<'_>) -> Result<bool> {
                     t.flow(&id, |t| {
                         let ok = t.flow.as_ref().is_some_and(|f| f.consented(Consent::Merge, &h));
                         let ok = ok && crate::recall::settled(t, &tickets, &h);
+                        for k in tickets.all().into_iter().filter(|k| k.conditions.is_some() && crate::recall::of(t, k))
+                        {
+                            k.require_conditions()?;
+                        }
                         let go = running(Some(t), n) && ok && stack(t) == seen;
                         Ok(go.then_some(FlowEvent::MergeSent { n, head: h }))
                     })

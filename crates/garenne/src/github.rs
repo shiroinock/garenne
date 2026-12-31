@@ -114,7 +114,7 @@ pub fn origin_as(dir: &Path, was: Option<&str>) -> Result<Slug> {
     origin(dir)
 }
 
-fn gh(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn gh(dir: &Path, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new(std::env::var_os("GARENNE_GH").unwrap_or_else(|| "gh".into()));
     cmd.current_dir(dir).args(args).env("GH_PROMPT_DISABLED", "1").env("GIT_TERMINAL_PROMPT", "0");
     crate::worktree::run(

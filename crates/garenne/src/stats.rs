@@ -138,6 +138,8 @@ pub struct Numbers {
     pub verify: Verify,
     /// チケットを書いてから、はじめて渡すまで
     pub ticket_given: Span,
+    /// 補助の完了条件を登録した回数。理由の文は記録にだけ残す
+    pub auxiliary: BTreeMap<String, usize>,
     /// 渡してから済むまで
     pub ticket_done: Span,
     /// PR を結び付けてから、マージされたと本体が見るまで
@@ -609,6 +611,15 @@ impl Records {
                         }
                     }
                 }
+                Some("conditions") if within(at) && e["conditions"]["run"].is_null() => {
+                    use sha2::{Digest, Sha256};
+                    for item in e["conditions"]["items"].as_array().into_iter().flatten() {
+                        if let (Some(kind), Some(reason)) = (item["kind"].as_str(), item["reason"].as_str()) {
+                            let hash = format!("{:x}", Sha256::digest(reason.as_bytes()));
+                            *n.auxiliary.entry(format!("{kind} {}", &hash[..12])).or_default() += 1;
+                        }
+                    }
+                }
                 Some("woke") => n.woke += within(at) as usize,
                 _ => {}
             }
@@ -1060,6 +1071,10 @@ pub fn print(r: &Report) {
         println!("    残りの {} 種類\t{}({})", names.len() - SHOWN, rest(v), rest(old));
     }
     println!("    うち、同じコマンドの流し直し\t{}({})", length(v.spent.repeated_ms), length(old.spent.repeated_ms));
+    for key in n.auxiliary.keys().chain(b.auxiliary.keys()).collect::<std::collections::BTreeSet<_>>() {
+        let count = |v: &Numbers| v.auxiliary.get(key).copied().unwrap_or_default();
+        println!("補助の完了条件 {key}\t{}({})", count(n), count(b));
+    }
     println!("\n流れ(回数\t真ん中)");
     for (what, s, old) in [
         ("チケットを書いてから渡すまで", &n.ticket_given, &b.ticket_given),

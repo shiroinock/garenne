@@ -126,6 +126,8 @@ pub struct ByPr {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Ticket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Box<crate::conditions::Conditions>>,
     pub id: String,
     pub title: String,
     /// 短い名前(12字まで。一覧やリードの呼び名で、題の代わりに見せる)
@@ -383,6 +385,15 @@ pub struct Edit {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "act", rename_all = "snake_case")]
 pub enum TicketAct {
+    Conditions {
+        id: String,
+        items: Vec<crate::conditions::Condition>,
+        human: Option<String>,
+        why: String,
+    },
+    Check {
+        id: String,
+    },
     /// 書く。`cwd` を含むリポジトリのチケットになる
     Add {
         title: String,
@@ -628,6 +639,10 @@ struct Line {
 #[derive(Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "t", rename_all = "snake_case")]
 enum Event {
+    Conditions {
+        id: String,
+        conditions: Box<crate::conditions::Conditions>,
+    },
     Created {
         ticket: Box<Ticket>,
     },
@@ -711,6 +726,7 @@ pub(crate) fn facts(
     for (line, l) in crate::since::rows::<Line>("tickets", raw, LINE_VERSION, &mut out) {
         let mut within = Within::default();
         let (id, did, note) = match l.ev {
+            Event::Conditions { id, conditions } => (id, Did::TicketEdited, Some(conditions.why)),
             Event::Created { ticket: t } => {
                 titles.insert(t.id.clone(), t.title);
                 states.insert(t.id.clone(), t.state);
@@ -873,6 +889,11 @@ impl Tickets {
             Event::Created { ticket } => {
                 self.list.insert(ticket.id.clone(), Ticket { created_ms: at_ms, ..*ticket });
             }
+            Event::Conditions { id, conditions } => {
+                if let Some(t) = self.list.get_mut(&id) {
+                    t.conditions = Some(conditions);
+                }
+            }
             Event::Edited { id, edit, cloud } => {
                 let Some(t) = self.list.get_mut(&id) else { return };
                 if let Some(v) = edit.title {
@@ -966,6 +987,11 @@ impl Tickets {
     }
 
     /// 書いてから、メモリの姿に当てる
+    pub(crate) fn conditions(&mut self, id: &str, conditions: Box<crate::conditions::Conditions>) -> Result<Ticket> {
+        self.get(id)?;
+        self.record(id, Event::Conditions { id: id.into(), conditions })
+    }
+
     fn record(&mut self, id: &str, ev: Event) -> Result<Ticket> {
         self.write(ev)?;
         self.get(id).cloned()
@@ -1412,6 +1438,7 @@ mod tests {
             cloud: None,
             stay: None,
             returned: false,
+            conditions: None,
             short: None,
             short_auto: false,
             state: State::Todo,

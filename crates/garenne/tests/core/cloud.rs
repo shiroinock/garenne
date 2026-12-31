@@ -72,6 +72,7 @@ impl Lab {
     fn add_turn(&self, repo: &str, title: &str) -> String {
         let id = self.add(repo, &[title, "--place", "anywhere", "--body", "秘密の本文"]);
         self.until("クラウドに頼む番にならない", || self.turn(&id));
+        allow_without_conditions(&self.l, &id);
         id
     }
 
@@ -399,6 +400,7 @@ fn a_ticket_is_not_sent_for_another_repository_at_the_same_path() {
     // 付け直せば、いまのリポジトリの仕事になる
     ok(&lab.desk(&["edit", &a, "--place", "anywhere"]));
     lab.until("番にならない", || lab.turn(&a));
+    allow_without_conditions(&lab.l, &a);
     assert!(ok(&lab.desk(&["cloud", &a])).contains("リポジトリ o/other で"));
 }
 
@@ -671,4 +673,15 @@ fn the_older_core_still_reads_what_was_told() {
         let read = serde_json::from_str::<Told>(&line);
         assert!(read.is_ok(), "前の版が読めない: {}: {line}", read.unwrap_err());
     }
+}
+
+#[test]
+fn cloud_is_refused_without_conditions() {
+    let lab = Lab::new(&[]);
+    let repo = lab.repo("pub", "PUBLIC");
+    let id = lab.add(&repo, &["調査", "--place", "anywhere"]);
+    lab.until("クラウドに未依頼になる", || lab.turn(&id));
+    refused(lab.desk(&["cloud", &id]), "完了条件");
+    refused(lab.desk(&["cloud", &id, "--sent", "s1", "--branch", "o/x"]), "完了条件");
+    assert!(lab.turn(&id));
 }

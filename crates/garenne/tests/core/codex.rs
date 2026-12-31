@@ -341,6 +341,7 @@ fn an_untrusted_folder_is_asked_before_starting_codex() {
     let repo = t.repo.to_str().unwrap();
     let ticket = ok(&t.l.cli(&["ticket", "add", "Alpha", "--cwd", repo])).trim().to_string();
     let env = [("CODEX_HOME", t.home.to_str().unwrap())];
+    crate::harness::allow_without_conditions(&t.l, &ticket);
     let begin = ["ticket", "start", &ticket, "--agent", "codex", "--why", "x"];
     refused(t.l.cli_with(desk_, &begin, &env));
     assert_eq!((t.asks().len(), ok(&t.l.cli(&["task", "list"]))), (1, String::new()));

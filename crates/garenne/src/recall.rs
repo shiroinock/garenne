@@ -44,7 +44,7 @@ fn off(now: State) -> Option<&'static str> {
 
 /// チケット `k` が、仕事 `t` のいまの PR に関わりうるか:PR かワークフローに書いてあるものと、渡したことのあるもの(書かずに、同じ PR で
 /// 直していることがある)
-fn of(t: &TaskRec, k: &Ticket) -> bool {
+pub(crate) fn of(t: &TaskRec, k: &Ticket) -> bool {
     let plan = t.flow.as_ref().and_then(|f| f.pr.as_ref());
     let plan = t.prs.iter().filter(|p| plan.is_some() && p.url.as_ref() == plan);
     let named =

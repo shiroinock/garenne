@@ -17,6 +17,7 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     assert!(l.out_of("claude", &desk).join("\n").contains("任せる範囲"));
     let add = |l: &Launcher, title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", repo])).trim().to_string();
     let (a, b) = (add(&l, "Alpha"), add(&l, "Beta"));
+    crate::harness::allow_without_conditions(&l, &a);
     let task = ok(&l.cli_as(Some(&desk), &["ticket", "start", &a, "--why", "x"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     assert!(l.out_of("claude", &lead).join("\n").contains("公開・デプロイ"));
@@ -48,6 +49,7 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
         assert!(std::time::Instant::now() < deadline, "{}", l.log());
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    crate::harness::allow_without_conditions(&l, &b);
     refused(l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x"]), "任せる範囲");
     l.crash_and_restart();
     refused(l.cli_as(Some(&desk), &["ticket", "start", &b, "--why", "x"]), "任せる範囲");
@@ -70,6 +72,7 @@ fn only_the_human_can_widen_what_is_left_to_agents() {
     let mark = show(&l)["pending"]["mark"].as_str().unwrap().to_string();
     ok(&l.cli(&["scope", "accept", &mark]));
     let c = add(&l, "Gamma");
+    crate::harness::allow_without_conditions(&l, &c);
     refused(l.cli_as(Some(&desk), &["ticket", "start", &c, "--why", "x"]), "任せる範囲");
     git_in(std::path::Path::new(repo), &["remote", "set-url", "origin", "https://github.com/me/other.git"]);
     refused(l.cli_as(Some(&desk), &["ticket", "give", &c, "--to", "t-none", "--why", "x"]), "t-none");

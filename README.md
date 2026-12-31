@@ -337,6 +337,9 @@ garenne ticket add "一覧を速くする" --short "一覧の速さ" --change "�
 garenne ticket list                     # 残っているもの(--all で、済み・取りやめも)
 garenne ticket show tk-a1b2c3           # 説明と、これまでの記録(渡した理由など)
 garenne ticket edit tk-a1b2c3 --priority low
+garenne ticket conditions tk-a1b2c3 '[{"kind":"script","script":"grep -q 結果 README.md"}]' --why "README に結果を残す"
+garenne ticket check tk-a1b2c3          # origin/main で未達を確認する
+garenne ticket conditions tk-a1b2c3 --human "条件なしで始めてよい" --why "見た目の相談"  # 人が直接許可するときだけ
 garenne ticket pick tk-a1b2c3           # 未着手(着手してよい)にする(候補を選ぶ・タスクリードを外す・済みや取りやめから戻す)
 garenne ticket unpick tk-a1b2c3         # 未着手のものを候補に戻す(着手してよいと言ったのを、取り消す)
 garenne ticket leads                    # 渡す先を決める材料と、いま渡せるチケット(--json も)
@@ -360,6 +363,11 @@ garenne ticket cloud tk-a1b2c3 --back --why "手元で見たい"                
   - 待たせない。付くまでは、題の頭(「:」か「(」の前。長ければ14字。「garenne: …」のような前置きなら、そのあと)を見せる。終わっていないものどうしで呼び名が重なるなら、題をそのまま見せる。本体が付けた名前は、題を直すと付け直す。`--short` で書いたものは変えない(`--short ""` で、本体に付け直させる)。
   - 頼んだ回数・使ったトークン・捨てたものは、`<データの置き場>/names.jsonl` に残す。
 - **人が決めること:** 候補を選ぶ・候補に戻す・未着手を並べ替える(看板だけでできる)・タスクリードを変える・取りやめる。メインエージェントが代わりに頼むときは、人に言われたことを `--human` に添える(`garenne answer` と同じ。記録に残る)。候補は、書いたセッションも直したり取りやめたりできる。
+- **完了条件** は人かメインエージェントが `ticket conditions` でまとめて書き替える。理由は `--why` に書く。作業するセッションは自分の条件を書けない。変更のたびに、先に `git fetch origin main` で更新し、`ticket check` を実行する。記録は `ticket show` で読める。
+  - `script` は main のファイルだけを展開し、Linux では bwrap、Mac では sandbox-exec で隔離して sh で実行する。終了コード 0 は達成、1 は未達。ほかの終了コード・時間切れ(5秒)・隔離できない場合は判定できない。標準出力の先頭512文字を残す。
+  - `{"kind":"test","name":"tests::example"}` は同じコミットの main の CI(ci.yml)の Rust テストの結果を見る。飛ばしたものや名前が無いものは未達の証拠にならない。`{"kind":"pr","url":"https://github.com/o/r/pull/1"}` は同じリポジトリの main 宛ての PR のマージを見る。
+  - 補助の条件は `{"kind":"human","check":"配色を選ぶ","reason":"本人の好みで決まる"}` のように書く。種類は human・ai・time。決まった計算で判定できない理由を1行で書く。`stats` には種類と理由のハッシュごとに登録回数を出す。
+  - `start`・`give`・`take`・`cloud` には、補助以外の条件が1つ以上あり、すべて main で未達だった記録が要る。変更したら、確かめ直すまでマージも止まる。すでに作業中の条件のないチケットは従来どおり。条件なしで新たに始める許可は、人が直接 `ticket conditions --human` に言葉を残す。
 - **渡せるのは:** 人とメインエージェント。選んだ理由の1行(`--why`)が要り、チケットに残る。先に済ませるもの(`--after`)が残っていれば渡せない(取りやめたものは待たない)。続けて頼めるのは、同じリポジトリの、タスクリードが動いているタスクだけ。
 - **待つあいだに、もう1つ:** 検査・CI・マージ・答えを待っていて進められるところの無いタスクリードは、未着手のチケットを `ticket take` で自分で始められる。
   - 同じリポジトリのものだけで、元のタスクのほかに1つまで。別の worktree とブランチを使い、元のタスクのものには触らない。
