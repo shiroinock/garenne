@@ -368,6 +368,30 @@ fn an_untrusted_folder_is_asked_before_starting_codex() {
 }
 
 #[test]
+fn a_free_text_answer_does_not_block_the_trust_question_forever() {
+    let t = Trust::new("words", "");
+    let desk = ok(&t.l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let id = || t.asks()[0]["id"].as_str().unwrap().to_string();
+    assert!(!t.start(desk_).status.success());
+    let first = id();
+    // 選ばずに文だけで答えたのは、許したのでも断ったのでもない。もう1度立てると、人の言葉を添えて聞き直す
+    ok(&t.l.cli_as(desk_, &["answer", &first, "other", "どの仕事のため?", "--human", "どの仕事のため?"]));
+    assert_eq!(t.asks().len(), 0);
+    let o = t.start(desk_);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("人に聞いた"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (1, 0));
+    assert!(id() != first && t.asks()[0]["background"].as_str().unwrap().contains("どの仕事のため?"), "{:?}", t.asks());
+    // 答えを待つあいだは、増やさない。選んで断られたら、もう聞き直さない
+    assert!(!t.start(desk_).status.success());
+    assert_eq!(t.asks().len(), 1);
+    ok(&t.l.cli_as(desk_, &["answer", &id(), "2", "--human", "だめ"]));
+    let o = t.start(desk_);
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("Codex では始めない"), "{o:?}");
+    assert_eq!((t.asks().len(), t.codexes()), (0, 0));
+}
+
+#[test]
 fn the_core_never_writes_the_codex_trust() {
     let config = "# 人の設定\n[projects.\"/elsewhere\"]\ntrust_level = \"trusted\"\n";
     let t = Trust::new("kept", config);

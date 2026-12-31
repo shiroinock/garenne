@@ -465,11 +465,16 @@ pub(super) async fn check_trust(
     let q = with_questions(core, move |q| {
         // 答えをもらったものと、答えを待っているものは、聞き直さない(人やほかのものが取り下げたものは、聞き直す)
         let mine = |q: &&crate::question::Question| q.choices.iter().map(|c| c.label.as_str()).take(2).eq(TRUST_CHOICES);
-        if let Some(old) = q.last_asked(&me, &question).filter(mine).filter(|q| q.answer.is_some() || q.open()) {
+        let old = q.last_asked(&me, &question).filter(mine);
+        // 選ばずに文だけで答えたもの(聞き返した、など)は、許したのでも断ったのでもない。その言葉を添えて、聞き直す
+        let words = old.and_then(|q| q.answer.as_ref()).filter(|a| a.choice == crate::ask::OTHER);
+        if let Some(old) = old.filter(|q| words.is_none() && (q.answer.is_some() || q.open())) {
             return Ok(old.clone());
         }
+        let words = words.map(|a| a.said.as_ref().or(a.text.as_ref()).unwrap_or(&a.label));
+        let again = words.map(|w| format!("前に聞いたときの、あなたの答え:「{w}」\n\n")).unwrap_or_default();
         let background = format!(
-            "Codex は、初めてのフォルダでは「このフォルダを信用しますか」という画面で止まります。いま始めても、その画面を見ている\
+            "{again}Codex は、初めてのフォルダでは「このフォルダを信用しますか」という画面で止まります。いま始めても、その画面を見ている\
              人がいないので、Codex に頼もうとした仕事は、まだ始めていません。\n\n\
              信用すると、次からは聞かれずに始まり、Codex はそのフォルダに置いてある Codex 用の設定も読んで、それに従います。\
              知らない人が書いたコードのフォルダなら、信用しないでください。\n\n\
