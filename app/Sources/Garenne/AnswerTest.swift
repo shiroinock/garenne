@@ -443,9 +443,9 @@ extension SelfTest {
             c.flags = flags
             if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD menu") }
         }
-        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], again: Bool = false) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
-                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: again, keyCode: code) else { return }
             if flags.contains(.command) { _ = w.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
         }
 
@@ -467,6 +467,11 @@ extension SelfTest {
         check("same-terminal", mine != nil && terminal() === mine && mine?.window != nil && (mine?.superview as? TerminalContainer)?.front == false)
         check("keys", responder() == "AskPaneView" && model.drafts[ask.id]?.note == "書きかけ")
         shoot(window(), "\(shots)/1-pane.png")
+        key("1", 18)
+        await rest(0.3)
+        // 画像の下に隠れている選択肢は、1回目では選ばずに見せ、もう一度押すと選ぶ
+        check("reveal-first", model.drafts[ask.id]?.choice == nil)
+        shoot(window(), "\(shots)/1-revealed.png")
         key("1", 18)
         await rest(0.3)
         check("choose", model.drafts[ask.id]?.choice == ask.choices[0].key)
@@ -507,6 +512,10 @@ extension SelfTest {
             click(w, at(4, box.bounds.height - 6))
             await rest(0.6)
             check("margin-again", responder() == "AskPaneView")
+            // 選択肢までスクロールしているので、頭に戻してから
+            func scroll(_ v: NSView) -> NSScrollView? { (v as? NSScrollView).flatMap { $0.documentView is NSText ? nil : $0 } ?? v.subviews.lazy.compactMap(scroll).first }
+            if let s = scroll(box) { s.contentView.scroll(to: .zero); s.reflectScrolledClipView(s.contentView) } else { log("SELFTEST BAD no-scroll") }
+            await rest(0.4)
             // 質問の文を引いて選ぶと、選んだままになり、引用は、質問を書いたリードに入る
             let (from, to) = (at(26, 57), at(150, 57))
             for (t, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, CGPoint(x: (from.x + to.x) / 2, y: from.y)), (.leftMouseDragged, to), (.leftMouseUp, to)] {
@@ -523,7 +532,12 @@ extension SelfTest {
             model.error = nil
             click(w, at(4, box.bounds.height - 6))
             await rest(0.6)
-            // 「どれでもない」を数字で選ぶと、そのまま書ける
+            // 「どれでもない」を数字で選ぶと、そのまま書ける(頭に戻して選択肢が隠れたので、1回目は見せるだけ)
+            key("\(ask.choices.count)", 18)
+            await rest(0.6)
+            key("\(ask.choices.count)", 18, again: true)
+            await rest(0.3)
+            check("reveal-again", model.drafts[ask.id]?.choice == ask.choices[0].key)
             key("\(ask.choices.count)", 18)
             await rest(0.6)
             check("write-other", model.drafts[ask.id]?.choice == AskDraft.other && (w.firstResponder as? NSTextView)?.isEditable == true)
