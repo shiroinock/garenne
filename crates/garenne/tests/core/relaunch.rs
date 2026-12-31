@@ -104,7 +104,7 @@ fn a_relaunched_session_gets_the_installed_skill_version() {
     std::fs::remove_dir_all(l.core.data().join("presets/aaaaaaaaaaaa")).unwrap();
     until("手が空かない", || view(&l, &id)["activity"]["state"] == "idle");
     let pty = view(&l, &id)["pty"].clone();
-    refused(relaunch(&l, &id), "skill を渡さずに");
+    refused(relaunch(&l, &id), "起動し直していない");
     assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
 }
 
@@ -140,15 +140,24 @@ fn relaunch_is_refused_without_a_conversation_id_and_nothing_is_stopped() {
     assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
 }
 
+/// 続きから始めると、すぐ終わるようにする。返すのは、試した回数を書くファイル
+fn fail_to_resume(l: &Launcher) -> PathBuf {
+    let (bin, tries) = (l.core.dir.join("bin/claude"), l.core.dir.join("tries"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    let fail = format!("#!/bin/sh\ncase \"$*\" in *--resume*) echo x >> '{}'; exit 1;; esac\n", tries.display());
+    // 動いているシェルが読んでいるファイルを書き換えないように、別のファイルにしてから替える
+    let new = l.core.dir.join("claude.new");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replacen("#!/bin/sh\n", &fail, 1)).unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    tries
+}
+
 #[test]
 fn a_failed_relaunch_is_told_and_is_not_repeated() {
     let l = Launcher::new();
     let id = idle(&l, "lead");
-    // 続きから始めると、すぐ終わる
-    let (bin, tries) = (l.core.dir.join("bin/claude"), l.core.dir.join("tries"));
-    let text = std::fs::read_to_string(&bin).unwrap();
-    let fail = format!("#!/bin/sh\ncase \"$*\" in *--resume*) echo x >> '{}'; exit 1;; esac\n", tries.display());
-    std::fs::write(&bin, text.replacen("#!/bin/sh\n", &fail, 1)).unwrap();
+    let tries = fail_to_resume(&l);
     let o = relaunch(&l, &id);
     refused(o.clone(), "起動し直せなかった");
     // 自分で続ける方法が分かる
@@ -278,6 +287,55 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
     assert_eq!(view(&l, &id)["old_skills"], true);
 }
 
+/// ペインで始めたものが、起動し直してすぐ終わったら、わけと、自分で続ける方法が返る
+#[test]
+fn a_failed_relaunch_in_a_shell_pane_is_told() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    spawn(&l, &pane.1, &["wrap", "claude"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    fail_to_resume(&l);
+    let o = relaunch(&l, &id);
+    refused(o.clone(), "起動し直せなかった");
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("claude --resume conv-{id}")), "{o:?}");
+}
+
+/// 用意しているあいだ(認証を確かめているあいだ)に始まった作業を、途中で切らない
+#[test]
+fn work_that_starts_while_getting_ready_is_not_cut() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pty = view(&l, &id)["pty"].clone();
+    let (asked, go) = (l.core.dir.join("asked"), l.core.dir.join("go"));
+    let wait = format!(": > '{}'; while [ ! -e '{}' ]; do sleep 0.05; done\n", asked.display(), go.display());
+    std::fs::write(l.core.dir.join("auth.sh"), wait).unwrap();
+    let sub = r#"{"running":[{"id":"x","title":"調べる","kind":"Explore","started_ms":1}]}"#;
+    let o = std::thread::scope(|s| {
+        let o = s.spawn(|| relaunch(&l, &id));
+        until("認証を聞かない", || asked.exists());
+        ok(&cli_at(&l.core.dir, Some(&id), &["subagents"], Some(sub)));
+        std::fs::write(&go, "").unwrap();
+        o.join().unwrap()
+    });
+    refused(o, "手が空いていると確かめられない");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+/// ソケットだけが消えて、エージェントは動いているなら、ID を引き継がない
+#[test]
+fn the_id_is_not_taken_over_while_the_agent_is_alive() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pane = Pane::new(&l.core.dir);
+    let (sock, away) = (l.core.dir.join("pty.sock"), l.core.dir.join("away.sock"));
+    std::fs::rename(&sock, &away).unwrap();
+    let v = pane.resume(&l, &format!("conv-{id}"));
+    std::fs::rename(&away, &sock).unwrap();
+    assert_ne!(v["session"].as_str(), Some(id.as_str()), "{v}");
+}
+
 /// 開いている画面(`garenne attach`)は、終わらずに、起動し直したほうにつなぎ直す
 #[test]
 fn an_attached_screen_follows_the_relaunched_session() {
@@ -357,7 +415,9 @@ fn a_session_whose_pty_host_is_gone_keeps_its_id_when_resumed() {
     let id = idle(&l, "lead");
     let pane = Pane::new(&l.core.dir);
     // Mac の強制リセットの形:PTY ホストが、記録を残さずに消える
+    let agent = held(&l.core.dir.join("pty.sock"), view(&l, &id)["pty"].as_str().unwrap())["pid"].as_i64().unwrap();
     wait_dead(signal(&l, "-KILL"));
+    wait_dead(agent);
     let v = pane.resume(&l, &format!("conv-{id}"));
     assert_eq!((v["session"].as_str(), v["role"].as_str()), (Some(id.as_str()), Some("lead")), "{v}");
 }

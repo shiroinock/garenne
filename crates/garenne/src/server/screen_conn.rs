@@ -327,6 +327,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ok(r) if r.ok => Reply {
                     id,
                     ok: true,
+                    hint: r.hint,
                     session: r.session,
                     role: r.role,
                     unassigned: r.unassigned,

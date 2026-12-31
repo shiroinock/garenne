@@ -62,7 +62,7 @@ final class SkillsState: ObservableObject {
         Task {
             do {
                 // 前のプロセスが終わるのを待ち、動き始めるまで見るので、期限は長めにする
-                _ = try await ask(.relaunch(ScreenRequestRelaunch(cols: 80, env: GarenneCLI.env, rows: 24, session: id)), 90)
+                stuck = try await ask(.relaunch(ScreenRequestRelaunch(cols: 80, env: GarenneCLI.env, rows: 24, session: id)), 90).hint
             } catch {
                 stuck = error.localizedDescription
             }

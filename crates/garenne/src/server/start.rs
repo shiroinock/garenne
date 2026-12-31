@@ -250,7 +250,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
-    let hint = super::tickets::both(super::tickets::both(hint, trust), handed.trouble.clone());
+    let hint = super::tickets::both(super::tickets::both(hint, trust), handed.note());
     let rec = SessionRec {
         id: id.clone(),
         agent,

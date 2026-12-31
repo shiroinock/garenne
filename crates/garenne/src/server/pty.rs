@@ -142,15 +142,18 @@ pub(super) async fn pty_list(core: &Arc<Core>, sock: &str) -> Option<Vec<garenne
     ask_pty(sock).await
 }
 
-/// サーバーが始めたセッション `rec` を、PTY ホストがもう知らないか(ホストごと終わったものも)。聞けなければ false
+/// サーバーが始めたセッション `rec` が、PTY ホストの一覧から消えて、プロセスも残っていないか。確かめられなければ false
 pub(super) async fn pty_forgot(rec: &crate::session::SessionRec) -> bool {
     let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
     match tokio::time::timeout(Duration::from_secs(3), ask).await {
-        Ok(Ok((res, _))) => res.sessions.is_some_and(|l| l.iter().all(|i| i.id != rec.pty)),
-        _ if !Path::new(&rec.pty_sock).exists() => true,
-        Ok(Err(e)) => e.to_string().starts_with("持ち手につなげない"),
-        Err(_) => false,
+        Ok(Ok((res, _))) => return res.sessions.is_some_and(|l| l.iter().all(|i| i.id != rec.pty)),
+        Err(_) => return false,
+        Ok(Err(_)) => {}
     }
+    // つなげないだけでは、終わったとはみなさない(ホストが動いたまま、ソケットだけ消えることがある)。セッションの印の付いた
+    // プロセスが、1つも無いことを見る
+    let mark = Some(Some((rec.id.clone(), rec.pty.clone())));
+    tokio::task::spawn_blocking(move || crate::leftover::look().iter().all(|p| p.origin != mark)).await.unwrap_or(false)
 }
 
 /// 持ち手 `sock` に一覧を直に聞く(期限付き)。ソケットが無ければ持ち手ごと終わったとして空、聞けなければ None

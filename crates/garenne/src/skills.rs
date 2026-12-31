@@ -347,6 +347,13 @@ pub struct Handed {
     pub trouble: Option<String>,
 }
 
+impl Handed {
+    /// 渡さずに始めたときに、人に見せる文
+    pub fn note(&self) -> Option<String> {
+        self.trouble.as_ref().map(|t| format!("skill を渡さずに始めた:{t}"))
+    }
+}
+
 /// セッションに渡すもの。渡し方の無いエージェントと、ロールの無いセッションには、何も渡さない。渡せないときは、ほかのバージョンで代えずに、わけを返す(セッションは始められる)
 pub fn hand(data: &Path, agent: Agent, role: Option<Role>) -> Handed {
     let Some((pack, role)) = skill_pack::of(agent).zip(role) else { return Handed::default() };
@@ -363,7 +370,7 @@ pub fn hand(data: &Path, agent: Agent, role: Option<Role>) -> Handed {
         Err(e) => Handed {
             args: Vec::new(),
             version: None,
-            trouble: Some(format!("skill を渡さずに始めた:{e:#}。人が `garenne skill install` で入れ直せる")),
+            trouble: Some(format!("{e:#}。人が `garenne skill install` で入れ直せる")),
         },
     }
 }

@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 /// 時間で決めるわけ:始まったことが届かないまま待ち続けると、画面のボタンが戻らない。過ぎても失敗とはせず、分からないと伝える
 const BEGIN: Duration = Duration::from_secs(20);
 
+const SLOW: &str =
+    "起動し直したが、動き始めたことが、まだ届いていない。ペインを開いて、確かめの画面などで止まっていないかを見る";
+
 /// 起動するときに要る、頼んだ人の環境とターミナルの大きさ
 pub(super) struct Place {
     pub env: BTreeMap<String, String>,
@@ -47,43 +50,73 @@ pub(super) async fn relaunch_session(
 ) -> Result<Response> {
     access::relaunch(from.as_deref())?;
     let _one = Hold::new(core, &id)?;
-    let rec = with_sessions(core, {
-        let id = id.clone();
-        move |s, _| s.get(&id).cloned().with_context(|| format!("サーバーが知らないセッション: {id}"))
-    })
-    .await?;
-    // 止める前に、始められることを全部確かめる
+    let rec = get(core, &id).await?;
+    // 止める前に、始められることを全部確かめ、起動するコマンドまで作っておく
     let conv = resumable(&rec)?;
     if !agent_running(core, &rec).await? {
         bail!("動いていないので、起動し直せない");
     }
-    if !idle(core, &rec).await {
-        bail!(
-            "手が空いていると確かめられない(作業中か、答えを待っているか、サブエージェントが動いている)。終わってから頼み直す"
-        );
-    }
-    if let Some(t) = hand(core, rec.agent, rec.role).await.trouble {
-        bail!("{t}");
+    free(core, &rec).await?;
+    let handed = hand(core, rec.agent, rec.role).await;
+    if let Some(t) = &handed.trouble {
+        bail!("skill を渡せないので、起動し直していない:{t}");
     }
     if rec.pane {
-        return ask_wrapper(core, &rec, rec.role).await;
+        core.renewed.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        let res = ask_wrapper(core, &rec, rec.role).await?;
+        let hint = renews(core, &rec).await.with_context(|| by_hand(&rec, &conv))?;
+        return Ok(Response { hint, ..res });
     }
     at.env.insert("PWD".into(), rec.cwd.clone());
     at.env.remove("OLDPWD");
     super::start::check_auth(core, rec.agent, &at.env, &rec.cwd, &from).await?;
+    let ready = prepare(core, &rec, &conv, at, handed, &exe).await?;
+    // 止めてから記録するまでのあいだに、作業フォルダが片付けられないように
+    let slots = core.slots.lock().await;
+    // 用意しているあいだに、作業が始まったり、ロールが変わったりしていないか
+    let now = get(core, &id).await?;
+    if (now.started_ms, now.role, &now.conversation, now.stopped)
+        != (rec.started_ms, rec.role, &rec.conversation, false)
+    {
+        bail!("用意しているあいだに、セッションが変わった。何も止めていない。もう一度頼む");
+    }
+    free(core, &now).await?;
     stop(core, id.clone()).await?;
     // 前のプロセスと、それが残したものが終わるのを待つ(同じ会話を、2つのプロセスが同時に書かないように)
     leftover::after_stop(core, vec![id.clone()]).await;
-    let by_hand = || {
-        let argv =
-            [rec.agent.name().to_string()].into_iter().chain(crate::adapter::Adapter::of(rec.agent).resume_args(&conv));
-        format!(
-            "止めたが、起動し直せなかった。会話は残っている。ターミナルのペインで {} に移り、`{}` を実行すると続けられる",
-            rec.cwd,
-            argv.collect::<Vec<_>>().join(" ")
-        )
+    let begun = again(core, &now, &conv, ready).await?;
+    drop(slots);
+    let slow = begins(core, &begun).await.with_context(|| by_hand(&begun, &conv))?;
+    Ok(Response { ok: true, session: Some(id), role: begun.role, hint: slow, resumed: true, ..Default::default() })
+}
+
+async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
+    let id = id.to_string();
+    with_sessions(core, move |s, _| s.get(&id).cloned().with_context(|| format!("サーバーが知らないセッション: {id}")))
+        .await
+}
+
+/// 止めたあとに始められなかったときに、人が自分で続ける方法
+fn by_hand(rec: &SessionRec, conv: &str) -> String {
+    let resume = crate::adapter::Adapter::of(rec.agent).resume_args(conv).join(" ");
+    let place = match rec.pane {
+        true => "そのペインで、".into(),
+        false => format!("ターミナルのペインで {} に移り、", rec.cwd),
     };
-    again(core, &rec, &conv, at, exe).await.with_context(by_hand)
+    format!(
+        "止めたが、起動し直せなかった。会話は残っている。{place}`{} {resume}` を実行すると続けられる",
+        rec.agent.name()
+    )
+}
+
+/// 手が空いていなければ、断る
+async fn free(core: &Core, rec: &SessionRec) -> Result<()> {
+    if !idle(core, rec).await {
+        bail!(
+            "手が空いていると確かめられない(作業中か、答えを待っているか、サブエージェントが動いている)。何も止めていない。終わってから頼み直す"
+        );
+    }
+    Ok(())
 }
 
 /// 続きから始められるか。始められるなら、会話の ID
@@ -107,71 +140,83 @@ async fn idle(core: &Core, rec: &SessionRec) -> bool {
     !busy && state.is_some_and(|s| s.state == "idle")
 }
 
-/// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始める。失敗しても繰り返さない
-pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, at: Place, exe: PathBuf) -> Result<Response> {
+/// 起動するもの(止める前に作る)
+pub(super) struct Ready {
+    spawn: garenne_pty::proto::Op,
+    sock: PathBuf,
+    skills: Option<String>,
+}
+
+/// 会話 `conv` を続きから始めるコマンドと環境を作り、PTY ホストが動いているようにする
+pub(super) async fn prepare(
+    core: &Arc<Core>,
+    rec: &SessionRec,
+    conv: &str,
+    at: Place,
+    handed: crate::skills::Handed,
+    exe: &Path,
+) -> Result<Ready> {
+    let (id, sock) = (rec.id.as_str(), garenne_pty::socket_path());
+    let token = session::status_token()?;
+    let rules = match rec.role {
+        Some(Role::Desk) => Some(format!("{}\n{}", scope_text(core).await?, crate::duties::long(&crate::duties::DESK))),
+        _ => None,
+    };
+    let (pick, claude_mod) = (rec.pick.as_ref(), session::find_claude_mod(exe));
+    let cmd = session::argv(&session::Launch {
+        id,
+        agent: rec.agent,
+        model: pick.and_then(|p| p.model.as_deref()),
+        effort: pick.and_then(|p| p.effort.as_deref()),
+        prompt: None,
+        resume: Some(conv),
+        rules: rules.as_deref(),
+        exe,
+        claude_mod: claude_mod.as_deref(),
+        skills: &handed.args,
+        status: Some((sock.to_str().context("PTY ホストのソケットの場所が UTF-8 でない")?, &token)),
+        read_only: rec.read_only,
+    })?;
+    let bin = session::garenne_bin_dir(&core.data_dir, exe)?;
+    let mut env = at.env;
+    // 2つのタスクを持つタスクリードなら、作業フォルダのほう
+    let (sid, cwd) = (id.to_string(), PathBuf::from(&rec.cwd));
+    match with_tasks(core, move |t| Ok(t.here(&sid, Some(&cwd))?.map(|t| t.id.clone()))).await? {
+        Some(t) => env.insert(crate::task::TASK_ENV.into(), t),
+        None => env.remove(crate::task::TASK_ENV),
+    };
+    let mut env = session::env(&env, id, exe, &bin, &core.sock, &core.data_dir);
+    if rec.agent == session::Agent::Claude {
+        crate::claude_tmp::give(&mut env, id);
+    }
+    let pty_bin = session::find_pty(exe).context("PTY ホスト(garenne-pty)が見つからない")?;
+    garenne_pty::client::ensure_server_with(&sock, &pty_bin).await?;
+    let (cwd, cols, rows) = (Some(rec.cwd.clone()), at.cols, at.rows);
+    let spawn = garenne_pty::proto::Op::Spawn { cmd, cwd, env: Some(env), cols, rows, status_token: Some(token) };
+    Ok(Ready { spawn, sock, skills: handed.version })
+}
+
+/// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始めて、記録する。失敗しても繰り返さない
+pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready: Ready) -> Result<SessionRec> {
     use garenne_pty::proto::Op as PtyOp;
     let id = was.id.clone();
+    // 前のものが残っているか、ほかで始まっているなら、自分で続けるようには勧めない(同じ会話を、2つが同時に書かないように)
     if agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await? {
-        bail!("前のプロセスが、まだ終わらない");
+        bail!("止めるよう頼んだが、前のプロセスがまだ終わらない。起動し直していない");
     }
     let (sid, started) = (id.clone(), was.started_ms);
     let mine =
         with_sessions(core, move |s, _| Ok(s.get(&sid).is_some_and(|r| r.started_ms == started) && s.reserve(&sid)));
     if !mine.await? {
-        bail!("ほかの所で、もう始まっている");
+        bail!("止めたあとに、同じ会話がほかの所で始まった。起動し直していない");
     }
-    let sock = garenne_pty::socket_path();
-    let begun = async {
-        let sock_s = sock.to_str().context("PTY ホストのソケットの場所が UTF-8 でない")?.to_string();
-        let token = session::status_token()?;
-        let handed = hand(core, was.agent, was.role).await;
-        let rules = match was.role {
-            Some(Role::Desk) => {
-                Some(format!("{}\n{}", scope_text(core).await?, crate::duties::long(&crate::duties::DESK)))
-            }
-            _ => None,
-        };
-        let pick = was.pick.as_ref();
-        let claude_mod = session::find_claude_mod(&exe);
-        let cmd = session::argv(&session::Launch {
-            id: &id,
-            agent: was.agent,
-            model: pick.and_then(|p| p.model.as_deref()),
-            effort: pick.and_then(|p| p.effort.as_deref()),
-            prompt: None,
-            resume: Some(conv),
-            rules: rules.as_deref(),
-            exe: &exe,
-            claude_mod: claude_mod.as_deref(),
-            skills: &handed.args,
-            status: Some((&sock_s, &token)),
-            read_only: was.read_only,
-        })?;
-        let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
-        let mut env = at.env.clone();
-        let sid = id.clone();
-        let task = with_tasks(core, move |t| {
-            Ok(t.all()
-                .find(|t| !t.closed && (t.lead.as_ref() == Some(&sid) || t.sessions.contains(&sid)))
-                .map(|t| t.id.clone()))
-        });
-        match task.await? {
-            Some(t) => env.insert(crate::task::TASK_ENV.into(), t),
-            None => env.remove(crate::task::TASK_ENV),
-        };
-        let mut env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
-        if was.agent == session::Agent::Claude {
-            crate::claude_tmp::give(&mut env, &id);
-        }
-        let pty_bin = session::find_pty(&exe).context("PTY ホスト(garenne-pty)が見つからない")?;
-        garenne_pty::client::ensure_server_with(&sock, &pty_bin).await?;
-        let (cwd, cols, rows) = (Some(was.cwd.clone()), at.cols, at.rows);
-        let spawn = PtyOp::Spawn { cmd, cwd, env: Some(env), cols, rows, status_token: Some(token) };
+    let Ready { spawn, sock, skills } = ready;
+    let spawned = async {
         let (res, _) = pty_request(core, &sock, spawn).await.context("PTY ホストが起動できなかった")?;
-        anyhow::Ok((res.id.context("PTY ホストが ID を返さなかった")?, sock_s, handed))
+        res.id.context("PTY ホストが ID を返さなかった")
     };
-    let (pty, pty_sock, handed) = match begun.await {
-        Ok(b) => b,
+    let pty = match spawned.await {
+        Ok(p) => p,
         Err(e) => {
             let sid = id.clone();
             with_sessions(core, move |s, _| {
@@ -179,50 +224,65 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, at: Pl
                 Ok(())
             })
             .await?;
-            return Err(e);
+            return Err(e.context(by_hand(was, conv)));
         }
     };
-    let mut rec = SessionRec {
+    let rec = SessionRec {
         pty: pty.clone(),
-        pty_sock: pty_sock.clone(),
+        pty_sock: sock.to_string_lossy().into_owned(),
         started_ms: crate::store::now_ms().max(was.started_ms + 1),
         stopped: false,
         last_role: None,
         stage: None,
-        skills: handed.version,
+        skills,
         conversation: Some(conv.to_string()),
         ..was.clone()
     };
-    let recorded = with_sessions(core, {
-        let mut rec = rec.clone();
-        move |s, _| {
-            // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
-            if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
-                rec.role = None;
-            }
-            let role = rec.role;
-            s.started(rec)?;
-            Ok(role)
+    let recorded = with_sessions(core, move |s, _| {
+        let mut rec = rec;
+        // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
+        if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
+            rec.role = None;
         }
+        s.started(rec.clone())?;
+        Ok(rec)
     })
     .await;
-    match recorded {
-        Ok(role) => rec.role = role,
+    let rec = match recorded {
+        Ok(r) => r,
         Err(e) => {
             // 記録できないセッションは、誰も片付けられないので止める
             let _ = pty_request(core, &sock, PtyOp::Kill { id: pty }).await;
-            return Err(e.context("起動したセッションを記録できないので止めた"));
+            return Err(e.context("起動したセッションを記録できないので止めた").context(by_hand(was, conv)));
         }
-    }
+    };
     // 前の割り込みの待ちを受け継がない(読んでいない通知を、また知らせられるように)
     let (c, sid) = (core.clone(), id.clone());
     if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&sid, false)).await {
         let _ = core.changed.send(st);
     }
-    watch_pty(core, &pty_sock);
-    let slow = begins(core, &rec).await?;
-    let hint = super::tickets::both(handed.trouble, slow);
-    Ok(Response { ok: true, session: Some(id), role: rec.role, hint, resumed: true, ..Default::default() })
+    watch_pty(core, &rec.pty_sock);
+    Ok(rec)
+}
+
+/// シェルのペインのラッパーが、起動し直して、動き始めるのを待つ
+async fn renews(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
+    let until = tokio::time::Instant::now() + BEGIN;
+    loop {
+        if get(core, &rec.id).await?.stopped {
+            bail!("すぐに終わった");
+        }
+        // ラッパーが引数を取りに来たあとの状態だけを見る(取りに来たときに、前の状態は消してある)
+        let renewed = core.renewed.lock().unwrap_or_else(|e| e.into_inner()).contains(&rec.id);
+        let list = if renewed { ask_pty(&rec.pty_sock).await } else { None };
+        if list.is_some_and(|l| l.iter().any(|i| i.id == rec.pty && i.status.is_some())) {
+            return Ok(None);
+        }
+        if tokio::time::Instant::now() >= until {
+            return Ok(Some(SLOW.into()));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 /// 動き始めるのを待つ。すぐ終わったら、止まったと記録して失敗にする
@@ -236,12 +296,12 @@ async fn begins(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
             Some(Some(i)) if i.exit.is_none() => {}
             Some(_) => {
                 stop(core, rec.id.clone()).await?;
-                bail!("起動したが、すぐに終わった");
+                bail!("すぐに終わった");
             }
             None => {}
         }
         if tokio::time::Instant::now() >= until {
-            return Ok(Some("起動したが、動き始めたことが、まだ届いていない".into()));
+            return Ok(Some(SLOW.into()));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

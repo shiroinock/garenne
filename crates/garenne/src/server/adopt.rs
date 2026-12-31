@@ -195,6 +195,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     // 引き継いだロールの手順も渡す
     let handed = hand(core, agent, carried_role).await;
     args.extend(handed.args);
+    let hint = handed.note();
     let (sid, version) = (id.clone(), handed.version);
     if let Err(e) = with_sessions(core, move |s, _| s.set_skills(&sid, version)).await {
         eprintln!("garenne: 渡した skill のバージョンを記録できない({id}): {e:#}");
@@ -213,7 +214,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         args: Some(args),
         role: carried_role,
         resumed,
-        hint: handed.trouble,
+        hint,
         ..Default::default()
     })
 }
@@ -274,6 +275,7 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         Some((&rec.pty_sock, &token)),
     )?;
     let handed = hand(core, rec.agent, p.role).await;
+    let hint = handed.note();
     args.extend(handed.args);
     args.extend(crate::adapter::Adapter::of(rec.agent).resume_args(&conv));
     if p.role == Some(session::Role::Review) {
@@ -299,15 +301,8 @@ pub(super) async fn relaunch(core: &Arc<Core>, from: Option<String>, exe: PathBu
         status: garenne_pty::proto::AgentStatus { state: "clear".into(), ..Default::default() },
     };
     let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&rec.pty_sock), clear)).await;
-    Ok(Response {
-        ok: true,
-        session: Some(id),
-        args: Some(args),
-        role,
-        unassigned,
-        hint: handed.trouble,
-        ..Default::default()
-    })
+    core.renewed.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone());
+    Ok(Response { ok: true, session: Some(id), args: Some(args), role, unassigned, hint, ..Default::default() })
 }
 
 /// 持ち手のセッション `pty` に残った、止まっていないシェルのペインのエージェントの印のうち、ラッパーがもういない
@@ -357,7 +352,7 @@ pub(super) async fn hand(
 ) -> crate::skills::Handed {
     let data = core.data_dir.clone();
     let h = tokio::task::spawn_blocking(move || crate::skills::hand(&data, agent, role)).await.unwrap_or_default();
-    if let Some(t) = &h.trouble {
+    if let Some(t) = h.note() {
         eprintln!("garenne: {t}");
     }
     h

@@ -166,6 +166,9 @@ pub struct Reply {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// できたが、人に伝えること(API の 36 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
     /// describe の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub describe: Option<Describe>,
