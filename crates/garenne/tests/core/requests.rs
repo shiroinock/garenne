@@ -45,7 +45,7 @@ fn a_review_is_requested_in_one_shape_or_refused() {
     assert!(err(l.cli_as(Some(&lead), &full("docs/b.md:1"))).contains("に無い"));
     // 頼めるのは、リードだけ
     let other = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-    assert!(err(l.cli_as(Some(&other), &full("docs/a.md:2"))).contains("リードだけ"));
+    assert!(err(l.cli_as(Some(&other), &full("docs/a.md:2"))).contains("タスクリードだけ"));
 
     // 終了コードの分かる macOS でだけ、列の記録から検査が通ったと分かる
     if !cfg!(target_os = "macos") {

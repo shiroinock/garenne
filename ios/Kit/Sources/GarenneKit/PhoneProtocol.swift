@@ -17,13 +17,13 @@ struct AnswerReq: Codable, Equatable, Sendable {
 }
 
 struct AskShown: Codable, Equatable, Sendable {
-    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
+    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)
     var agent: Bool
     var background: String?
     var choices: [Choice]
     var id: String
     var images: [ImageShown]
-    /// 人の番(でなければ、リードが対応中)
+    /// 人の番(でなければ、タスクリードが対応中)
     var mine: Bool
     var question: String
     /// 何についての、誰からのものか
@@ -307,7 +307,7 @@ struct Shown: Codable, Equatable, Sendable {
     var asks: [AskShown]
     /// 人が選ぶのを待っている候補の数(分からなければ無し)
     var candidates: UInt32?
-    /// 窓口の様子(いなければ無し)
+    /// メインエージェントの様子(いなければ無し)
     var desk: AgentShown?
     var leads: [LeadShown]
 }
@@ -372,7 +372,7 @@ struct TicketShown: Codable, Equatable, Sendable {
 enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
     /// 人が着手してよいと言っていない。人が選ぶまで渡せない
     case candidate
-    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)
+    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・メインエージェントが人の言葉を添えた・人がオンにした routine が書いた)
     case todo
     /// 渡した
     case assigned
