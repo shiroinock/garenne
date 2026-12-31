@@ -144,9 +144,18 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             let rec = SessionRec { status_token: None, ..rec };
             proto::SessionView {
                 // 選んだ記録が無くても(シェルで始め直した、など)、実際のモデルが届いていれば出す
-                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)).or_else(|| {
-                    rec.model.as_ref().map(|m| format!("{}、実際のモデル {}", rec.agent.name(), crate::visible_line(m)))
-                }),
+                picked: rec
+                    .pick
+                    .as_ref()
+                    .map(|p| p.text(rec.agent))
+                    .or_else(|| {
+                        let of = |m: &String| format!("{}、実際のモデル {}", rec.agent.name(), crate::visible_line(m));
+                        rec.model.as_ref().map(of)
+                    })
+                    .map(|p| match &rec.environment {
+                        Some(e) => format!("{p}、作業環境 {}", e.name),
+                        None => p,
+                    }),
                 rec,
                 state: state.into(),
                 exit,
@@ -184,6 +193,12 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
     let exe = std::env::current_exe()?;
     match op {
         op @ Op::Start { .. } => start(core, op, from, exe).await,
+        op @ Op::StartIn { .. } => start_in(core, op, from, exe).await,
+        Op::Environments => {
+            let all = tokio::task::spawn_blocking(crate::environment::load).await??;
+            let list = all.all().iter().map(|e| e.view()).collect();
+            Ok(Response { ok: true, environments: Some(list), ..Default::default() })
+        }
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Conversation { conversation } => {
             let id = from.context("会話の ID は、セッションからしか届けられない")?;

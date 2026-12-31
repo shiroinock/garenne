@@ -737,6 +737,8 @@ async fn handle_op(
         }
         // 持ち手とのやりとりがあるので、ここで待つ
         Op::Start { .. }
+        | Op::StartIn { .. }
+        | Op::Environments
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }

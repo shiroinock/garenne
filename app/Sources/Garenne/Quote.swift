@@ -88,6 +88,9 @@ final class Quote {
         busy = true
         Task {
             defer { busy = false }
+            // 待つあいだに、人が検索の欄を開くか打つかしたら、続きを奪わない
+            @MainActor func searching() -> [String?] { (TerminalStore.shared.existing(pane) as? TerminalNSView).map { [$0.searchHasKeys ? "" : nil, $0.search?.state.text] } ?? [] }
+            let before = searching()
             guard let files = await ready(m) else { return }
             // 待つあいだに、終わったか、承認の画面になっていることがあるので、今の様子で見る
             guard let now = SessionsModel.shared.sessions.first(where: { $0.id == session.id }), !now.isEnded else {
@@ -96,6 +99,9 @@ final class Quote {
             guard await put(m, files, now, TerminalStore.shared.existing(pane) as? TerminalNSView), ws.panes.contains(where: { $0.id == pane }), place() == was else { return }
             // 看板は、入れた先を隠すので閉じる
             Overlays.yield()
+            guard searching() == before else { return }
+            // 続きは、検索の欄でなく、引用を入れた入力欄に打つ
+            (TerminalStore.shared.existing(pane) as? TerminalNSView)?.searchHasKeys = false
             ws.focus(space: ws.current, pane: pane)
         }
     }
@@ -315,7 +321,8 @@ final class Quote {
 
     private func source(_ r: NSResponder?) -> (text: String, kind: String)? {
         guard let r else { return nil }
-        if let t = r as? TerminalNSView { return t.selectedText.map { ($0, "terminal") } }
+        // 検索の欄にいるときは、欄に打った言葉でなく、そのターミナルで選んだ文
+        if let t = r as? TerminalNSView ?? SearchBarHost.holding(r)?.terminal { return t.selectedText.map { ($0, "terminal") } }
         let kind = AnswerState.shared.isOpen ? "answer" : KanbanState.shared.isOpen ? "kanban" : "viewer"
         if let t = r as? NSText {
             // ⌘ や ⌥ を押しながら引くと、離れたところも選べる
@@ -349,7 +356,7 @@ final class Quote {
     }
 
     /// ペインで動いているエージェント(シェルのペインで立てたものも)
-    private static func agent(in p: Pane) -> SessionView? {
+    static func agent(in p: Pane) -> SessionView? {
         SessionsModel.shared.sessions.first { s in
             guard s.state == "running", !s.isStopped else { return false }
             return switch p.content {
@@ -589,6 +596,9 @@ extension SelfTest {
         shot("0-twice")
         // 書きかけがある入力欄:先に改行する
         say("書きかけ", pane)
+        // 検索の欄を出したままのペインに引用しても、続きは入力欄に打てる(下の terminal)
+        _ = terminal(pane)?.search(.find)
+        check("search-open", terminal(pane)?.searchHasKeys == true)
         ws.focus(space: ws.current, pane: shell)
         await rest(0.5)
         check("not-at-prompt", terminal(pane)?.atPrompt == false && terminal(pane)?.afterGap == false)
@@ -598,6 +608,7 @@ extension SelfTest {
         let after = String(got().dropFirst(empty.count + twice.count + quick.count))
         check("draft \(after.prefix(12))…\(after.suffix(8))", after.hasPrefix("《書きかけ》《/》《> ") && after.hasSuffix("》《/》《/》"))
         check("terminal", model.error == nil && ws.focused == pane && main()?.firstResponder === terminal(pane))
+        terminal(pane)?.search?.onClose()
         shot("1-terminal")
         // ビューワー
         let path = files + "/quote.txt"
@@ -642,6 +653,24 @@ extension SelfTest {
         } else { log("SELFTEST BAD no-activity") }
         await rest(0.3)
         shot("4-blocked")
+        // 画像を続けて入れているあいだに検索を打ち始めたら、続きは検索の欄に入る(入力欄に移ると、return で送ってしまう)
+        ws.focus(space: ws.current, pane: pane)
+        await rest(0.5)
+        if let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] {
+            let pictures = ["0-empty", "0-twice", "1-terminal"].map { "\(shots)/\($0).png" }, was = got().count
+            Quote.shared.run(images: pictures)
+            for _ in 0..<200 where got().count == was { await rest(0.01) }
+            let early = !got().contains("1-terminal.png")
+            _ = terminal(pane)?.search(.find)
+            (main()?.firstResponder as? NSTextView)?.insertText("探す", replacementRange: NSRange(location: NSNotFound, length: 0))
+            for _ in 0..<40 where !got().contains("1-terminal.png") { await rest(0.1) }
+            await rest(0.5)
+            check("search-while-quoting early=\(early) all=\(got().contains("1-terminal.png"))", early && got().contains("1-terminal.png")
+                && SearchBarHost.holding(main()?.firstResponder) != nil && terminal(pane)?.search?.state.text == "探す")
+            terminal(pane)?.search?.onClose()
+        }
+        ws.focus(space: ws.current, pane: shell)
+        await rest(0.5)
         // bracketed paste を使っていない入力欄には入れない(偽のエージェントは、この文を受けると使うのをやめる)
         say("NOBRACKET", pane)
         await rest(0.5)
