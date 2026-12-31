@@ -41,15 +41,23 @@ class Wrong(Exception):
     """項目が無いか、決めた書き方でない"""
 
 
-def section(body):
-    """本文の「## リリースノート」の中の行。コードブロックの中の見出しは、見出しとみなさない"""
-    text = re.sub(r"<!--.*?-->", "", (body or "").replace("\r", ""), flags=re.S)
-    inside, fence, found = False, None, []
-    for line in text.split("\n"):
+def visible(body):
+    """本文の行と、それがコードブロックの中か。コメントは除く"""
+    fence = None
+    for line in re.sub(r"<!--.*?-->", "", (body or "").replace("\r", ""), flags=re.S).split("\n"):
         mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
         if mark and (fence is None or line.strip().startswith(fence)):
             fence = None if fence else mark[1]
-        elif fence is None and re.match(r"#{1,2}[ \t]", line):
+            yield line, True
+        else:
+            yield line, fence is not None
+
+
+def section(body):
+    """本文の「## リリースノート」の中の行。コードブロックの中の見出しは、見出しとみなさない"""
+    inside, found = False, []
+    for line, code in visible(body):
+        if not code and re.match(r"#{1,2}[ \t]", line):
             inside = re.fullmatch(rf"##[ \t]+{HEADING}[ \t]*", line) is not None
             if inside:
                 found.append([])
@@ -83,6 +91,9 @@ def entry(body):
         raise Wrong("項目が空")
     if len(lines) == 1 and re.fullmatch(r"(?:[-*+] +)?なし。?", lines[0]):
         return []
+    # 箇条書きが、そろって字下げしてあることがある
+    margin = min(len(l) - len(l.lstrip(" ")) for l in lines if l)
+    lines = [l[margin:] for l in lines]
     listed = re.match(r"[-*+](?: |$)", lines[0]) is not None
     notes = []
     for l in lines:
@@ -91,6 +102,8 @@ def entry(body):
             raise Wrong("コードブロックは書けない(コマンドの名前は、文の中に `garenne` のように書く)")
         if re.match(r"#{1,6} |\||>|([-*_] *){3,}$|\d+[.)] ", t):
             raise Wrong(f"見出し・表・引用・区切り線・番号の付いた一覧は書けない: {t[:40]}")
+        if not listed and re.match(r"[-*+] ", t):
+            raise Wrong(f"段落のあとに、箇条書きは続けられない。変わることを全部、箇条書きにする: {t[:40]}")
         if listed and (item := re.match(r"[-*+](?: +(.*)|$)", l)):
             notes.append(item[1] or "")
         elif listed and re.match(r"\s+[-*+] ", l):
@@ -109,7 +122,7 @@ def entry(body):
     for n in notes:
         if not n:
             raise Wrong("空の箇条書きがある")
-        if re.match(r"[「『\"'(]*(なし|無し)", n):
+        if re.match(r"[「『\"'(]*(なし|無し)", n) or re.fullmatch(r"(?i)[「『(]*(?:(?:特に|とくに|変更|該当)[はに点]*(?:なし|無し|ない|ありません)|none|n/?a|-+)[」』).。]*", n):
             raise Wrong(f"動作が変わらないなら、「なし」とだけ書く(わけは、本文のほかの所に書く): {n[:40]}")
         if len(n) > LONGEST:
             raise Wrong(f"1文が長すぎる({len(n)} 字。{LONGEST} 字まで): {n[:40]}…")
@@ -135,9 +148,19 @@ def undone(prs):
     for pr in prs:
         if pr["number"] in gone:
             continue
-        gone |= set(re.findall(rf"(?mi)^\s*Reverts (?:{REPO})?#(\d+)", pr["body"] or ""))
+        said = [re.fullmatch(rf"(?i)Reverts (?:{REPO})?#(\d+)\.?", l.strip()) for l, code in visible(pr["body"]) if not code]
+        gone |= {m[1] for m in said if m}
         gone |= set(re.findall(r"^revert-(\d+)-", pr["branch"] or ""))
     return gone
+
+
+def fit(items, limit):
+    """`items` を、`limit` バイトに入る所まで並べる。残りは、数だけを書く"""
+    size, n = 0, 0
+    while n < len(items) and (size := size + len(items[n].encode()) + 1) <= limit:
+        n += 1
+    rest = [] if n == len(items) else [f"- ほか {len(items) - n} 件(下の Full Changelog で見られます)"]
+    return "\n".join(items[:n] + rest)
 
 
 def changes(prs):
@@ -159,15 +182,13 @@ def changes(prs):
             same.append(title)
     # 文の無い PR があるうちは、変わっていないと言い切らない
     nothing = "下の一覧の変更が入っています。" if old else "アプリと garenne コマンドの動作は、前のバージョンから変わっていません。"
-    out = ["\n".join(shown) or nothing]
+    # release.yml の draft が受け取る大きさ(100000 バイト)に、入れ方の分を残す。公開の間隔が空くと増え続けるので、失敗させずに、入り切る
+    # 分だけを載せる
+    out, room = [fit(shown, 60000) or nothing], 25000
     for what, items in (("garenne の動作は変わらない変更(開発用。{}件)", same), ("リリースノートの文が書かれていない変更({}件。PR のタイトル)", old)):
         if items:
-            out.append(f"<details><summary>{what.format(len(items))}</summary>\n\n" + "\n".join(items) + "\n\n</details>")
-    text = "\n\n".join(out)
-    # release.yml の draft が受け取る大きさ(100000 バイト)に、入れ方の分を残す。ビルドの前に分かるように、ここで見る
-    if len(text.encode()) > 90000:
-        sys.exit("変更点が長すぎる。公開の間隔が空きすぎているか、PR の数が多すぎる")
-    return text
+            out.append(f"<details><summary>{what.format(len(items))}</summary>\n\n" + fit(items, room // 2) + "\n\n</details>")
+    return "\n\n".join(out)
 
 
 def install(name, commit, since):
@@ -248,10 +269,15 @@ def selftest():
     refused(h + "設定を変えます。\n```sh\n# コメント\ngarenne x\n```", "コードブロック")
     refused(h + "一つめ。\n\n二つめ。", "段落は1つ")
     refused(h + "- 一つめ。\n二つめ。", "混ぜられない")
+    refused(h + "次のように変わります。\n- あ。\n- い。", "段落のあとに")
+    for text in ("特になし", "変更なし。", "None", "N/A", "該当なし", "変更点はありません。"):
+        refused(h + text, "とだけ書く")
     refused(h + "- 一つめ。\n  - 中。", "箇条書きの中")
     refused(h + "あ" * (LONGEST + 1), "長すぎる")
     refused(h + "- あ\n" * (MOST + 1), "多すぎる")
     same(entry(h + "なし"), [])
+    same(entry(h + " - あ。\n   続き。\n - い。"), ["あ。続き。", "い。"])
+    same(entry(h + "設定の項目 `none` を足しました。"), ["設定の項目 `none` を足しました。"])
     same(entry("前\n\n" + h + "\n- なし。\n\n🤖 Generated with x"), [])
     same(entry(h + "変わりました。\n\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_\n"), ["変わりました。"])
     same(entry(h + "\r\n1文です。\r\n"), ["1文です。"])
@@ -272,6 +298,12 @@ def selftest():
     same("題1 (#1)(取り消した)" in changes([back, first]), True)
     same("足しました" in changes([pr("2", h + "なし", branch="revert-1-x"), first]), False)
     same("足しました" in changes([pr("3", f"Reverts {REPO}#2\n\n{h}なし"), back, first]), True)
+    # 例として書いた行や、一部だけの取り消しは、取り消しとみなさない
+    for text in ("```\nReverts #1\n```", "<!-- Reverts #1 -->", "Reverts #1 の一部"):
+        same("足しました" in changes([pr("2", f"{text}\n\n{h}なし"), first]), True)
+    # 数が多くても、入り切る分だけを載せる
+    many = changes([pr(str(n), h + "あ" * 100) for n in range(2000)] + [pr(str(n), h + "なし") for n in range(2000, 5000)])
+    same((len(many.encode()) < 90000, "- ほか " in many, "</details>" in many), (True, True, True))
     print("ok")
 
 
