@@ -19,7 +19,9 @@ set -euo pipefail
 caller_path="$PATH"
 PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-data="${GARENNE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/garenne}"
+# 本体(crates/garenne の data_dir)と同じに、絶対でない XDG_DATA_HOME は使わず、絶対でない GARENNE_DATA_DIR は、いまのフォルダから読む
+case "${XDG_DATA_HOME:-}" in /*) data="$XDG_DATA_HOME/garenne" ;; *) data="$HOME/.local/share/garenne" ;; esac
+case "${GARENNE_DATA_DIR:-}" in "") ;; /*) data="$GARENNE_DATA_DIR" ;; *) data="$PWD/$GARENNE_DATA_DIR" ;; esac
 apps="$data/apps"
 screen="${XDG_STATE_HOME:-$HOME/.local/state}/garenne/screen"
 layout="$screen/layout.json"
@@ -258,6 +260,7 @@ place() {
   local tmp="$1.tmp.$$" old="$1.old.$$"
   if [ -e "$1" ]; then mv "$1" "$old" || { rm -rf "$tmp"; die "置いてあるアプリを動かせない: $1"; }; fi
   mv "$tmp" "$1" || { [ ! -e "$old" ] || mv "$old" "$1"; die "置けない: $1"; }
+  grep -qxF -- "$1" "$apps/places" 2>/dev/null || printf '%s\n' "$1" >> "$apps/places"
   if [ -n "${2:-}" ] && [ -e "$old" ]; then
     rm -rf "$apps/unsaved.app"
     if mv "$old" "$apps/unsaved.app"; then
@@ -471,7 +474,6 @@ install_app() { # <新しいアプリ> <置く場所>。先に lock を取る
   stage "$1" "$2"
   [ -z "$from" ] || keep_layout "$from"
   place "$2" "$unsaved"
-  grep -qxF -- "$2" "$apps/places" 2>/dev/null || printf '%s\n' "$2" >> "$apps/places"
   prune "$(key_of "$2")"
   cp "${BASH_SOURCE[0]}" "$apps/back.new"
   chmod 700 "$apps/back.new"

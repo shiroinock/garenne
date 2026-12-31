@@ -346,6 +346,10 @@ is release-kept "$(cat "$ours/core/share/garenne/build")" 20260107.80000
 PATH="$g/gh:$PATH" "$root/scripts/app-release.sh" "" "$g/home/無い/Garenne.app" > "$g/out" 2>&1 || bad no-folder "$(cat "$g/out")"
 [ -d "$g/home/無い/Garenne.app" ] && ok no-folder || bad no-folder
 printf '%s\n' "$app" > "$g/data/apps/where"
+# 戻すほうで置いた場所も、覚えている
+"$back" 20260107 --yes --no-open --app "$g/home/Applications/ほか.app" < /dev/null > "$g/out" 2>&1 || bad back-place "$(cat "$g/out")"
+grep -qxF "$g/home/Applications/ほか.app" "$g/data/apps/places" && ok back-place || bad back-place
+rm -rf "$g/home/Applications/ほか.app"
 # もう一度入れても、同じ版のフォルダをそのまま使う
 release 20260107.80000 > "$g/out" 2>&1 || bad release-again "$(cat "$g/out")"
 # アプリが開いたときにすること(本体を決めて、立て直す)で、サーバーと、打つ garenne が、入れた版になる

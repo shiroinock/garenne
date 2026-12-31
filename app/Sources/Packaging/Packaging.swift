@@ -17,10 +17,10 @@ public enum Packaging {
     }
 
     /// 本体のデータの置き場(crates/garenne の決まりと、scripts/app-swap.sh の data と同じ)。`home` は、`HOME` が無いときのホーム
-    /// (NSHomeDirectory は `HOME` を見ないので、台本や本体と食い違わないように、先に `HOME` を見る)
+    /// (絶対でない XDG_DATA_HOME は、本体と同じに使わない。NSHomeDirectory は `HOME` を見ないので、台本や本体と食い違わないように、先に `HOME` を見る)
     public static func dataFolder(env: [String: String], home: String) -> String {
-        if let d = env["GARENNE_DATA_DIR"], !d.isEmpty { return d }
-        if let d = env["XDG_DATA_HOME"], !d.isEmpty { return d + "/garenne" }
+        if let d = env["GARENNE_DATA_DIR"], !d.isEmpty { return d.hasPrefix("/") ? d : FileManager.default.currentDirectoryPath + "/" + d }
+        if let d = env["XDG_DATA_HOME"], d.hasPrefix("/") { return d + "/garenne" }
         return (env["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home) + "/.local/share/garenne"
     }
 

@@ -22,6 +22,8 @@ struct PackagingTests {
     @Test func dataFolderFollowsTheEnvironment() {
         #expect(Packaging.dataFolder(env: ["GARENNE_DATA_DIR": "/d", "XDG_DATA_HOME": "/x"], home: "/h") == "/d")
         #expect(Packaging.dataFolder(env: ["GARENNE_DATA_DIR": "", "XDG_DATA_HOME": "/x"], home: "/h") == "/x/garenne")
+        #expect(Packaging.dataFolder(env: ["XDG_DATA_HOME": "~/.data"], home: "/h") == "/h/.local/share/garenne", "絶対でない場所は使わない")
+        #expect(Packaging.dataFolder(env: ["GARENNE_DATA_DIR": "d"], home: "/h") == FileManager.default.currentDirectoryPath + "/d")
         #expect(Packaging.dataFolder(env: ["HOME": "/e"], home: "/h") == "/e/.local/share/garenne")
         #expect(Packaging.dataFolder(env: [:], home: "/h") == "/h/.local/share/garenne")
     }
