@@ -471,6 +471,32 @@ extension SelfTest {
         log("SELFTEST done")
     }
 
+    /// 答えたものが並んだ一覧を撮る(GARENNE_SELFTEST=answer-list)。用意は `answer` と同じ
+    static func answerList() async {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] ?? "."
+        let st = AnswerState.shared, model = SessionsModel.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
+        await rest(4)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, said: said, atMs: now - min * 60_000) }
+        model.show(answered: [
+            one("GitHub の検査に、Mac のアプリのテストを足していいですか?", "いいよ:警告音が鳴るなどの不具合を、マージの前に GitHub が見つける。ただし、Mac の検査が1分ほど長くなる(いまは10〜12分)", nil, 12),
+            one("許しを聞くツールを main に入れていいですか?", "いいよ", nil, 40),
+            one("右のサイドバーの行を、どの高さにしますか?", "詰める", "ただ、名前が切れないようにして", 65),
+            one("質問の画面の並べ方を、どうしますか?", nil, "答えるときは質問に集中したいので、ターミナルは聞き直すときだけ出して", 90),
+            one("スマホの通知を、入れ替えまで止めておいていいですか?", "いいよ", nil, 130),
+        ])
+        st.open()
+        await rest(2)
+        shoot(window(), "\(shots)/2-folded.png")
+        st.answeredOpen = true
+        await rest(0.8)
+        shoot(window(), "\(shots)/1-open.png")
+        SelfTest.log("SELFTEST done")
+    }
+
     /// 質問を、答えるモードからペインとワークスペースに移す試し(GARENNE_SELFTEST=answer-out)。用意は `answer` と同じ
     static func answerOut() async {
         guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }

@@ -120,6 +120,10 @@ final class SessionsModel: ObservableObject {
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
     @Published private(set) var answered: [AnsweredAsk] = []
+    #if DEBUG
+    /// 画面テストで、答えたものを並べる
+    func show(answered: [AnsweredAsk]) { self.answered = answered }
+    #endif
     @Published var error: String?
     /// ペインに開いているセッション
     var watched: Set<String> = [] {

@@ -68,6 +68,8 @@ final class AnswerState: ObservableObject {
     /// 3列は入らない幅では、一覧の代わりに出す
     var talking: Bool { terminal.isOpen }
     @Published private var terminal = TerminalColumn()
+    /// 「答えたもの」を開いているか(読み返すときだけ開く)
+    @Published var answeredOpen = false
     /// 開いたばかりで、まだ幅が分からないか
     private var unsized = false
     /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
@@ -778,10 +780,19 @@ private struct AnswerList: View {
 /// 答えた跡(読むだけ。文を選べると、質問の文を押したのと区別がつかない)
 private struct AnsweredList: View {
     let answered: [AnsweredAsk]
+    @ObservedObject private var state = AnswerState.shared
 
     var body: some View {
         if !answered.isEmpty {
-            Text(AnswerText.answered).font(.callout.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 2)
+            DisclosureGroup(isExpanded: $state.answeredOpen) { rows } label: {
+                Text("\(AnswerText.answered)(\(answered.count))").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.top, 10)
+        }
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 2) {
             ForEach(answered) { a in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(a.question).lineLimit(2)
@@ -793,7 +804,7 @@ private struct AnsweredList: View {
                     .font(.callout).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 7)
+                .padding(.vertical, 7)
                 .accessibilityElement(children: .combine)
             }
         }
