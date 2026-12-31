@@ -310,7 +310,7 @@ impl Store {
     pub fn ack(&mut self, session: &str, upto: u64) -> Result<Status> {
         let b = self.inbox(session)?;
         if upto > b.notices.len() as u64 {
-            bail!("まだ届いていない知らせまでは済ませられない(届いたのは {} 件)", b.notices.len());
+            bail!("まだ届いていない通知までは済ませられない(届いたのは {} 件)", b.notices.len());
         }
         if upto > b.read {
             self.write(session, Event::Read { upto, shown: Vec::new(), given: Vec::new() })?;
