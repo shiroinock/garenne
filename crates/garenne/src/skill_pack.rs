@@ -22,8 +22,6 @@ pub trait Pack: Sync {
     fn form(&self) -> u32;
     /// エージェントが読める形で、空のフォルダ `to` に書く
     fn write(&self, set: &Set, to: &Path) -> Result<()>;
-    /// [`Pack::write`] が書いたものが、`skills` の名前の分だけ、そろっているか
-    fn whole(&self, dir: &Path, skills: &[&str]) -> bool;
     /// セッションを始めるときに、そのフォルダを渡す引数
     fn args(&self, dir: &Path) -> Vec<String>;
 }

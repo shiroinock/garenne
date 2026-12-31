@@ -151,6 +151,7 @@ fn the_recorded_version_is_handed_out_until_the_record_changes() {
     let record = l.core.data().join("skills.json");
     let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
     r["version"] = older.clone().into();
+    r["dir"] = older.clone().into();
     std::fs::write(&record, r.to_string()).unwrap();
     for _ in 0..2 {
         assert_eq!(given(&start(&l, "claude", "lead").1), ["older"]);
@@ -185,9 +186,18 @@ fn a_missing_recorded_version_is_told_not_replaced() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("欠けている"), "{o:?}");
     assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
     install(&l);
-    assert!(one.is_file());
+    assert_eq!(given(&start(&l, "claude", "lead").1), written_for(Role::Lead));
+    // 壊れたほうは、動いているセッションが読んでいるかもしれないので、触らない
+    assert!(whole[0].is_dir() && !one.exists());
+    // 途中まで書かれたものも渡さない。あとから増えただけのものは、気にしない
+    let now = handed(&start(&l, "claude", "lead").1).remove(0);
+    std::fs::write(now.join(".DS_Store"), "x").unwrap();
+    assert!(ok(&l.cli(&["skill"])).contains("最新"));
+    std::fs::write(now.join(".claude-plugin/plugin.json"), "{\"name\"").unwrap();
+    assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
+    install(&l);
     // 壊れた記録も、入れていないことにしない
-    std::fs::write(l.core.data().join("skills.json"), r#"{"v":1,"version":"../../x","at_ms":1}"#).unwrap();
+    std::fs::write(l.core.data().join("skills.json"), r#"{"v":1,"version":"x","dir":"../../x","at_ms":1}"#).unwrap();
     let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("skill を渡さずに始めた"), "{o:?}");
     install(&l);

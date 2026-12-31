@@ -15,6 +15,7 @@ use clap::ValueEnum;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const RECORD: &str = "skills.json";
@@ -38,6 +39,8 @@ pub struct Preset {
     /// 中身から決まる(中身が同じなら、アプリを更新しても同じ)
     pub version: String,
     pub skills: Vec<Listed>,
+    /// 中のファイルと、その中身の SHA-256(欠けたり壊れたりしたものを渡さないように)
+    files: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, JsonSchema)]
@@ -52,6 +55,8 @@ pub struct Listed {
 struct Record {
     v: u32,
     version: String,
+    /// `presets` の中のフォルダの名前
+    dir: String,
     at_ms: u64,
 }
 
@@ -143,7 +148,7 @@ pub fn build(from: &Path, to: &Path) -> Result<Preset> {
         }
     }
     let listed = |s: Skill| Listed { name: s.name, description: s.description, roles: s.roles };
-    let preset = Preset { version, skills: skills.into_iter().map(listed).collect() };
+    let preset = Preset { version, skills: skills.into_iter().map(listed).collect(), files: sums(to)? };
     std::fs::write(to.join(LIST), serde_json::to_vec_pretty(&preset)?)?;
     Ok(preset)
 }
@@ -186,8 +191,30 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn home(data: &Path, version: &str) -> PathBuf {
-    data.join(PRESETS).join(version)
+/// `dir` の中のファイルと、その中身の SHA-256
+fn sums(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let (mut out, mut dirs) = (BTreeMap::new(), vec![dir.to_path_buf()]);
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d)? {
+            let p = e?.path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            let hash = Sha256::digest(std::fs::read(&p)?).iter().map(|b| format!("{b:02x}")).collect();
+            out.insert(p.strip_prefix(dir)?.to_str().context("ファイルの名前が UTF-8 でない")?.to_string(), hash);
+        }
+    }
+    Ok(out)
+}
+
+/// 作ったときのまま、全部そろっているか。あとから増えたもの(Finder の .DS_Store など)は見ない
+fn whole(dir: &Path, p: &Preset) -> Result<()> {
+    let now = sums(dir)?;
+    match p.files.iter().find(|(f, h)| now.get(*f) != Some(h)) {
+        Some((f, _)) => anyhow::bail!("入れたはずの skill が欠けているか、変わっている: {}", dir.join(f).display()),
+        None => Ok(()),
+    }
 }
 
 fn record(data: &Path) -> Result<Option<Record>> {
@@ -199,7 +226,7 @@ fn record(data: &Path) -> Result<Option<Record>> {
     };
     let r: Record = serde_json::from_slice(&raw).with_context(|| format!("記録が壊れている: {}", p.display()))?;
     // フォルダの名前に使うので、決まった形のものだけを受ける
-    let plain = !r.version.is_empty() && r.version.bytes().all(|b| b.is_ascii_hexdigit());
+    let plain = !r.dir.is_empty() && r.dir.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-');
     ensure!(r.v == 1 && plain, "記録が、この garenne の読める形でない: {}", p.display());
     Ok(Some(r))
 }
@@ -211,44 +238,20 @@ pub fn install(data: &Path, exe: &Path) -> Result<Preset> {
     let tmp = Made::new(&presets, ".new")?;
     let fresh = tmp.path().join("preset");
     let p = put(exe, &fresh).context("skill を入れられない")?;
-    let to = home(data, &p.version);
-    // 書きかけを見せないように、できてから置く。同じバージョンがもうあれば、中身も同じ。欠けていたら、書き足す
-    if !same(&to, &fresh) && discard::swap(&fresh, &to).is_err() {
-        copy(&fresh, &to)?;
-        ensure!(
-            same(&to, &fresh),
-            "前に入れたものに、余分なファイルがある。フォルダを消してから、もう一度入れる: {}",
-            to.display()
-        );
-    }
-    let r = Record { v: 1, version: p.version.clone(), at_ms: crate::store::now_ms() };
+    // 書きかけを見せないように、できてから名前を付ける。同じバージョンがもうあれば使い、壊れていれば、動いているセッションが読んでいる
+    // かもしれないので触らずに、別の名前で置く
+    let names = std::iter::once(p.version.clone()).chain((2..100).map(|n| format!("{}-{n}", p.version)));
+    let good = |to: &Path| list(to).is_ok_and(|l| l == p) && whole(to, &p).is_ok();
+    let dir = names.into_iter().find(|n| {
+        let to = presets.join(n);
+        good(&to) || discard::place(&fresh, &to).is_ok() || good(&to)
+    });
+    let dir = dir.with_context(|| format!("skill を置けない: {}", presets.display()))?;
+    let r = Record { v: 1, version: p.version.clone(), dir, at_ms: crate::store::now_ms() };
     let new = tmp.path().join(RECORD);
     std::fs::write(&new, serde_json::to_vec(&r)?)?;
     discard::swap(&new, &data.join(RECORD))?;
     Ok(p)
-}
-
-/// 2つのフォルダの中身が同じか
-fn same(a: &Path, b: &Path) -> bool {
-    fn files(d: &Path, at: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) -> std::io::Result<()> {
-        for e in std::fs::read_dir(d)? {
-            let e = e?;
-            let rel = at.join(e.file_name());
-            if e.file_type()?.is_dir() {
-                files(&e.path(), &rel, out)?
-            } else {
-                out.push((rel, std::fs::read(e.path())?))
-            }
-        }
-        Ok(())
-    }
-    let read = |d: &Path| {
-        let mut v = Vec::new();
-        files(d, Path::new(""), &mut v).ok()?;
-        v.sort();
-        Some(v)
-    };
-    read(a).is_some_and(|x| read(b) == Some(x))
 }
 
 /// これから始めるセッションに、渡さないようにする。入れたものは、動いているセッションが読むので残す
@@ -295,13 +298,9 @@ pub fn status(data: &Path, exe: &Path) -> Result<Status> {
 /// 記録のバージョンの場所と中身。記録が無ければ `None`。1つでも欠けていれば、失敗する
 fn installed(data: &Path) -> Result<Option<(PathBuf, Preset)>> {
     let Some(r) = record(data)? else { return Ok(None) };
-    let dir = home(data, &r.version);
+    let dir = data.join(PRESETS).join(&r.dir);
     let p = list(&dir).with_context(|| format!("入れたはずの skill(バージョン {})が無い", r.version))?;
-    for (pack, role) in skill_pack::ALL.iter().flat_map(|p| Role::value_variants().iter().map(move |r| (p, *r))) {
-        let names: Vec<&str> = p.skills.iter().filter(|s| s.roles.contains(&role)).map(|s| s.name.as_str()).collect();
-        let at = dir.join(place(pack.agent(), role));
-        ensure!(names.is_empty() || pack.whole(&at, &names), "入れたはずの skill が欠けている: {}", at.display());
-    }
+    whole(&dir, &p)?;
     Ok(Some((dir, p)))
 }
 

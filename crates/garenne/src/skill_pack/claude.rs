@@ -35,11 +35,6 @@ impl Pack for Claude {
         Ok(())
     }
 
-    fn whole(&self, dir: &Path, skills: &[&str]) -> bool {
-        let has = |p: std::path::PathBuf| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0);
-        has(dir.join(MANIFEST)) && skills.iter().all(|s| has(dir.join("skills").join(s).join("SKILL.md")))
-    }
-
     fn args(&self, dir: &Path) -> Vec<String> {
         vec!["--plugin-dir".into(), dir.to_string_lossy().into_owned()]
     }

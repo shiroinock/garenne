@@ -7935,7 +7935,9 @@
     },
     {
       "label": "インストールした skill のバージョン",
-      "light": [],
+      "light": [
+        "*"
+      ],
       "line": 1,
       "name": "skills.json",
       "on_unknown": "careful",
@@ -7945,6 +7947,9 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "dir": {
+            "type": "string"
           },
           "v": {
             "format": "uint32",
@@ -7958,6 +7963,7 @@
         "required": [
           "v",
           "version",
+          "dir",
           "at_ms"
         ],
         "type": "object"
@@ -7966,7 +7972,9 @@
     },
     {
       "label": "インストールした skill の一覧",
-      "light": [],
+      "light": [
+        "*"
+      ],
       "line": 0,
       "name": "preset.json",
       "on_unknown": "careful",
@@ -8016,6 +8024,12 @@
           }
         },
         "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "skills": {
             "items": {
               "$ref": "#/$defs/Listed"
@@ -8028,7 +8042,8 @@
         },
         "required": [
           "version",
-          "skills"
+          "skills",
+          "files"
         ],
         "type": "object"
       },
