@@ -164,6 +164,7 @@ final class AnswerState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             KanbanState.shared.close()
+            SlidesState.shared.close()
             (isOpen, talking, column, opened) = (true, false, .question, Date())
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()

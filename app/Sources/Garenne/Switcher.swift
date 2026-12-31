@@ -41,13 +41,13 @@ final class SwitcherState: ObservableObject {
     }
 
     /// 窓に重ねた画面(切り替えの画面・コマンドパレット・ワークスペースの一覧・看板)がキーを受けているか。そのあいだ、ペインは受け手を取らない
-    static var takesKeys: Bool { searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || AnswerState.shared.isOpen }
+    static var takesKeys: Bool { searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || SlidesState.shared.isOpen || AnswerState.shared.isOpen }
 
     /// そのターミナルが、重ねた画面の後ろに隠れているか
     static func hides(_ v: NSView) -> Bool {
         guard takesKeys else { return false }
         let front = AnswerState.shared.isOpen && (v.superview as? TerminalContainer)?.front == true
-        return !front || searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen
+        return !front || searching || OverviewState.shared.isOpen || KanbanState.shared.isOpen || SlidesState.shared.isOpen
     }
 
     /// ペインからキーの受け手を外す(重ねた画面を開くとき)
@@ -77,7 +77,7 @@ final class SwitcherState: ObservableObject {
         if let w = NSApp.keyWindow, AppDelegate.isPhone(w.sheetParent ?? w) {
             // 確かめる札が出ているあいだは、何も閉じない(札は Esc で閉じる)
             if w.sheetParent == nil { w.performClose(nil) }
-        } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() }
+        } else if PaletteState.shared.isOpen { PaletteState.shared.close() } else if AnswerState.shared.isOpen { AnswerState.shared.close() } else if OverviewState.shared.isOpen { OverviewState.shared.close() } else if KanbanState.shared.isOpen { KanbanState.shared.close() } else if SlidesState.shared.isOpen { SlidesState.shared.close() }
         else { command(f) }
     }
 

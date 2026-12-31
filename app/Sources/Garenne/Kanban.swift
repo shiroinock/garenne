@@ -240,6 +240,7 @@ final class KanbanState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             AnswerState.shared.close()
+            SlidesState.shared.close()
             // 閉じてすぐ開いたときは、まだ戻していない
             reset()
             isOpen = true

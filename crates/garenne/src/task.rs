@@ -1864,7 +1864,7 @@ pub(crate) fn facts(
     id: &str,
     raw: &[u8],
     copies: &mut crate::since::Copies,
-    names: &mut BTreeMap<String, String>,
+    names: &mut BTreeMap<String, crate::since::Work>,
 ) -> Result<Vec<crate::since::Fact>> {
     use crate::flow::RunResult;
     use crate::since::{Did, Fact, Thing, Within};
@@ -1970,7 +1970,8 @@ pub(crate) fn facts(
         }
         asks = now;
     }
-    names.extend(rec.iter().map(|t| (id.to_string(), t.title.clone())));
+    let work = |t: &TaskRec| crate::since::Work { title: t.title.clone(), repo: crate::since::repo_name(&t.repo) };
+    names.extend(rec.iter().map(|t| (id.to_string(), work(t))));
     copies.extend(rec.iter().flat_map(|t| t.answers.iter().map(|a| a.notice(&t.id, &t.title))));
     Ok(out)
 }

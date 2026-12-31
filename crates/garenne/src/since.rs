@@ -193,8 +193,30 @@ pub struct Event {
     /// どのタスクのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// リポジトリの名前(分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
     /// そのものの、いまの様子(もう読んだ出来事も入れて決める)
     pub stand: Stand,
+}
+
+/// 仕事(タスク)の題と、リポジトリの名前
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+pub struct Work {
+    pub title: String,
+    pub repo: String,
+}
+
+/// 元のチェックアウトの場所から、人に見せるリポジトリの名前
+pub(crate) fn repo_name(path: &str) -> String {
+    Path::new(path).file_name().map_or(path, |n| n.to_str().unwrap_or(path)).to_string()
+}
+
+/// PR の URL から、リポジトリの名前と番号
+fn pr_of(url: &str) -> Option<(&str, &str)> {
+    let mut p = url.trim_end_matches('/').rsplit('/');
+    let (n, pull, repo) = (p.next()?, p.next()?, p.next()?);
+    (pull == "pull" && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((repo, n))
 }
 
 /// まだ読んでいない出来事
@@ -202,9 +224,9 @@ pub struct Event {
 pub struct Since {
     /// 起きた順
     pub unread: Vec<Event>,
-    /// `unread` に出るタスクの題
+    /// `unread` に出るタスク
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tasks: BTreeMap<String, String>,
+    pub tasks: BTreeMap<String, Work>,
     /// この一覧の番号(行の名前の終わりに付ける。人に返したものだけ)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<u64>,
@@ -286,6 +308,19 @@ pub struct Row {
 }
 
 impl Row {
+    /// 人に見せる、ものの種類。PR は、どのリポジトリの何番かも(「PR garenne #45」)
+    pub fn label(&self) -> String {
+        let repo = self.events.iter().rev().find_map(|e| e.repo.as_deref());
+        match &self.thing {
+            Thing::Pr(url) => match (pr_of(url), repo) {
+                (Some((repo, n)), _) => format!("PR {repo} #{n}"),
+                (None, Some(repo)) => format!("PR {repo}"),
+                (None, None) => "PR".into(),
+            },
+            t => t.label().into(),
+        }
+    }
+
     /// 行の名前(CLI で指すためのもの)
     pub fn name(&self) -> String {
         match &self.thing {
@@ -374,7 +409,7 @@ pub fn digest(s: &Since, task: Option<&str>) -> Vec<Group> {
         // 中は、起きた順
         rows.sort_by_key(|r| r.events.last().map(|e| e.at_ms));
         let stand = if rows.iter().all(|r| r.stand == Stand::Done) { Stand::Done } else { Stand::Going };
-        let title = s.tasks.get(&t).cloned().unwrap_or_default();
+        let title = s.tasks.get(&t).map(|w| w.title.clone()).unwrap_or_default();
         out.push(Group { task: Some(t), title, stand, rows });
     }
     out.sort_by_key(|g| (g.stand, g.events().map(|e| e.at_ms).max(), g.name()));
@@ -458,6 +493,108 @@ impl Shown {
     }
 }
 
+/// 画面に、1枚ずつめくって見せるもの
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+pub struct Unread {
+    /// 読んでいない出来事の数
+    pub count: u32,
+    /// 見せる順(答えを待っているもの・失敗して止まっているもの・終わったもの・進んでいるもの)
+    pub slides: Vec<Slide>,
+    /// 読めなかった記録(ここの出来事は、上に入っていない)
+    pub unknown: Vec<String>,
+    /// 記録に無いので、出せないもの
+    pub missing: String,
+}
+
+/// 1枚:仕事1つか、仕事に入れずに出すもの1つ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+pub struct Slide {
+    pub id: String,
+    pub stand: Stand,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// どの仕事のものか(仕事に入れずに出すものにも付く)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// その仕事の題(`title` が仕事の題なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<String>,
+    /// 答えを待っている質問の ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<String>,
+    pub items: Vec<SlideItem>,
+}
+
+/// 1枚の中の、PR・質問・チケット・ステップなど1つ
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+pub struct SlideItem {
+    pub id: String,
+    /// 種類(PR は、リポジトリと番号も)
+    pub label: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub stand: Stand,
+    /// もとの出来事の全部(起きた順)
+    pub events: Vec<SlideEvent>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, schemars::JsonSchema)]
+pub struct SlideEvent {
+    pub key: String,
+    pub at_ms: u64,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// まとめを、1枚ずつにする
+pub fn slides(s: &Since) -> Unread {
+    let item = |r: &Row| SlideItem {
+        id: r.name(),
+        label: r.label(),
+        title: r.title.clone(),
+        url: if let Thing::Pr(u) = &r.thing { pr_of(u).map(|_| u.clone()) } else { None },
+        stand: r.stand,
+        events: r
+            .events
+            .iter()
+            .map(|e| SlideEvent {
+                key: e.key.clone(),
+                at_ms: e.at_ms,
+                text: e.did.label().into(),
+                note: e.note.clone(),
+            })
+            .collect(),
+    };
+    let slide = |g: &Group| {
+        let task = g.task.clone().or_else(|| g.events().find_map(|e| e.task.clone()));
+        let work = task.as_ref().and_then(|t| s.tasks.get(t));
+        let own = g.events().filter(|_| g.task.is_none()).find_map(|e| e.repo.clone());
+        let ask = g.rows.iter().find_map(|r| match &r.thing {
+            Thing::Ask(id) if r.stand == Stand::Waiting => Some(id.clone()),
+            _ => None,
+        });
+        Slide {
+            id: g.name(),
+            stand: g.stand,
+            title: g.title.clone(),
+            repo: own.or(work.map(|w| w.repo.clone())),
+            work: work.filter(|_| g.task.is_none()).map(|w| w.title.clone()),
+            task,
+            ask,
+            items: g.rows.iter().map(item).collect(),
+        }
+    };
+    Unread {
+        count: s.unread.len() as u32,
+        slides: digest(s, None).iter().map(slide).collect(),
+        unknown: s.unknown.clone(),
+        missing: MISSING.into(),
+    }
+}
+
 /// 記録に無いので、まだ出せないもの
 pub const MISSING: &str = "リリースと、クラウドに出した仕事は、本体に記録が無いので出ない";
 
@@ -467,6 +604,8 @@ pub const MISSING: &str = "リリースと、クラウドに出した仕事は�
 pub enum MarkAct {
     /// 指した出来事を読んだ
     Read { keys: Vec<String> },
+    /// 指した出来事だけを、読んでいないことに戻す
+    Unread { keys: Vec<String> },
     /// 人に見せた一覧の行を読んだ(名前は `<行の名前>@<一覧の番号>`)。`upto` なら、見せた順に、その行までの全部
     Rows { names: Vec<String>, upto: bool },
     /// 指した出来事までを(起きた順)、全部読んだ
@@ -566,6 +705,10 @@ impl Marks {
                 let more: BTreeSet<Key> = keys.iter().map(|k| known(k)).collect::<Result<_>>()?;
                 Marks::of(all, |k| self.has(k) || more.contains(k))
             }
+            MarkAct::Unread { keys } => {
+                let back: BTreeSet<Key> = keys.iter().map(|k| known(k)).collect::<Result<_>>()?;
+                Marks::of(all, |k| self.has(k) && !back.contains(k))
+            }
             // 先に [`Shown::resolve`] で直す
             MarkAct::Rows { .. } => anyhow::bail!("行の名前を、出来事に直していない"),
             MarkAct::UnreadFrom { key } => {
@@ -588,7 +731,9 @@ pub struct All {
     /// ものごとの、どのタスクのものか
     within: BTreeMap<Thing, String>,
     /// タスクの題
-    names: BTreeMap<String, String>,
+    names: BTreeMap<String, Work>,
+    /// チケットのリポジトリの名前
+    repos: BTreeMap<String, String>,
 }
 
 impl All {
@@ -624,7 +769,8 @@ impl All {
             }
             Err(e) => add("tasks".into(), Err(e)),
         }
-        let tickets = read("tickets.jsonl").map(|raw| crate::ticket::facts(&raw));
+        let mut repos = BTreeMap::new();
+        let tickets = read("tickets.jsonl").map(|raw| crate::ticket::facts(&raw, &mut repos));
         titles.learn(tickets.as_deref().unwrap_or_default());
         add("tickets".into(), tickets);
         let questions = read("questions.jsonl").map(|raw| crate::question::facts(&raw, &mut copies));
@@ -648,11 +794,21 @@ impl All {
         }
         // 同じ時刻のものは、記録の名前と行の順(読むたびに並びが変わらないように)
         list.sort_by(|(a, x), (b, y)| (x.at_ms, a).cmp(&(y.at_ms, b)));
-        All { within: within(&list), names: tasks, list, unknown }
+        All { within: within(&list), names: tasks, repos, list, unknown }
     }
 
     fn keys(&self) -> Vec<Key> {
         self.list.iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    fn repo(&self, t: &Thing) -> Option<String> {
+        let own = match t {
+            // PR は、仕事とは別のリポジトリのこともあるので、URL を見る
+            Thing::Pr(url) => pr_of(url).map(|(repo, _)| repo.to_string()),
+            Thing::Ticket(id) => self.repos.get(id).cloned(),
+            _ => None,
+        };
+        own.or_else(|| Some(self.names.get(self.within.get(t)?)?.repo.clone()))
     }
 
     pub fn since(&self, m: &Marks) -> Since {
@@ -669,6 +825,7 @@ impl All {
             title: f.title.clone(),
             note: f.note.clone(),
             task: self.within.get(&f.thing).cloned(),
+            repo: self.repo(&f.thing),
             stand: stands[&f.thing],
         });
         let unread: Vec<Event> = unread.collect();
@@ -831,9 +988,9 @@ pub fn print(s: &Since, task: Option<&str>, open: bool) {
         let key = if open { format!("\t{}", e.key) } else { String::new() };
         format!("{} {}{note}{key}", crate::routine::clock(e.at_ms), e.did.label())
     };
-    let row = |r: &Row, pad: &str, of: Option<&String>| {
-        let of = of.map(|t| format!("({} の中)", quoted(t))).unwrap_or_default();
-        println!("{pad}- {}{}{of}\t{}", r.thing.label(), quoted(&r.title), named(r.name()));
+    let row = |r: &Row, pad: &str, of: Option<&Work>| {
+        let of = of.map(|t| format!("({} の中)", quoted(&t.title))).unwrap_or_default();
+        println!("{pad}- {}{}{of}\t{}", visible_line(&r.label()), quoted(&r.title), named(r.name()));
         let (n, last) = (r.events.len(), r.events.last());
         if open || n == 1 {
             r.events.iter().for_each(|e| println!("{pad}    {}", line(e)));
@@ -855,7 +1012,8 @@ pub fn print(s: &Since, task: Option<&str>, open: bool) {
             g.rows.iter().for_each(|r| row(r, "", of));
             continue;
         }
-        println!("- 仕事{}\t{}", quoted(&g.title), named(g.name()));
+        let repo = g.task.as_ref().and_then(|t| s.tasks.get(t)).map(|w| format!("({})", visible_line(&w.repo)));
+        println!("- 仕事{}{}\t{}", quoted(&g.title), repo.unwrap_or_default(), named(g.name()));
         println!("    {} 件: {}", g.events().count(), visible_line(&g.summary()));
         if open {
             g.rows.iter().for_each(|r| row(r, "    ", None));
@@ -1151,6 +1309,7 @@ mod tests {
             title: format!("題 {i}"),
             note: None,
             task: None,
+            repo: None,
             stand: Stand::Going,
         }
     }
@@ -1352,7 +1511,8 @@ mod tests {
 
     fn since(unread: Vec<Event>) -> Since {
         let unread = stood(unread);
-        let tasks = [("t-1".to_string(), "検索".to_string()), ("t-2".into(), "片付け".into())];
+        let work = |title: &str| Work { title: title.into(), repo: "app".into() };
+        let tasks = [("t-1".to_string(), work("検索")), ("t-2".into(), work("片付け"))];
         Since { unread, tasks: tasks.into(), list: None, undo: None, unknown: Vec::new() }
     }
 
@@ -1448,7 +1608,7 @@ mod tests {
             steps.iter().map(|e| (e.at_ms, e.did)).collect::<Vec<_>>(),
             [(21, Did::StepStarted), (22, Did::StepPassed)]
         );
-        assert_eq!(s.tasks.get("t-1").map(String::as_str), Some("仕事"));
+        assert_eq!(s.tasks["t-1"], Work { title: "仕事".into(), repo: "r".into() });
         // CI の終わりの行には無いが、PR から分かる
         assert!(s.unread.iter().all(|e| e.task.as_deref() == Some("t-1")), "{:?}", s.unread);
         std::fs::remove_dir_all(&d).unwrap();
@@ -1462,6 +1622,45 @@ mod tests {
         look(&d).unwrap();
         std::fs::write(d.join("inbox/a.jsonl"), "{壊れた\n").unwrap();
         assert_eq!(look(&d).unwrap().unread.iter().map(|e| e.did).collect::<Vec<_>>(), [Did::Unreadable]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_slide_holds_every_event_once_and_names_the_repository_of_each_pr() {
+        let mut s = two_tasks();
+        s.asked(&["q".to_string()].into());
+        let url = |repo: &str| format!("https://github.com/o/{repo}/pull/7");
+        for e in &mut s.unread {
+            if e.thing == Thing::Pr("bad".into()) {
+                (e.thing, e.repo) = (Thing::Pr(url("site")), Some("site".into()));
+            }
+        }
+        let u = slides(&s);
+        // 答えを待つ質問と失敗が先。仕事は1枚ずつ
+        let ids: Vec<&str> = u.slides.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["ask:q", &format!("pr:{}", url("site")), "task:t-2", "notice:n", "task:t-1"]);
+        assert_eq!((u.slides[0].ask.as_deref(), u.slides[0].work.as_deref()), (Some("q"), Some("検索")));
+        // PR は、仕事のリポジトリでなく、その PR のリポジトリを言う
+        let bad = &u.slides[1];
+        assert_eq!((bad.repo.as_deref(), bad.items[0].label.as_str()), (Some("site"), "PR site #7"));
+        assert_eq!((u.slides[4].repo.as_deref(), u.slides[4].work.as_deref()), (Some("app"), None));
+        let mut keys: Vec<&str> =
+            u.slides.iter().flat_map(|s| &s.items).flat_map(|i| &i.events).map(|e| e.key.as_str()).collect();
+        keys.sort();
+        let all: Vec<&str> = s.unread.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!((keys, u.count), (all, 9));
+    }
+
+    #[test]
+    fn a_slide_can_be_put_back_as_unread() {
+        let d = tmp("back");
+        look(&d).unwrap();
+        sample(&d);
+        let all = look(&d).unwrap().unread;
+        let keys = |r: std::ops::Range<usize>| all[r].iter().map(|e| e.key.clone()).collect::<Vec<_>>();
+        assert_eq!(mark(&d, &MarkAct::Read { keys: keys(0..3) }).unwrap().unread, all[3..]);
+        assert_eq!(mark(&d, &MarkAct::Unread { keys: keys(1..2) }).unwrap().unread[0], all[1]);
+        assert_eq!(look(&d).unwrap().unread.len(), all.len() - 2);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

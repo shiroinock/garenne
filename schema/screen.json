@@ -1426,6 +1426,17 @@
             "string",
             "null"
           ]
+        },
+        "unread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unread"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "unread・unread_read・unread_back の答え"
         }
       },
       "required": [
@@ -2107,6 +2118,59 @@
           "type": "object"
         },
         {
+          "description": "人がまだ読んでいない出来事を、1枚ずつ見せる形で返す(版 32 から。下の2つも)",
+          "properties": {
+            "op": {
+              "const": "unread",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "指した出来事(めくった1枚のもの)を読んだとして、残りを返す。人が1枚めくるごとに頼む",
+          "properties": {
+            "keys": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "unread_read",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "keys"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "指した出来事を、読んでいないことに戻して、残りを返す",
+          "properties": {
+            "keys": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "unread_back",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "keys"
+          ],
+          "type": "object"
+        },
+        {
           "description": "列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、\n`monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)",
           "properties": {
             "job": {
@@ -2684,6 +2748,126 @@
       ],
       "type": "object"
     },
+    "Slide": {
+      "description": "1枚:仕事1つか、仕事に入れずに出すもの1つ",
+      "properties": {
+        "ask": {
+          "description": "答えを待っている質問の ID",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/$defs/SlideItem"
+          },
+          "type": "array"
+        },
+        "repo": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stand": {
+          "$ref": "#/$defs/Stand"
+        },
+        "task": {
+          "description": "どの仕事のものか(仕事に入れずに出すものにも付く)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "work": {
+          "description": "その仕事の題(`title` が仕事の題なら無し)",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "stand",
+        "title",
+        "items"
+      ],
+      "type": "object"
+    },
+    "SlideEvent": {
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "at_ms",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SlideItem": {
+      "description": "1枚の中の、PR・質問・チケット・ステップなど1つ",
+      "properties": {
+        "events": {
+          "description": "もとの出来事の全部(起きた順)",
+          "items": {
+            "$ref": "#/$defs/SlideEvent"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "description": "種類(PR は、リポジトリと番号も)",
+          "type": "string"
+        },
+        "stand": {
+          "$ref": "#/$defs/Stand"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "title",
+        "stand",
+        "events"
+      ],
+      "type": "object"
+    },
     "Snapshot": {
       "properties": {
         "asks": {
@@ -2778,6 +2962,32 @@
         {
           "const": "ready",
           "description": "エージェントが始まり、最初の頼みを待っている",
+          "type": "string"
+        }
+      ]
+    },
+    "Stand": {
+      "description": "いまの様子。並べる順",
+      "oneOf": [
+        {
+          "enum": [
+            "done"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "waiting",
+          "description": "人の答えを待っている",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "失敗して止まっている",
+          "type": "string"
+        },
+        {
+          "const": "going",
+          "description": "進んでいる(知らせも)",
           "type": "string"
         }
       ]
@@ -3242,6 +3452,42 @@
         "waiting",
         "created_ms",
         "moved_ms"
+      ],
+      "type": "object"
+    },
+    "Unread": {
+      "description": "画面に、1枚ずつめくって見せるもの",
+      "properties": {
+        "count": {
+          "description": "読んでいない出来事の数",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missing": {
+          "description": "記録に無いので、出せないもの",
+          "type": "string"
+        },
+        "slides": {
+          "description": "見せる順(答えを待っているもの・失敗して止まっているもの・終わったもの・進んでいるもの)",
+          "items": {
+            "$ref": "#/$defs/Slide"
+          },
+          "type": "array"
+        },
+        "unknown": {
+          "description": "読めなかった記録(ここの出来事は、上に入っていない)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "count",
+        "slides",
+        "unknown",
+        "missing"
       ],
       "type": "object"
     },

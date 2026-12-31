@@ -91,6 +91,8 @@ enum Commands {
                    words: "こたえるもーど しつもんにこたえる answer questions") { _ in AnswerState.shared.toggle() },
         AppCommand(id: "kanban", title: KanbanText.title, about: "チケットを5列に並べて、窓いっぱいに出す", group: .session, place: .sessions, key: CommandKey("j", [.command, .shift]),
                    words: "かんばん kanban") { _ in KanbanState.shared.toggle() },
+        AppCommand(id: "slides", title: SlidesText.title, about: "最後に読んだ所から後に起きたことを、仕事ごとに1枚ずつめくる", group: .session, place: .sessions, key: CommandKey("u", [.command, .shift]),
+                   words: "よんでいないできごと かみしばい slides unread catch up") { _ in SlidesState.shared.toggle() },
         AppCommand(id: "routines", title: RoutineText.title, about: "決めた時刻にチケットを書く作業を、看板で見る。オン・オフもここで", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
                    words: "ていきのさぎょう るーちん routines schedule recurring") { _ in KanbanState.shared.toggleRoutines() },
         AppCommand(id: "desk", title: "窓口に戻る", about: "窓口のセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),

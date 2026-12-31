@@ -1,0 +1,144 @@
+#if DEBUG
+import AppKit
+import SwiftUI
+
+extension SelfTest {
+    /// 読んでいない出来事の紙芝居の試し(GARENNE_SELFTEST=slides)。はじめに本体に聞いたものを1度出し、あとは作りものでめくる
+    static func slides() async {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let st = SlidesState.shared, model = SessionsModel.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        func size(_ w: CGFloat, _ h: CGFloat) { window()?.setFrame(NSRect(x: 60, y: 60, width: w, height: h), display: true) }
+        func shot(_ name: String) { shoot(window(), "\(shots)/\(name).png") }
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags = [], _ chars: String = "", again: Bool = false) {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: again, keyCode: code) else { return }
+            if flags.contains(.command) { _ = NSApp.mainMenu?.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
+        }
+        func check(_ name: String, _ ok: Bool) {
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) open=\(st.isOpen) at=\(st.at)/\(st.deck.count) done=\(st.done.count) responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
+        }
+        let left: UInt16 = 123, right: UInt16 = 124, down: UInt16 = 125, esc: UInt16 = 53
+
+        log("SELFTEST start")
+        await rest(2)
+        size(1280, 820)
+        await rest(2)
+        key(32, [.command, .shift], "u")
+        for _ in 0..<100 where st.loading || !st.isOpen { await rest(0.1) }
+        check("real-open", st.isOpen && !st.loading && st.error == nil)
+        await rest(0.5)
+        shot("0-real")
+        key(32, [.command, .shift], "u")
+        await rest(0.5)
+        check("key-closes", !st.isOpen && window()?.firstResponder !== window())
+
+        // ここからは作りもの。本体には何も頼まない
+        st.held = true
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        func at(_ min: UInt64) -> UInt64 { now - min * 60_000 }
+        var n = 0
+        func ev(_ min: UInt64, _ text: String, _ note: String? = nil) -> SlideEvent {
+            n += 1
+            return SlideEvent(atMs: at(min), key: "x:\(n).0", note: note, text: text)
+        }
+        let url = "https://github.com/example/sample/pull/45"
+        let asked = Ask(background: "書き出したものを、表計算で開くか、ほかのプログラムに渡すかで決まる。",
+                        choices: [Choice(key: "1", label: "CSV"), Choice(key: "2", label: "JSON"), Choice(key: "other", label: "どれでもない(文で答える)", text: "答え")],
+                        human: true, id: "q-sample", question: "書き出しの形式を、どちらにしますか?", task: "t-a", title: "書き出しを足す")
+        let steps = (0..<14).map { i in SlideItem(events: [ev(UInt64(90 - i), "始めた"), ev(UInt64(89 - i), "通った", "見本の結果 \(i)")], id: "step:\(i)", label: "ステップ", stand: .done, title: "確かめること \(i)") }
+        let deck = [
+            Slide(ask: asked.id, id: "ask:q", items: [SlideItem(events: [ev(12, "人に聞いた")], id: "ask:q", label: "質問", stand: .waiting, title: asked.question)],
+                  repo: "sample", stand: .waiting, task: "t-a", title: asked.question, work: "書き出しを足す"),
+            Slide(id: "pr:48", items: [SlideItem(events: [ev(70, "開いた"), ev(40, "CI が落ちた"), ev(20, "CI が落ちた")], id: "pr:48", label: "PR sample #48", stand: .failed, title: "検索の結果を、日付の順に並べる", url: url)],
+                  repo: "sample", stand: .failed, task: "t-b", title: "検索の結果を、日付の順に並べる", work: "検索を使いやすくする"),
+            Slide(id: "task:b", items: [
+                SlideItem(events: [ev(80, "開いた"), ev(50, "CI が通った"), ev(30, "マージされた")], id: "pr:45", label: "PR sample #45", stand: .done, title: "絞り込みを足す", url: url),
+                SlideItem(events: [ev(60, "人に聞いた"), ev(55, "答えた", "はじめは、全部を出す")], id: "ask:b", label: "質問", stand: .done, title: "絞り込みの、はじめの値"),
+                SlideItem(events: [ev(25, "開いた")], id: "pr:9", label: "PR other-repo #9", stand: .going, title: "共通の部分を、ほかのリポジトリに移す", url: url),
+            ], repo: "sample", stand: .going, task: "t-b", title: "検索を使いやすくする"),
+            Slide(id: "task:c", items: steps, repo: "sample", stand: .done, task: "t-c", title: "とても長い題の付いた仕事で、1行には収まらないので折り返して、下のものがその分だけ下がるもの"),
+        ]
+        model.asks = [asked]
+        st.open()
+        st.show(Unread(count: 39, missing: "リリースと、クラウドに出した仕事は、本体に記録が無いので出ない", slides: deck, unknown: []))
+        await rest(0.8)
+        check("first", st.slide?.id == "ask:q" && st.done.isEmpty)
+        shot("1-question")
+        // 開いただけ・前へ・下へ・押しっぱなしでは、読んだことにならない
+        key(left)
+        key(down)
+        await rest(0.4)
+        key(right, again: true)
+        await rest(0.4)
+        check("nothing-read", st.at == 0 && st.done.isEmpty && st.detailed)
+        key(esc)
+        await rest(0.3)
+        check("esc-folds", st.isOpen && !st.detailed)
+        key(right)
+        await rest(0.6)
+        check("next-reads-one", st.at == 1 && st.done == ["ask:q"])
+        shot("2-failed")
+        key(right)
+        await rest(0.6)
+        shot("3-work")
+        key(down)
+        await rest(0.6)
+        check("detail", st.detailed && st.at == 2)
+        shot("4-events")
+        key(left)
+        await rest(0.6)
+        check("back-keeps", st.at == 1 && st.done == ["ask:q", "pr:48"])
+        st.putBack()
+        check("put-back", st.done == ["ask:q"])
+        await rest(0.3)
+        key(right)
+        key(right)
+        await rest(0.6)
+        check("long", st.at == 3 && st.done.count == 3)
+        shot("5-long")
+        key(down)
+        await rest(0.3)
+        (0..<4).forEach { _ in key(down) }
+        await rest(0.8)
+        shot("6-long-scrolled")
+        size(620, 560)
+        await rest(0.8)
+        shot("7-narrow")
+        size(1280, 820)
+        key(right)
+        await rest(0.6)
+        check("end", st.slide == nil && st.done.count == 4)
+        shot("8-end")
+        // 残りも全部読んだ・取り消す
+        st.rewind()
+        key(right)
+        await rest(0.4)
+        st.readAll()
+        await rest(0.5)
+        check("all", st.slide == nil && st.done.count == 4 && st.swept.count == 3)
+        shot("9-all")
+        st.undoAll()
+        await rest(0.5)
+        check("undo-all", st.at == 1 && st.done == ["ask:q"])
+        // 答えたら、質問の1枚は「もう待っていない」になる
+        model.asks = []
+        st.rewind()
+        await rest(0.5)
+        shot("10-answered")
+        // ほかの全面の画面とは、同時に出さない
+        KanbanState.shared.open()
+        await rest(0.5)
+        check("kanban-replaces", !st.isOpen && KanbanState.shared.isOpen)
+        st.open()
+        await rest(0.5)
+        check("replaces-kanban", st.isOpen && !KanbanState.shared.isOpen)
+        key(esc)
+        await rest(0.5)
+        check("esc-closes", !st.isOpen)
+        st.held = false
+        log("SELFTEST done")
+    }
+}
+#endif

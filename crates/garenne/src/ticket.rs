@@ -595,8 +595,8 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
-/// 記録から、チケットの出来事を読み出す([`crate::since`])
-pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
+/// 記録から、チケットの出来事を読み出す([`crate::since`])。`repos` に、チケットごとのリポジトリの名前を足す
+pub(crate) fn facts(raw: &[u8], repos: &mut BTreeMap<String, String>) -> Vec<crate::since::Fact> {
     use crate::since::{Did, Fact, Thing, Within};
     let mut titles: BTreeMap<String, String> = BTreeMap::new();
     let mut states: BTreeMap<String, State> = BTreeMap::new();
@@ -607,6 +607,7 @@ pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
             Event::Created { ticket: t } => {
                 titles.insert(t.id.clone(), t.title);
                 states.insert(t.id.clone(), t.state);
+                repos.insert(t.id.clone(), crate::since::repo_name(&t.repo));
                 (t.id, Did::TicketWritten, Some(t.state.label().to_string()))
             }
             Event::Edited { id, edit } => {
