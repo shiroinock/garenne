@@ -24,6 +24,7 @@ mod phone;
 mod policy;
 mod profile;
 mod queue;
+mod relaunch;
 mod remind;
 mod requests;
 mod roles;

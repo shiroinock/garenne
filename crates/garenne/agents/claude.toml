@@ -3,3 +3,14 @@ id = "claude"
 command = ["claude"]
 model_flag = ["--model", "{model}"]
 effort_flag = ["--effort", "{effort}"]
+# 会話を続きから始める(空なら、できない)
+resume_flag = ["--resume", "{conversation}"]
+
+# 会話の記録の場所。無ければ(1度もやり取りしていない会話など)、続きから始められない
+[agent.talk]
+# 設定のフォルダを指す環境変数と、無いときの場所(ホームから)
+home_env = "CLAUDE_CONFIG_DIR"
+home = ".claude"
+# このフォルダの中の、どれかのフォルダにある
+dir = "projects"
+file = "{conversation}.jsonl"

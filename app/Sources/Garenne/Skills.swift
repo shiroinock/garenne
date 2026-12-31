@@ -17,6 +17,8 @@ final class SkillsState: ObservableObject {
     @Published private(set) var error: String?
     /// 様子を読めない理由(読めたら消える)
     @Published private(set) var unread: String?
+    /// 起動し直せなかった理由と、自分で続ける方法(次に押すか、ウィンドウを閉じるまで残す)
+    @Published fileprivate(set) var stuck: String?
     @Published private(set) var busy = false
 
     /// サーバーに頼む方法(つながると渡される)
@@ -28,7 +30,7 @@ final class SkillsState: ObservableObject {
         refresh()
     }
 
-    func closed() { error = nil }
+    func closed() { (error, stuck) = (nil, nil) }
 
     func refresh() {
         guard !busy else { return }
@@ -49,6 +51,21 @@ final class SkillsState: ObservableObject {
             error = await send(a == .install ? .skillsInstall : .skillsRemove)
             // 変えたあとに様子を読めなかっただけのこともあるので、読み直す
             unread = error == nil ? nil : await send(.skills)
+            busy = false
+        }
+    }
+
+    /// セッションを1つ、同じ会話のまま起動し直す
+    func relaunch(_ id: String) {
+        guard !busy, let ask else { return }
+        (busy, stuck) = (true, nil)
+        Task {
+            do {
+                // 前のプロセスが終わるのを待ち、動き始めるまで見るので、期限は長めにする
+                stuck = try await ask(.relaunch(ScreenRequestRelaunch(cols: 80, env: GarenneCLI.env, rows: 24, session: id)), 90).hint
+            } catch {
+                stuck = error.localizedDescription
+            }
             busy = false
         }
     }
@@ -110,6 +127,7 @@ struct SkillsBadge: View {
 
 struct SkillsWindow: View {
     @ObservedObject private var state = SkillsState.shared
+    @ObservedObject private var model = SessionsModel.shared
 
     var body: some View {
         Form {
@@ -137,6 +155,27 @@ struct SkillsWindow: View {
                     Text("いつも入っているもの")
                 } footer: {
                     Text("無いと garenne が動かないので、外せない。")
+                }
+                let old = model.oldSkills
+                // 止まって一覧から外れても、起動し直せなかった理由は残す
+                if !old.isEmpty || state.stuck != nil {
+                    Section {
+                        ForEach(old) { r in
+                            LabeledContent {
+                                Button(SkillRelaunch.button) { state.relaunch(r.id) }.disabled(!r.enabled || state.busy)
+                            } label: {
+                                Text(r.name)
+                                Text(r.note)
+                            }
+                        }
+                        if let e = state.stuck {
+                            Text(e).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        }
+                    } header: {
+                        Text(SkillRelaunch.header)
+                    } footer: {
+                        Text(SkillRelaunch.footer)
+                    }
                 }
             } else {
                 Text(state.unread ?? "サーバーにつながるのを待っている").foregroundStyle(.secondary)
@@ -218,6 +257,29 @@ extension SelfTest {
         shoot(window(), "\(shots)/5-broken.png")
         state.act(.install)
         await until("installed again") { state.view?.state == .latest && !state.busy }
+        // 前のバージョンの skill で動いているもの(一覧の見た目だけ。起動し直すのは、サーバーのテストで見る)
+        let model = SessionsModel.shared
+        let was = model.sessions
+        model.sessions = [("idle", Role.lead), ("working", .implement)].map {
+            SessionView(activity: AgentStatus(state: $0.0), agent: .claude, cwd: "/", id: "claude-\($0.0)", oldSkills: true, pty: "-", ptySock: "-",
+                        role: $0.1, startedMs: 0, state: "running")
+        }
+        await rest()
+        func scroll(_ v: NSView?) -> NSScrollView? { (v as? NSScrollView) ?? v?.subviews.lazy.compactMap { scroll($0) }.first }
+        if let s = scroll(window()?.contentView), let d = s.documentView {
+            d.scroll(NSPoint(x: 0, y: d.isFlipped ? d.bounds.maxY : 0))
+        } else { log("SELFTEST BAD no-scroll") }
+        await rest()
+        shoot(window(), "\(shots)/6-older.png")
+        // 起動し直せずに止まったあと
+        model.sessions = []
+        state.stuck = "止めたが、起動し直せなかった。会話は残っている。ターミナルのペインで / に移り、`claude --resume 0000` を実行すると続けられる"
+        await rest()
+        if let s = scroll(window()?.contentView), let d = s.documentView { d.scroll(NSPoint(x: 0, y: d.isFlipped ? d.bounds.maxY : 0)) }
+        await rest()
+        shoot(window(), "\(shots)/7-stuck.png")
+        state.stuck = nil
+        model.sessions = was
         state.act(.remove)
         await until("removed") { state.view?.state == .absent && !state.busy }
         window()?.close()

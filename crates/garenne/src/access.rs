@@ -404,6 +404,14 @@ pub fn switch_review(from: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// セッションを、同じ会話のまま起動し直してよいか
+pub fn relaunch(from: Option<&str>) -> Result<()> {
+    if from.is_some() {
+        bail!("セッションを起動し直すのは、人だけ。セッションの中からは頼めない");
+    }
+    Ok(())
+}
+
 /// シェルのペインで立てたエージェントを届け出てよいか(届け出るのは、エージェントの外にいるラッパー)
 pub fn adopt(from: Option<&str>) -> Result<()> {
     if from.is_some() {

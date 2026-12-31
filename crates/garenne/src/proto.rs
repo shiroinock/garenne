@@ -550,6 +550,9 @@ pub enum Op {
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,
+    // 足しただけなので、番号は上げない(前のバージョンのサーバーは、この頼みを読めずにエラーを返す)
+    /// 動いているセッションを止め、同じ ID・同じ会話・同じロールで起動し直す。手が空いているときだけ。人だけが頼める
+    RelaunchSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
     // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {
@@ -635,6 +638,12 @@ pub struct SessionView {
     /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked: Option<String>,
+    /// いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_skills: bool,
+    /// 起動し直している途中(画面の API の 37 から)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relaunching: bool,
 }
 
 /// 届いた知らせ

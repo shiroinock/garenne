@@ -334,6 +334,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Adopt { .. }
         | Op::Release
         | Op::Relaunch
+        | Op::RelaunchSession { .. }
         | Op::SetRole { .. } => {
             unreachable!()
         }

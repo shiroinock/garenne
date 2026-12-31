@@ -820,6 +820,23 @@ pub fn kept_args(args: &[String]) -> Vec<String> {
     out
 }
 
+/// 起動し直すと外れる、人の付けたオプションの名前([`kept_args`] が引き継がないもの)。会話を選ぶものと最初のプロンプトは数えない
+pub fn lost_args(args: &[String]) -> Vec<String> {
+    const TALK: [&str; 6] = ["--resume", "-r", "--continue", "-c", "--session-id", "--fork-session"];
+    let args: Vec<String> = args.iter().take_while(|a| *a != "--").cloned().collect();
+    let kept = kept_args(&args);
+    let name = |a: &str| a.split_once('=').map_or(a, |(n, _)| n).to_string();
+    let named = args.iter().filter(|a| a.starts_with('-') && !kept.contains(a)).map(|a| name(a));
+    let mut out: Vec<String> = named.filter(|n| !TALK.contains(&n.as_str())).collect();
+    // 値を2つ以上並べられるものは、2つ目からが外れる
+    for (i, a) in args.iter().enumerate().filter(|(_, a)| ["--add-dir", "--mcp-config"].contains(&a.as_str())) {
+        if args.get(i + 2).is_some_and(|v| !v.is_empty() && !v.starts_with('-')) {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
 /// 立てた子の PID(シグナルを回す先)
 static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -890,6 +907,15 @@ mod tests {
             ])),
             v(&["--model", "opus", "--effort=high", "--dangerously-skip-permissions", "--add-dir", "/x"])
         );
+        let lost = |a: &[&str]| lost_args(&v(a));
+        assert_eq!(lost(&["--model", "opus", "--resume", "abc", "直して", "--", "--tools"]), Vec::<String>::new());
+        assert_eq!(
+            lost(&["--disallowedTools", "Bash", "--tools=Read", "--new-flag"]),
+            ["--disallowedTools", "--tools", "--new-flag"]
+        );
+        // Linux では、読んだ引数の終わりに、空のものが1つ付く
+        assert_eq!(lost(&["--add-dir", "/a", ""]), Vec::<String>::new());
+        assert_eq!(lost(&["--add-dir", "/a", "/b", "--mcp-config", "x"]), ["--add-dir"]);
         // 最初のプロンプトや、知らないオプションは引き継がない
         assert_eq!(kept_args(&v(&["直して", "--print-x", "-c"])), Vec::<String>::new());
     }
