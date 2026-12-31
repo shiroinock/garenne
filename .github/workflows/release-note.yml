@@ -1,0 +1,37 @@
+name: Release note
+
+# Every PR says, in its description, what changes for people who use garenne ("## リリースノート"), or that nothing does.
+# scripts/release-notes.sh puts those sentences into the release. Runs again when the description is edited.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+cache-mode: none
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-note:
+    name: release note
+    # Renovate writes its own descriptions. Its updates are listed as changes that do not affect use.
+    if: ${{ github.event.pull_request.user.login != 'renovate[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The script does what it says
+        run: scripts/release-notes.sh selftest
+
+      # The description is passed as data. It is never part of the command.
+      - name: The description has a release note
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s' "$BODY" | scripts/release-notes.sh check

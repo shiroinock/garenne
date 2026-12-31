@@ -1,0 +1,5 @@
+# "Generate release notes" on GitHub's release page would add a second list, made of PR titles. The notes are already
+# written into the draft (scripts/release-notes.sh), so nothing is listed here.
+changelog:
+  exclude:
+    labels: ["*"]
