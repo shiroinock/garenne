@@ -118,8 +118,8 @@ fn a_broken_setting_does_not_drop_the_notice_of_local_tickets() {
     for file in ["tickets.toml", "cloud.toml"] {
         lab.setting(file, "[nai]\nx = 1\n");
     }
-    let got = lab.read_wake("渡せるチケットが");
-    assert!(got.contains(&format!("渡せるチケットが 1 件ある({here})")), "{got}");
+    // 先に、クラウドに頼む前の Alpha を知らせることもある
+    lab.read_wake(&format!("渡せるチケットが 1 件ある({here})"));
 }
 
 /// 指摘 11
@@ -279,8 +279,8 @@ fn a_late_ticket_is_told_again_only_once() {
     let first = lab.read_wake("過ぎている");
     assert!(first.contains(&a), "{first}");
     let b = lab.add_turn(&repo, "Beta");
-    let second = lab.read_wake(&b);
-    assert!(!second.contains(&a), "また {a} を知らせた: {second}");
+    let second = lab.read_wake("ticket cloud");
+    assert!(second.contains(&b) && !second.contains(&a), "また {a} を知らせた: {second}");
 }
 
 /// 指摘 9:知らせを書いてから、知らせたと記録するまでに、本体が落ちた
@@ -291,8 +291,11 @@ fn a_crash_after_telling_the_desk_does_not_tell_it_twice() {
     let a = lab.add_turn(&repo, "Alpha");
     // GitHub の答えが遅いと、先に「渡せるチケット」の知らせが届く。クラウドの知らせまで読んでから落とす
     assert!(lab.read_wake("ticket cloud").contains(&a));
-    lab.l.crash();
     let log = lab.dir.join("data/tickets.jsonl");
+    // 知らせたと記録するのは、置いたあと
+    let turn = format!("\"cloud\":[[\"{a}\"");
+    lab.until("知らせたと記録しない", || std::fs::read_to_string(&log).unwrap().contains(&turn));
+    lab.l.crash();
     let text = std::fs::read_to_string(&log).unwrap();
     let left: String = text.lines().filter(|l| !l.contains("\"t\":\"woke\"")).map(|l| format!("{l}\n")).collect();
     assert_ne!(left, text);
@@ -458,7 +461,7 @@ fn a_withdrawal_is_told_after_a_restart() {
     lab.withdraw(&a);
     lab.l.crash();
     let told = std::fs::read_to_string(lab.dir.join("data/inbox").join(format!("{}.jsonl", lab.desk))).unwrap();
-    assert!(!told.contains("渡せるチケットが"), "落ちる前に知らせてしまった: {told}");
+    assert!(!told.contains("取りやめ"), "落ちる前に知らせてしまった: {told}");
     lab.restart();
     let got = lab.read_wake("渡せるチケットが");
     assert!(got.contains(&a) && got.contains("取りやめ"), "{got}");
