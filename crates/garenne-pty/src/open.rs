@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 
 /// 開き直したときの様子(1回で開けたら、知らせない)
-#[allow(dead_code)]
 pub(crate) struct Retried {
     /// 何回目で開けたか(開けなかったら、何回開こうとしたか)
     pub tries: u32,
@@ -15,23 +14,53 @@ pub(crate) struct Retried {
 }
 
 /// 開くのは、最初の1回も入れて、全部でこの回数まで
-#[allow(dead_code)]
-pub(crate) const MAX_TRIES: u32 = 1;
+pub(crate) const MAX_TRIES: u32 = 7;
 
-/// PTY を開く。まだ仮の中身で、開き直さない
-#[allow(dead_code)]
-pub(crate) fn open<T>(
-    mut once: impl FnMut() -> anyhow::Result<T>,
-    _pause: impl FnMut(Duration),
-    _note: impl FnOnce(Retried),
-) -> anyhow::Result<T> {
-    once()
+/// はじめに空ける長さ。断られるたびに倍にする(1+2+4+8+16+32 = 63 ミリ秒)
+///
+/// 時間で決めるわけ:macOS は、いつなら開けるかを知らせない。断るのは、ほかのプロセスが開くのとちょうど重なったとき
+/// だけなので、少しずらせば足りる。続けて重なっても、待つ長さを倍にして散らす。PTY を使い切ったときも同じ番号で断られ、待っても
+/// 開かないので、合計は、始めるのが遅れたと感じない長さに抑える。
+const FIRST_PAUSE: Duration = Duration::from_millis(1);
+
+/// 同時に開いて断られたときの番号。macOS のバージョンで違う(6 は ENXIO。-6 は、カーネルの中の番号がそのまま出たもの)
+const REFUSED: [i32; 2] = [6, -6];
+
+/// 同時に開いて断られたか。portable-pty は文しか返さないので、文の中の番号を見る
+fn refused(e: &anyhow::Error) -> bool {
+    let text = e.to_string();
+    let code = text.split_once("Os { code: ").and_then(|(_, rest)| rest.split_once(','));
+    code.and_then(|(n, _)| n.parse().ok()).is_some_and(|n: i32| REFUSED.contains(&n))
 }
 
-/// 開き直したことを、PTY ホストの記録のファイル(ソケットの隣の `<ソケット>.restore.jsonl`)に足す。まだ仮の中身で、
-/// 何も書かない
-#[allow(dead_code)]
-pub(crate) fn record(_path: &Path, _r: &Retried) {}
+/// PTY を開く。同時に開いて断られたときだけ、`pause` で間を空けて開き直し、終わったら `note` で知らせる
+pub(crate) fn open<T>(
+    mut once: impl FnMut() -> anyhow::Result<T>,
+    mut pause: impl FnMut(Duration),
+    note: impl FnOnce(Retried),
+) -> anyhow::Result<T> {
+    let (mut tries, mut wait) = (1, FIRST_PAUSE);
+    let res = loop {
+        match once() {
+            Err(e) if tries < MAX_TRIES && refused(&e) => {
+                pause(wait);
+                wait *= 2;
+                tries += 1;
+            }
+            res => break res,
+        }
+    };
+    if tries > 1 {
+        note(Retried { tries, ok: res.is_ok() });
+    }
+    res
+}
+
+/// 開き直したことを、PTY ホストの記録のファイル(ソケットの隣の `<ソケット>.restore.jsonl`)に足す。書けなくても、
+/// することは変えない
+pub(crate) fn record(path: &Path, r: &Retried) {
+    crate::screen::append(path, serde_json::json!({ "event": "pty_open", "tries": r.tries, "ok": r.ok }));
+}
 
 // 実際の PTY は開かず、本当に待つこともしない。開いた回数・順番・待つ長さは、渡したクロージャで数える
 #[cfg(test)]
@@ -161,7 +190,8 @@ mod tests {
         for other in others() {
             let s = run(|n| Err(if n == 1 { REFUSED_CI.to_owned() } else { other.clone() }));
             assert_eq!(s.order, retried_order(2), "{other}");
-            assert_eq!(s.notes.iter().map(|n| n.1).collect::<Vec<_>>(), [false], "{other}");
+            // 回数は、そこまでに開こうとした数
+            assert_eq!(s.notes, [(2, false)], "{other}");
             assert_eq!(s.error(), other);
         }
     }
