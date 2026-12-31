@@ -186,8 +186,9 @@ fn relaunch_is_refused_without_a_conversation_id_and_nothing_is_stopped() {
 fn fail_to_resume(l: &Launcher) -> PathBuf {
     let (bin, tries) = (l.core.dir.join("bin/claude"), l.core.dir.join("tries"));
     let text = std::fs::read_to_string(&bin).unwrap();
-    let fail = format!("#!/bin/sh\ncase \"$*\" in *--resume*) echo x >> '{}'; exit 1;; esac\n", tries.display());
-    fake(&bin, &text.replacen("#!/bin/sh\n", &fail, 1));
+    let fail = format!("{HERE}case \"$*\" in *--resume*) echo x >> \"$D/tries\"; exit 1;; esac\n");
+    assert!(text.starts_with(HERE));
+    fake(&bin, &text.replacen(HERE, &fail, 1));
     tries
 }
 

@@ -169,13 +169,7 @@ pub fn fake(to: &Path, text: &str) {
     static MADE: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
     let from = made.iter().find(|(t, _)| t == text).map(|(_, p)| p.clone()).unwrap_or_else(|| {
-        let dir = base().join(format!("gfake-{}", std::process::id()));
-        if made.is_empty() {
-            forget_old_fakes();
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir(&dir).unwrap();
-        }
-        let p = dir.join(made.len().to_string());
+        let p = fakes().join(made.len().to_string());
         std::fs::write(&p, text).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
         made.push((text.to_string(), p.clone()));
@@ -186,15 +180,23 @@ pub fn fake(to: &Path, text: &str) {
     std::fs::rename(&new, to).unwrap();
 }
 
-/// 前のテストのプロセスが残した、振りの元を消す
-fn forget_old_fakes() {
-    for e in std::fs::read_dir(base()).unwrap().flatten() {
-        let name = e.file_name();
-        let pid = name.to_str().and_then(|n| n.strip_prefix("gfake-")).and_then(|n| n.parse().ok());
-        if pid.is_some_and(|p| !alive(p)) {
-            let _ = std::fs::remove_dir_all(e.path());
+/// 振りの元を置くフォルダ。このプロセスのために新しく作り、終わるときに消す(途中で強制終了したら残る。ほかのものと見分けられないので、
+/// 前に残ったものは消さない)
+fn fakes() -> &'static Path {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    extern "C" fn clean() {
+        if let Some(d) = DIR.get() {
+            let _ = std::fs::remove_dir_all(d);
         }
     }
+    DIR.get_or_init(|| {
+        let name = base().join("gfake-XXXXXX").into_os_string().into_encoded_bytes();
+        let name = std::ffi::CString::new(name).unwrap().into_raw();
+        // 同じ名前のものがあれば、別の名前で作る
+        assert!(!unsafe { libc::mkdtemp(name) }.is_null(), "{}", std::io::Error::last_os_error());
+        assert_eq!(unsafe { libc::atexit(clean) }, 0);
+        PathBuf::from(unsafe { std::ffi::CString::from_raw(name) }.into_string().unwrap())
+    })
 }
 
 /// 振りの頭:`D` に、このテストのフォルダ(振りの置いてあるフォルダか、その1つ上)を入れる
