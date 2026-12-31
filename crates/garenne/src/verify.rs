@@ -288,7 +288,7 @@ pub fn argv(who: &Reviewer, evidence: &Path, schema_file: &Path) -> Result<Vec<S
             v.push(utf8(schema_file)?);
         }
     }
-    v.extend(who.model.iter().flat_map(|m| adapter.model_args(m)));
+    v.extend(who.model_arg().iter().flat_map(|m| adapter.model_args(m)));
     v.extend(who.effort.iter().flat_map(|e| adapter.effort_args(e)));
     if who.agent == Agent::Codex {
         v.push("-".into());

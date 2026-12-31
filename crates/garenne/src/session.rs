@@ -108,6 +108,10 @@ pub struct SessionRec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-record-only" = true))]
     pub pick: Option<crate::pick::Pick>,
+    /// いま実際に使っているモデルの ID(CLI の hook が届ける。届いていなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-record-only" = true))]
+    pub model: Option<String>,
     /// 最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない
     /// ので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +123,13 @@ pub struct SessionRec {
 }
 
 impl SessionRec {
+    /// 同じ ID のまま、プロセスだけを始め直した記録。前のプロセスが使ったモデルを、新しいものの実際のモデルとしない
+    /// (知らせてきてから入れる)
+    pub fn renewed(self) -> SessionRec {
+        let pick = self.pick.map(|p| crate::pick::Pick { ran: None, ..p });
+        SessionRec { model: None, pick, ..self }
+    }
+
     /// garenne とつながっていないなら、その作業環境の名前
     pub fn cut_off(&self) -> Option<&str> {
         self.environment.as_ref().filter(|e| !e.connected).map(|e| e.name.as_str())
@@ -207,6 +218,11 @@ enum Event {
     Stage {
         id: String,
         stage: Option<Stage>,
+    },
+    /// 実際に使っているモデルが分かったか、替わった(替わった日が、あとで分かるように、替わるたびに書く)
+    Model {
+        id: String,
+        model: String,
     },
 }
 
@@ -297,6 +313,11 @@ pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeM
                     r.stage = stage;
                 }
             }
+            Event::Model { id, model } => {
+                if let Some(r) = list.get_mut(&id) {
+                    ran(r, model);
+                }
+            }
         }
     }
     list
@@ -309,6 +330,8 @@ pub struct Sessions {
     reserved: std::collections::BTreeSet<String>,
     /// 記録する前に届いた会話の ID(エージェントの立ち上がりが、本体の記録より先に会話を知らせたとき)
     pending_conversation: BTreeMap<String, String>,
+    /// 記録する前に届いた、実際のモデル
+    pending_model: BTreeMap<String, String>,
     /// 記録する前に届いた、立ち上がりの段
     pending_stage: BTreeMap<String, Option<Stage>>,
     /// 記録が変わるたびに増える数(画面に一覧を流し直すきっかけにする)
@@ -325,6 +348,7 @@ impl Sessions {
             list,
             reserved: Default::default(),
             pending_conversation: Default::default(),
+            pending_model: Default::default(),
             pending_stage: Default::default(),
             revision: 0,
         })
@@ -361,6 +385,7 @@ impl Sessions {
     pub fn release(&mut self, id: &str) {
         self.reserved.remove(id);
         self.pending_conversation.remove(id);
+        self.pending_model.remove(id);
         self.pending_stage.remove(id);
     }
 
@@ -372,6 +397,9 @@ impl Sessions {
         self.revision += 1;
         if let Some(conv) = self.pending_conversation.remove(&id) {
             self.set_conversation(&id, &conv)?;
+        }
+        if let Some(model) = self.pending_model.remove(&id) {
+            self.set_model(&id, &model)?;
         }
         if let Some(stage) = self.pending_stage.remove(&id) {
             self.reached(&id, stage)?;
@@ -407,6 +435,16 @@ impl Sessions {
         let Some(rec) = self.list.get(id) else { bail!("本体が知らないセッション: {id}") };
         if rec.read_only != read_only {
             let rec = SessionRec { read_only, ..rec.clone() };
+            self.started(rec)?;
+        }
+        Ok(())
+    }
+
+    /// シェルのペインのエージェントを、同じ記録のまま起動し直した([`SessionRec::renewed`])
+    pub fn renew(&mut self, id: &str) -> Result<()> {
+        let Some(rec) = self.list.get(id) else { bail!("サーバーが知らないセッション: {id}") };
+        if rec.model.is_some() {
+            let rec = rec.clone().renewed();
             self.started(rec)?;
         }
         Ok(())
@@ -474,6 +512,23 @@ impl Sessions {
         Ok(())
     }
 
+    /// 実際に使っているモデルを記録する(替わったときだけ書く)
+    pub fn set_model(&mut self, id: &str, model: &str) -> Result<()> {
+        if self.reserved.contains(id) {
+            self.pending_model.insert(id.to_string(), model.to_string());
+            return Ok(());
+        }
+        let Some(rec) = self.list.get_mut(id) else { bail!("本体が知らないセッション: {id}") };
+        if rec.model.as_deref() == Some(model) {
+            return Ok(());
+        }
+        let ev = Event::Model { id: id.to_string(), model: model.to_string() };
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev })?;
+        ran(rec, model.into());
+        self.revision += 1;
+        Ok(())
+    }
+
     /// 会話 `conversation` を最後に持っていた、エージェント `agent` のセッション(いちばん新しく立てたもの)。
     /// 予約中のものは除く
     pub fn by_conversation(&self, agent: Agent, conversation: &str) -> Option<&SessionRec> {
@@ -506,6 +561,14 @@ fn put(list: &mut BTreeMap<String, SessionRec>, mut r: SessionRec) {
     }
     r.talks.extend(r.conversation.clone());
     list.insert(r.id.clone(), r);
+}
+
+/// 実際のモデルを入れる。立てたときに選んだものの記録があれば、そこにも入れる
+fn ran(r: &mut SessionRec, model: String) {
+    if let Some(p) = &mut r.pick {
+        p.ran = Some(model.clone());
+    }
+    r.model = Some(model);
 }
 
 /// 会話を `id` に結び付ける。同じエージェントのほかのセッションからは外す(会話を最後に持っていたものだけを、resume で
@@ -1065,6 +1128,7 @@ mod tests {
             wrapper_start: None,
             role: None,
             conversation: None,
+            model: None,
             talks: Default::default(),
             last_role: None,
             relaunchable: false,

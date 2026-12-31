@@ -113,6 +113,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// ターンで実際に使ったモデルを本体に知らせる(Claude Code の Stop の hook。始まったときのものは、使う前に替わりうるので送らない。標準入力の JSON の `model` を読む)
+    #[command(hide = true)]
+    Model,
     /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
     #[command(hide = true)]
     Remind,
@@ -1228,16 +1231,26 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
+            // 系列の名前を garenne が解決するもの(Codex)には、いま始めるとどれになるかを添える
+            let now = |a: &garenne::profile::Assignment| match garenne::models::resolve(
+                a.agent,
+                &a.model,
+                &garenne::models::own_env,
+            ) {
+                Ok(Some(id)) => format!("{a}[いまは {}]", visible_line(&id)),
+                Ok(None) => a.to_string(),
+                Err(e) => format!("{a}[いまは始められない: {}]", visible_line(&format!("{e:#}"))),
+            };
             let line = |t: Tier, r: Option<Role>| {
                 // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
                 let first = p.to_start(r, t);
-                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(now).collect();
                 let others = if others.is_empty() {
                     String::new()
                 } else {
                     format!("、ほかの候補 {}", others.join("・"))
                 };
-                println!("{}\t{first}{others}", t.name());
+                println!("{}\t{}{others}", t.name(), now(first));
             };
             for &t in Tier::value_variants() {
                 line(t, *role);
@@ -1247,6 +1260,12 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
                 for &t in Tier::value_variants().iter().filter(|&&t| p.overridden(r, t)) {
                     print!("役 {} の ", r.name());
                     line(t, Some(r));
+                }
+            }
+            for r in garenne::profile::STARTS.into_iter().filter(|r| role.is_none_or(|x| x == *r)) {
+                let set: Vec<_> = p.starts(r).iter().map(now).collect();
+                if !set.is_empty() {
+                    println!("役 {} を、モデルを指さずに始めるとき\t{}", r.name(), set.join("・"));
                 }
             }
             let others: Vec<_> = all.names().filter(|n| *n != name).collect();
@@ -1794,6 +1813,11 @@ async fn run() -> Result<()> {
             let begun =
                 matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
             if begun && client::caller_session().is_some() {
+                // ターンの終わりに、実際に使ったモデルを届ける(書いてなければ、届けない)
+                if let (CodexHookEvent::Stop, Some(model)) = (&event, input["model"].as_str()) {
+                    let tell = client::request(&sock, Op::Model { model: model.into() });
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), tell).await;
+                }
                 let begun = client::request(&sock, Op::Begun);
                 // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;
@@ -1825,6 +1849,17 @@ async fn run() -> Result<()> {
             let mut raw = String::new();
             let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
             remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
+            return Ok(());
+        }
+        Cmd::Model => {
+            let mut raw = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+            let input: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            // 届かなくても、次のターンの終わりに届く。Claude Code を待たせず、本体も立てない
+            if let (Some(_), Some(model)) = (client::caller_session(), input["model"].as_str()) {
+                let tell = client::request(&sock, Op::Model { model: model.into() });
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tell).await;
+            }
             return Ok(());
         }
         Cmd::AskStop => {
@@ -1863,6 +1898,7 @@ async fn run() -> Result<()> {
         Cmd::Serve
         | Cmd::Mcp
         | Cmd::Auth { .. }
+        | Cmd::Model
         | Cmd::Remind
         | Cmd::AskStop
         | Cmd::Codex { .. }
@@ -3022,7 +3058,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);
-        let made = r.made.as_ref().map(|m| format!("\t{}", visible(&m.text()))).unwrap_or_default();
+        let made = r.made_text().map(|m| format!("\t{}", visible(&m))).unwrap_or_default();
         println!("  {}\t{}\t{what}{why}\t{head}{made}{note}", r.n, visible(&r.step));
     }
 }

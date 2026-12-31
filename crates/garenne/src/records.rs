@@ -133,6 +133,32 @@ const LIGHT: &[(&str, &[&str])] = &[
             "asked の choices の effect",
         ],
     ),
+    // 実際に使っているモデル。前の版では見えないだけで、次に替わったときか、始め直したときに、また書く
+    (
+        "sessions.jsonl",
+        &[
+            "model",
+            "started の model",
+            "started の pick の sent",
+            "started の pick の ran",
+            "started の pick の why の start",
+        ],
+    ),
+    // 段を進めたものの、実際のモデルと、選んだわけ。見せるためと、集計だけに使う
+    (
+        "events.jsonl",
+        &[
+            "flow の flow の made の made の pick の sent",
+            "flow の flow の made の made の pick の ran",
+            "flow の flow の made の made の pick の why の start",
+            "flow の flow の reviewed の review の pick の sent",
+            "flow の flow の reviewed の review の pick の ran",
+            "flow の flow の reviewed の review の pick の why の start",
+            "flow の flow の ended の verify の pick の sent",
+            "flow の flow の ended の verify の pick の ran",
+            "flow の flow の ended の verify の pick の why の start",
+        ],
+    ),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う

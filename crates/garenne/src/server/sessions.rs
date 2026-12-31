@@ -148,10 +148,19 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             proto::SessionView {
                 relaunching: again.contains(&rec.id),
                 old_skills: state == "running" && skills.is_some() && rec.skills.is_some() && rec.skills != skills,
-                picked: rec.pick.as_ref().map(|p| match &rec.environment {
-                    Some(e) => format!("{}、作業環境 {}", p.text(rec.agent), e.name),
-                    None => p.text(rec.agent),
-                }),
+                // 選んだ記録が無くても(シェルで始め直した、など)、実際のモデルが届いていれば出す
+                picked: rec
+                    .pick
+                    .as_ref()
+                    .map(|p| p.text(rec.agent))
+                    .or_else(|| {
+                        let of = |m: &String| format!("{}、実際のモデル {}", rec.agent.name(), crate::visible_line(m));
+                        rec.model.as_ref().map(of)
+                    })
+                    .map(|p| match &rec.environment {
+                        Some(e) => format!("{p}、作業環境 {}", e.name),
+                        None => p,
+                    }),
                 rec,
                 state: state.into(),
                 exit,
@@ -202,6 +211,14 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
                 bail!("会話の ID に使えない: {conversation:?}");
             }
             with_sessions(core, move |s, _| s.set_conversation(&id, &conversation)).await?;
+            Ok(Response { ok: true, ..Default::default() })
+        }
+        Op::Model { model } => {
+            let id = from.context("モデルは、セッションからしか届けられない")?;
+            if model.len() > 100 || !crate::adapter::usable_value(&model) {
+                bail!("モデルの名前に使えない: {model:?}");
+            }
+            with_sessions(core, move |s, _| s.set_model(&id, &model)).await?;
             Ok(Response { ok: true, ..Default::default() })
         }
         Op::Begun => {
