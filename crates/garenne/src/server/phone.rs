@@ -1113,6 +1113,22 @@ struct ImageShown {
     /// 書いてあったとおりの場所
     text: String,
     name: String,
+    /// 縦横の画素の数(PNG だけ)。読み込む前から場所を取り、読み込んだときに選ぶところがずれて、押し間違えないように
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
+}
+
+/// PNG の頭に書かれた、縦横の画素の数
+fn png_size(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut head = [0; 24];
+    // 途中で名前付きパイプに替わっても、止まらない
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path);
+    file.ok()?.read_exact(&mut head).ok()?;
+    let at = |i: usize| u32::from_be_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+    (head.starts_with(b"\x89PNG\r\n\x1a\n") && &head[12..16] == b"IHDR").then(|| (at(16), at(20)))
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1176,12 +1192,9 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
     let asks = tokio::task::spawn_blocking(move || {
         let shown = |a: crate::ask::Ask| {
             let from = a.from.as_deref().map(|f| format!("{} から", names.who(Some(f))));
-            // 呼び名に同じ仕事の名前が入っていれば、2度書かない
-            let own = from.as_deref().zip(a.task.as_deref()).is_some_and(|(f, t)| names.says(f, t));
-            let source = match (&a.title, from) {
-                (Some(_), Some(f)) if own => f,
-                (t, f) => t.iter().chain(&f).cloned().collect::<Vec<_>>().join(" · "),
-            };
+            // どこの、何の話か。どちらも分からなければ、だれからか
+            let known = a.repo.iter().chain(&a.about).cloned().collect::<Vec<_>>();
+            let source = if known.is_empty() { from.unwrap_or_default() } else { known.join(" · ") };
             AskShown {
                 source,
                 // 「くわしく」だけに書いた画像は、閉じているあいだ出さない
@@ -1257,7 +1270,8 @@ fn images(text: &str) -> Vec<(ImageShown, PathBuf)> {
             if out.iter().any(|(i, _)| i.key == key) {
                 continue;
             }
-            out.push((ImageShown { key, text: text.into(), name: String::new() }, path));
+            let (width, height) = png_size(&path).unzip();
+            out.push((ImageShown { key, text: text.into(), name: String::new(), width, height }, path));
             if out.len() == MAX_IMAGES {
                 return apart(out);
             }
@@ -1329,6 +1343,21 @@ mod tests {
             "ios/Kit/Sources/GarenneKit/PhoneProtocol.swift",
             &swift::generate(&schema, "schema/phone.json", None),
         );
+    }
+
+    #[test]
+    fn a_picture_tells_its_size_before_it_is_read() {
+        let d = std::env::temp_dir().join(format!("garenne-size-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend([2384u32.to_be_bytes(), 1464u32.to_be_bytes()].concat());
+        std::fs::write(d.join("a.png"), &png).unwrap();
+        std::fs::write(d.join("short.png"), &png[..20]).unwrap();
+        std::fs::write(d.join("b.jpg"), [0u8; 64]).unwrap();
+        let text = ["a.png", "short.png", "b.jpg"].map(|n| d.join(n).display().to_string()).join("\n");
+        let sizes: Vec<_> = images(&text).into_iter().map(|(i, _)| i.width.zip(i.height)).collect();
+        assert_eq!(sizes, [Some((2384, 1464)), None, None]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

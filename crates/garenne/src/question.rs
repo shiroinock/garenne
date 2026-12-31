@@ -115,6 +115,8 @@ impl Question {
             title: self.title.clone(),
             from: Some(self.by.clone()),
             ticket: self.ticket.clone(),
+            repo: None,
+            about: self.blocks.clone(),
             question: self.question.clone(),
             background: Some(background).filter(|b| !b.is_empty()),
             brief,

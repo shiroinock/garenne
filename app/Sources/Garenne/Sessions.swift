@@ -120,6 +120,10 @@ final class SessionsModel: ObservableObject {
     @Published var drafts: [String: AskDraft] = [:]
     /// この画面で答えたもの(新しいものから。答えた所に、跡を残すため)
     @Published private(set) var answered: [AnsweredAsk] = []
+    #if DEBUG
+    /// 画面テストで、答えたものを並べる
+    func show(answered: [AnsweredAsk]) { self.answered = answered }
+    #endif
     @Published var error: String?
     /// ペインに開いているセッション
     var watched: Set<String> = [] {
@@ -435,8 +439,8 @@ final class SessionsModel: ObservableObject {
             } else {
                 drafts[ask.id]?.sent = true
                 let said = [op.text, op.note].compactMap { $0 }.joined(separator: " · ")
-                let one = AnsweredAsk(ask: ask.id, question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
-                                      atMs: UInt64(Date().timeIntervalSince1970 * 1000))
+                let one = AnsweredAsk(ask: ask.id, question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, key: c.key, said: said.isEmpty ? nil : said,
+                                      atMs: UInt64(Date().timeIntervalSince1970 * 1000), full: ask)
                 answered = Array(([one] + answered).prefix(AnsweredAsk.kept))
             }
             if screen.linked { settleDrafts() }
