@@ -44,11 +44,6 @@ pub const LOCAL_GIT: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_AL
 /// 試験で garenne を立てる、ただ1つの入口。試験を流した人の環境(鍵が入っていることがある)と設定を渡さないように、環境を
 /// 空にして、要るものだけを入れる
 pub fn garenne() -> Command {
-    // 試し(マージの前に消す):親を失ったものを、このテストのプロセスが引き取り、回収しない(クラウドのコンテナと同じ)
-    #[cfg(target_os = "linux")]
-    unsafe {
-        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
-    };
     pause();
     clean(env!("CARGO_BIN_EXE_garenne"))
 }

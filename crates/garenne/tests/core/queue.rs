@@ -280,8 +280,8 @@ fn stopping_reaches_everything_inside_and_lets_it_clean_up() {
     let ended: Vec<serde_json::Value> = lines.filter(|e| e["t"] == "ended").collect();
     assert!(ended.len() == 2 && ended.iter().all(|e| e["stopped"] == true), "{log}");
     assert!(l.core.dir.join("cleaned").exists());
-    let orphan = std::fs::read_to_string(at("orphan")).unwrap().trim().parse().unwrap();
-    assert!(!alive(orphan));
+    let orphan: i32 = std::fs::read_to_string(at("orphan")).unwrap().trim().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(orphan, 0) }, -1);
     assert!(beside.try_wait().unwrap().is_none());
     beside.kill().unwrap();
     beside.wait().unwrap();
