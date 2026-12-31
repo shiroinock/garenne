@@ -145,7 +145,7 @@ def plain(text):
 def undone(prs):
     """取り消された PR の番号と、それを取り消した PR の番号。`prs` は新しい順。取り消しを、さらに取り消したものは、戻ったとみなす。
 
-    取り消した側は、相手も `prs` にあるときだけ入る(使う人には、どちらも届いていない)。前に公開したものの取り消しは、変わったこと"""
+    取り消した側は、相手も `prs` にあるときだけ入る(取り消されたものは、使う人に届いていない)。前に公開したものの取り消しは、変わったこと"""
     gone, by, here = set(), set(), {pr["number"] for pr in prs}
     for pr in prs:
         # 取り消した PR のブランチにマージしてあった PR も、一緒に取り消されている
@@ -172,7 +172,7 @@ def fit(items, limit):
 
 def changes(prs):
     """`prs`(新しい順)から、変更点の文を作る"""
-    shown, same, old = [], [], []
+    shown, same, old, mixed = [], [], [], []
     gone, by = undone(prs)
     for pr in prs:
         ref = f" (#{pr['number']})" if pr["number"] else ""
@@ -180,25 +180,23 @@ def changes(prs):
         if pr["number"] in gone:
             same.append(title + "(取り消した)")
             continue
-        if pr["number"] in by:
-            same.append(title)
-            continue
         try:
             notes = entry(pr["body"])
         except Wrong:
             (same if pr["author"] in BOTS else old).append(title)
             continue
-        shown += [f"- {plain(n)}{ref}" for n in notes]
+        # 取り消しと一緒にほかの変更も入れたのかは、文からは決められない。変わったこととは言わずに、捨てずに見せる
+        (mixed if pr["number"] in by else shown).extend(f"- {plain(n)}{ref}" for n in notes)
         if not notes:
             same.append(title)
     # 文の無い PR があるうちは、変わっていないと言い切らない
-    nothing = "下の一覧の変更が入っています。" if old else "アプリと garenne コマンドの動作は、前のバージョンから変わっていません。"
+    nothing = "下の一覧の変更が入っています。" if old or mixed else "アプリと garenne コマンドの動作は、前のバージョンから変わっていません。"
     # release.yml の draft が受け取る大きさ(100000 バイト)に、入れ方の分を残す。公開の間隔が空くと増え続けるので、失敗させずに、入り切る
     # 分だけを載せる
-    out, room = [fit(shown, 60000) or nothing], 25000
-    for what, items in (("garenne の動作は変わらない変更(開発用。{}件)", same), ("リリースノートの文が書かれていない変更({}件。PR のタイトル)", old)):
+    out, room = [fit(shown, 55000) or nothing], 30000
+    for what, items in (("このリリースまでに取り消した変更に関わるもの({}件)", mixed), ("garenne の動作は変わらない変更(開発用。{}件)", same), ("リリースノートの文が書かれていない変更({}件。PR のタイトル)", old)):
         if items:
-            out.append(f"<details><summary>{what.format(len(items))}</summary>\n\n" + fit(items, room // 2) + "\n\n</details>")
+            out.append(f"<details><summary>{what.format(len(items))}</summary>\n\n" + fit(items, room // 3) + "\n\n</details>")
     return "\n\n".join(out)
 
 
@@ -230,15 +228,18 @@ Apple の開発者の署名は、まだ付けていません。ブラウザで�
 同梱しているライブラリのライセンスは、`core/share/garenne/third-party-licenses.txt` にあります。{log}"""
 
 
-def pull(number):
-    """PR をひとつ読む。読めなければ失敗する(書いてある文を、書いていないことにしない)"""
+def pulls():
+    """マージ済みの PR を全部読む。読めなければ失敗する(書いてある文を、書いていないことにしない)"""
+    # 作った順に読む。新しい順だと、読んでいるあいだに増えた分だけ、ページの境目がずれる
+    ask = ["gh", "api", "--paginate", f"repos/{REPO}/pulls?state=closed&sort=created&direction=asc&per_page=100", "--jq",
+           ".[] | select(.merged_at) | {number, title, body, author: .user.login, branch: .head.ref, head: .head.sha, merge: .merge_commit_sha} | @json"]
     for wait in (2, 10, None):
-        got = subprocess.run(["gh", "api", f"repos/{REPO}/pulls/{number}"], capture_output=True, text=True)
+        got = subprocess.run(ask, capture_output=True, text=True)
         if got.returncode == 0:
-            pr = json.loads(got.stdout)
-            return {"number": number, "title": pr["title"], "body": pr["body"], "author": pr["user"]["login"], "branch": pr["head"]["ref"]}
+            found = [json.loads(l) for l in got.stdout.splitlines()]
+            return list({pr["number"]: {**pr, "number": str(pr["number"])} for pr in found}.values())
         if wait is None:
-            sys.exit(f"PR #{number} を読めない: {got.stderr.strip()}")
+            sys.exit(f"PR を読めない: {got.stderr.strip()}")
         time.sleep(wait)
 
 
@@ -249,31 +250,29 @@ def collect(root, since, commit):
     subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", since, commit], check=True)
     line = []
     for h in git("log", "--first-parent", "--format=%H", f"{since}..{commit}").splitlines():
-        subject, parents = git("log", "-1", "--format=%s%x00%P", h).rstrip("\n").split("\0")
-        both = " " in parents
-        line.append((subject, both, git("log", "--merges", "--topo-order", "--format=%s", f"{h}^1..{h}^2").splitlines() if both else []))
-    return changes([{**pull(n), "via": via} if n else {"number": "", "title": title, "body": None, "author": None, "branch": None} for n, title, via in merged(line)])
+        line.append((h, git("log", "-1", "--format=%s", h).strip(), git("rev-list", "--topo-order", f"{h}^1..{h}").split()))
+    return changes(merged(line, pulls()))
 
 
-def merged(line):
-    """main に入った PR の番号・PR を通さずに入ったコミットの題・一緒に入った先の PR の番号。
+def merged(line, prs):
+    """main に入った PR と、PR を通さずに入ったコミット。新しい順。
 
-    `line` は、main に直に並ぶコミットを新しい順に:題・マージか・そのマージが連れてきたマージの題。ほかの PR のブランチにマージしてから、
-    一緒に main に入った PR も拾う"""
-    out, seen = [], set()
-    for subject, both, brought in line:
-        m = re.match(r"Merge pull request #(\d+) from ", subject) if both else None
-        if not m:
-            out.append(("", subject, None))
-        elif m[1] not in seen:
-            seen.add(m[1])
-            out.append((m[1], "", None))
-        for inner in brought:
-            # ほかのリポジトリの履歴を取り込んだときの、同じ形の題は、このリポジトリの PR の番号ではない
-            i = re.match(rf"Merge pull request #(\d+) from {REPO.split('/')[0]}/", inner)
-            if i and i[1] not in seen:
-                seen.add(i[1])
-                out.append((i[1], "", m and m[1]))
+    `line` は、main に直に並ぶコミットを新しい順に:hash・題・そのコミットで main に増えた全部のコミット(新しい順)。`prs` はマージ済みの PR。
+    マージコミットの題では探さない。ほかの PR のブランチにマージしてから一緒に入った PR は、題に番号が出ないことがある"""
+    out = []
+    for h, subject, brought in line:
+        at = {c: i for i, c in enumerate(brought)}
+        here = [pr for pr in prs if pr["merge"] in at or pr["head"] in at]
+        named = re.match(r"Merge pull request #(\d+) from ", subject)
+        outer = next((pr for pr in here if named and pr["number"] == named[1]), None) or next((pr for pr in here if pr["merge"] == h), None)
+        if outer:
+            out.append(outer)
+        else:
+            out.append({"number": "", "title": subject, "body": None, "author": None, "branch": None})
+        # 一緒に入ったものは、先端のコミットの新しい順
+        inner = sorted((pr for pr in here if pr is not outer), key=lambda pr: at.get(pr["head"], at.get(pr["merge"], 0)))
+        out += [{**pr, "via": outer and outer["number"]} for pr in inner]
+        prs = [pr for pr in prs if not any(pr is x for x in here)]
     return out
 
 
@@ -334,13 +333,14 @@ def selftest():
     same("足しました" in changes([pr("3", f"Reverts {REPO}#2\n\n{h}なし"), back, first]), True)
     # 足したのと取り消したのが、同じリリースに入るなら、どちらも載せない。前に公開したものの取り消しは、載せる
     away = pr("2", f"Reverts {REPO}#1\n\n{h}取りやめました。")
-    same("ました。 (#" in changes([away, first]), False)
+    got = changes([away, first])
+    same((got.startswith("下の一覧の変更"), "足しました" in got, got.index("取り消した変更に関わるもの(1件)") < got.index("取りやめました。 (#2)")), (True, False, True))
     same("取りやめました。 (#2)" in changes([away]), True)
-    # ほかの PR のブランチに重ねてマージした PR も拾う
-    at = f"from {REPO.split('/')[0]}/x"
-    line = [("直に入れた", False, []), ("Merge pull request #8 from alice/x", True, []),
-            (f"Merge pull request #7 {at}", True, [f"Merge pull request #6 {at}", "Merge remote-tracking branch 'origin/main'", "Merge pull request #99 from other/y"])]
-    same(merged(line), [("", "直に入れた", None), ("8", "", None), ("7", "", None), ("6", "", "7")])
+    # ほかの PR のブランチにマージしてから入った PR も拾う。#5 は、マージコミットの記録が #7 と同じ(GitHub で実際にある)
+    sha = lambda n, merge, head: {**pr(n, h + "なし"), "merge": merge, "head": head}
+    line = [("e", "直に入れた", ["e"]), ("d", "Merge pull request #7 from o/x", ["d", "d1", "c", "c1", "b1"]), ("a", "まとめて入れた (#4)", ["a"])]
+    got = merged(line, [sha("4", "a", "z"), sha("5", "d", "b1"), sha("6", "c", "c1"), sha("7", "d", "d1"), sha("3", "old", "old1")])
+    same([(x["number"], x.get("via")) for x in got], [("", None), ("7", None), ("6", "7"), ("5", "7"), ("4", None)])
     # 取り消した PR と一緒に入った PR も、取り消したとみなす
     outer, inner = pr("6", h + "外を足しました。"), {**pr("5", h + "中を足しました。"), "via": "6"}
     same("足しました" in changes([pr("7", f"Reverts {REPO}#6\n\n{h}なし"), outer, inner]), False)

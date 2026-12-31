@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 cache-mode: none
 
@@ -30,8 +31,11 @@ jobs:
       - name: The script does what it says
         run: scripts/release-notes.sh selftest
 
-      # The description is passed as data. It is never part of the command.
+      # Read now, not from the event: re-running a failed job after the description is fixed must see the new one.
       - name: The description has a release note
         env:
-          BODY: ${{ github.event.pull_request.body }}
-        run: printf '%s' "$BODY" | scripts/release-notes.sh check
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -o pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.body // ""' | scripts/release-notes.sh check
