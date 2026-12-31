@@ -30,7 +30,8 @@ final class SheetState: ObservableObject {
         hidden.forEach { ($0.alphaValue, $0.ignoresMouseEvents) = (0, true) }
         isOpen = true
         SwitcherState.releaseKeys()
-        ViewerLog.write("open", to: "shortcuts.jsonl", ["spot": here.rawValue])
+        // 読んでいない出来事を、いつ開いていたかは残さない
+        if here != .slides { ViewerLog.write("open", to: "shortcuts.jsonl", ["spot": here.rawValue]) }
     }
 
     func close() {
@@ -44,6 +45,7 @@ final class SheetState: ObservableObject {
 
     private static var spot: AppSpot {
         if AnswerState.shared.isOpen { return .answer }
+        if SlidesState.shared.isOpen { return .slides }
         if KanbanState.shared.isOpen { return .kanban }
         if OverviewState.shared.isOpen { return .overview }
         return switch Workspace.shared.focusedPane?.content {

@@ -1233,6 +1233,14 @@ enum SelfTest {
             Task { await desk() }
             return
         }
+        if mode == "slides" {
+            Task { await slides() }
+            return
+        }
+        if mode == "slides-answer" {
+            Task { await slidesAnswer() }
+            return
+        }
         if mode == "monitor" {
             Task { await monitor() }
             return

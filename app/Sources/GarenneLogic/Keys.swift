@@ -32,7 +32,7 @@ public struct CommandKey: Sendable {
 
 /// 操作を使うところ
 public enum AppSpot: String, CaseIterable, Sendable {
-    case terminal = "ターミナル", viewer = "ビューワー", ask = "質問のペイン", answer = "答えるモード", kanban = "看板", overview = "ワークスペースの一覧"
+    case terminal = "ターミナル", viewer = "ビューワー", ask = "質問のペイン", answer = "答えるモード", slides = "読んでいない出来事", kanban = "看板", overview = "ワークスペースの一覧"
     public static let everywhere = Set(allCases)
 }
 
