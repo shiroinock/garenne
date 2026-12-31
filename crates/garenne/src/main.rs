@@ -113,7 +113,7 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
-    /// いま実際に使っているモデルを本体に知らせる(Claude Code の SessionStart と Stop の hook。標準入力の JSON の `model` を読む)
+    /// ターンで実際に使ったモデルを本体に知らせる(Claude Code の Stop の hook。始まったときのものは、使う前に替わりうるので送らない。標準入力の JSON の `model` を読む)
     #[command(hide = true)]
     Model,
     /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)

@@ -503,7 +503,7 @@ pub enum Op {
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
     // Model も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
-    /// 呼び手(from)が実際に使っているモデルの ID(Claude Code の hook が、始まったときとターンが終わるたびに送る)
+    /// 呼び手(from)が実際に使っているモデルの ID(Claude Code の hook が、ターンが終わるたびに送る)
     Model { model: String },
     // Since も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 人がまだ読んでいない出来事を返す。`act` があれば、先に印を動かす(人だけができる)

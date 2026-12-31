@@ -230,7 +230,10 @@ fn the_resolved_model_is_recorded() {
         c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
         ok(&c.stdin(std::fs::File::open(&input).unwrap()).output().unwrap());
     };
-    hook("SessionStart", "claude-opus-5-6");
+    // 始まったときのモデルは、使う前に替わりうるので、使ったものとして届けない
+    assert!(!v["hooks"]["SessionStart"].to_string().contains(r#"garenne}\" model"#));
+    assert!(v["hooks"]["Stop"].to_string().contains(r#"garenne}\" model"#));
+    hook("Stop", "claude-opus-5-6");
     hook("Stop", "claude-opus-5-6");
     hook("Stop", "claude-opus-5-7");
     let now = log();
