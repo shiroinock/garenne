@@ -1,5 +1,9 @@
 import Charts
 import SwiftUI
+import UsageBar
+#if DEBUG
+import Vision
+#endif
 
 // 窓のいちばん下の、1行のステータスバー。見ておくだけのもの(Claude と Codex の使用量・重い処理の列)と、
 // 窓口が知らせを受け取れていないときの印を置く。押して応えるもの(人を待っている・チケット)は、ツールバーに置く。
@@ -18,7 +22,7 @@ struct StatusBar: View {
         // 時刻のもの(戻るまで・古さ)を、数字が届かなくても直す
         TimelineView(.periodic(from: .now, by: 30)) { now in
             HStack(spacing: 14) {
-                ForEach(model.usage, id: \.agent) { UsageMeter(usage: $0, paces: model.paces, now: now.date) }
+                UsageMeters(all: model.usage, paces: model.paces, now: now.date)
                 Spacer(minLength: 0)
                 DeskBadge(now: now.date)
                 QueueBadge(model: model)
@@ -56,8 +60,27 @@ extension UsageWindow {
 extension AgentUsage {
     var name: String { agent == .claude ? "Claude" : "Codex" }
 
-    /// いちばん詰まっている枠(もう戻ったはずのものは除く)
-    func tightest(_ now: Date) -> UsageWindow? { windows.filter { !$0.isOver(now) }.max { $0.used < $1.used } }
+    /// バーに並べる利用枠。リセットされたはずのものは除く
+    func live(_ now: Date) -> [UsageWindow] { windows.filter { !$0.isOver(now) } }
+
+    /// 名前と使用率だけにしたもの(並べ方は UsageBar が決める)
+    func slots(_ now: Date) -> [Slot] { live(now).map { Slot(name: $0.name, used: Int($0.used)) } }
+
+    /// リセットの前に、この利用枠を使い切りそうか(もう使い切ったものも)。見込みがあるのは、週の利用枠だけ
+    func over(_ w: UsageWindow, _ paces: [UsagePace], _ now: Date) -> Bool { pace(w, paces, now)?.over == true }
+
+    /// バーに出すものを、読み上げる文にしたもの(画面には出さない注意の文も入れる)
+    func spoken(_ paces: [UsagePace], _ now: Date) -> String {
+        let all = zip(live(now), UsageBar.names(slots(now))).map { w, name in
+            "\(name) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
+        }
+        return all.isEmpty ? "不明" : all.joined(separator: "、") + (old(now).map { "、\($0)の数字" } ?? "")
+    }
+
+    /// いつ取った数字か(ポップオーバーに出す)
+    func fetched(_ now: Date) -> String? {
+        atMs.map { "\(UsageWindow.label(Date(timeIntervalSince1970: Double($0) / 1000), now)) に取った数字" }
+    }
 
     /// 数字を取ってから長くたっているか、いま取れないなら、「40分前」(聞く間は5分)
     func old(_ now: Date) -> String? {
@@ -67,63 +90,115 @@ extension AgentUsage {
     }
 }
 
-/// 1つのエージェントの、いちばん詰まっている枠。押すと、全部の枠を出す
-private struct UsageMeter: View {
-    let usage: AgentUsage
+/// 全部のエージェントの利用枠。ウィンドウが狭ければ、バー全体で使用率の低いものから省く
+private struct UsageMeters: View {
+    let all: [AgentUsage]
     let paces: [UsagePace]
     let now: Date
-    @State private var open = false
+    /// 詳細を開いているエージェント
+    @State private var open: Agent?
+    /// 各エージェントのボタンの位置(詳細を出す所)
+    @State private var places: [Agent: CGRect] = [:]
+    private static let space = "usage-meters"
 
     var body: some View {
-        let w = usage.tightest(now), old = usage.old(now), over = overuse(w)
-        Button { open.toggle() } label: {
-            // 狭い窓では、後ろのものから省く
-            ViewThatFits(in: .horizontal) {
-                row(w, old, over, meter: true, resets: true)
-                row(w, old, over, meter: true, resets: false)
-                row(w, old, nil, meter: true, resets: false)
-                row(w, old, nil, meter: false, resets: false)
-                // それでも入らなければ、名前の途中で切る(窓より広がって、ペインを動かさないように)
-                row(w, nil, nil, meter: false, resets: false, fixed: false)
-            }
-            .contentShape(Rectangle())
+        let slots = all.map { $0.slots(now) }, spare = UsageBar.spare(slots)
+        ViewThatFits(in: .horizontal) {
+            ForEach(0...spare, id: \.self) { row(UsageBar.kept(slots, drop: $0)) }
+            // それでも入らなければ、ゲージを省く
+            row(UsageBar.kept(slots, drop: spare), narrow: true)
+            // 省いたものの警告も省き、名前の途中で切る(ウィンドウより広がって、ペインを動かさないように)
+            row(UsageBar.kept(slots, drop: spare), narrow: true, cut: true)
         }
-        .buttonStyle(.plain)
-        .help("押すと、すべての枠と、いつ取った数字かを出す")
-        .accessibilityLabel("\(usage.name) の使用量")
-        .accessibilityValue(w.map { "\($0.name) \($0.used)%" + (over.map { "、\($0)" } ?? "") } ?? "不明")
-        .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, paces: paces, now: now) }
+        // 詳細は、ボタンでなくここに付ける。省く数が変わると ViewThatFits がボタンを作り直し、ボタンに付けた詳細は閉じてしまう
+        .background {
+            ForEach(all, id: \.agent) { usage in
+                Color.clear.popover(isPresented: Binding(
+                    get: { open == usage.agent },
+                    set: { open = $0 ? usage.agent : open == usage.agent ? nil : open }
+                ), attachmentAnchor: .rect(.rect(places[usage.agent] ?? .zero)), arrowEdge: .top) {
+                    UsageDetail(usage: usage, paces: paces, now: now)
+                }
+            }
+        }
+        .coordinateSpace(.named(Self.space))
     }
 
-    /// 週の枠が、リセットの前に使い切りそうなときの文。見込みがあるのは週の枠だけなので、見せている枠(いちばん詰まっているもの)が
-    /// ほかの枠でも、週の枠から決める
-    private func overuse(_ shown: UsageWindow?) -> String? {
-        guard let week = usage.windows.first(where: { $0.name == UsagePace.week }), usage.pace(week, paces, now)?.over == true else { return nil }
-        return (shown?.name == week.name ? "" : "週は") + (week.used >= 100 ? "使い切った" : "使いすぎ気味")
+    private func row(_ kept: [[Int]], narrow: Bool = false, cut: Bool = false) -> some View {
+        HStack(spacing: 14) {
+            ForEach(Array(zip(all, kept)), id: \.0.agent) { usage, kept in
+                UsageMeter(usage: usage, kept: kept, paces: paces, now: now, narrow: narrow, cut: cut) { open = open == usage.agent ? nil : usage.agent }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.space)) }) { places[usage.agent] = $0 }
+            }
+        }
+    }
+}
+
+/// 1つのエージェントの利用枠。クリックすると、リセットの時刻などの詳細を出す
+private struct UsageMeter: View {
+    let usage: AgentUsage
+    /// 出す利用枠の番号
+    let kept: [Int]
+    let paces: [UsagePace]
+    let now: Date
+    /// ゲージを出さない
+    let narrow: Bool
+    /// 省いたものの警告も出さず、名前を途中で切ってよい
+    let cut: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let said = usage.spoken(paces, now)
+        Button(action: toggle) { row.contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .help("\(usage.name) \(said)\nクリックすると、リセットの時刻と、いつ取った数字かを出す")
+            .accessibilityLabel("\(usage.name) の使用量")
+            .accessibilityValue(said)
     }
 
-    @ViewBuilder private func row(_ w: UsageWindow?, _ old: String?, _ over: String?, meter: Bool, resets: Bool, fixed: Bool = true) -> some View {
-        HStack(spacing: 6) {
+    private var warning: some View { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+
+    private var row: some View {
+        let live = usage.live(now), names = UsageBar.names(usage.slots(now)), over = live.map { usage.over($0, paces, now) }
+        return HStack(spacing: narrow ? 6 : 12) {
             Text(usage.name).fontWeight(.medium)
-            if let w {
-                if meter { UsageGauge(window: w, past: usage.pace(w, paces, now)?.past(w, now)).frame(width: 90) }
+            ForEach(UsageBar.cells(kept: kept, over: over, warnings: !cut), id: \.self) { cell in
                 HStack(spacing: 4) {
-                    Text(w.name)
-                    // 名前を切っても、割合は残す
-                    Text("\(w.used)%").monospacedDigit().fixedSize()
+                    switch cell {
+                    case .full(let i):
+                        Text(names[i]).foregroundStyle(.secondary)
+                        if !narrow { SlimGauge(window: live[i]) }
+                        // 名前を切っても、使用率は残す
+                        Text("\(live[i].used)%").monospacedDigit().fixedSize()
+                            .foregroundStyle(live[i].used >= 75 ? AnyShapeStyle(live[i].tint) : AnyShapeStyle(.primary))
+                        if over[i] { warning }
+                    case .warning(let i):
+                        Text(names[i]).foregroundStyle(.secondary)
+                        warning
+                    }
                 }
-                .foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
-                if let over {
-                    Label(over, systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(.orange)
-                }
-                if resets, let at = w.resets(now) { Text("\(at) にリセット").foregroundStyle(.secondary) }
-                if let old { Text("(\(old))").foregroundStyle(.secondary) }
-            } else {
-                Text("不明").foregroundStyle(.secondary)
             }
+            if live.isEmpty { Text("不明").foregroundStyle(.secondary) }
         }
-        .lineLimit(1).fixedSize(horizontal: fixed, vertical: true)
-        .opacity(old == nil ? 1 : 0.7)
+        .lineLimit(1).fixedSize(horizontal: !cut, vertical: true)
+        // 古い数字か、いま取れないときは、全体を薄くする(理由はポップオーバー)
+        .opacity(usage.old(now) == nil ? 1 : 0.5)
+    }
+}
+
+/// バーに出す、細くて短いゲージ
+private struct SlimGauge: View {
+    let window: UsageWindow
+    private static let size = CGSize(width: 36, height: 4)
+
+    var body: some View {
+        Capsule().fill(.primary.opacity(0.15)).frame(width: Self.size.width, height: Self.size.height)
+            .overlay(alignment: .leading) {
+                if window.used > 0 {
+                    Capsule().fill(window.tint)
+                        .frame(width: max(Self.size.height, Self.size.width * Double(min(window.used, 100)) / 100))
+                }
+            }
     }
 }
 
@@ -177,9 +252,7 @@ private struct UsageDetail: View {
             if let why = usage.why {
                 Label("いまは取れない:\(why)", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             }
-            if let at = usage.atMs {
-                Text("\(UsageWindow.label(Date(timeIntervalSince1970: Double(at) / 1000), now)) に取った数字").font(.callout).foregroundStyle(.secondary)
-            }
+            if let at = usage.fetched(now) { Text(at).font(.callout).foregroundStyle(.secondary) }
         }
         .padding(16).frame(width: 380, alignment: .leading)
     }
@@ -407,6 +480,15 @@ extension SelfTest {
             return (usage(.codex, [("週", used, start + 10080)], at: -1),
                     UsagePace(agent: .codex, before: before, name: UsagePace.week, points: used == 0 ? nil : [UsagePoint(atMs: ms(start / 2), used: used / 2)], startMs: ms(start), why: why))
         }
+        func picture(_ view: some View) -> Data? {
+            // ImageRenderer は、標準の目盛りを描けない
+            let v = NSHostingView(rootView: view.background(Color(nsColor: .windowBackgroundColor)))
+            v.frame.size = v.fittingSize
+            v.layoutSubtreeIfNeeded()
+            guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
+            v.cacheDisplay(in: v.bounds, to: r)
+            return r.representation(using: .png, properties: [:])
+        }
         var heights: [CGFloat] = []
         log("SELFTEST start")
         step(1.5) { bar.set(true, forKey: StatusBarState.key); size(1200); SelfTest.front(main()) }
@@ -417,10 +499,34 @@ extension SelfTest {
             shot("0-real", main())
         }
         step(5) {
-            model.usage = [usage(.claude, [("5時間", 92, 80), ("週", 60, 5000)], at: -3), usage(.codex, [("週", 78, 4000)], at: -40, why: "codex app-server が答えない")]
+            model.usage = [usage(.claude, [("5時間", 92, 80), ("週", 60, 5000), ("週(Fable)", 3, 5000)], at: -3), usage(.codex, [("週", 78, 4000)], at: -40, why: "codex app-server が答えない")]
             model.queue = QueueCount(running: 1, waiting: 3)
         }
         step(5.2) { SelfTest.front(main()) }
+        step(5.4) {
+            // 並べる順と名前は、UsageBarTests で確かめる
+            func check(_ name: String, _ ok: Bool) { log("SELFTEST \(ok ? "ok" : "BAD") \(name)") }
+            let now = Date()
+            let u = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -40)
+            let done = usage(.claude, [("5時間", 92, -5), ("週", 63, 5000)], at: -1)
+            check("a_reset_window_is_left_out", done.live(now).map(\.name) == ["週"])
+            // 描いた画像から文字を読んで確かめる
+            let over = week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])
+            @MainActor func words(_ v: some View) -> String {
+                guard let image = NSBitmapImageRep(data: picture(v) ?? Data())?.cgImage else { return "" }
+                let ask = VNRecognizeTextRequest()
+                ask.recognitionLanguages = ["ja-JP", "en-US"]
+                try? VNImageRequestHandler(cgImage: image).perform([ask])
+                return (ask.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+            }
+            // 新しい数字でないと、使い切りそうな見込みが使われない
+            let fresh = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1)
+            check("the_week_is_running_out", fresh.over(fresh.windows[1], [over], now))
+            let bar = [u, fresh].map { words(UsageMeters(all: [$0], paces: [over], now: now).padding(12)) }, more = words(UsageDetail(usage: u, paces: [over], now: now))
+            log("SELFTEST read \(bar) / \(more.debugDescription)")
+            check("the_bar_has_no_reset_time_or_age_text", bar.allSatisfy { b in b.contains("63%") && b.contains("Fable") && !["リセット", "分前", "気味", ":"].contains { b.contains($0) } })
+            check("the_popover_still_shows_reset_and_fetch_time", ["にリセット", "に取った"].allSatisfy { more.range(of: "\\d:\\d\\d\\s*\($0)", options: .regularExpression) != nil })
+        }
         step(5.6) { log("SELFTEST key \(main()?.isKeyWindow ?? false)"); shot("1-tight", main()) }
         step(6) { size(700) }
         step(6.6) { shot("2-narrow", main()) }
@@ -449,8 +555,8 @@ extension SelfTest {
             if heights[1] <= heights[0] || heights[2] != heights[0] { log("SELFTEST BAD heights") }
             model.usage = [usage(.claude, [("5時間", 92, 80), ("週", 60, 5000), ("週(Fable)", 12, -5)], at: -40, why: "claude が時間内(30 秒)に答えない")]
         }
-        step(11) {
-            // Claude のメーターを、本物のクリックで押す
+        // Claude のメーターを、本物のクリックで押す
+        func click() {
             guard let w = main() else { return }
             let at = NSPoint(x: 40, y: 4 + StatusBarState.height / 2)
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -459,17 +565,11 @@ extension SelfTest {
                     .map { NSApp.postEvent($0, atStart: false) }
             }
         }
-        step(12) { shot("6-detail", NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") }) }
+        func popover() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") } }
+        step(11) { click() }
+        step(12) { shot("6-detail", popover()) }
         // ペース:余り気味・使いすぎ気味・始まったばかり
-        func detail(_ u: AgentUsage, _ p: UsagePace) -> Data? {
-            // ImageRenderer は、標準の目盛りを描けない
-            let v = NSHostingView(rootView: UsageDetail(usage: u, paces: [p], now: Date()).background(Color(nsColor: .windowBackgroundColor)))
-            v.frame.size = v.fittingSize
-            v.layoutSubtreeIfNeeded()
-            guard let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return nil }
-            v.cacheDisplay(in: v.bounds, to: r)
-            return r.representation(using: .png, properties: [:])
-        }
+        func detail(_ u: AgentUsage, _ p: UsagePace) -> Data? { picture(UsageDetail(usage: u, paces: [p], now: Date())) }
         step(12.8) {
             let calm = usage(.claude, [("週", 33, 0.4 * 10080)], at: -1), over = usage(.codex, [("週", 66, 0.56 * 10080)], at: -1)
             let young = usage(.codex, [("週", 4, 0.95 * 10080)], at: -1)
@@ -492,12 +592,40 @@ extension SelfTest {
                 if png == nil { log("SELFTEST BAD \(name)") }
                 try? png?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
             }
-            // Codex は、5時間の枠のほうが詰まっていても、週の枠のことを言う
+            // 三角の印は、使いすぎ気味の週だけに付く
             (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)],
                                          [a, b, UsagePace(agent: .codex, name: "5時間", startMs: ms(-220))])
         }
-        step(13.4) { shot("7-pace", main()) }
-        step(13.8) {
+        step(13.4) { shot("7-pace", main()); size(500) }
+        // 省いた利用枠の警告は残る
+        step(13.7) { shot("7b-pace-narrow", main()); size(420) }
+        step(13.95) { shot("7c-pace-narrowest", main()) }
+        // 詳細を開いたまま、省く利用枠の数が変わる
+        func stays(_ name: String, _ want: Bool) {
+            log("SELFTEST \((popover() != nil) == want ? "ok" : "BAD") \(name)")
+            // 詳細は、押したメーターのすぐ上に出る
+            guard want, let p = popover()?.frame, let w = main()?.frame else { return }
+            log("SELFTEST detail x=\(p.midX - w.minX) y=\(p.minY - w.minY)")
+            if !(18...400).contains(p.midX - w.minX) || !(0...40).contains(p.minY - w.minY) { log("SELFTEST BAD \(name) の位置") }
+        }
+        step(14) {
+            size(900)
+            model.queue = QueueCount(running: 0, waiting: 0)
+            model.usage = [usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1), usage(.codex, [("5時間", 50, 80), ("週", 18, 4000)], at: -1)]
+        }
+        step(15) { stays("detail-open", true); size(520) }
+        // いちばん狭い幅で、三角のアイコンと重い処理の数が両方出ても、名前が欠けない
+        step(15.5) {
+            size(420)
+            model.paces = [week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])]
+            model.queue = QueueCount(running: 1, waiting: 3)
+        }
+        step(16) { stays("detail-stays-open-when-narrowed", true); shot("16-detail-narrow", main()); size(700); model.queue = QueueCount(running: 0, waiting: 0) }
+        step(17) { stays("detail-stays-open-when-widened", true); model.queue = QueueCount(running: 1, waiting: 3) }
+        step(18) { stays("detail-stays-open-with-queue", true); click() }
+        step(19) { stays("detail-closes-on-second-click", false); click() }
+        step(20) { stays("detail-opens-again", true); click() }
+        step(21) {
             bar.set(kept, forKey: StatusBarState.key)
             log("SELFTEST done")
         }
