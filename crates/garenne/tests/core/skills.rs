@@ -146,12 +146,13 @@ fn the_recorded_version_is_handed_out_until_the_record_changes() {
     // アプリの中のものが違うことを、記録のほうを別のバージョンにして作る
     let d = temp("version");
     write(&d.join("from"), "older", "roles: [lead]\n");
-    let older = skills::build(&d.join("from"), &d.join("to")).unwrap().version;
-    std::fs::rename(d.join("to"), l.core.data().join("presets").join(&older)).unwrap();
+    // 一時フォルダとデータの置き場は、別のファイルシステムのことがあるので、はじめから置く先に作る
+    let older = "abc0";
+    let version = skills::build(&d.join("from"), &l.core.data().join("presets").join(older)).unwrap().version;
     let record = l.core.data().join("skills.json");
     let mut r: serde_json::Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    r["version"] = older.clone().into();
-    r["dir"] = older.clone().into();
+    r["version"] = version.into();
+    r["dir"] = older.into();
     std::fs::write(&record, r.to_string()).unwrap();
     for _ in 0..2 {
         assert_eq!(given(&start(&l, "claude", "lead").1), ["older"]);
