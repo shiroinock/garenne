@@ -12,7 +12,7 @@ enum SearchTest {
         func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
         func until(_ what: String, _ ok: () -> Bool) async {
             for _ in 0..<60 where !ok() { await wait(50) }
-            SelfTest.log("SELFTEST \(ok() ? "ok" : "BAD") search-\(what)")
+            SelfTest.log("SELFTEST \(ok() ? "ok" : "BAD") search-\(what)" + (ok() ? "" : " responder=\(window()?.firstResponder.map { String(describing: Swift.type(of: $0)) } ?? "-") bar=\(SearchBarHost.holding(window()?.firstResponder) != nil) panes=\(ws.panes.count)"))
         }
         func terminal() -> TerminalNSView? { ws.focusedPane.flatMap { TerminalStore.shared.view(for: $0) as? TerminalNSView } }
         func shot(_ name: String) { if let shots { SelfTest.shoot(window(), "\(shots)/\(name).png") } }
@@ -73,18 +73,23 @@ enum SearchTest {
         ws.split(.horizontal)
         await until("split") { ws.panes.count == 2 && window()?.firstResponder === terminal() && terminal() !== first }
         await wait(700)
-        let bar = first?.superview?.subviews.compactMap { $0 as? SearchBarHost }.first
-        SelfTest.log("SELFTEST \(bar.map { b in b.superview!.bounds.contains(b.frame) } == true ? "ok" : "BAD") search-inside \(bar?.frame ?? .zero)")
+        // 載せ替えると作り直されるので、そのつど探す
+        func bar() -> SearchBarHost? { first?.superview?.subviews.compactMap { $0 as? SearchBarHost }.first }
+        SelfTest.log("SELFTEST \(bar().map { b in b.superview!.bounds.contains(b.frame) } == true ? "ok" : "BAD") search-inside \(bar()?.frame ?? .zero)")
         shot("5-narrow")
         // 奥のペインの欄を押すと、そのペインが手前になる
-        bar?.onPress()
-        await until("press-focuses") { terminal() === first && SearchBarHost.holding(window()?.firstResponder) === bar }
+        bar()?.onPress()
+        await until("press-focuses") { terminal() === first && SearchBarHost.holding(window()?.firstResponder) === bar() }
+        // 押した欄がもうキーを受けていても(字を打つところを押したとき)、手前のペインは移る
+        if let other = ws.panes.first(where: { TerminalStore.shared.existing($0.id) !== first }) { ws.noteFocus(pane: other.id) }
+        bar()?.onPress()
+        await until("press-field") { terminal() === first && SearchBarHost.holding(window()?.firstResponder) === bar() }
         // 欄を出したまま、ほかのペインに移って並べ替わっても、キーを奪わない
         ws.moveFocus(1)
         await until("moved") { terminal() !== first && window()?.firstResponder === terminal() }
-        if let c = bar?.superview, let first { first.removeFromSuperview(); (c as? TerminalContainer)?.adopt(first) }
+        if let first, let c = first.superview { first.removeFromSuperview(); (c as? TerminalContainer)?.adopt(first) }
         await wait(300)
-        SelfTest.log("SELFTEST \(bar?.superview != nil && window()?.firstResponder === terminal() ? "ok" : "BAD") search-keeps-out")
+        SelfTest.log("SELFTEST \(bar() != nil && first?.search?.state.total == 4 && window()?.firstResponder === terminal() ? "ok" : "BAD") search-keeps-out")
         ws.moveFocus(1)
         await wait(300)
         first.map { v in _ = v.window?.makeFirstResponder(v) }

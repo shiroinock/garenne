@@ -22,6 +22,8 @@ final class SearchModel: ObservableObject {
 
 struct SearchBar: View {
     @ObservedObject var model: SearchModel
+    /// 出たら、欄にキーを移すか(人が開いたとき)
+    let takes: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -29,7 +31,7 @@ struct SearchBar: View {
             SearchField(text: Binding(get: { model.state.text }, set: { model.type($0) }), placeholder: model.state.scope.placeholder,
                         onMove: { model.onMove($0 < 0 ? .older : .newer) },
                         onSubmit: { model.onMove(NSApp.currentEvent?.modifierFlags.contains(.shift) == true ? .newer : .older) },
-                        onCancel: model.onClose, font: .systemFont(ofSize: NSFont.systemFontSize), focus: model.focus, takesOnce: true)
+                        onCancel: model.onClose, font: .systemFont(ofSize: NSFont.systemFontSize), focus: model.focus, takes: takes)
                 .frame(minWidth: 60, idealWidth: 200, maxWidth: 200)
             // 数が変わっても、欄の幅と左の端が動かないように、いちばん長い文の幅を取っておく
             Text(model.state.scope.nothing).hidden()
