@@ -2134,6 +2134,12 @@
                     "const": "start",
                     "type": "string"
                   },
+                  "named": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "profile": {
                     "type": "string"
                   }
@@ -5169,6 +5175,12 @@
                   "by": {
                     "const": "start",
                     "type": "string"
+                  },
+                  "named": {
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
                   },
                   "profile": {
                     "type": "string"

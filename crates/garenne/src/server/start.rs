@@ -70,7 +70,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     // 届いたものを出す
     let by_default = (model.is_none() && crate::profile::STARTS.iter().any(|r| Some(*r) == role)).then(|| {
         format!(
-            "モデルを指していないので、{} の既定のモデルで始める(どのモデルになったかは、最初のターンが終わると ⌘P の行の説明に出る)。決めておくなら、profiles.toml の [profile.<名前>.start] に {} を書く",
+            "モデルを指していないので、{} の既定のモデルで始める(どのモデルになったかは、CLI の hook から届けば、⌘P の行の説明に出る)。決めておくなら、profiles.toml の [profile.<名前>.start] に {} を書く",
             agent.name(),
             role.map_or("", session::Role::name)
         )
@@ -361,13 +361,13 @@ fn by_role(
     role: Option<crate::session::Role>,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<First> {
-    let (agent, None, effort, _) = &first else { return Ok(first) };
+    let (agent, None, effort, asked) = &first else { return Ok(first) };
     let Some(role) = role.filter(|r| crate::profile::STARTS.contains(r)) else { return Ok(first) };
     let what = || format!("{} を始めるときのモデルを、設定から決められない(--model で指せば始められる)", role.name());
     let Some(all) = crate::profile::load_as(env).with_context(what)? else { return Ok(first) };
     let (name, p) = all.pick(None)?;
     let Some(a) = p.starting(role, *agent) else { return Ok(first) };
-    let why = crate::pick::Why::Start { profile: name.into() };
+    let why = crate::pick::Why::Start { profile: name.into(), named: asked.named() };
     Ok((*agent, Some(a.model.clone()), effort.clone().or(a.effort.clone()), why))
 }
 

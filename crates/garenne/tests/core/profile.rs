@@ -155,6 +155,12 @@ fn a_lead_starts_with_the_model_in_the_profile() {
     assert!(has(&l.out_of("claude", &desk), &["--model", "fable"]));
     let (_, out) = new_lead(&l, repo, "claude", &[], &env);
     assert!(has(&out, &["--model", "opus", "--effort", "high"]), "{out:?}");
+    // エージェントを指したかは、モデルを設定から決めても残る
+    let start = |named: bool| format!(r#""by":"start","profile":"both","named":{named}"#);
+    let log = || std::fs::read_to_string(l.core.data().join("sessions.jsonl")).unwrap();
+    assert!(log().contains(&start(true)) && !log().contains(&start(false)), "{}", log());
+    ok(&l.cli(&["task", "new", "題", "--cwd", repo]));
+    assert!(log().contains(&start(false)), "{}", log());
     // ほかのロールには効かない
     let other = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
     assert!(!l.out_of("claude", &other).contains(&"--model".to_string()));

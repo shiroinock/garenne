@@ -11,8 +11,13 @@ use serde::{Deserialize, Serialize};
 pub enum Why {
     /// 頼んだ側が、エージェントかモデルを名指しした
     Named,
-    /// モデルを指していないので、プロファイルの `start` に書いた、その役のもの
-    Start { profile: String },
+    /// モデルを指していないので、プロファイルの `start` に書いた、その役のもの。`named` は、エージェントは指したか
+    /// (分からなければ None)
+    Start {
+        profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        named: Option<bool>,
+    },
     /// だれも指していないので、頼みごとに決まっているものにした(リードは Claude Code。余った枠で始める
     /// チケットなら、余っているほう。`garenne review` は Codex)
     Default,
@@ -39,10 +44,22 @@ impl Why {
         }
     }
 
+    /// エージェントを指したか(`of` の逆)
+    pub fn named(&self) -> Option<bool> {
+        match self {
+            Why::Named => Some(true),
+            Why::Default => Some(false),
+            _ => None,
+        }
+    }
+
     pub fn text(&self) -> String {
         match self {
             Why::Named => "名指し".into(),
-            Why::Start { profile } => format!("プロファイル {profile} の、始めるときのモデル"),
+            Why::Start { profile, named } => {
+                let agent = if *named == Some(true) { "エージェントは名指し、モデルは" } else { "" };
+                format!("{agent}プロファイル {profile} の、始めるときのモデル")
+            }
             Why::Default => "指していないので、決まったもの".into(),
             Why::First { profile } => format!("プロファイル {profile} の先頭"),
             Why::Room { profile } => format!("プロファイル {profile} のうち、枠が余っているほう"),
@@ -136,6 +153,13 @@ mod tests {
         assert_eq!(text(None, Some("claude-opus-5-6")), "claude、実際のモデル claude-opus-5-6(名指し)");
         assert_eq!(text(Some("opus"), Some("claude-opus-5-6")), "claude、モデル opus(実際は claude-opus-5-6)(名指し)");
         assert_eq!(text(Some("opus"), None), "claude、モデル opus(名指し)");
+        // モデルを設定から決めても、エージェントを指したかは残る
+        for (why, named) in [(Why::Named, Some(true)), (Why::Default, Some(false)), (Why::Other, None)] {
+            assert_eq!(why.named(), named);
+            let start = Why::Start { profile: "p".into(), named: why.named() };
+            assert_eq!(start.text().contains("エージェントは名指し"), named == Some(true));
+            assert_eq!(serde_json::from_str::<Why>(&serde_json::to_string(&start).unwrap()).unwrap(), start);
+        }
     }
 
     #[test]

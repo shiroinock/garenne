@@ -143,7 +143,10 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
             let rec = SessionRec { status_token: None, ..rec };
             proto::SessionView {
-                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)),
+                // 選んだ記録が無くても(シェルで始め直した、など)、実際のモデルが届いていれば出す
+                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)).or_else(|| {
+                    rec.model.as_ref().map(|m| format!("{}、実際のモデル {}", rec.agent.name(), crate::visible_line(m)))
+                }),
                 rec,
                 state: state.into(),
                 exit,
