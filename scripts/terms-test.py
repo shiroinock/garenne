@@ -86,6 +86,20 @@ class Terms(unittest.TestCase):
         self.git("checkout", "-q", "work")
         self.assertEqual(self.terms("--base", "main"), (0, "", ""))
 
+    def test_a_term_already_on_a_changed_line_is_left_alone(self):
+        # 同じ行のほかの所を直しただけなら、前からある言葉は数えない
+        self.write("a.md", f"前からある{BRANCH}を、少し直した\nふつうの行\n")
+        self.assertEqual(self.terms("--base", "main"), (0, "", ""))
+        # 増えたら数える
+        self.write("a.md", f"前からある{BRANCH}と、新しい{BRANCH}\nふつうの行\n")
+        code, out, _ = self.terms("--base", "main")
+        self.assertEqual(code, 1)
+        self.assertIn("a.md:1:", out)
+        self.assertIn("1 から 2 に増えた", out)
+        # 離れた所で消しても、足した所では数える
+        self.write("a.md", f"前からあった行\nふつうの行\n{BRANCH}を足す\n")
+        self.assertEqual(self.terms("--base", "main")[0], 1)
+
     def test_the_table_itself_is_not_checked(self):
         self.write("docs/terms.toml", (ROOT / "docs/terms.toml").read_text(encoding="utf-8"))
         at = str(self.repo / "docs/terms.toml")
