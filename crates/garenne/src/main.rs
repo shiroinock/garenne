@@ -2250,6 +2250,9 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
                 visible(&t.branch)
             );
             eprintln!("garenne: リードは {lead}");
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible(h));
+            }
             if !attach {
                 println!("{}", t.id);
                 return Ok(());
