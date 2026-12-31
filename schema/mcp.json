@@ -9,7 +9,7 @@
       "additionalProperties": false,
       "properties": {
         "background": {
-          "description": "いま困っていることと、自分の見立て(案ごとの違いは choices に)",
+          "description": "課題(いま、読む人が困っていること)と、自分の見立て(案ごとの効果は choices に)",
           "type": "string"
         },
         "blocks": {
@@ -79,7 +79,7 @@
       "additionalProperties": false,
       "properties": {
         "change": {
-          "description": "「いいよ」なら、読む人に起きること",
+          "description": "「いいよ」の効果:読む人に起きること",
           "type": "string"
         },
         "harm": {
@@ -87,7 +87,7 @@
           "type": "string"
         },
         "if_no": {
-          "description": "「だめ」なら、読む人に起きること",
+          "description": "「だめ」の効果:読む人に起きること",
           "type": "string"
         },
         "if_yes": {
@@ -95,7 +95,7 @@
           "type": "string"
         },
         "problem": {
-          "description": "いま困っていること",
+          "description": "課題:いま、読む人が困っていること",
           "type": "string"
         },
         "question": {
