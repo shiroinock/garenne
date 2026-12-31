@@ -9,6 +9,16 @@ use std::time::{Duration, Instant};
 
 const IDLE: (&str, &str) = ("GARENNE_FAKE_IDLE", "1");
 
+/// 手の空いた振りと、会話の記録の場所(人のものを見ないように)
+fn env(l: &Launcher) -> [(&'static str, String); 2] {
+    [(IDLE.0, IDLE.1.into()), ("CLAUDE_CONFIG_DIR", l.core.dir.join("claude-home").to_str().unwrap().into())]
+}
+
+fn cli(l: &Launcher, session: Option<&str>, args: &[&str]) -> std::process::Output {
+    let env = env(l);
+    l.cli_with(session, args, &env.each_ref().map(|(k, v)| (*k, v.as_str())))
+}
+
 fn view(l: &Launcher, id: &str) -> serde_json::Value {
     l.sessions().into_iter().find(|s| s["id"] == id).unwrap()
 }
@@ -23,13 +33,16 @@ fn until(what: &str, mut ok: impl FnMut() -> bool) {
 
 /// 会話の ID まで届き、手の空いた Claude Code の振り
 fn idle(l: &Launcher, role: &str) -> String {
-    let id = ok(&l.cli_with(None, &["start", "claude", "--role", role, "最初の頼み"], &[IDLE])).trim().to_string();
+    let id = ok(&cli(l, None, &["start", "claude", "--role", role, "最初の頼み"])).trim().to_string();
     ready(l, &id);
     id
 }
 
 fn ready(l: &Launcher, id: &str) {
     ok(&l.cli_as(Some(id), &["conversation", &format!("conv-{id}")]));
+    let talks = l.core.dir.join("claude-home/projects/work");
+    std::fs::create_dir_all(&talks).unwrap();
+    std::fs::write(talks.join(format!("conv-{id}.jsonl")), "").unwrap();
     until("手が空かない", || view(l, id)["activity"]["state"] == "idle");
 }
 
@@ -42,7 +55,7 @@ fn forget(l: &Launcher, id: &str) -> PathBuf {
 }
 
 fn relaunch(l: &Launcher, id: &str) -> std::process::Output {
-    l.cli_with(None, &["relaunch", id], &[IDLE])
+    cli(l, None, &["relaunch", id])
 }
 
 /// 入れてある skill を、別のバージョンに替える(アプリを更新して、入れ直した形)
@@ -125,6 +138,8 @@ fn relaunch_is_refused_while_the_session_is_working_and_nothing_is_stopped() {
     // 答えを待っている(振りは、環境が無ければ許可を待つ)
     let asking = ok(&l.cli(&["start", "claude", "--role", "implement", "x"])).trim().to_string();
     ok(&l.cli_as(Some(&asking), &["conversation", "conv-asking"]));
+    ok(&l.cli_as(Some(&asking), &["turn", "begun"]));
+    std::fs::write(l.core.dir.join("claude-home/projects/work/conv-asking.jsonl"), "").unwrap();
     until("待たない", || view(&l, &asking)["activity"]["state"] == "blocked");
     refused(relaunch(&l, &asking), "手が空いていると確かめられない");
     assert_eq!(view(&l, &asking)["state"], "running");
@@ -193,13 +208,14 @@ fn only_the_human_can_ask_for_a_relaunch() {
     let (desk, id) = (idle(&l, "desk"), idle(&l, "lead"));
     let pty = view(&l, &id)["pty"].clone();
     for from in [&desk, &id] {
-        refused(l.cli_with(Some(from), &["relaunch", &id], &[IDLE]), "人だけ");
+        refused(cli(&l, Some(from), &["relaunch", &id]), "人だけ");
     }
     assert_eq!(view(&l, &id)["pty"], pty);
     // 画面からの頼みは、人の頼み
     let mut env: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
     let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap());
-    for (k, v) in [("PATH", path.as_str()), ("HOME", &std::env::var("HOME").unwrap_or_default()), IDLE] {
+    for (k, v) in [("PATH", path), ("HOME", std::env::var("HOME").unwrap_or_default())].into_iter().chain(self::env(&l))
+    {
         env.insert(k.into(), v.into());
     }
     let mut s = Screen::subscribed(&l.core.dir);
@@ -233,13 +249,14 @@ fn spawn(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
     let dir = &l.core.dir;
     let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
     let home = std::env::var("HOME").unwrap_or_default();
-    let (core, data) = (dir.join("core.sock"), dir.join("data"));
+    let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
     let env = [
         ("PATH", path.as_str()),
         ("HOME", home.as_str()),
         ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
         ("GARENNE_DATA_DIR", data.to_str().unwrap()),
         IDLE,
+        ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
     ];
     let op = garenne_pty::proto::Op::Spawn {
         cmd: [&[env!("CARGO_BIN_EXE_garenne")], cmd].concat().iter().map(|c| c.to_string()).collect(),
@@ -300,6 +317,31 @@ fn a_failed_relaunch_in_a_shell_pane_is_told() {
     let o = relaunch(&l, &id);
     refused(o.clone(), "起動し直せなかった");
     assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("claude --resume conv-{id}")), "{o:?}");
+}
+
+/// 1度もやり取りしていない会話は、記録が無くて続きから始められないので、止めない
+#[test]
+fn a_session_with_nothing_said_is_not_stopped() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pty = view(&l, &id)["pty"].clone();
+    std::fs::remove_file(l.core.dir.join(format!("claude-home/projects/work/conv-{id}.jsonl"))).unwrap();
+    refused(relaunch(&l, &id), "会話の記録が見つからない");
+    assert_eq!((&view(&l, &id)["pty"], view(&l, &id)["state"].as_str()), (&pty, Some("running")));
+}
+
+/// 人が付けた道具の制限などは、起動し直すと外れるので、止めずに断る
+#[test]
+fn a_pane_session_with_options_that_would_be_lost_is_not_stopped() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    spawn(&l, &pane.1, &["wrap", "claude", "--disallowedTools", "Bash"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let out = forget(&l, &id);
+    refused(relaunch(&l, &id), "--disallowedTools");
+    assert!(view(&l, &id)["state"] == "running" && !out.exists());
 }
 
 /// 用意しているあいだ(認証を確かめているあいだ)に始まった作業を、途中で切らない

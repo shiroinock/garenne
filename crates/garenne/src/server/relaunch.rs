@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 /// 時間で決めるわけ:始まったことが届かないまま待ち続けると、画面のボタンが戻らない。過ぎても失敗とはせず、分からないと伝える
 const BEGIN: Duration = Duration::from_secs(20);
 
+const STILL: &str = "前のプロセスがまだ終わらないので、起動し直せていない。ペインを開いて、様子を見る";
 const SLOW: &str =
     "起動し直したが、動き始めたことが、まだ届いていない。ペインを開いて、確かめの画面などで止まっていないかを見る";
 
@@ -52,7 +53,7 @@ pub(super) async fn relaunch_session(
     let _one = Hold::new(core, &id)?;
     let rec = get(core, &id).await?;
     // 止める前に、始められることを全部確かめ、起動するコマンドまで作っておく
-    let conv = resumable(&rec)?;
+    let conv = resumable(&rec, &at)?;
     if !agent_running(core, &rec).await? {
         bail!("動いていないので、起動し直せない");
     }
@@ -62,6 +63,8 @@ pub(super) async fn relaunch_session(
         bail!("skill を渡せないので、起動し直していない:{t}");
     }
     if rec.pane {
+        session::find_claude_mod(&exe).context("Claude Code の plugin が見つからないので、起動し直していない")?;
+        free(core, &rec).await?;
         core.renewed.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let res = ask_wrapper(core, &rec, rec.role).await?;
         let hint = renews(core, &rec).await.with_context(|| by_hand(&rec, &conv))?;
@@ -81,7 +84,13 @@ pub(super) async fn relaunch_session(
         bail!("用意しているあいだに、セッションが変わった。何も止めていない。もう一度頼む");
     }
     free(core, &now).await?;
-    stop(core, id.clone()).await?;
+    if let Err(e) = stop(core, id.clone()).await {
+        // 止まったのに、記録に書けなかっただけのこともある
+        return Err(match agent_running(core, &now).await {
+            Ok(true) => e.context("止められなかったので、起動し直していない"),
+            _ => e.context(by_hand(&now, &conv)),
+        });
+    }
     // 前のプロセスと、それが残したものが終わるのを待つ(同じ会話を、2つのプロセスが同時に書かないように)
     leftover::after_stop(core, vec![id.clone()]).await;
     let begun = again(core, &now, &conv, ready).await?;
@@ -119,8 +128,8 @@ async fn free(core: &Core, rec: &SessionRec) -> Result<()> {
     Ok(())
 }
 
-/// 続きから始められるか。始められるなら、会話の ID
-fn resumable(rec: &SessionRec) -> Result<String> {
+/// 続きから始められるか。始められるなら、会話の ID。エージェントを動かす環境は、ペインのものはラッパーの、ほかは `at` のもの
+fn resumable(rec: &SessionRec, at: &Place) -> Result<String> {
     if crate::adapter::Adapter::of(rec.agent).resume_args("x").is_empty() {
         bail!("{} は、まだ起動し直せない", rec.agent.name());
     }
@@ -128,6 +137,31 @@ fn resumable(rec: &SessionRec) -> Result<String> {
     let conv = conv.context("会話の ID が届いていないので、起動し直せない")?;
     if !Path::new(&rec.cwd).is_dir() {
         bail!("作業フォルダが無いので、起動し直せない: {}", rec.cwd);
+    }
+    let wrapper = match rec.pane {
+        true => {
+            let seen = rec.wrapper_pid.and_then(|pid| crate::process::running().into_iter().find(|r| r.pid == pid));
+            Some(seen.and_then(crate::process::see).context("ペインのラッパーを確かめられないので、起動し直せない")?)
+        }
+        false => None,
+    };
+    if let Some(w) = &wrapper {
+        // `garenne wrap <エージェント> <人の引数>`
+        let from = w.argv.iter().position(|a| a == "wrap").context("ペインのラッパーの引数が読めない")? + 2;
+        let lost = crate::wrap::lost_args(w.argv.get(from..).unwrap_or_default());
+        if !lost.is_empty() {
+            bail!(
+                "始めるときに付けた {} が、起動し直すと外れるので、起動し直していない。ペインで終えて、自分で始め直す",
+                lost.join("・")
+            );
+        }
+    }
+    let env = |k: &str| match &wrapper {
+        Some(w) => w.env(k),
+        None => at.env.get(k).filter(|v| !v.is_empty()).map(PathBuf::from),
+    };
+    if rec.stage.is_some() || !crate::adapter::Adapter::of(rec.agent).has_talk(&conv, env) {
+        bail!("会話の記録が見つからない(まだ1度もやり取りしていないと、残らない)ので、起動し直せない");
     }
     Ok(conv)
 }
@@ -279,7 +313,7 @@ async fn renews(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
             return Ok(None);
         }
         if tokio::time::Instant::now() >= until {
-            return Ok(Some(SLOW.into()));
+            return Ok(Some(if renewed { SLOW } else { STILL }.into()));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

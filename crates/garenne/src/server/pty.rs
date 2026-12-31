@@ -146,11 +146,11 @@ pub(super) async fn pty_list(core: &Arc<Core>, sock: &str) -> Option<Vec<garenne
 pub(super) async fn pty_forgot(rec: &crate::session::SessionRec) -> bool {
     let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
     match tokio::time::timeout(Duration::from_secs(3), ask).await {
-        Ok(Ok((res, _))) => return res.sessions.is_some_and(|l| l.iter().all(|i| i.id != rec.pty)),
+        Ok(Ok((res, _))) if res.sessions.as_ref().is_none_or(|l| l.iter().any(|i| i.id == rec.pty)) => return false,
         Err(_) => return false,
-        Ok(Err(_)) => {}
+        Ok(_) => {}
     }
-    // つなげないだけでは、終わったとはみなさない(ホストが動いたまま、ソケットだけ消えることがある)。セッションの印の付いた
+    // 一覧に無い・つなげないだけでは、終わったとはみなさない(ホストが動いたまま、ソケットだけが消えたり、別のホストに替わったりする)。セッションの印の付いた
     // プロセスが、1つも無いことを見る
     let mark = Some(Some((rec.id.clone(), rec.pty.clone())));
     tokio::task::spawn_blocking(move || crate::leftover::look().iter().all(|p| p.origin != mark)).await.unwrap_or(false)
