@@ -402,6 +402,17 @@ impl Launcher {
         self.call(session, args, &[], input.into(), &self.core.dir)
     }
 
+    /// 同じく、環境変数も足す
+    pub fn cli_input(
+        &self,
+        session: Option<&str>,
+        args: &[&str],
+        env: &[(&str, &str)],
+        input: impl Into<Stdio>,
+    ) -> Output {
+        self.call(session, args, env, input.into(), &self.core.dir)
+    }
+
     /// 同じく、フォルダ `cwd` で呼ぶ
     pub fn cli_at(&self, cwd: &Path, session: Option<&str>, args: &[&str], env: &[(&str, &str)]) -> Output {
         self.call(session, args, env, Stdio::null(), cwd)

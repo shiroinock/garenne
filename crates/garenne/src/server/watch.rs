@@ -454,7 +454,8 @@ async fn session_not_in(core: &Arc<Core>, id: &str, waiting: &[&str]) -> bool {
         Ok(None) => return false,
         Err(_) => return true,
     };
-    if r.stopped {
+    // つながらない環境のものは、状態が届かない。作業はこの Mac の外で続くので、画面を閉じても止まらない
+    if r.stopped || r.cut_off().is_some() {
         return false;
     }
     match agent_running(core, &r).await {
