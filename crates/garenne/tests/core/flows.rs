@@ -2385,6 +2385,11 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_IDLE_ASK_MS", "4000"), ("GARENNE_TASK_POLL_MS", "300")]].concat());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let mut screen = Screen::subscribed(&l.core.dir);
+    // 人に出た時刻。ほかを見ているあいだに遅れないように、別のスレッドで受ける
+    let raised = std::thread::spawn(move || {
+        screen.asks_until("人への質問", |a| a.len() == 1);
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+    });
     let (ask, ..) = stop_at_limit(&l);
     let want = format!("garenne task raise {ask}");
     let until = Instant::now() + Duration::from_secs(30);
@@ -2394,23 +2399,16 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
         let all = all.as_array().cloned().or_else(|| all["notices"].as_array().cloned()).unwrap_or_default();
         all.into_iter().filter(|n| n["body"].as_str().is_some_and(|b| b.contains(&want))).collect()
     };
-    // 人に出たかを先に見る(メインエージェントを起こすのが先なら、混んだ機械で間が空いても、出たあとには必ず起きている)
-    loop {
-        let out = !shown(&l).is_empty();
-        if !nudge().is_empty() {
-            break;
-        }
-        assert!(!out, "メインエージェントより先に人に出した");
+    while nudge().is_empty() {
         assert!(Instant::now() < until, "メインエージェントを起こさない");
         std::thread::sleep(Duration::from_millis(100));
     }
     // ふつうの知らせでは起きない
     let n = nudge().remove(0);
     assert_eq!(n["kind"], "question");
-    screen.asks_until("人への質問", |a| a.len() == 1);
-    // 起こすのと同時には、人に出さない
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-    assert!(now >= n["at_ms"].as_u64().unwrap() + 1000, "間を空けずに人に出した");
+    // 起こしてから、間を空けて人に出す(4 秒。サーバーの見回りが遅れた分だけ縮むので、短めに見る)
+    let (woke, raised) = (n["at_ms"].as_u64().unwrap(), raised.join().unwrap());
+    assert!(raised >= woke + 1000, "メインエージェントより先か、間を空けずに人に出した: {woke} {raised}");
 }
 
 /// 同じ仕事でまた止まったら、何回目で、前のものがどうなったかを言う
