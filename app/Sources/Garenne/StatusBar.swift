@@ -95,8 +95,11 @@ private struct UsageMeters: View {
     let all: [AgentUsage]
     let paces: [UsagePace]
     let now: Date
-    /// 詳細を開いているエージェント(幅が変わって並べ直しても、開いたままにする)
+    /// 詳細を開いているエージェント
     @State private var open: Agent?
+    /// 各エージェントのボタンの位置(詳細を出す所)
+    @State private var places: [Agent: CGRect] = [:]
+    private static let space = "usage-meters"
 
     var body: some View {
         let slots = all.map { $0.slots(now) }, spare = UsageBar.spare(slots)
@@ -105,14 +108,25 @@ private struct UsageMeters: View {
             // それでも入らなければ、ゲージを省いて、名前の途中で切る(ウィンドウより広がって、ペインを動かさないように)
             row(UsageBar.kept(slots, drop: spare), narrow: true)
         }
+        // 詳細は、ボタンでなくここに付ける。省く数が変わると ViewThatFits がボタンを作り直し、ボタンに付けた詳細は閉じてしまう
+        .background {
+            ForEach(all, id: \.agent) { usage in
+                Color.clear.popover(isPresented: Binding(
+                    get: { open == usage.agent },
+                    set: { open = $0 ? usage.agent : open == usage.agent ? nil : open }
+                ), attachmentAnchor: .rect(.rect(places[usage.agent] ?? .zero)), arrowEdge: .top) {
+                    UsageDetail(usage: usage, paces: paces, now: now)
+                }
+            }
+        }
+        .coordinateSpace(.named(Self.space))
     }
 
     private func row(_ kept: [[Int]], narrow: Bool = false) -> some View {
         HStack(spacing: 14) {
             ForEach(Array(zip(all, kept)), id: \.0.agent) { usage, kept in
-                UsageMeter(usage: usage, kept: kept, paces: paces, now: now, narrow: narrow, open: Binding(
-                    get: { open == usage.agent },
-                    set: { open = $0 ? usage.agent : open == usage.agent ? nil : open }))
+                UsageMeter(usage: usage, kept: kept, paces: paces, now: now, narrow: narrow) { open = open == usage.agent ? nil : usage.agent }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.space)) }) { places[usage.agent] = $0 }
             }
         }
     }
@@ -126,16 +140,15 @@ private struct UsageMeter: View {
     let paces: [UsagePace]
     let now: Date
     let narrow: Bool
-    @Binding var open: Bool
+    let toggle: () -> Void
 
     var body: some View {
         let said = usage.spoken(paces, now)
-        Button { open.toggle() } label: { row.contentShape(Rectangle()) }
+        Button(action: toggle) { row.contentShape(Rectangle()) }
             .buttonStyle(.plain)
             .help("\(usage.name) \(said)\nクリックすると、リセットの時刻と、いつ取った数字かを出す")
             .accessibilityLabel("\(usage.name) の使用量")
             .accessibilityValue(said)
-            .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, paces: paces, now: now) }
     }
 
     private var row: some View {
@@ -527,8 +540,8 @@ extension SelfTest {
             if heights[1] <= heights[0] || heights[2] != heights[0] { log("SELFTEST BAD heights") }
             model.usage = [usage(.claude, [("5時間", 92, 80), ("週", 60, 5000), ("週(Fable)", 12, -5)], at: -40, why: "claude が時間内(30 秒)に答えない")]
         }
-        step(11) {
-            // Claude のメーターを、本物のクリックで押す
+        // Claude のメーターを、本物のクリックで押す
+        func click() {
             guard let w = main() else { return }
             let at = NSPoint(x: 40, y: 4 + StatusBarState.height / 2)
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -537,7 +550,9 @@ extension SelfTest {
                     .map { NSApp.postEvent($0, atStart: false) }
             }
         }
-        step(12) { shot("6-detail", NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") }) }
+        func popover() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") } }
+        step(11) { click() }
+        step(12) { shot("6-detail", popover()) }
         // ペース:余り気味・使いすぎ気味・始まったばかり
         func detail(_ u: AgentUsage, _ p: UsagePace) -> Data? { picture(UsageDetail(usage: u, paces: [p], now: Date())) }
         step(12.8) {
@@ -567,7 +582,26 @@ extension SelfTest {
                                          [a, b, UsagePace(agent: .codex, name: "5時間", startMs: ms(-220))])
         }
         step(13.4) { shot("7-pace", main()) }
-        step(13.8) {
+        // 詳細を開いたまま、省く利用枠の数が変わる
+        func stays(_ name: String, _ want: Bool) {
+            log("SELFTEST \((popover() != nil) == want ? "ok" : "BAD") \(name)")
+            // 詳細は、押したメーターのすぐ上に出る
+            guard want, let p = popover()?.frame, let w = main()?.frame else { return }
+            log("SELFTEST detail x=\(p.midX - w.minX) y=\(p.minY - w.minY)")
+            if !(18...400).contains(p.midX - w.minX) || !(0...40).contains(p.minY - w.minY) { log("SELFTEST BAD \(name) の位置") }
+        }
+        step(14) {
+            size(900)
+            model.queue = QueueCount(running: 0, waiting: 0)
+            model.usage = [usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1), usage(.codex, [("5時間", 50, 80), ("週", 18, 4000)], at: -1)]
+        }
+        step(15) { stays("detail-open", true); size(520) }
+        step(16) { stays("detail-stays-open-when-narrowed", true); shot("16-detail-narrow", main()); size(700) }
+        step(17) { stays("detail-stays-open-when-widened", true); model.queue = QueueCount(running: 1, waiting: 3) }
+        step(18) { stays("detail-stays-open-with-queue", true); click() }
+        step(19) { stays("detail-closes-on-second-click", false); click() }
+        step(20) { stays("detail-opens-again", true); click() }
+        step(21) {
             bar.set(kept, forKey: StatusBarState.key)
             log("SELFTEST done")
         }
