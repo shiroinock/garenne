@@ -92,8 +92,8 @@ fn codex_gets_its_skills_even_without_the_server() {
     std::io::Write::write_all(&mut c.stdin.take().unwrap(), br#"{"session_id":"t-1","source":"startup"}"#).unwrap();
     let o = c.wait_with_output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
-    // 届け出られなかったことは、失敗として伝える
-    assert!(out.contains("ask-human-to-choose") && !o.status.success(), "{o:?}");
+    // 会話は止めずに、届け出られなかったことを標準エラー出力に書く
+    assert!(out.contains("ask-human-to-choose") && o.status.success() && !o.stderr.is_empty(), "{o:?}");
 }
 
 #[test]
