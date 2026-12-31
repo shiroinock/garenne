@@ -331,7 +331,9 @@ worktree はみな、元のチェックアウトの `.git/config` を共用す�
 - **実行できるもの:** 名前を1つ付けたテスト、`cargo check`・`cargo clippy`・`cargo build`・`cargo test --no-run`、`nix build`。`nix build` は、パッケージの中でテストを動かすことがあっても止めない。
 - `nix develop -c`・`nix shell -c`・シェルのスクリプト・`garenne queue run` の中から呼んでも止まる。
 - **どうしても実行するとき:** `GARENNE_LOCAL_TESTS='<理由>'` を付ける(GitHub で動かせないときか、人がよいと言ったとき)。理由は記録に残る。
-- **止められないもの:** cargo を絶対パスで呼ぶ・`PATH` を作り直すシェル・`-c` を付けない `nix develop` の中・`nix-shell`。
+- 見るのは、いまいるフォルダのリポジトリ。`--manifest-path`・`-C`・`nix flake check <フォルダ>` で別の場所を指したときは、そのリポジトリ。
+- **止められないもの:** cargo を絶対パスで呼ぶ・`PATH` を作り直すシェル・`-c` を付けない `nix develop` の中・`nix-shell`・設定の無いフォルダで始めた `nix develop -c` の中で、`cd` で移ってから動かすもの。
+- macOS では、名前が `DYLD_` で始まる環境変数が、cargo と nix に届かない(シェルのラッパーを通すと、macOS が消すため。設定の無いリポジトリでも同じ)。要るときは、本物を絶対パスで呼ぶ。
 - 止めた(`refused`)・実行した(`ran`)・理由を付けて実行した(`excused`)コマンドを、`<データの置き場>/test-gate.jsonl` に残す。人のシェルのペインでは働かない。
 
 ### チケット

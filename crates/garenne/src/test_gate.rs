@@ -88,6 +88,22 @@ const CARGO_WITH_VALUE: &[&str] = &[
     "--test-threads",
     "--retries",
     "--partition",
+    "--run-ignored",
+    "--no-tests",
+    "--max-fail",
+    "--status-level",
+    "--final-status-level",
+    "--failure-output",
+    "--success-output",
+    "--message-format-version",
+    "--archive-file",
+    "--archive-format",
+    "--extract-to",
+    "--workspace-remap",
+    "--cargo-metadata",
+    "--binaries-metadata",
+    "--target-dir-remap",
+    "--tool-config-file",
     "-Z",
     "-C",
 ];
@@ -140,14 +156,15 @@ fn cargo(args: &[String]) -> Asked {
                 others |= ["--test", "--bin", "--example", "--bench"].contains(&key) || all.contains(&key);
                 names += ["--filter-expr", "--filterset"].contains(&key) as usize;
             }
-            _ => names += 1,
+            // 空の名前(スクリプトの空の変数など)は、全部のテストに当たる
+            a => names += !a.is_empty() as usize,
         }
     }
     while let Some(a) = it.next() {
         match a {
             a if HARNESS_WITH_VALUE.contains(&a) => _ = it.next(),
             a if a.starts_with('-') => {}
-            _ => names += 1,
+            a => names += !a.is_empty() as usize,
         }
     }
     match names {
@@ -175,12 +192,35 @@ fn guarded(dir: &Path) -> bool {
         big: Option<String>,
     }
     let Some(root) = dir.ancestors().find(|d| d.join(".git").exists()) else { return false };
-    let Ok(text) = std::fs::read_to_string(root.join(".garenne/tests.toml")) else { return false };
-    match toml::from_str::<Tests>(&text) {
-        Ok(t) => t.big.as_deref() == Some("github"),
-        // 書き損じて、黙って働かなくならないように
-        Err(_) => true,
+    let text = match std::fs::read_to_string(root.join(".garenne/tests.toml")) {
+        Ok(t) => t,
+        // 読めないか書き損じて、黙って働かなくならないように
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    toml::from_str::<Tests>(&text).map_or(true, |t| t.big.as_deref() == Some("github"))
+}
+
+/// 引数で指した、テストするリポジトリの中の場所(指していなければ無し)
+fn aimed(tool: &str, args: &[String]) -> Option<PathBuf> {
+    let own = args.split(|a| ["--", "-c", "--command"].contains(&a.as_str())).next().unwrap_or_default();
+    if tool == "cargo" {
+        let value = |k: &str| {
+            let at = own.iter().position(|a| a == k || a.strip_prefix(k).is_some_and(|r| r.starts_with('=')))?;
+            own[at].split_once('=').map(|(_, v)| v.to_string()).or_else(|| own.get(at + 1).cloned())
+        };
+        let dir = PathBuf::from(value("-C").unwrap_or_default());
+        return match value("--manifest-path") {
+            Some(m) => Some(dir.join(m).parent()?.to_path_buf()),
+            None => (!dir.as_os_str().is_empty()).then_some(dir),
+        };
     }
+    // nix の、フォルダを指す flake の場所(`path:/x`・`./x#name`)
+    let at = own.iter().position(|a| ["check", "develop", "shell"].contains(&a.as_str()))?;
+    own[at + 1..].iter().filter(|a| !a.starts_with('-') && a.contains(['/', '.'])).find_map(|a| {
+        let a = a.split(['#', '?']).next()?;
+        let dir = PathBuf::from(a.strip_prefix("path:").or(a.strip_prefix("git+file://")).unwrap_or(a));
+        dir.is_dir().then_some(dir)
+    })
 }
 
 /// `garenne test-gate <cargo か nix> <引数…>`。断るなら、わけを標準出力に書いて [`REFUSED`] で終わる。戻らない
@@ -192,7 +232,14 @@ pub fn gate(args: &[OsString], data: &Path) -> ! {
         Some("nix") => nix(&args),
         _ => std::process::exit(2),
     };
-    if asked == Asked::Other || !std::env::current_dir().is_ok_and(|d| guarded(&d)) {
+    if asked == Asked::Other {
+        std::process::exit(0);
+    }
+    let Ok(here) = std::env::current_dir() else { std::process::exit(0) };
+    let there = aimed(&tool.to_string_lossy(), &args).and_then(|d| here.join(d).canonicalize().ok());
+    // `nix develop <場所> -c …` の中のコマンドは、いまのフォルダで動く
+    let by_here = there.is_none() || asked == Asked::Inside;
+    if !(there.is_some_and(|d| guarded(&d)) || by_here && guarded(&here)) {
         std::process::exit(0);
     }
     if asked == Asked::Inside {
@@ -299,6 +346,8 @@ mod tests {
             ("test -p garenne --lib -- a b", Small),
             ("nextest run -E test(a)", Small),
             ("test --no-run", Other),
+            ("nextest run --run-ignored all --status-level fail", Big),
+            ("nextest run queue --run-ignored all", Small),
             ("nextest list", Other),
             ("build -p test", Other),
             ("run -- test", Other),
@@ -307,6 +356,8 @@ mod tests {
             let args: Vec<String> = line.split_whitespace().map(String::from).collect();
             assert_eq!(cargo(&args), want, "cargo {line}");
         }
+        let empty = ["test", "--test", "core", "--", ""].map(String::from);
+        assert_eq!(cargo(&empty), Big);
         for (line, want) in [
             ("flake check --print-build-logs", Big),
             ("--max-jobs 1 flake check", Big),
@@ -333,6 +384,25 @@ mod tests {
         for (text, want) in [("big = \"github\"", true), ("big = \"here\"", false), ("", false), ("big = ", true)] {
             std::fs::write(d.join(".garenne/tests.toml"), text).unwrap();
             assert_eq!(guarded(&d.join("a/b")), want, "{text}");
+        }
+        std::fs::write(d.join(".garenne/tests.toml"), b"\xff\xfeb\0").unwrap();
+        assert!(guarded(&d));
+        std::fs::remove_file(d.join(".garenne/tests.toml")).unwrap();
+        assert!(!guarded(&d));
+
+        let at = d.to_str().unwrap();
+        for (tool, line, want) in [
+            ("cargo", format!("test --manifest-path {at}/a/Cargo.toml"), Some("a")),
+            ("cargo", format!("-C {at} test --manifest-path=a/Cargo.toml"), Some("a")),
+            ("cargo", format!("test -- --manifest-path {at}/Cargo.toml"), None),
+            ("nix", format!("flake check {at}"), Some("")),
+            ("nix", format!("develop --max-jobs 1 path:{at}/a#x -c cargo test"), Some("a")),
+            ("nix", "flake check .#nothing-here/x github:a/b".into(), Some(".")),
+            ("nix", format!("develop -c ls {at}"), None),
+        ] {
+            let args: Vec<String> = line.split_whitespace().map(String::from).collect();
+            let want = want.map(|w| if w == "." { PathBuf::from(".") } else { d.join(w) });
+            assert_eq!(aimed(tool, &args), want, "{tool} {line}");
         }
         std::fs::remove_dir_all(&d).unwrap();
     }

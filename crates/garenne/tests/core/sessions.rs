@@ -59,17 +59,20 @@ fn core_starts_lists_and_stops_sessions() {
     let want: &[&str] = if cfg!(target_os = "macos") {
         &[
             ".garenne-gates",
+            "cargo",
             "codex",
             "garenne",
             "garenne-headless.cjs",
             "git",
+            "nix",
             "open",
             "osascript",
+            "test-gates",
             "xcodebuild",
             "xcrun",
         ]
     } else {
-        &[".garenne-gates", "codex", "garenne", "git"]
+        &[".garenne-gates", "cargo", "codex", "garenne", "git", "nix", "test-gates"]
     };
     assert_eq!(placed, want);
     // 作業フォルダは呼んだ人のフォルダ
