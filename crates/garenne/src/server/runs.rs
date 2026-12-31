@@ -80,7 +80,9 @@ async fn look_at(
     let (dir, name) = (PathBuf::from(&w.repo), w.file.clone());
     let (at, runs) = tokio::task::spawn_blocking(move || crate::github::scheduled_runs(&dir, &name)).await??;
     let was = seen.get(key).map_or(0, |l| l.at_ms);
-    let (over, next) = fresh(runs, seen.get(key), now);
+    let last = seen.get(key).filter(|l| l.repo == at.to_string());
+    let (over, mut next) = fresh(runs, last, now);
+    next.repo = at.to_string();
     let mut left: Vec<_> = over.into_iter().filter_map(|(r, how)| Some((r, how?))).collect();
     while !left.is_empty() {
         let (run, how) = left.remove(0);

@@ -8256,6 +8256,10 @@
                 },
                 "type": "array",
                 "uniqueItems": true
+              },
+              "repo": {
+                "default": "",
+                "type": "string"
               }
             },
             "required": [

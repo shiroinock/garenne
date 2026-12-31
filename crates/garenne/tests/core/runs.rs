@@ -67,4 +67,12 @@ fn a_failed_nightly_run_is_told_once() {
     morning();
     until(&l, "見ていない", || looked(5));
     assert_eq!(told().len(), 2);
+
+    // フォルダの origin が替わったら、番号を比べずに、いちばん新しい回から見る
+    git_in(&repo, &["remote", "set-url", "origin", "https://github.com/o/other.git"]);
+    runs(&[(3, "completed", "failure"), (4, "completed", "failure")]);
+    morning();
+    until(&l, "見ていない", || looked(4));
+    let all = told();
+    assert!(all.len() == 3 && all[2].contains("https://github.com/o/other/actions/runs/1004"), "{all:?}");
 }

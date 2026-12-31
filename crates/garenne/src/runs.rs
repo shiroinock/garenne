@@ -14,6 +14,9 @@ pub type Seen = BTreeMap<String, Looked>;
 /// 前に見たところ
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq, Eq, schemars::JsonSchema)]
 pub struct Looked {
+    /// どの GitHub のリポジトリの回か(`host/owner/name`)。フォルダの origin が替わったら、番号を比べない
+    #[serde(default)]
+    pub repo: String,
     /// 見た中で、いちばん新しい回の番号(回がまだ無ければ 0)
     pub number: u64,
     /// その回の、GitHub 全体での ID(数え直しても、前より大きくなる)
@@ -161,12 +164,8 @@ mod tests {
     }
 
     fn at(number: u64, open: &[u64]) -> Looked {
-        Looked {
-            number,
-            id: if number == 0 { 0 } else { number + 1000 },
-            open: open.iter().copied().collect(),
-            at_ms: 1,
-        }
+        let id = if number == 0 { 0 } else { number + 1000 };
+        Looked { number, id, open: open.iter().copied().collect(), at_ms: 1, ..Looked::default() }
     }
 
     /// 伝える回(番号と、どう終わったか)と、次に渡す様子
