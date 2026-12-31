@@ -197,6 +197,7 @@ struct MainView: View {
             .overlay(alignment: .bottom) { if !bar { DeskOverlay().padding(.bottom, model.error == nil ? 16 : 52) } }
             .overlay { OverviewOverlay(model: model) }
             .overlay { KanbanOverlay(model: model) }
+            .overlay { SlidesOverlay(model: model) }
             .overlay { AnswerOverlay(model: model) }
             .overlay { SwitcherOverlay(model: model) }
             .overlay { PaletteOverlay() }
@@ -242,6 +243,7 @@ struct MainView: View {
                 ToolbarItem(placement: .primaryAction) { if badge { OperatingBadge(model: model) } }
                 ToolbarItem(placement: .primaryAction) { SkillsBadge(text: room.skill == .text) }
                 ToolbarItem(placement: .primaryAction) { WaitingBadge(model: model) }
+                ToolbarItem(placement: .primaryAction) { SlidesBadge() }
                 ToolbarItem(placement: .primaryAction) { BoardBadge() }
                 ToolbarItem(placement: .primaryAction) { SwitcherButton() }
                 ToolbarItem(placement: .primaryAction) {

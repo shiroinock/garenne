@@ -70,6 +70,7 @@ enum Ask {
     },
     Board,
     Monitor,
+    Unread(Option<crate::since::MarkAct>),
     Queue(QueueAct, crate::queue::Which),
     Task(String),
     TaskFile {
@@ -211,6 +212,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
             ScreenOp::Monitor => Ask::Monitor,
+            ScreenOp::Unread => Ask::Unread(None),
+            ScreenOp::UnreadRead { keys } => Ask::Unread(Some(crate::since::MarkAct::Read { keys })),
+            ScreenOp::UnreadBack { keys } => Ask::Unread(Some(crate::since::MarkAct::Unread { keys })),
             ScreenOp::QueueFirst { job: id, queued_ms } => Ask::Queue(QueueAct::First, Which { id, queued_ms }),
             ScreenOp::QueueWithdraw { job: id, queued_ms } => Ask::Queue(QueueAct::Withdraw, Which { id, queued_ms }),
             ScreenOp::QueueStop { job: id, queued_ms } => Ask::Queue(QueueAct::Stop, Which { id, queued_ms }),
@@ -260,7 +264,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         tokio::spawn(async move {
             let _busy = busy;
             let (mut list, mut shown, mut page, mut path, mut phone) = (None, None, None, None, None);
-            let (mut seen, mut skills) = (None, None);
+            let (mut seen, mut unread, mut skills) = (None, None, None);
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -275,6 +279,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 }),
                 Ask::Monitor => monitor(&core).await.map(|m| {
                     seen = Some(Box::new(m));
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Unread(act) => slides(&core, act).await.map(|u| {
+                    unread = Some(Box::new(u));
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Queue(act, w) => {
@@ -326,6 +334,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     recent: list,
                     board: shown,
                     monitor: seen,
+                    unread,
                     task: page,
                     path,
                     phone,

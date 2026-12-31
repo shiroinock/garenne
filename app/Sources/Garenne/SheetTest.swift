@@ -100,6 +100,7 @@ enum SheetTest {
         // 重ねた画面の上では、その画面のキーが先に出て、閉じると、その画面にキーが戻る
         for (spot, show, shown, hide) in [
             (.answer, { AnswerState.shared.open() }, { AnswerState.shared.isOpen }, { AnswerState.shared.close() }),
+            (.slides, { SlidesState.shared.open() }, { SlidesState.shared.isOpen }, { SlidesState.shared.close() }),
             (.kanban, { KanbanState.shared.open() }, { KanbanState.shared.isOpen }, { KanbanState.shared.close() }),
             (.overview, { OverviewState.shared.open() }, { OverviewState.shared.isOpen }, { OverviewState.shared.close() }),
         ] as [(AppSpot, @MainActor () -> Void, @MainActor () -> Bool, @MainActor () -> Void)] {
@@ -107,6 +108,7 @@ enum SheetTest {
             await wait(1200)
             // 答えられるところまで選んでおく(後ろに ⌘↩ が届けば、送られる)
             if spot == .answer { AnswerState.shared.choose(1) }
+            if spot == .slides { SlidesState.shared.choose(1) }
             await wait(300)
             let had = window()?.firstResponder, picked = AnswerState.shared.picked, asks = SessionsModel.shared.asks.count
             await toggle()
@@ -125,7 +127,7 @@ enum SheetTest {
             check("back-to-\(spot)", !st.isOpen && shown() && had != nil && window()?.firstResponder === had)
             // 後ろの画面のキーで閉じると、一覧も閉じる
             await toggle()
-            spot == .answer ? AnswerState.shared.toggle() : spot == .kanban ? KanbanState.shared.toggle() : OverviewState.shared.toggle()
+            spot == .answer ? AnswerState.shared.toggle() : spot == .slides ? SlidesState.shared.toggle() : spot == .kanban ? KanbanState.shared.toggle() : OverviewState.shared.toggle()
             await wait(900)
             check("with-\(spot)", !st.isOpen && !shown())
             hide()
