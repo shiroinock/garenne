@@ -203,11 +203,7 @@ pub(crate) fn facts(raw: &[u8], copies: &mut crate::since::Copies) -> Vec<crate:
                 None => (Did::AskGone, one.lapsed.clone()),
             };
             let (thing, title) = (Thing::Ask(id.clone()), one.question.clone());
-            let within = match (&one.task, &one.ticket) {
-                (Some(t), _) => Within::Task(t.clone()),
-                (None, Some(t)) => Within::Ticket(t.clone()),
-                (None, None) => Within::Unknown,
-            };
+            let within = Within::of(one.task.clone(), one.ticket.clone());
             out.push(Fact { line, at_ms: l.at_ms, thing, did, title, note, within });
         }
     }

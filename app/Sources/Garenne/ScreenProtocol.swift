@@ -1320,12 +1320,13 @@ struct Slide: Codable, Equatable, Sendable {
     var ask: String?
     var id: String
     var items: [SlideItem]
+    /// どのリポジトリの、どの仕事(チケット)の話か。画面は、どの1枚でも、同じ所に出す
     var repo: String?
     var stand: Stand
-    /// どの仕事のものか(仕事に入れずに出すものにも付く)
+    /// どのタスクのものか
     var task: String?
-    var title: String
-    /// その仕事の題(`title` が仕事の題なら無し)
+    /// 仕事に入れずに出すものの題(仕事をまとめた1枚なら無し)
+    var title: String?
     var work: String?
 }
 

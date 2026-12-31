@@ -595,19 +595,25 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
-/// 記録から、チケットの出来事を読み出す([`crate::since`])。`repos` に、チケットごとのリポジトリの名前を足す
-pub(crate) fn facts(raw: &[u8], repos: &mut BTreeMap<String, String>) -> Vec<crate::since::Fact> {
+/// 記録から、チケットの出来事を読み出す([`crate::since`])。`works` に、チケットごとの題とリポジトリの名前を、
+/// `made` に、タスクごとの、そのために立てたチケットを足す
+pub(crate) fn facts(
+    raw: &[u8],
+    works: &mut BTreeMap<String, crate::since::Work>,
+    made: &mut BTreeMap<String, String>,
+) -> Vec<crate::since::Fact> {
     use crate::since::{Did, Fact, Thing, Within};
     let mut titles: BTreeMap<String, String> = BTreeMap::new();
     let mut states: BTreeMap<String, State> = BTreeMap::new();
     let mut out = Vec::new();
     for (line, l) in crate::since::rows::<Line>("tickets", raw, LINE_VERSION, &mut out) {
-        let mut within = Within::Unknown;
+        let mut within = Within::default();
         let (id, did, note) = match l.ev {
             Event::Created { ticket: t } => {
                 titles.insert(t.id.clone(), t.title);
                 states.insert(t.id.clone(), t.state);
-                repos.insert(t.id.clone(), crate::since::repo_name(&t.repo));
+                let repo = crate::since::repo_name(&t.repo);
+                works.insert(t.id.clone(), crate::since::Work { title: String::new(), repo });
                 (t.id, Did::TicketWritten, Some(t.state.label().to_string()))
             }
             Event::Edited { id, edit } => {
@@ -617,7 +623,12 @@ pub(crate) fn facts(raw: &[u8], repos: &mut BTreeMap<String, String>) -> Vec<cra
                 (id, Did::TicketEdited, None)
             }
             Event::Moved { id, moved } => {
-                within = moved.assignee.map_or(Within::Unknown, |a| Within::Task(a.task));
+                if let Some(a) = moved.assignee {
+                    if !a.added {
+                        made.insert(a.task.clone(), id.clone());
+                    }
+                    within.task = Some(a.task);
+                }
                 let why = moved.said.or(moved.why);
                 let was = states.insert(id.clone(), moved.to);
                 let did = match moved.to {
@@ -634,8 +645,14 @@ pub(crate) fn facts(raw: &[u8], repos: &mut BTreeMap<String, String>) -> Vec<cra
             // 並べ替え・短い名前・起こした数は、仕事の様子を変えない。候補への1回だけの移し替えは、そのときに知らせてある
             Event::Named { .. } | Event::Ordered { .. } | Event::Swept { .. } | Event::Woke { .. } => continue,
         };
+        within.ticket = Some(id.clone());
         let title = titles.get(&id).cloned().unwrap_or_default();
         out.push(Fact { line, at_ms: l.at_ms, thing: Thing::Ticket(id), did, title, note, within });
+    }
+    for (id, title) in titles {
+        if let Some(w) = works.get_mut(&id) {
+            w.title = title;
+        }
     }
     out
 }

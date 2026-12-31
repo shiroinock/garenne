@@ -57,9 +57,11 @@ extension SelfTest {
                 SlideItem(events: [ev(80, "開いた"), ev(50, "CI が通った"), ev(30, "マージされた")], id: "pr:45", label: "PR sample #45", stand: .done, title: "絞り込みを足す", url: url),
                 SlideItem(events: [ev(60, "人に聞いた"), ev(55, "答えた", "はじめは、全部を出す")], id: "ask:b", label: "質問", stand: .done, title: "絞り込みの、はじめの値"),
                 SlideItem(events: [ev(25, "開いた")], id: "pr:9", label: "PR other-repo #9", stand: .going, title: "共通の部分を、ほかのリポジトリに移す", url: url),
-            ], repo: "sample", stand: .going, task: "t-b", title: "検索を使いやすくする"),
-            Slide(id: "task:c", items: steps, repo: "sample", stand: .done, task: "t-c", title: "とても長い題の付いた仕事で、1行には収まらないので折り返して、下のものがその分だけ下がるもの"),
+            ], repo: "sample", stand: .going, task: "t-b", work: "検索を使いやすくする"),
+            Slide(id: "task:c", items: steps, repo: "sample", stand: .done, task: "t-c", work: "とても長い題の付いた仕事で、1行には収まらないので折り返して、下のものがその分だけ下がるもの"),
         ]
+        // どのリポジトリの、どの仕事の話かが、どの1枚にもある
+        check("work-named", deck.allSatisfy { $0.repo != nil && $0.work != nil })
         model.asks = [asked]
         st.open()
         st.show(Unread(count: 39, missing: "リリースと、クラウドに出した仕事は、本体に記録が無いので出ない", slides: deck, unknown: []))

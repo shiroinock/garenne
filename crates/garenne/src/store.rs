@@ -60,10 +60,9 @@ pub(crate) fn facts(to: &str, raw: &[u8], copies: &crate::since::Copies) -> Vec<
         if copies.contains(&n.body) || n.echo || n.wake {
             continue;
         }
-        let within = match (&n.ticket, &n.about) {
-            (None, Some(t)) => crate::since::Within::Task(t.clone()),
-            _ => Default::default(),
-        };
+        // チケットが分かれば、どのタスクのものかは、そのチケットから決まる
+        let about = n.about.clone().filter(|_| n.ticket.is_none());
+        let within = crate::since::Within::of(about, n.ticket.clone());
         let thing = match n.ticket {
             Some(t) => Thing::Ticket(t),
             None => Thing::Notice(format!("{to}/{}", n.seq)),

@@ -15,6 +15,7 @@ enum SlidesText {
     static let unread = "読んでいないに戻す", all = "残りも全部読んだ", undoAll = "全部読んだのを取り消す"
     static let toLead = "タスクリードのペインを開く", openPr = "PR を開く"
     static let none = "読んでいない出来事は無い", finished = "ここまで全部読んだ"
+    static let noRepo = "リポジトリの分からないもの", noWork = "チケットの無いもの"
     static let answered = "この質問は、もう答えを待っていない"
     static func more(_ n: Int) -> String { "読んでいるあいだに起きた \(n) 件を見る" }
     static func failed(_ e: String) -> String { "読んだことを記録できなかった(\(e))。次に開くと、また出る" }
@@ -361,22 +362,29 @@ private struct SlideCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            // どのリポジトリの、どの仕事の話か。どの1枚でも、同じ所に、同じ大きさで出す
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(slide.repo ?? SlidesText.noRepo, systemImage: "folder").foregroundStyle(.secondary).fixedSize()
+                Text("›").foregroundStyle(.secondary)
+                Text(slide.work ?? SlidesText.noWork).fontWeight(.bold).foregroundStyle(slide.work == nil ? .secondary : .primary)
+                    .lineLimit(2).textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .font(.title2)
             HStack(spacing: 8) {
-                Text(SlidesText.stand(slide.stand)).fontWeight(.bold).foregroundStyle(SlidesText.color(slide.stand))
-                if let r = slide.repo { Label(r, systemImage: "folder").foregroundStyle(.secondary) }
-                if ask == nil, let w = slide.work { Text(w).foregroundStyle(.secondary).lineLimit(1).help(w) }
+                Text(SlidesText.stand(slide.stand)).font(.title3.bold()).foregroundStyle(SlidesText.color(slide.stand))
                 Spacer(minLength: 0)
                 if state.done.contains(slide.id) { Button(SlidesText.unread) { state.putBack() }.fixedSize() }
                 if let s = lead { Button(SlidesText.toLead) { state.close(); model.show(s) }.fixedSize() }
             }
-            if ask == nil {
-                Text(slide.title).font(.largeTitle.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            if ask == nil, let t = slide.title, !t.isEmpty {
+                Text(t).font(.title.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if let ask { AskCard(model: model, ask: ask) } else if slide.ask != nil { Text(SlidesText.answered).foregroundStyle(.secondary) }
                     // 質問そのものを出していれば、「人に聞いた」だけの行は要らない
-                    ForEach(ask != nil && !state.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: $0.title == slide.title, detailed: state.detailed) }
+                    ForEach(ask != nil && !state.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: slide.title != nil, detailed: state.detailed) }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }

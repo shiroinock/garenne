@@ -156,9 +156,11 @@ fn turning_a_slide_marks_only_that_slide() {
     };
     // 答えを待っている質問が先。どのリポジトリのものかも分かる。見ただけでは減らない
     let first = ask(json!({"op": "unread"}));
-    let all = [format!("ask:{q}"), format!("ticket:{}", tickets[0]), format!("ticket:{}", tickets[1])];
+    let all = [format!("ask:{q}"), format!("job:{}", tickets[0]), format!("job:{}", tickets[1])];
     assert_eq!((ids(&first), &first["count"], &first["slides"][0]["ask"]), (all.to_vec(), &json!(3), &json!(q)));
-    assert_eq!(first["slides"][1]["repo"], repo.file_name().unwrap().to_str().unwrap());
+    // どの1枚にも、リポジトリと仕事の名前がある
+    let repo = repo.file_name().unwrap().to_str().unwrap();
+    assert_eq!((&first["slides"][1]["repo"], &first["slides"][1]["work"]), (&json!(repo), &json!("Alpha")));
     assert_eq!(ids(&ask(json!({"op": "unread"}))), all);
     // めくった1枚だけを読んだとする。飛ばしたものは残る
     let keys = |i: usize| json!([first["slides"][i]["items"][0]["events"][0]["key"]]);

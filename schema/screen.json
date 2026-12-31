@@ -2768,6 +2768,7 @@
           "type": "array"
         },
         "repo": {
+          "description": "どのリポジトリの、どの仕事(チケット)の話か。画面は、どの1枚でも、同じ所に出す",
           "type": [
             "string",
             "null"
@@ -2777,17 +2778,20 @@
           "$ref": "#/$defs/Stand"
         },
         "task": {
-          "description": "どの仕事のものか(仕事に入れずに出すものにも付く)",
+          "description": "どのタスクのものか",
           "type": [
             "string",
             "null"
           ]
         },
         "title": {
-          "type": "string"
+          "description": "仕事に入れずに出すものの題(仕事をまとめた1枚なら無し)",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "work": {
-          "description": "その仕事の題(`title` が仕事の題なら無し)",
           "type": [
             "string",
             "null"
@@ -2797,7 +2801,6 @@
       "required": [
         "id",
         "stand",
-        "title",
         "items"
       ],
       "type": "object"
