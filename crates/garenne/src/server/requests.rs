@@ -15,7 +15,7 @@ pub(super) async fn request_review(
     let who = caller(core, &from).await?;
     let t = super::tickets::task_for(core, &me, ticket.as_deref()).await?;
     let t = t.filter(|t| who.leads(t)).context(
-        "人にレビューを頼めるのは、タスクのリードだけ(ほかのセッションは、`garenne notify --up` でリードに頼む)",
+        "人にレビューを頼めるのは、タスクリードだけ(ほかのセッションは、`garenne notify --up` でタスクリードに頼む)",
     )?;
     // 流し終えたばかりの検査が記録されるのを、少し待つ
     let until = tokio::time::Instant::now() + Duration::from_secs(5);
