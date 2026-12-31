@@ -399,12 +399,12 @@ const SIM_OK: &str = "IOS_SIM_OK";
 
 /// 包みのフォルダの印(と、その中身)
 pub(crate) const GATES_MARK: &str = ".garenne-gates";
-const MARKED: &str = "# garenne が書く。エージェントの PATH の先頭に置く、包みのフォルダの印\n";
+pub(crate) const MARKED: &str = "# garenne が書く。エージェントの PATH の先頭に置く、包みのフォルダの印\n";
 
 /// Node に読ませるもの
 const SHIM: &str = "garenne-headless.cjs";
 
-/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(`codex` と `git` の包みのほかは、macOS だけ)
+/// エージェントの `PATH` の先頭のフォルダに、包みと、Node に読ませるものを置く(`codex`・`git`・`cargo`・`nix` の包みのほかは、macOS だけ)
 /// 包みは `garenne`(シェルの文。無ければ、同じフォルダのもの)を呼ぶ
 pub(crate) fn write_gates(data: &Path, dir: &Path, garenne: Option<&Path>) -> Result<()> {
     let exe = match garenne {
@@ -423,6 +423,7 @@ pub(crate) fn write_gates(data: &Path, dir: &Path, garenne: Option<&Path>) -> Re
     if let Some(git) = crate::git_gate::root(data).and_then(|r| crate::git_gate::script(&exe, &r)) {
         crate::wrap::write_if_changed(&dir.join("git"), &git, 0o755)?;
     }
+    crate::test_gate::write(dir, garenne)?;
     if !cfg!(target_os = "macos") {
         return Ok(());
     }

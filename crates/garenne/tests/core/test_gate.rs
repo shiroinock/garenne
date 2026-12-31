@@ -449,8 +449,8 @@ fn every_test_leaves_one_line() {
     }
 }
 
-/// 記録を書けないとき、包みのコマンドを知らない版の garenne に戻ったとき、garenne が無くなったときは、止めずに本物を
-/// 動かす(約束 9)
+/// 包みのコマンドを知らない版の garenne に戻ったとき、garenne が無くなったときは、止めずに本物を動かす。記録を書けない
+/// だけなら、止めるかどうかは変わらない(約束 9)
 #[test]
 fn a_broken_gate_does_not_stop_tests() {
     let g = Gate::new();
@@ -459,8 +459,10 @@ fn a_broken_gate_does_not_stop_tests() {
     let file = g.l.core.data().join("test-gate.jsonl");
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    for (line, real) in [("cargo test queue", "cargo"), ("cargo test", "cargo"), ("nix flake check", "nix")] {
-        g.passes(&g.repo, line, real, &words(line));
+    g.passes(&g.repo, "cargo test queue", "cargo", &words("cargo test queue"));
+    for line in ["cargo test", "nix flake check"] {
+        let r = g.run(line);
+        assert!(r.code != Some(0) && r.real.is_empty(), "`{line}`: {:?} {}", r.real, r.err);
     }
     std::fs::remove_dir(&file).unwrap();
     g.refuses("cargo test", "cargo test");

@@ -1,0 +1,3 @@
+# 大きいテスト(全体のテスト・複数の分野のテスト・nix flake check)を、どこで動かすか。
+# "github" なら、garenne のエージェントがこの Mac で始めようとしたときに、実行せずにエラーにする(README の「大きいテストは GitHub で」)。
+big = "github"

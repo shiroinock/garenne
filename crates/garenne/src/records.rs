@@ -74,6 +74,8 @@ const COUNTED: &[&str] = &[
     "windows.jsonl",
     "window-gates.jsonl",
     "codex-gates.jsonl",
+    // 大きいテストを断った・動かした記録
+    crate::test_gate::FILE,
     "stats.jsonl",
     // CLI と MCP からの呼び出し回数。権限や進め方の判定には使わない
     "calls.jsonl",

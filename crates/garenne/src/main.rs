@@ -1043,6 +1043,9 @@ fn main() {
     if argv.get(1).is_some_and(|a| a == "git-gate") {
         garenne::git_gate::gate(argv.get(2..).unwrap_or_default(), &data_dir());
     }
+    if argv.get(1).is_some_and(|a| a == "test-gate") {
+        garenne::test_gate::gate(argv.get(2..).unwrap_or_default(), &data_dir());
+    }
     if argv.get(1).is_some_and(|a| a == "codex-gate") {
         garenne::codex_gate::run(argv.get(2..).unwrap_or_default(), &data_dir());
     }

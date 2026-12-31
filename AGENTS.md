@@ -17,7 +17,7 @@ garenne で作業するエージェント(Claude Code・Codex など)への決�
 - レビューの直しは、まとめて1回で push する。
 - レビューの直しが済み、下書きの検査が緑で終わってから、下書きを外す(`gh pr ready <番号>`)。同じ head で全部の検査が流れる。push のすぐあとに外すと、全部の検査が始まらないことがある(GitHub が、外した知らせを落とす。#238 で起きた)。始まらなければ、下書きに戻して、もう一度外す。外したあとに直すことになったら、下書きに戻してから直す(`gh pr ready --undo <番号>`)。
 - 下書きのあいだの緑は、x86_64-linux だけのもの。マージできる状態と言うのは、下書きを外した head で全部が緑になってから。
-- 手元で、全部の試験を流し直さない。
+- この Mac で、大きいテスト(名前で1つに絞らない `cargo test`・`nix flake check`)を動かさない。始めようとすると、garenne がエラーにする(`.garenne/tests.toml`)。下書きの PR に push して、GitHub で動かす。
 
 ## macOS(aarch64-darwin)の確かめ
 
@@ -29,7 +29,7 @@ CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwi
 - CI の aarch64-darwin が使えないとき(runner が空かない、など)は、PR の head のコミットを未コミットの変更の無い状態にして、手元の Mac で次を流す。
 
   ```sh
-  nix flake check --print-build-logs
+  GARENNE_LOCAL_TESTS='CI の macOS が使えない' nix flake check --print-build-logs
   nix build --print-build-logs
   ```
 
