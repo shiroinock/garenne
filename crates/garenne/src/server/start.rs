@@ -45,7 +45,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     } else {
         role
     };
-    // 役(自動で窓口になるときも)が決まってから、モデルを指していなければ設定のものにし、枠を見て選び直す
+    // ロール(自動でメインエージェントになるときも)が決まってから、モデルを指していなければ設定のものにし、枠を見て選び直す
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
     let first = by_role(first, role)?;
     let ((agent, model, effort, why), rooms) = by_room(core, first.clone(), role, &choices).await?;
@@ -165,7 +165,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
                     return t.join(&t2, &id2, true);
                 }
                 if !t.get(&t2).is_some_and(|x| !x.closed && who.leads(x)) {
-                    bail!("呼び手が、もうタスク {t2} のリードでない");
+                    bail!("呼び手が、もうタスク {t2} のタスクリードでない");
                 }
                 t.join(&t2, &id2, false)
             })
@@ -289,7 +289,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         s.started(rec)?;
         // 付けられなくても、記録は残す(このあと、ふつうの道で付け直す)
         if lead_now && let Err(e) = s.set_role(&id_for_role, Some(session::Role::Lead)) {
-            eprintln!("garenne: タスクのリード {id_for_role} に、記録と一緒に役を付けられない: {e:#}");
+            eprintln!("garenne: タスクリード {id_for_role} に、記録と一緒に役を付けられない: {e:#}");
         }
         Ok(())
     })
@@ -430,7 +430,7 @@ async fn check_auth(
         let who = from.as_deref().unwrap_or("人");
         let body = format!("{why}\n(頼んだのは {who}、作業フォルダは {cwd})");
         if let Err(e) = core_notify(core, desk, crate::proto::Kind::Info, body).await {
-            eprintln!("garenne: 立てなかったことを窓口に知らせられない: {e:#}");
+            eprintln!("garenne: 立てなかったことをメインエージェントに知らせられない: {e:#}");
         }
     }
     bail!("{why}")

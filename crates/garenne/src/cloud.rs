@@ -193,7 +193,7 @@ pub fn decide(l: &Look) -> Result<Ran, Stay> {
         return stay(StayKind::Waiting, format!("先に済ませるものが残っている: {}", l.waiting.join("・")));
     }
     if t.returned {
-        return stay(StayKind::Returned, "人か窓口が手元に戻した".into());
+        return stay(StayKind::Returned, "人かメインエージェントが手元に戻した".into());
     }
     let need = |word: &str, value: &str| Need { word: word.into(), value: value.into() };
     let (kind, needs) = match (t.place, &l.public) {

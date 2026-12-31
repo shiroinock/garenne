@@ -910,10 +910,10 @@ impl StepCtx<'_> {
         let desk = holder_of(self.core, crate::session::Role::Desk)
             .await
             .ok()
-            .map(|d| (d, "窓口に伝えた。戻すかが決まるまで、流し直さない"));
+            .map(|d| (d, "メインエージェントに伝えた。戻すかが決まるまで、流し直さない"));
         let lead = contact_lead(self.core, self.t)
             .await
-            .map(|l| (l, "窓口に届かないので、リードに伝えた。人か窓口に伝え、戻すかが決まるまで、流し直さない"));
+            .map(|l| (l, "メインエージェントに届かないので、タスクリードに伝えた。人かメインエージェントに伝え、戻すかが決まるまで、流し直さない"));
         for (to, said) in desk.into_iter().chain(lead) {
             let kind = crate::proto::Kind::Report;
             match core_notify_as(self.core, crate::TASK_SENDER, to, kind, body.clone(), None).await {
@@ -921,7 +921,7 @@ impl StepCtx<'_> {
                 Err(e) => eprintln!("garenne: 共用の設定が変わったことを、伝えられない: {e:#}"),
             }
         }
-        format!("{why}(だれにも伝えられなかった。人か窓口に伝える)")
+        format!("{why}(だれにも伝えられなかった。人かメインエージェントに伝える)")
     }
 
     /// この変更の目的:ワークフローがどのチケットのものか指されていれば、その題と説明。分からなければ、始めたときと今の担当の
