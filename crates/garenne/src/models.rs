@@ -133,7 +133,7 @@ pub struct Outdated {
 }
 
 /// 設定 `all` に固定したモデルが、その系列の最新かを見る。CLI の一覧と比べ、一覧の無いものは `seen`(garenne の記録にある、
-/// 実際に使われたモデル)と比べる
+/// 実際に使われたモデル)と、設定に書いてあるほかのものと比べる。比べるものが無ければ、確かめられないと言う
 pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated {
     let mut out = Outdated::default();
     let mut lists: BTreeMap<&str, Vec<String>> = BTreeMap::new();
@@ -141,13 +141,18 @@ pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated 
         // 系列とバージョンを読めない ID は、比べられない
         let of = maker(a.agent);
         let Some((family, version)) = parts(of, &a.model) else { continue };
+        let listed = of.list(env).is_some();
         let ids = lists.entry(a.agent.name()).or_insert_with(|| match of.list(env) {
             Some(Ok(ids)) => ids,
             Some(Err(e)) => {
                 out.unknown.push(format!("固定した {} のモデルが最新かを、確かめられない: {e:#}", a.agent.name()));
                 Vec::new()
             }
-            None => seen.iter().filter(|(s, _)| *s == a.agent).map(|(_, id)| id.clone()).collect(),
+            None => {
+                let used = seen.iter().filter(|(s, _)| *s == a.agent).map(|(_, id)| id.clone());
+                used.chain(all.assignments().filter(|(_, b)| b.agent == a.agent).map(|(_, b)| b.model.clone()))
+                    .collect()
+            }
         });
         let best = newest(of, &family, ids.iter().map(String::as_str));
         if let Some(best) = best.filter(|b| parts(of, b).is_some_and(|(_, v)| v > version)) {
@@ -155,6 +160,12 @@ pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated 
                 "{at}: {} に固定してある。{family} には、もっと新しい {} がある(いつも最新にするなら \"{family}\" と書く)",
                 a.model,
                 bare(best)
+            )));
+        } else if !listed && !ids.iter().filter_map(|b| parts(of, b)).any(|(f, v)| f == family && v != version) {
+            out.unknown.push(crate::visible_line(&format!(
+                "{at}: 固定した {} が {family} の最新かを、確かめられない({} はモデルの一覧を出さず、garenne でほかの {family} を使った記録も無い)",
+                a.model,
+                a.agent.name()
             )));
         }
     }
@@ -240,7 +251,23 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         let seen =
             ["claude-opus-5-6[1m]", "claude-sonnet-5", "claude-fable-5-1"].map(|m| (Agent::Claude, m.to_string()));
         let got = outdated(&all, &at(&h), &seen);
-        assert!(got.unknown.is_empty());
+        // 同じバージョンしか使っていない sonnet は、最新か分からない
+        assert!(got.unknown.len() == 1 && got.unknown[0].contains("sonnet"), "{:?}", got.unknown);
+        // 一覧の無いものは、設定のほかの所に書いたものとも比べる。何も無ければ、最新だとは言わない
+        let text = |light: &str, heavy: &str| {
+            let one = |m: &str| format!("{{ agent = \"claude\", model = \"{m}\" }}");
+            let all = format!(
+                "default = \"p\"\n[profile.p]\nlight = {}\nstandard = {}\nheavy = {}\n",
+                one(light),
+                one("haiku"),
+                one(heavy)
+            );
+            outdated(&crate::profile::parse(&all).unwrap(), &|_| None, &[])
+        };
+        let both = text("claude-opus-4-1", "claude-opus-5-5");
+        assert!(both.found.len() == 1 && both.found[0].contains("新しい claude-opus-5-5"), "{:?}", both.found);
+        let alone = text("claude-opus-4-1", "fable");
+        assert!(alone.found.is_empty() && alone.unknown.len() == 1 && alone.unknown[0].contains("確かめられない"));
         assert_eq!(got.found.len(), 2, "{:?}", got.found);
         assert!(got.found.iter().any(|l| l.contains("gpt-6.9-sol") && l.contains("gpt-6.10-sol")));
         assert!(got.found.iter().any(|l| l.contains("claude-opus-5-5") && l.contains("新しい claude-opus-5-6 ")));

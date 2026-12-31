@@ -83,7 +83,11 @@ impl Pick {
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();
         let (model, effort) = (
-            of("モデル", model_text(self.model.as_deref(), self.ran.as_deref()).as_deref()),
+            // 指していなければ、CLI の既定(わけの「名指し」は、エージェントのこと)
+            of(
+                if self.model.is_none() { "既定のモデル" } else { "モデル" },
+                model_text(self.model.as_deref(), self.ran.as_deref()).as_deref(),
+            ),
             of("effort", self.effort.as_deref()),
         );
         let rooms = crate::split::text(&self.rooms);
