@@ -4,8 +4,8 @@
 scope=all
 while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in
-    # Generated setup guides and bundled skills are checked by Rust tests.
-    docs/setup/*|mods/skills/*) scope=all; break ;;
+    # Keep build and test inputs in flake.nix covered, even for new Markdown files.
+    crates/*|schema/*|licenses/*|scripts/*|spec/*|mods/*|app/*|ios/*|.github/*|.garenne/*|docs/setup/*) scope=all; break ;;
     *.md) scope=docs ;;
     *) scope=all; break ;;
   esac

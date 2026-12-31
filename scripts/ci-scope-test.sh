@@ -19,3 +19,8 @@ check all README.MD
 check all docs/setup/far.md
 check all README.md mods/skills/ask-permission/SKILL.md
 check all '"a.rs\nb.md"'
+check docs AGENTS.md CLAUDE.md docs/verify/unit-sort.md docs/setup-notes.md
+for dir in crates schema licenses scripts spec mods app ios .github .garenne docs/setup; do
+  check all README.md "$dir/nested/input.md"
+done
+check all spec/README.md

@@ -67,12 +67,18 @@ jobs:
   # PR cannot be merged until they have run.
   nix:
     needs: scope
+    # Never skip a required job because scope failed. Keep cancellation
+    # visible even if it happens before the matrix is expanded.
+    if: always()
+    env:
+      DOCS_ONLY: ${{ needs.scope.result == 'success' && needs.scope.outputs.changes == 'docs' }}
     name: nix(${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(github.event.pull_request.draft && needs.scope.outputs.changes != 'docs'
+          ${{ fromJSON(github.event.pull_request.draft
+          && (needs.scope.result != 'success' || needs.scope.outputs.changes != 'docs')
           && '[{"system":"x86_64-linux","runner":"ubuntu-24.04"}]'
           || '[{"system":"x86_64-linux","runner":"ubuntu-24.04"},
           {"system":"aarch64-linux","runner":"ubuntu-24.04-arm"},
@@ -88,12 +94,17 @@ jobs:
         if: matrix.system == 'x86_64-linux'
         run: sh scripts/ci-scope-test.sh
 
+      - name: Record that tests were not run
+        if: env.DOCS_ONLY == 'true'
+        run: |
+          echo 'garenne-ci-scope: docs'
+
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
-        if: needs.scope.outputs.changes != 'docs'
+        if: env.DOCS_ONLY != 'true'
 
       - name: Key
         id: key
-        if: needs.scope.outputs.changes != 'docs' && github.event_name != 'schedule'
+        if: env.DOCS_ONLY != 'true' && github.event_name != 'schedule'
         env:
           SYSTEM: ${{ matrix.system }}
         run: scripts/ci-cache.sh key "$SYSTEM" >> "$GITHUB_OUTPUT"
@@ -101,7 +112,7 @@ jobs:
       # Exact key only: no restore-keys, so parts made from other inputs are never picked up.
       - name: Read the cache
         id: cache
-        if: needs.scope.outputs.changes != 'docs' && github.event_name != 'schedule'
+        if: env.DOCS_ONLY != 'true' && github.event_name != 'schedule'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/garenne-nix-cache
@@ -109,7 +120,7 @@ jobs:
 
       # Nix takes a part from the cache only if it carries our signature (.github/nix-cache.pub).
       - name: nix flake check
-        if: needs.scope.outputs.changes != 'docs'
+        if: env.DOCS_ONLY != 'true'
         env:
           HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
@@ -120,8 +131,12 @@ jobs:
           nix flake check --print-build-logs ${args[@]+"${args[@]}"}
 
       - name: nix build
-        if: needs.scope.outputs.changes != 'docs'
+        if: env.DOCS_ONLY != 'true'
         run: nix build --print-build-logs
+
+      - name: Fail if the workflow was cancelled
+        if: cancelled()
+        run: exit 1
 
   # Compiles the macOS app and the iPhone app, so type errors show up without building on a Mac at hand.
   # GhosttyKit is headers only here, so the linker is told to leave its symbols undefined. The app built here cannot run.
@@ -131,10 +146,11 @@ jobs:
     needs: scope
     # The short run must not leave a skipped check of the same name: seen last, it would hide a failure in the full run.
     name: ${{ github.event.pull_request.draft && 'apps(not in drafts)' || 'apps(mac, iphone)' }}
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: xcode-27
     timeout-minutes: 40
     env:
+      DOCS_ONLY: ${{ needs.scope.result == 'success' && needs.scope.outputs.changes == 'docs' }}
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       GARENNE_XCODE: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
@@ -143,12 +159,12 @@ jobs:
           persist-credentials: false
 
       - name: GhosttyKit headers
-        if: needs.scope.outputs.changes != 'docs'
+        if: env.DOCS_ONLY != 'true'
         run: scripts/ghosttykit.sh headers
 
       # Both configurations: some code is only in one of them (trials in debug, the app people use in release).
       - name: Compile the macOS app
-        if: needs.scope.outputs.changes != 'docs'
+        if: env.DOCS_ONLY != 'true'
         run: |
           for conf in debug release; do
             swift build -c "$conf" --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
@@ -156,9 +172,9 @@ jobs:
 
       # The trial app must stay silent and behind the desktop. These run in a sandbox without the sound server.
       - name: Test the macOS app
-        if: needs.scope.outputs.changes != 'docs'
+        if: env.DOCS_ONLY != 'true'
         run: swift test --package-path app -Xlinker -undefined -Xlinker dynamic_lookup
 
       - name: Check the iPhone app
-        if: ${{ !cancelled() && needs.scope.outputs.changes != 'docs' }}
+        if: ${{ !cancelled() && env.DOCS_ONLY != 'true' }}
         run: scripts/ios.sh check
