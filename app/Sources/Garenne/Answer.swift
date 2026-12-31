@@ -1,8 +1,9 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
-// 答えるモード:人を待っているものを、窓いっぱいに重ねた3列(一覧・質問・それを書いたリードのターミナル)で片付ける。⌘⇧A で開き、
-// もう一度押すと、元のペインに戻る。狭い窓では、ターミナルから先に畳む。
+// 答えるモード:人を待っているものを、窓いっぱいに重ねて片付ける。左に一覧、右に選んだ質問を出し、聞き直すときだけ、
+// 質問の右に、それを書いたセッションのターミナルを足す。⌘⇧A で開き、もう一度押すと、元のペインに戻る。
 
 /// 答えるモードで見せる言葉(ほかのところに直に書かない)
 enum AnswerText {
@@ -65,9 +66,10 @@ final class AnswerState: ObservableObject {
     @Published private(set) var pending: Pending?
     /// 質問の右に、ターミナルを出しているか。答えるときは質問に集中できるように、聞き直すときだけ出す。
     /// 3列は入らない幅では、一覧の代わりに出す
-    @Published private(set) var talking = false { didSet { if !talking { itself = false } } }
-    /// ターミナルで待っているものを選んだので、自分で出したか(質問に移ったら、閉じる)
-    private var itself = false
+    var talking: Bool { terminal.isOpen }
+    @Published private var terminal = TerminalColumn()
+    /// 開いたばかりで、まだ幅が分からないか
+    private var unsized = false
     /// 1列しか出せない幅か(ターミナルを出すと、質問が見えない)
     var narrow = false
     /// どの列にいるか(いつも1つだけ。枠で見せる)
@@ -77,23 +79,20 @@ final class AnswerState: ObservableObject {
     @Published private(set) var column = Column.question
     @Published private(set) var spot = Spot.choice(0)
     /// 一覧と質問とターミナルを、3列とも出せる幅か
-    var wide = false { didSet { if isOpen, wide != oldValue { follow() } } }
+    var wide = false { didSet { if unsized { follow() } } }
     /// 質問の左の端(ターミナルを出しても動かないことを、画面テストで見る)
     var left: CGFloat = 0
     /// 一覧が見えているか
     var listShown: Bool { wide || (!narrow && !talking) }
-    /// ターミナルで承認などを待っているものを選んだら、見るものがターミナルなので、広ければ右に出す(聞き直した回数には数えない)。
-    /// 承認が済んでも、ほかのものを選ぶまでは出しておく
+    /// 選んだものに合わせて、ターミナルを出すか閉じる
     private func follow() {
-        let wants = wide && shown == nil && model.waiting.contains { $0.id == picked }
-        if wants, !talking { (talking, itself) = (true, true) } else if !wants, itself, column != .terminal { talking = false }
+        unsized = false
+        terminal.pick(waits: shown == nil && model.waiting.contains { $0.id == picked }, wide: wide)
     }
     /// ターミナルを出す。閉じていたのを出したときだけ、聞き直した回数に数える。いつも出しておくほうがよいかを、答えた回数(answer)と
     /// 比べて決める。打った中身は残さない
     private func openTalk() {
-        guard !talking else { return }
-        talking = true
-        ViewerLog.write("ask-lead", to: "answer.jsonl", [:])
+        if terminal.ask() { ViewerLog.write("ask-lead", to: "answer.jsonl", [:]) }
     }
     /// キーを受けているのがターミナルか
     var typing: Bool { column == .terminal }
@@ -182,12 +181,13 @@ final class AnswerState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             KanbanState.shared.close()
-            (isOpen, talking, column, opened) = (true, false, .question, Date())
+            (isOpen, terminal, column, opened) = (true, TerminalColumn(), .question, Date())
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()
             SwitcherState.releaseKeys()
             ViewerLog.write("open", to: "answer.jsonl", ["asks": mine.count, "chosen": id != nil])
             pick(id.flatMap(has) ?? order.first)
+            unsized = true
         } else if let id = id.flatMap(has) {
             // 答えたばかりのものを開き直したら、まだ送っていない答えを取り消す(前の答えが先に届かないように)
             if id == pending?.ask.id { undo() } else { pick(id) }
@@ -200,7 +200,7 @@ final class AnswerState: ObservableObject {
     func close() {
         guard isOpen else { return }
         flush()
-        (isOpen, talking, column) = (false, false, .question)
+        (isOpen, terminal, column) = (false, TerminalColumn(), .question)
         PicturePick.shared.clear()
         ViewerLog.write("close", to: "answer.jsonl", began: opened, ["left": mine.count])
         TerminalStore.shared.giveBack()
@@ -366,7 +366,7 @@ final class AnswerState: ObservableObject {
     func fit() { if column == .list, !listShown { column = .question } }
 
     /// 1列しか出せない幅になったら、いた列を見せる(質問にいるのに、ターミナルだけが見えないように)
-    func narrowed() { if narrow, column != .terminal, moved == moves { talking = false } }
+    func narrowed() { if narrow, column != .terminal, moved == moves { terminal.close() } }
 
     func toList() {
         SwitcherState.closeSearch()
@@ -565,7 +565,7 @@ final class AnswerState: ObservableObject {
         case .terminal: toQuestion()
         // ターミナルを出したまま質問や一覧に移っていたら、まずターミナルを閉じる
         case .question: if talking || !listShown { toQuestion() } else { toList() }
-        case .list: talking = false
+        case .list: terminal.close()
         }
     }
 
@@ -573,7 +573,7 @@ final class AnswerState: ObservableObject {
     func toQuestion(keepTalking: Bool = false) {
         SwitcherState.closeSearch()
         // 見えない質問を、キーで動かさないように
-        if !keepTalking || narrow { talking = false }
+        if !keepTalking || narrow { terminal.close() }
         moved = moves
         column = .question
         if spot == .text || spot == .note { spot = home }
