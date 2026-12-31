@@ -171,7 +171,8 @@ extension SelfTest {
         func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
                                                              context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
-            if !flags.contains(.command) || !w.performKeyEquivalent(with: e) { w.sendEvent(e) }
+            // アプリの入り口から送る(手前に重なったものと、変換の途中かを、いまのイベントで見るので)
+            NSApp.postEvent(e, atStart: false)
         }
         func controls() -> [NSControl] {
             func all(_ v: NSView) -> [NSControl] { ((v as? NSControl).map { [$0] } ?? []) + v.subviews.flatMap(all) }
@@ -264,9 +265,41 @@ extension SelfTest {
             await rest(0.5)
             check("number-picks", model.drafts[next.id]?.choice == next.choices[1].key && model.asks.contains { $0.id == next.id })
             shot("6-keys")
+            key("0", 29)
+            let unfolded = st.unfolded == next.id
+            // 手前にパレットが重なっているあいだは、後ろの質問に答えない
+            PaletteState.shared.open()
+            await rest(0.6)
+            key("\r", 36, .command)
+            await rest(1)
+            check("not-behind-the-palette", st.isOpen && model.asks.contains { $0.id == next.id } && model.drafts[next.id]?.sending != true)
+            PaletteState.shared.close()
+            await rest(0.5)
+            // 文の要るものを番号で選ぶと、そのまま書ける
+            key("\(next.choices.count)", 20)
+            await rest(0.6)
+            check("text-choice-moves-to-the-field", window()?.firstResponder is NSTextView && model.drafts[next.id]?.choice == AskDraft.other)
+            window()?.makeFirstResponder(nil)
+            await rest(0.4)
+            key("2", 19)
+            await rest(0.4)
+            check("back-to-numbers", unfolded && model.drafts[next.id]?.choice == next.choices[1].key)
+            // 変換の途中では送らない
+            if await click(note()), let t = window()?.firstResponder as? NSTextView {
+                t.setMarkedText("いそぎ", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                key("\r", 36, .command)
+                await rest(0.8)
+                check("not-while-composing", model.asks.contains { $0.id == next.id } && model.drafts[next.id]?.sending != true)
+                t.unmarkText()
+            } else { check("note-focus", false) }
+            await rest(0.4)
             key("\r", 36, .command)
             for _ in 0..<50 where model.asks.contains(where: { $0.id == next.id }) { await rest(0.1) }
             check("cmd-return-answers", model.answered.first?.ask == next.id && model.answered.first?.key == next.choices[1].key)
+            // 「くわしく」を開いたまま閉じても、次に開いたときは閉じている
+            let left = st.unfolded == next.id
+            st.close()
+            check("unfolded-is-forgotten", left && st.unfolded == nil)
         } else { check("next-question", false) }
         log("SELFTEST done")
     }

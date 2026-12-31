@@ -60,8 +60,10 @@ extension Slide {
     /// 読めなかった記録・出せないもの
     @Published private(set) var unknown: [String] = []
     @Published private(set) var missing = ""
-    /// 質問の「くわしく」を開いているか(めくると閉じる)
-    @Published var unfolded = false
+    /// 「くわしく」を開いている質問(めくると閉じる)
+    @Published var unfolded: String?
+    /// 質問ごとの、ここで答えたものと、書く欄(聞き直されたら、前の答えは消える)
+    private(set) var memories: [String: AskMemory] = [:]
     /// 番号で選ぶたびに増える。選んだ所が見えるまで送る
     @Published private(set) var chosen = 0
     /// 中身を上下に送る頼み
@@ -125,6 +127,7 @@ extension Slide {
     func close() {
         guard isOpen else { return }
         isOpen = false
+        unfolded = nil
         turn += 1
         PicturePick.shared.clear()
         Workspace.shared.refocus()
@@ -140,7 +143,7 @@ extension Slide {
         guard !held else { return }
         turn += 1
         let mine = turn
-        (loading, error, deck, run) = (true, nil, [], SlideDeck())
+        (loading, error, deck, run, unfolded) = (true, nil, [], SlideDeck(), nil)
         Task {
             // 前の回にめくった分を送り終えてから読む(読んだばかりの1枚が、また出ないように)
             await sending?.value
@@ -160,6 +163,7 @@ extension Slide {
     func show(_ u: Unread) {
         (deck, count, unknown, missing) = (u.slides, Int(u.count), u.unknown, u.missing)
         run = SlideDeck(deck.map { .init(id: $0.id, keys: $0.keys) })
+        memories = Dictionary(deck.compactMap(\.ask).map { ($0, AskMemory($0, .shared)) }) { a, _ in a }
     }
 
     // MARK: めくる
@@ -167,14 +171,20 @@ extension Slide {
     func next(held: Bool = false) {
         let at = run.at
         send(run.next(held: held))
-        if run.at != at { unfolded = false }
+        if run.at != at { unfolded = nil }
     }
     func previous() {
         run.previous()
-        unfolded = false
+        unfolded = nil
     }
-    func readAll() { send(run.readAll()) }
-    func undoAll() { send(run.undoAll()) }
+    func readAll() {
+        send(run.readAll())
+        unfolded = nil
+    }
+    func undoAll() {
+        send(run.undoAll())
+        unfolded = nil
+    }
     func putBack() { send(run.putBack()) }
 
     private func send(_ m: SlideDeck.Mark?) {
@@ -205,8 +215,19 @@ extension Slide {
     func choose(_ n: Int) {
         let model = SessionsModel.shared
         guard let a = model.asks.first(where: { $0.id == slide?.ask }), a.choices.indices.contains(n - 1), model.drafts[a.id]?.sending != true else { return }
-        model.drafts[a.id, default: AskDraft()].choice = a.choices[n - 1].key
+        let c = a.choices[n - 1]
+        model.drafts[a.id, default: AskDraft()].choice = c.key
+        // 文の要るものは、そのまま書けるように
+        if let m = memories[a.id], c.text != nil {
+            m.field = c.key == AskDraft.other ? .note : .text
+            m.writes += 1
+        }
         chosen += 1
+    }
+    /// 見ている1枚の質問の「くわしく」を、開く・閉じる
+    func toggleUnfolded() {
+        guard let id = slide?.ask else { return }
+        unfolded = unfolded == id ? nil : id
     }
     func toggleDetail() { run.toggleDetail() }
 
@@ -337,8 +358,9 @@ private struct SlideCard: View {
     /// 答えを待っている質問(答えたら、本体の一覧から消える)
     private var ask: Ask? { slide.ask.flatMap { id in model.asks.first { $0.id == id } } }
     /// 質問の1枚で、もう答えていれば、その答え
-    private var past: AnsweredAsk? { ask == nil ? slide.ask.flatMap { id in model.answered.first { $0.ask == id } } : nil }
-    private var asking: SlideAsk { .of(asks: slide.ask != nil, listed: ask != nil, linked: model.linked) }
+    private var past: AnsweredAsk? { ask == nil ? slide.ask.flatMap { state.memories[$0]?.answered } : nil }
+    /// 自分で答えたものは、つながりが切れても、答えたと分かっている
+    private var asking: SlideAsk { past != nil ? .gone : .of(asks: slide.ask != nil, listed: ask != nil, linked: model.linked) }
     private var lead: SessionView? {
         slide.task.flatMap { t in model.tasks.first { $0.id == t }?.lead }.flatMap { id in model.sessions.first { $0.id == id } }
     }
@@ -370,7 +392,8 @@ private struct SlideCard: View {
             ScrollViewReader { proxy in ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     switch asking {
-                    case .open: if let ask { AskCard(model: model, ask: ask, large: true, unfolded: $state.unfolded) }
+                    case .open: if let ask { AskCard(model: model, ask: ask, memory: state.memories[ask.id], writes: state.memories[ask.id]?.writes ?? 0, large: true,
+                                                             unfolded: Binding(get: { state.unfolded == ask.id }, set: { state.unfolded = $0 ? ask.id : nil })) }
                     case .gone:
                         if let past {
                             // 答える前と同じ所に、同じ大きさで残す
@@ -549,7 +572,7 @@ private struct SlidesKeys: NSViewRepresentable {
             case .down: state.down()
             case .up: state.up()
             case .choose(let n): state.choose(n)
-            case .detail: state.unfolded.toggle()
+            case .detail: state.toggleUnfolded()
             case .escape: state.escape()
             }
             return true
