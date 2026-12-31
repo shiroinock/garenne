@@ -444,17 +444,17 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     while unsafe { libc::kill(head, 0) } == 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
-    if unsafe { libc::kill(head, 0) } == 0 {
+    let held = unsafe { libc::kill(head, 0) } == 0;
+    // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
+    l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
+    let again = |f: &serde_json::Value| f["status"]["state"] == "running" && f["status"]["run"] == 3;
+    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" || again(f));
+    if again(&g) {
         // 番号が残っているあいだは使い回されないので、同じグループの子も、流したものだと確かめられる。止めて、聞かずにやり直す
-        l.restart();
-        wait_flow(&l, &id, |f| f["status"]["state"] == "running" && f["status"]["run"] == 3);
-        assert!(!alive(child) && !alive(marked));
+        assert!(held && !alive(child) && !alive(marked), "{g}");
         ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
         return;
     }
-    // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
-    l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
-    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
     let reason = g["status"]["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
     wait_dead(marked);
