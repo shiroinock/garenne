@@ -50,6 +50,7 @@ scripts/verify.sh app <置き場> asks 16
 | `pictures` | 質問の説明に書かれた画像(その場に並ぶ・横のペインのビューワーで開く) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、メインエージェントから `$GARENNE_BIN ask … --background -` で、画像の絶対パスを続けて2つ以上説明に書いて送っておく |
 | `phone` | スマホの口の窓(メニューから開く・入れる・番号と QR・切る) | `SELFTEST done`。`SELFTEST BAD` が無い。先に `scripts/verify.sh phone <置き場>` を流し、口を入れていない置き場で流す。`SELFTEST phone` の行の番号で15秒のうちに登録すると(本体の手順の「スマホの口」)、番号がしまわれて端末が並ぶところ(`3-device`)も撮る |
 | `phone-operate` | 端末に操作を許すボタンと、「操作中」の印・その一覧の見た目 | `SELFTEST done`。`SELFTEST BAD` が無い。様子は作ったもので、本体には何も頼まない(許さない)。絵の `1-devices`〜`5-narrow` を目で見る。確かめの札は、出すと人の画面に重なるので撮らない |
+| `skills` | インストールの画面(メニューから開く・インストール・渡せないとき・外す)と、することがあるときだけ出るツールバーのボタン | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもの(`1-toolbar`〜`5-broken`)で、文が切れず、`4-toolbar-quiet` にボタンが無い |
 | `notify` | 答えを待っているときの通知(本物は出さず、出すはずの文を記録に出す)と、押したときに開くところ | `SELFTEST done`。`SELFTEST BAD` が無い。`SELFTEST notify` の行に、背景・コマンド・ID が入っていない。撮ったもので、答えるモードが開き、いちばん下の質問が選ばれている |
 | `zoom` | ワークスペースの一覧のズーム(遅くした動きを途中で撮る) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-before` と `0-start` がぴったり重なる。`frames` は、動くあいだの描き直しの間 |
 | `zoomback` | 一覧から戻るときのチラつき(ふつうの速さで閉じて、出たコマを全部録る) | `SELFTEST done`。`SELFTEST BAD` が無い。`dip` は広がり終わりに暗くなった量、`left` は重なったあとに残った差。秒は 180。先に、本体の手順の 3 のように、メインエージェントに知らせを送っておく(読まない)。ロック中は流せない |
@@ -59,6 +60,8 @@ scripts/verify.sh app <置き場> asks 16
 | `quote` | 選んだ文の引用(ターミナル・ビューワー・マウスを受けるプログラムの中。質問の文は `answer` で見る)と、断るとき | `SELFTEST done` で、`BAD` が無い。先に、置き場の `bin/claude` を `bin/claude.old` に変え、`scripts/verify-agent.py` を `bin/claude` に置いてから、実装の役のセッションを立て、人への質問を1つ送っておく(`$GARENNE_BIN ask`)。入った文は、置き場の `got-*.bin` に残る(`ESC[200~` と `ESC[201~` の間にあり、外に改行が無いこと)。クリップボードは、試しだけのものを使う(人のものは変わらない) |
 | `status` | 下のステータスバー(使用量の色・ペース・古い・不明・狭い窓・消したとき・押したとき・詳細を開いたまま幅が変わったとき) | `SELFTEST done`。`SELFTEST BAD` が無い。バーのゲージの色は、裏でも見える。クリックして出る詳細のゲージは、前に出して流さないと灰色になる |
 | `monitor` | リソースモニター(右下の印。本体から届いたもの・混んでいる・跳ねたところ・止める確かめ・断られたとき・空いている・記録が無い) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-real` は本体が集めたもの、ほかは作りもの |
+| `slides` | 読んでいない出来事の紙芝居(⌘⇧U。めくる・戻す・記録を出す・全部読む・終わり・狭い窓・ほかの全面の画面と入れ替わる) | `SELFTEST done`。`SELFTEST BAD` が無い。`0-real` は本体から届いたもの、ほかは作りもの(本体には何も頼まない)。秒は 60 |
+| `slides-answer` | 紙芝居の1枚の上で、質問に答える(効果とくわしくの見え方・ひとことを書いているあいだの →・マウスで選んで答える・答えたあとの1枚) | `SELFTEST done`。`SELFTEST BAD` が無い。用意は `answer` と同じ。秒は 60 |
 | `answer` | 答えるモード(⌘⇧A)の、いる列と場所の枠・キーだけで選ぶ(`k1`〜`k5` と `2-undo` が、その連続の絵)・答える・取り消す・あとで・ターミナルとの行き来・狭い窓 | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh answer <置き場>` を流す。秒は 130。入った引用と画像の場所は、置き場の `got-*.bin` に残る(画像は1枚ずつ、別の貼り付けになる)。`borrow` と `close` は、ペインに出ているターミナルを借りて、閉じたら返すか |
 | `answer-out` | 答えるモードから、質問をペイン(⌘D)と新しいワークスペース(⌘N)に移す(ターミナルのつなぎと書きかけが、そのまま移る)・質問のペインで選んで答える | `SELFTEST done`。`SELFTEST BAD` が無い。用意は `answer` と同じ。秒は 80 |
 | `kanban-speed` | 看板の速さ(開く・閉じる・閉じているあいだに1件やほかのことが変わる・列を送る・1件が変わる・ほかのことが変わる・詳細への行き来) | `SELFTEST done`。`SELFTEST BAD` が無い。先に、新しい置き場で `scripts/verify.sh many <置き場>` を流す。秒は 150。人のアプリに近い速さで測れるように、`swift build --package-path app -c release -Xswiftc -DDEBUG --scratch-path app/.build/speed` で作り、`GARENNE_SELFTEST_APP=app/.build/speed/release/Garenne` を付け、`garenne queue run --alone --` に通す。`blocked` は主スレッドのいちばん長いふさがり、`late` は落ちたコマ、`cards` は描いた札の数。時間は Mac の負荷で大きく変わるので、直す前と後を同じときに交互に3回ずつ流して比べる。直す前の版には、比べたいファイルだけを前に戻し、札を数える行(`SelfTest.kanbanCards`)を残したものを使う。`kanban-loop` は開け閉めだけを繰り返し、記録に出る `pid` を `sample` で見る |
