@@ -764,7 +764,7 @@ async fn tell_unused(core: &Arc<Core>, u: crate::setup::Unused) {
          のちに使うので残すなら、`garenne setup keep {id} \"<人のわけ>\"` で書いておく(また使い始めたら、自分で外れる)。"
     );
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body).await {
-        eprintln!("garenne: 使っていない設定を窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 使っていない設定をメインエージェントに知らせられない: {e:#}");
         return;
     }
     let data = core.data_dir.clone();
@@ -782,7 +782,7 @@ async fn tell_stop(core: &Arc<Core>) -> bool {
                 通れば、通知は自分で始め直す。";
     // 窓口に動いてほしいので、起きる種類で送る
     if let Err(e) = core_notify(core, desk, crate::proto::Kind::Report, body.into()).await {
-        eprintln!("garenne: 通知を止めたことを窓口に知らせられない: {e:#}");
+        eprintln!("garenne: 通知を止めたことをメインエージェントに知らせられない: {e:#}");
         return false;
     }
     let data = core.data_dir.clone();
@@ -924,7 +924,7 @@ async fn pick_from_phone(
         }
         let seen = Some(crate::ticket::State::Candidate);
         let act = crate::ticket::TicketAct::Pick { id: ticket.clone(), said: None, seen };
-        let r = ticket_change(&core, act, None, true).await?;
+        let r = ticket_change(&core, act, None, true, Default::default()).await?;
         if !r.ok {
             bail!("{}", r.error.unwrap_or_default());
         }
@@ -1074,7 +1074,7 @@ fn stamped(shown: &impl Serialize, query: Option<&str>) -> Result<Res> {
 #[derive(Serialize, JsonSchema)]
 struct Shown {
     asks: Vec<AskShown>,
-    /// 窓口の様子(いなければ無し)
+    /// メインエージェントの様子(いなければ無し)
     #[serde(skip_serializing_if = "Option::is_none")]
     desk: Option<AgentShown>,
     leads: Vec<LeadShown>,
@@ -1091,11 +1091,17 @@ struct AskShown {
     question: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     background: Option<String>,
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<String>,
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
     images: Vec<ImageShown>,
     choices: Vec<crate::ask::Choice>,
-    /// 人の番(でなければ、リードが対応中)
+    /// 人の番(でなければ、タスクリードが対応中)
     mine: bool,
-    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
+    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)
     agent: bool,
 }
 
@@ -1178,12 +1184,23 @@ async fn state(core: &Arc<Core>, query: Option<&str>) -> Result<Res> {
             };
             AskShown {
                 source,
-                images: a.background.as_deref().map(images).unwrap_or_default().into_iter().map(|i| i.0).collect(),
+                // 「くわしく」だけに書いた画像は、閉じているあいだ出さない
+                images: a
+                    .brief
+                    .as_deref()
+                    .or(a.background.as_deref())
+                    .map(images)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|i| i.0)
+                    .collect(),
                 mine: a.for_human(),
                 agent: a.from.is_some(),
                 id: a.id,
                 question: a.question,
                 background: a.background,
+                brief: a.brief,
+                detail: a.detail,
                 choices: a.choices,
             }
         };

@@ -8,8 +8,8 @@ import SwiftUI
 enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
-    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
-    static let close = "閉じる(⌘⇧A)", talk = "リードと話す", talkHelp = "質問を書いたリードのターミナルに移る(⌘])"
+    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "タスクリードが対応中", later = "あとで", answered = "答えたもの"
+    static let close = "閉じる(⌘⇧A)", talk = "タスクリードと話す", talkHelp = "質問を書いたタスクリードのターミナルに移る(⌘])"
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "一覧に戻る", backHelp = "質問に戻る(⌘[)"
@@ -19,7 +19,7 @@ enum AnswerText {
     static func sent(_ label: String) -> String { "「\(label)」と答えた" }
     static let empty = "待っているものは無い", finished = "全部済んだ"
     static func left(_ n: Int) -> String { "あとに回したものが \(n) 件ある" }
-    static let gone = "もう答えを待っていない。話の中でリードが受け取ったか、ほかで答えたか、取り下げられた"
+    static let gone = "もう答えを待っていない。話の中でタスクリードが受け取ったか、ほかで答えたか、取り下げられた"
     static let offline = "本体につながっていない。つながり直すのを待っている"
     static let unsent = "本体につながっていないので、答えを送れなかった。書いたものは残してある"
     static func late(_ label: String) -> String { "「\(label)」は送らなかった。その質問は、もう答えを待っていない" }
@@ -27,13 +27,13 @@ enum AnswerText {
     static func again(_ why: String) -> String { "通っていない答えがある(\(why))。⌘⇧A で開いて、答え直す" }
     static let through = "もう待っていない"
     static let inPane = "右のターミナルで、承認か答えを待っている"
-    static let nobody = "話せる相手がいない。リードも窓口も動いていない"
+    static let nobody = "話せる相手がいない。タスクリードもメインエージェントも動いていない"
     static let away = "いま開いていないシェルの中で動いている", bringBack = "シェルをペインに戻す"
     /// いまいる列で効くキー
     static func keys(_ c: AnswerState.Column, list: Bool) -> String {
         switch c {
         case .list: "↑↓ 質問を選ぶ   → 質問へ   ⌘↩ 答えて次へ   ⌘] ターミナルに打つ"
-        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
+        case .question: "↑↓ 選択肢   space 選ぶ   1〜9 すぐ選ぶ   0 くわしく   tab 書く   ⌘↩ 答えて次へ" + (list ? "   ← 一覧へ" : "   ← → 前後の質問") + "   ⌘] ターミナルに打つ"
         case .terminal: "⌘[ 質問に戻る   ほかのキーは、全部ターミナルに届く"
         }
     }
@@ -251,6 +251,15 @@ final class AnswerState: ObservableObject {
         skipped.formIntersection(model.asks.map(\.id))
         if let now = model.asks.first(where: { $0.id == picked }) { if now != shown { shown = now } }
         else if picked == nil, let first = fresh.first?.id ?? model.waiting.first?.id { pick(first) }
+    }
+
+    /// 「くわしく」を開いている質問
+    @Published var unfolded: String?
+
+    /// 「くわしく」を開け閉めする
+    func unfold() {
+        guard let a = shown, a.detail != nil else { return }
+        unfolded = unfolded == a.id ? nil : a.id
     }
 
     /// `n` 番目の選択肢を選ぶ(送るのは ⌘↩)
@@ -867,13 +876,18 @@ private struct AnswerQuestion: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(a.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             Text(a.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            if let b = a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let b = a.brief ?? a.background { NoticeBody(text: b, cwd: model.cwd(of: a)) }
+            if let more = a.detail {
+                DisclosureGroup("くわしく", isExpanded: Binding(get: { state.unfolded == a.id }, set: { state.unfolded = $0 ? a.id : nil })) {
+                    NoticeBody(text: more, cwd: model.cwd(of: a)).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
             if state.stillAsked {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(a.choices.enumerated()), id: \.element.key) { i, c in
                         // 1つずつ別の Picker にする(まとめると、↑↓ で移っただけで選ばれてしまい、いるところの枠も付けられない)
                         Picker(c.label, selection: Binding(get: { d.choice }, set: { draft.wrappedValue.choice = $0; state.go(.choice(i)) })) {
-                            Text("\(i + 1). \(c.label)").tag(String?.some(c.key))
+                            c.shown("\(i + 1). \(c.label)").tag(String?.some(c.key))
                         }
                         .pickerStyle(.radioGroup).labelsHidden().disabled(d.sending)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1091,7 +1105,7 @@ struct AnswerKeys: NSViewRepresentable {
             case 48: state.tab(event.modifierFlags.contains(.shift) ? -1 : 1)
             default:
                 guard let n = event.charactersIgnoringModifiers.flatMap({ Int($0) }) else { return false }
-                state.choose(n)
+                if n == 0 { state.unfold() } else { state.choose(n) }
             }
             return true
         }

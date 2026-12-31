@@ -189,7 +189,7 @@ pub(super) async fn flow_act(
                     ),
                     Some(f) if raises(t, f) => Ok(Some(FlowEvent::Raised { note, head })),
                     _ => {
-                        bail!("人に上げられるのは、リードに渡されて止まっているワークフローと、人が文で答えたものだけ")
+                        bail!("人に上げられるのは、タスクリードに渡されて止まっているワークフローと、人が文で答えたものだけ")
                     }
                 })
             })
@@ -279,7 +279,18 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                 use crate::flow::Action::*;
                 matches!(
                     action,
-                    Script(_) | Checks | OpenPr | Gate(_) | Merge | Nits | Review(_) | Verify(_) | Skip | Ask { .. }
+                    Script(_)
+                        | Checks
+                        | OpenPr
+                        | DraftCi
+                        | Ready
+                        | Gate(_)
+                        | Merge
+                        | Nits
+                        | Review(_)
+                        | Verify(_)
+                        | Skip
+                        | Ask { .. }
                 )
             };
             let ready = tell_answers(&core, &id).await || alone;
@@ -359,11 +370,11 @@ pub(super) fn flow_notice(
                     )
                 }
                 (Some(why), false) if why == crate::ask::LEAD => format!(
-                    "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかを窓口が決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる(だれも動かないまま長くなれば、人にも出る)。その前に、質問の文を書く:{}",
+                    "\nまだ人には出していない。落ちたわけを直してコミットすれば、やり直すかをメインエージェントが決める。人に決めてほしいこと(直せない・確かめずに進めたい・やめたい、など)があるときだけ、`garenne task raise {aid} \"<何を決めてほしいかと、見立て>\"` で上げる(だれも動かないまま長くなれば、人にも出る)。その前に、質問の文を書く:{}",
                     crate::ask::how_to_word(&aid)
                 ),
                 (None, false) if f.at_limit() => {
-                    "\n人にも出してある。答えを待つあいだに直せたら、コミットする(人の画面から引っ込み、やり直すかを窓口が決める)。".into()
+                    "\n人にも出してある。答えを待つあいだに直せたら、コミットする(人の画面から引っ込み、やり直すかをメインエージェントが決める)。".into()
                 }
                 (None, true) => "\n人にも出す。答えを待つあいだに直せたら、コミットして、やり直してよい。".into(),
                 (None, false) => String::new(),
@@ -471,7 +482,7 @@ fn start_hint(
             role.name(),
             crate::wrap::sh_quote(d)
         ),
-        None => "立てるのはタスクのリード(ほかのセッションが立てると、タスクに入らない)".into(),
+        None => "立てるのはタスクリード(ほかのセッションが立てると、タスクに入らない)".into(),
     };
     // 週の枠の余り方で選び直すのは、立てるとき
     let room =
@@ -569,7 +580,7 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
                 let next = if clean {
                     format!("差分を見て、やり直してよければ `garenne answer {id} retry`(人の言葉は要らない)。")
                 } else {
-                    "ただ、コミットしていない変更が残っているので、まだやり直せない。リードに片付けてもらう(いなければ、代わりに見る)。".into()
+                    "ただ、コミットしていない変更が残っているので、まだやり直せない。タスクリードに片付けてもらう(いなければ、代わりに見る)。".into()
                 };
                 let body = format!(
                     "タスク {}「{}」:決めた回数まで落ちて止まっていたが、直したものがコミットされた。人には出していない。{next}直っていない・頼まれたことが変わる、などがあれば、人に聞く。",
@@ -635,7 +646,9 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
         Action::Agent => agent_step(&s).await,
         Action::Script(argv) => script_step(&s, Some(argv)).await,
         Action::OpenPr => open_pr_step(&s).await,
-        Action::Gate(require) => gate_step(&s, require).await,
+        Action::Gate(require) => gate_step(&s, Some(require)).await,
+        Action::DraftCi => gate_step(&s, None).await,
+        Action::Ready => ready_step(&s).await,
         Action::Merge => merge_step(&s).await,
         Action::Nits => nits_step(&s).await,
         Action::Checks => script_step(&s, None).await,

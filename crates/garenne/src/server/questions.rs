@@ -98,11 +98,13 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             let (shown, quiet) = asks(core).await?;
             Ok(Response { asks: Some(shown), quiet: Some(quiet), ..ok() })
         }
-        Op::Ask { question, background, blocks, choices, ticket } => {
+        Op::Ask { question, background, detail, blocks, choices, effects, ticket } => {
             let Asker { me, role, task, ticket, hint } = asker(core, &from, ticket).await?;
             let of = ticket.clone();
-            let q =
-                with_questions(core, move |q| q.add(&me, task, of, &question, background, blocks, &choices)).await?;
+            let q = with_questions(core, move |q| {
+                q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects)
+            })
+            .await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す
             Ok(Response { asks: Some(vec![q.ask()]), role, ticket, hint, ..ok() })
         }

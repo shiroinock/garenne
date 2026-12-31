@@ -15,15 +15,25 @@ use std::path::Path;
 struct Ask {
     /// 人に選んでほしいことを1行で
     question: String,
-    /// 答えごとに1行
     #[schemars(length(min = 2, max = 8))]
-    choices: Vec<String>,
-    /// 対象、聞く理由、答えごとの結果と不利益、自分の見立て
+    choices: Vec<Pick>,
+    /// 課題(いま、読む人が困っていること)と、自分の見立て(案ごとの効果は choices に)
     background: String,
+    /// 決めるのに初めから要らないこと。閉じて出て、開けば読める
+    detail: Option<String>,
     /// 答えが届くまで止める作業だけを1行で
     blocks: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Pick {
+    /// 案の名前
+    name: String,
+    /// 選ぶと何が起きるか。困ることも
+    effect: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -31,22 +41,24 @@ struct Ask {
 struct Permission {
     /// PR の URL・チケットの ID・文。PR の題や検査の結果は本体が書く
     target: String,
-    /// すること1つを1行で
-    what: String,
+    /// 聞くこと1つを「古いブランチを消していいですか?」のように「…していいですか?」で終わる1文で
+    question: String,
+    /// 課題:いま、読む人が困っていること
+    problem: String,
     /// 聞く理由
     #[schemars(schema_with = "reasons")]
     reasons: Vec<String>,
-    /// 「いいよ」なら起きること
+    /// 「いいよ」のあとに、自分がすること
     if_yes: String,
-    /// 「だめ」なら起きること
+    /// 「だめ」の効果:読む人に起きること
     if_no: String,
     /// 答えが無いまま:wait(待ち続ける)か、取り下げる時刻(18:00 か 2027-01-02 09:00 の形)
     silence: String,
-    /// 変わること
+    /// 「いいよ」の効果:読む人に起きること
     change: String,
-    /// 悪くなること。無ければ「無い」
+    /// 「いいよ」のとき困ること。無ければ「無い」
     harm: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -63,7 +75,7 @@ struct Notify {
     kind: Kind,
     /// 伝える本文
     body: String,
-    /// 担当が複数ならチケット ID
+    /// 担当しているチケットが複数ならチケット ID
     ticket: Option<String>,
 }
 
@@ -199,10 +211,13 @@ fn tools() -> Vec<Tool> {
             "人に案を選んでもらう。質問を画面に出し、答えは後で受信箱に届く。",
             true,
             |a: Ask| {
+                let (choices, effects) = a.choices.into_iter().map(|c| (c.name, c.effect)).unzip();
                 Ok(send(Op::Ask {
                     question: a.question,
-                    choices: a.choices,
+                    choices,
+                    effects,
                     background: Some(a.background),
+                    detail: a.detail,
                     blocks: Some(a.blocks),
                     ticket: a.ticket,
                 }))
@@ -215,20 +230,21 @@ fn tools() -> Vec<Tool> {
             |a: Permission| {
                 let draft = crate::permission::Draft {
                     target: a.target,
-                    what: a.what,
+                    what: a.question,
                     reasons: a.reasons,
                     yes: a.if_yes,
                     no: a.if_no,
                     silence: a.silence,
                     change: a.change,
                     harm: a.harm,
+                    trouble: a.problem,
                 };
                 Ok(Query::Permission(Box::new(Op::AskPermit { draft, ticket: a.ticket })))
             },
         ),
         tool(
             "notify_desk",
-            "上の担当（リードか窓口）に知らせる、報告する、質問する。",
+            "上の相手（タスクリードかメインエージェント）に知らせる、報告する、質問する。",
             true,
             |a: Notify| {
                 client::check_notice(&a.body)?;
@@ -241,9 +257,12 @@ fn tools() -> Vec<Tool> {
             false,
             |a: Inbox| Ok(Query::Inbox(a)),
         ),
-        tool("show_task", "タスク ID で担当や PR の予定、進み具合を見る。", false, |a: Id| {
-            Ok(send(Op::Task { id: a.id }))
-        }),
+        tool(
+            "show_task",
+            "タスク ID でタスクリードや PR の予定、進み具合を見る。",
+            false,
+            |a: Id| Ok(send(Op::Task { id: a.id })),
+        ),
         tool(
             "plan_pr",
             "タスクで出す PR の予定を足す、または未作成の予定を取りやめる。",
@@ -278,6 +297,8 @@ fn tools() -> Vec<Tool> {
                     priority: a.priority,
                     after: a.after,
                     said: None,
+                    // どこでできるかは、このツールでは聞かない(書かれるまで、クラウドには出ない)
+                    place: Default::default(),
                 },
             }))
         }),

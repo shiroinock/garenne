@@ -2,6 +2,7 @@ import AppKit
 #if DEBUG
 import Backstage
 #endif
+import Packaging
 import SwiftUI
 
 /// garenne の画面(試作)。窓にはペインだけを出し、ほかのセッションは ⌘P の切り替えの画面から呼び出す。
@@ -28,6 +29,7 @@ struct GarenneApp: App {
         #if DEBUG
         // 窓を作る前に、環境を変える前に
         Backstage.enter()
+        Backstage.needHush()
         #endif
         // 画面は誰のセッションでもない(エージェントのシェルから立てても、その ID で本体に頼まないように。
         // 画面のシェルとつなぐ子にも渡さない)
@@ -619,24 +621,17 @@ enum Launch {
     }
 
     /// この画面と組になっている `name` の場所。`.app` に包んだときに Info.plist に書いたもの。書いていなければ(GitHub の
-    /// リリース)、同じフォルダに並べて配られた `core` のもの(版が、この画面と同じときだけ)
+    /// リリース)、一緒に配られた本体のもの(Packaging)
     private static func packagedPath(_ name: String, envKey: String) -> String? {
         if let written = Bundle.main.object(forInfoDictionaryKey: "Garenne" + envKey) as? String {
             return written.hasPrefix("/") && isProgram(written) ? written : nil
         }
-        return beside(Bundle.main.bundleURL, version: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String, name)
-    }
-
-    /// `app` と同じフォルダの `core` にある `name`(その版が `version` のときだけ)
-    static func beside(_ app: URL, version: String?, _ name: String) -> String? {
-        let app = app.standardizedFileURL
-        let core = app.deletingLastPathComponent().appendingPathComponent("core")
-        guard app.pathExtension == "app", let version,
-              let build = try? String(contentsOf: core.appendingPathComponent("share/garenne/build"), encoding: .utf8),
-              build.trimmingCharacters(in: .whitespacesAndNewlines) == version else { return nil }
-        let path = core.appendingPathComponent("bin/\(name)").path
+        guard let path = releasedCore?.appendingPathComponent("bin/\(name)").path else { return nil }
         return isProgram(path) ? path : nil
     }
+
+    /// 配布版の本体のフォルダ。アプリの中身から求めるので、1度だけ探す(動いているあいだに、別の版に置き換わっても変えない)
+    private static let releasedCore = Packaging.core(app: Bundle.main.bundleURL, env: ProcessInfo.processInfo.environment, home: NSHomeDirectory())
 
     /// プログラムの場所:`envKey` の環境変数、無ければ画面と組になっているもの(`packagedPath`。そこに無ければ
     /// 次へ)、無ければ PATH、無ければこのリポジトリの result/bin(nix build の置き場)

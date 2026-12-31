@@ -115,7 +115,7 @@ async fn tick(core: &Arc<Core>) -> Result<()> {
         if k.untold
             && let Err(e) = tell_off(core, &name, k.off_why.as_deref().unwrap_or("-")).await
         {
-            eprintln!("garenne: routine {name} をオフに戻したことを窓口に知らせられない: {e:#}");
+            eprintln!("garenne: routine {name} をオフに戻したことをメインエージェントに知らせられない: {e:#}");
         }
         let (Some(config), Some(next)) = (&k.on, k.next_ms()) else { continue };
         if next > at {
@@ -179,8 +179,8 @@ async fn pick_spare(
         let (open, todo) = with_tickets(core, |ts| {
             let all = ts.all();
             let open = all.iter().find(|t| t.spare.is_some() && !t.state.closed()).map(|t| t.id.clone());
-            // 先に済ませるものを待っていて、まだ渡せないものも数える
-            Ok((open, all.iter().filter(|t| t.state == State::Todo).count()))
+            // 先に済ませるものを待っていて、まだ渡せないものも数える。クラウドに頼んだもの・これから頼むものは、手元の枠を待たない
+            Ok((open, all.iter().filter(|t| t.state == State::Todo && t.cloud.is_none()).count()))
         })
         .await?;
         if let Some(id) = open {
@@ -208,7 +208,7 @@ async fn pick_spare(
     let why = match shut {
         None => looks.iter().map(Look::text).collect::<Vec<_>>().join("。"),
         Some(room) => {
-            let why = format!("新しいリードを始める余裕が無い({})", room.why());
+            let why = format!("新しいタスクリードを始める余裕が無い({})", room.why());
             let ev = crate::room::Event::Passed { ticket: None, routine: Some(name.into()), taken: false };
             keep_look(core, ev, room).await;
             why
@@ -266,7 +266,7 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
     let mut body = c.goal.clone();
     if let Some(l) = spare {
         let note = format!(
-            "\n\n(本体から)週の枠が余りそうなので始めた:{}。新しいリードは {} で立てる。",
+            "\n\n(本体から)週の枠が余りそうなので始めた:{}。新しいタスクリードは {} で立てる。",
             l.text(),
             l.agent.name()
         );
@@ -289,6 +289,12 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         short: None,
         short_auto: false,
         spare: spare.map(|l| l.agent),
+        place: Default::default(),
+        github: None,
+        github_id: None,
+        cloud: None,
+        stay: None,
+        returned: false,
         // 人が中身を見てオンにした(か、今すぐ流すと言った)ものなので、着手してよい
         state: State::Todo,
         created_ms: 0,

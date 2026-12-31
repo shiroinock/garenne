@@ -62,11 +62,11 @@ prepare() {
   "$GARENNE_BIN" notify --to "$desk" メモ
   case "$1" in
   sessions) ;;
-  quote) GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 並べ方をどちらにするか --choice 左 --choice 右 --background 左がよい。 ;;
+  quote) GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 並べ方をどちらにするか --option 左 "一覧と近い" --option 右 "本文と近い" --background 左がよい。 ;;
   pictures)
     sips -s format png "$icon" --out "$G/a.png"
     sips -s format png "$icon" --out "$G/b.png"
-    GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 画像はよいか --choice はい --choice いいえ --background "$(printf '前:%s\n後:%s' "$G/a.png" "$G/b.png")"
+    GARENNE_SESSION_ID="$desk" "$GARENNE_BIN" ask 画像はよいか --option はい "この画像のまま出す" --option いいえ "撮り直す" --background "$(printf '前:%s\n後:%s' "$G/a.png" "$G/b.png")"
     ;;
   viewer)
     mkdir -p "$G/files" "$G/linked"
@@ -112,7 +112,7 @@ judge() {
   1) end='SELFTEST space2-gone' ;;
   # 質問が1つだけの置き場では、答え終えたところで止まる
   asks) end='SELFTEST answered' want='SELFTEST answered .*asks=\[\]' ;;
-  switcher) want='SELFTEST desk .*focused=窓口' ;;
+  switcher) want='SELFTEST desk .*focused=メインエージェント' ;;
   # 2回目に立てたとき、デタッチしたシェルが、変数を持ったまま戻る
   detach) want='SELFTEST kept mark=still-here' ;;
   esac
