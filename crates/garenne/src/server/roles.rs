@@ -29,6 +29,11 @@ pub(super) async fn set_role(
         move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
     })
     .await?;
+    if role.is_some()
+        && let Some(name) = rec.cut_off()
+    {
+        bail!("{id} は作業環境 {name} で動いていて、garenne とつながっていないので、ロールを付けられない");
+    }
     // レビューの役は、読むだけの道具で立てたものにだけ付く。付ける・外すのに、道具の縛りを変える立て直しが要る
     if let Some(res) = review_switch(core, &rec, role, relaunch, from.as_deref()).await? {
         return Ok(res);
@@ -116,6 +121,16 @@ pub(super) async fn review_switch(
             "{id} は立て直しが要る(今のエージェントを止め、同じ会話を{tools}で resume する)。よければ --relaunch を付けて頼み直す"
         );
     }
+    ask_wrapper(core, rec, role).await.map(Some)
+}
+
+/// シェルのペインのラッパーに、エージェントを止めて、同じ会話をロール `role` で始め直すよう頼む。手が空いているときだけ
+pub(super) async fn ask_wrapper(
+    core: &Arc<Core>,
+    rec: &crate::session::SessionRec,
+    role: Option<crate::session::Role>,
+) -> Result<Response> {
+    let id = &rec.id;
     if !rec.relaunchable {
         bail!(
             "{id} のラッパーは立て直しを受けられない(前の版の garenne で立てた)。エージェントを終えて、立て直してから頼む"
@@ -155,7 +170,7 @@ pub(super) async fn review_switch(
         core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         bail!("{id} のラッパーに立て直しを頼めない: {e}");
     }
-    Ok(Some(Response { ok: true, session: Some(id.clone()), relaunching: true, ..Default::default() }))
+    Ok(Response { ok: true, session: Some(id.clone()), relaunching: true, ..Default::default() })
 }
 
 /// 窓口から外れた Codex のセッションに、済んでいない知らせがあれば声かけを積む(窓口のあいだは積まず、外れたあとは

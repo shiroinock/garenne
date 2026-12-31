@@ -308,6 +308,13 @@
           ${pkgs.python3}/bin/python3 ${./scripts/accept-mcp.py} ${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne}/bin/garenne
           touch "$out"
         '';
+        # テストを信頼できるかを数で出す道具(scripts/test-trust.py)の、判定の試験
+        test-trust = pkgs.runCommand "garenne-test-trust" { } ''
+          cp ${./scripts/test-trust.py} test-trust.py
+          cp ${./scripts/test-trust-test.py} test-trust-test.py
+          ${pkgs.python3}/bin/python3 test-trust-test.py
+          touch "$out"
+        '';
         spec =
           pkgs.runCommand "garenne-spec"
             {

@@ -71,6 +71,7 @@ scripts/verify.sh app <置き場> asks 16
 | `1` | ペインを分けて閉じる・ワークスペース | `SELFTEST space2-gone`(秒は 17) |
 | `detach` | デタッチして戻す | コードの `detach()` を見る。並びが読めないときにシェルを止めないことは、1回流したあとで、置き場の `layout.json` を読めない中身に書き替えて、もう1回流し、`kept mark=still-here` が出るのを見る |
 | `keys` | Enter と Backspace を送る | `SELFTEST done`。何が届いたかはコードの `keys()` を見る |
+| `search` | ペインの中の検索(cmd+F):さかのぼった分から見つかる・次と前・閉じたらキーがターミナルに戻る・分けて狭くなったとき・別画面(vim など)と、エージェントのペインでは出ている分だけ | `SELFTEST done`。`SELFTEST BAD` が無い。撮ったもので、選んだ一致の色が違い、欄がペインからはみ出さない。先に、メインエージェントを立てておく([本体の手順](core.md)の 3)。秒は 60 |
 
 上のテストは、`kanban-speed` と `prompt` のほかの全部が、毎晩、日本時間の午前4時17分ごろに、GitHub の Mac で main に対して動く(`.github/workflows/app-trial.yml` と `scripts/verify-all.sh`)。main の最新のコミットで、もう全部を動かしていれば(成功でも失敗でも)、その夜は動かさず、実行の記録に「変更が無いので動かさない」と出す。手で動かすときは(いつでも動く)、GitHub の画面の Actions から「App trial」を始め、1つか `all` を選ぶ。撮った画像と記録は1日で消えるので、失敗を調べるなら、その日のうちに取り出す。通ったか・秒数・BAD の行が、表で出る。絵は等倍で、窓も小さいので、細かい見た目は手元で見る。試しを足したり、用意や秒を変えたりしたら、`scripts/verify-all.sh` の表と、`.github/workflows/app-trial.yml` の選ぶものも直す。
 

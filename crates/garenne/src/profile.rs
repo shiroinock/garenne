@@ -140,22 +140,32 @@ pub fn read_file(p: &Path) -> Result<Option<Profiles>> {
 
 /// 見つけた間違い。場所(`profile.both.light` など)を付けて貯める
 #[derive(Default)]
-struct Errors(Vec<String>);
+pub(crate) struct Errors(Vec<String>);
 
 impl Errors {
-    fn add(&mut self, at: &str, why: impl std::fmt::Display) {
+    pub(crate) fn add(&mut self, at: &str, why: impl std::fmt::Display) {
         self.0.push(crate::visible(&format!("{at}: {why}")).replace('\n', "\\n"));
+    }
+
+    /// 間違いがあれば、全部まとめて(1行に1つ)断る
+    pub(crate) fn done(self) -> Result<()> {
+        if self.0.is_empty() { Ok(()) } else { bail!("{}", self.0.join("\n")) }
     }
 }
 
-/// 書いてある文を読んで確かめる。間違いは、見つかったものを全部まとめて(1行に1つ)返す
-pub fn parse(text: &str) -> Result<Profiles> {
-    let top: Table = toml::from_str(text).map_err(|e: toml::de::Error| {
+/// TOML として読む
+pub(crate) fn read_table(text: &str) -> Result<Table> {
+    toml::from_str(text).map_err(|e: toml::de::Error| {
         // エラーをそのまま出すと、書いてある行(キーそのものを書いているかもしれない)まで出るので、行の番号だけにする
         let line = e.span().map(|s| text.bytes().take(s.start).filter(|b| *b == b'\n').count() + 1);
         let at = line.map(|n| format!("{n} 行目: ")).unwrap_or_default();
         anyhow::anyhow!("{at}TOML として読めない: {}", crate::visible(e.message()))
-    })?;
+    })
+}
+
+/// 書いてある文を読んで確かめる。間違いは、見つかったものを全部まとめて(1行に1つ)返す
+pub fn parse(text: &str) -> Result<Profiles> {
+    let top = read_table(text)?;
     let mut errs = Errors::default();
     let mut profiles = BTreeMap::new();
     // 間違いのあるプロファイルも、名前は書いてあるものとして数える(default の間違いと重ねて言わないように)
@@ -194,9 +204,7 @@ pub fn parse(text: &str) -> Result<Profiles> {
             String::new()
         }
     };
-    if !errs.0.is_empty() {
-        bail!("{}", errs.0.join("\n"));
-    }
+    errs.done()?;
     Ok(Profiles { default, profiles })
 }
 

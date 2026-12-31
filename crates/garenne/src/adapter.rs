@@ -4,6 +4,7 @@
 
 use crate::session::Agent;
 use serde::Deserialize;
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 #[derive(Deserialize, Debug)]
@@ -14,6 +15,20 @@ pub struct Adapter {
     pub command: Vec<String>,
     model_flag: Vec<String>,
     effort_flag: Vec<String>,
+    /// 会話を続きから始める引数。無ければ、まだできない
+    #[serde(default)]
+    resume_flag: Vec<String>,
+    talk: Option<Talk>,
+}
+
+/// 会話の記録の場所
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+struct Talk {
+    home_env: String,
+    home: String,
+    dir: String,
+    file: String,
 }
 
 impl Adapter {
@@ -28,6 +43,20 @@ impl Adapter {
 
     pub fn effort_args(&self, effort: &str) -> Vec<String> {
         fill(&self.effort_flag, "{effort}", effort)
+    }
+
+    /// 会話 `conversation` を続きから始める引数(空なら、できない)
+    pub fn resume_args(&self, conversation: &str) -> Vec<String> {
+        fill(&self.resume_flag, "{conversation}", conversation)
+    }
+
+    /// 会話 `conversation` の記録があるか(あるかだけを見て、中は読まない)。`env` はエージェントを動かす環境
+    pub fn has_talk(&self, conversation: &str, env: impl Fn(&str) -> Option<PathBuf>) -> bool {
+        let Some(t) = &self.talk else { return false };
+        let Some(home) = env(&t.home_env).or_else(|| Some(env("HOME")?.join(&t.home))) else { return false };
+        let file = t.file.replace("{conversation}", conversation);
+        let dirs = std::fs::read_dir(home.join(&t.dir)).into_iter().flatten().flatten();
+        dirs.map(|d| d.path().join(&file)).any(|p| p.is_file())
     }
 }
 

@@ -100,6 +100,10 @@ pub struct SessionRec {
     /// 読むだけの道具(READ_ONLY_TOOLS)で立っている。役を外しても縛りは残るので、役とは別に持つ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// 始めるときに渡した skill のバージョン(渡していなければ無い)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-record-only" = true))]
+    pub skills: Option<String>,
     /// 立てたときに選んだモデル・重さと、そのわけ(人がシェルで立てたものと、前の版が書いたものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-record-only" = true))]
@@ -108,6 +112,17 @@ pub struct SessionRec {
     /// ので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<Stage>,
+    /// 指して始めた作業環境(指さなければ無し。この Mac)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-record-only" = true))]
+    pub environment: Option<crate::environment::Mark>,
+}
+
+impl SessionRec {
+    /// garenne とつながっていないなら、その作業環境の名前
+    pub fn cut_off(&self) -> Option<&str> {
+        self.environment.as_ref().filter(|e| !e.connected).map(|e| e.name.as_str())
+    }
 }
 
 /// 最初の頼みを受け取るまでの段
@@ -397,6 +412,16 @@ impl Sessions {
         Ok(())
     }
 
+    /// 渡した skill のバージョンを書き直す(シェルのペインのエージェントを、同じ記録のまま起動し直したとき)
+    pub fn set_skills(&mut self, id: &str, skills: Option<String>) -> Result<()> {
+        let Some(rec) = self.list.get(id) else { bail!("サーバーが知らないセッション: {id}") };
+        if rec.skills != skills {
+            let rec = SessionRec { skills, ..rec.clone() };
+            self.started(rec)?;
+        }
+        Ok(())
+    }
+
     /// 役を付ける(`None` は外す)。窓口を付けたときは、前に窓口だったセッションの ID を返す(移した先と同じなら返さない)
     pub fn set_role(&mut self, id: &str, role: Option<Role>) -> Result<Option<String>> {
         let Some(rec) = self.list.get(id) else { bail!("本体が知らないセッション: {id}") };
@@ -587,6 +612,8 @@ pub struct Launch<'a> {
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    /// 続きから始める会話
+    pub resume: Option<&'a str>,
     /// 役の決まり(システムプロンプトの後ろに足す。Claude Code だけ)
     pub rules: Option<&'a str>,
     /// 本体の実行ファイル(hook や mod が呼ぶ garenne)
@@ -619,6 +646,13 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
     }
     v.extend(l.model.map(|m| adapter.model_args(m)).unwrap_or_default());
     v.extend(l.effort.map(|e| adapter.effort_args(e)).unwrap_or_default());
+    if let Some(conv) = l.resume {
+        let args = adapter.resume_args(conv);
+        if args.is_empty() {
+            bail!("{} の会話は、まだ続きから始められない", l.agent.name());
+        }
+        v.extend(args);
+    }
     // 最初のプロンプトは `--` のあとに置く(- で始まる文がオプションと読まれないように)
     if let Some(p) = l.prompt {
         v.extend(["--".into(), p.into()]);
@@ -956,6 +990,7 @@ mod tests {
             model: Some("sonnet"),
             effort: Some("high"),
             prompt: Some("-n で始まる指示"),
+            resume: None,
             rules: None,
             exe,
             claude_mod: Some(m),
@@ -1034,8 +1069,10 @@ mod tests {
             last_role: None,
             relaunchable: false,
             read_only: false,
+            skills: None,
             pick: None,
             stage: None,
+            environment: None,
         }
     }
 

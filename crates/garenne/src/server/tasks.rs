@@ -326,7 +326,8 @@ async fn session_state(core: &Arc<Core>, id: &str) -> Doing {
     }
     let l = id.to_string();
     let rec = match with_sessions(core, move |s, _| Ok(s.get(&l).cloned())).await {
-        Ok(Some(rec)) if !rec.stopped => rec,
+        // つながらない環境のものは、状態が届かないので数えない
+        Ok(Some(rec)) if !rec.stopped && rec.cut_off().is_none() => rec,
         Ok(_) => return Doing::Rested,
         Err(_) => return Doing::Unknown,
     };

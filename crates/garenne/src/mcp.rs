@@ -2,6 +2,7 @@
 
 use crate::client;
 use crate::proto::{Kind, Op, TaskAct};
+use crate::session::Agent;
 use crate::ticket::{Priority, TicketAct};
 use anyhow::{Context, Result, bail};
 use schemars::{JsonSchema, generate::SchemaSettings};
@@ -164,6 +165,20 @@ struct Finish {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct StartIn {
+    /// 作業環境の名前(list_environments で見る)
+    environment: String,
+    /// 最初に頼むこと
+    prompt: String,
+    /// この Mac の環境なら要る。クラウドの環境なら、環境で決まるので書かなくてよい
+    agent: Option<Agent>,
+    model: Option<String>,
+    /// この Mac の環境だけで使える
+    effort: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Step {
     /// タスク ID
     task: String,
@@ -199,6 +214,12 @@ fn tool<T: DeserializeOwned + JsonSchema + 'static>(
         definition["_meta"] = json!({"anthropic/alwaysLoad": true});
     }
     Tool { name, definition, decode: Box::new(move |args| convert(serde_json::from_value(args)?)) }
+}
+
+/// MCP サーバーを立てた場所
+fn here() -> Result<String> {
+    let dir = std::env::current_dir()?.into_os_string().into_string();
+    dir.map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))
 }
 
 fn tools() -> Vec<Tool> {
@@ -283,10 +304,7 @@ fn tools() -> Vec<Tool> {
         tool("list_tickets", "チケットの一覧を見る。", false, |a: List| Ok(Query::List(a.all))),
         tool("add_ticket", "現在のリポジトリに別の仕事の候補を書く。", false, |a: Add| {
             crate::ticket::check_description(Some(&a.body))?;
-            let cwd = std::env::current_dir()?
-                .into_os_string()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
+            let cwd = here()?;
             Ok(send(Op::Ticket {
                 act: TicketAct::Add {
                     title: a.title,
@@ -311,6 +329,35 @@ fn tools() -> Vec<Tool> {
         tool("finish_step", "ワークフローで動かした段の結果を出す。", false, |a: Step| {
             Ok(send(Op::TaskAct { id: a.task, act: TaskAct::FlowDone { run: a.run } }))
         }),
+        tool(
+            "list_environments",
+            "セッションを動かせる作業環境(この Mac・クラウド)の、名前・種類・リポジトリを見る。",
+            false,
+            |_: Empty| Ok(send(Op::Environments)),
+        ),
+        tool(
+            "start_session",
+            "作業環境を指して、エージェントのセッションをペインで始める。返る session が ID。クラウドのセッションには通知が届かないので、続きは人がペインで話す。",
+            false,
+            |a: StartIn| {
+                let env = std::env::vars_os();
+                let (cols, rows) = garenne_pty::client::terminal_size();
+                Ok(send(Op::StartIn {
+                    environment: a.environment,
+                    env_partial: true,
+                    agent: a.agent,
+                    model: a.model,
+                    effort: a.effort,
+                    prompt: Some(a.prompt),
+                    cwd: here()?,
+                    env: env.filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect(),
+                    cols,
+                    rows,
+                    role: None,
+                    no_role: true,
+                }))
+            },
+        ),
         tool(
             "show_scope",
             "人に聞くか、自分で進めるか迷ったときに任せる範囲を見る。",

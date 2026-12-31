@@ -4850,6 +4850,21 @@
             ],
             "type": "string"
           },
+          "Mark": {
+            "properties": {
+              "connected": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "connected"
+            ],
+            "type": "object"
+          },
           "Pick": {
             "properties": {
               "effort": {
@@ -4974,6 +4989,17 @@
               "cwd": {
                 "type": "string"
               },
+              "environment": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Mark"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "x-record-only": true
+              },
               "id": {
                 "type": "string"
               },
@@ -5022,6 +5048,13 @@
                     "type": "null"
                   }
                 ]
+              },
+              "skills": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "x-record-only": true
               },
               "stage": {
                 "anyOf": [
@@ -8347,7 +8380,9 @@
     },
     {
       "label": "決まった時刻に動くワークフローの、最後に見た回",
-      "light": [],
+      "light": [
+        "*"
+      ],
       "line": 0,
       "name": "runs-seen.json",
       "on_unknown": "halt",

@@ -206,6 +206,12 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
+    // 読めないセッションに置くと、読まれないまま残るので断る
+    if let Op::Notify { to, .. } = &req.op
+        && let Some(name) = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(to).and_then(|r| r.cut_off())
+    {
+        bail!("{to} は作業環境 {name} で動いていて、garenne の通知を読めない。人が、ペインで直接話しかける");
+    }
     let mut summary = None;
     // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
     let mut conversation: Option<(String, String)> = None;
@@ -321,11 +327,14 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::AskRules
         | Op::Routine { .. }
         | Op::Start { .. }
+        | Op::StartIn { .. }
+        | Op::Environments
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }
         | Op::Release
         | Op::Relaunch
+        | Op::RelaunchSession { .. }
         | Op::SetRole { .. } => {
             unreachable!()
         }

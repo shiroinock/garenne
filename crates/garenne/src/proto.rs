@@ -325,6 +325,36 @@ pub enum Op {
         /// 口からは渡せない
         #[serde(skip)]
         for_task: Option<String>,
+        /// 本体の中だけで使う:指した作業環境(`StartIn` から)。口からは渡せない
+        #[serde(skip)]
+        environment: Option<crate::environment::Environment>,
+    },
+    /// 作業環境の一覧(答えの `environments`)。始めるときに読むのと同じ設定を見せるため、本体が読む
+    Environments,
+    // Start に項目を足すと、前の版の本体が読み飛ばして、この Mac で立ててしまうので、別の頼みにした
+    /// 作業環境 `environment`(名前)を指して、セッションを立てる。環境の中身は、本体が自分の設定から読む。ほかは `Start` と同じ
+    StartIn {
+        environment: String,
+        /// `env` は一部だけ(MCP サーバーには、エージェントが環境の全部を渡さないことがある)。無い変数は、本体のもので埋める
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        env_partial: bool,
+        /// 環境で決まるなら、無くてよい
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<crate::session::Agent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        cwd: String,
+        env: std::collections::BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<crate::session::Role>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_role: bool,
     },
     // TaskNew・Tasks・Task も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスクを立てる:`cwd` を含むリポジトリに worktree の枠を用意して新しいブランチを切り、その中にリードの
@@ -527,6 +557,9 @@ pub enum Op {
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
     Release,
+    // 足しただけなので、番号は上げない(前のバージョンのサーバーは、この頼みを読めずにエラーを返す)
+    /// 動いているセッションを止め、同じ ID・同じ会話・同じロールで起動し直す。手が空いているときだけ。人だけが頼める
+    RelaunchSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
     // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {
@@ -612,6 +645,12 @@ pub struct SessionView {
     /// 立てたときに選んだモデル・重さと、そのわけ。人に見せる文(記録が無ければ無し。画面の口の版 29 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked: Option<String>,
+    /// いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub old_skills: bool,
+    /// 起動し直している途中(画面の API の 37 から)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub relaunching: bool,
 }
 
 /// 届いた知らせ
@@ -686,6 +725,9 @@ pub struct Response {
     pub notices: Option<Vec<Notice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// 作業環境の一覧(Environments の答え)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environments: Option<Vec<crate::environment::View>>,
     /// 立てたセッションの ID(Start の答え)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
