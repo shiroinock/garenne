@@ -99,10 +99,10 @@ class Terms(unittest.TestCase):
         # 同じ行に、ふつうの使い方と、そうでないものがあれば、見つける
         self.assertEqual(self.terms("--text", "-", text=f"{BRANCH}分かれした{BRANCH}")[0], 1)
         table = self.dir / "t.toml"
-        table.write_text('[[term]]\navoid = "口"\ninstead = "API"\nok = ["入口", "人口"]\n', encoding="utf-8")
+        table.write_text('[[term]]\navoid = "\u53e3"\ninstead = "API"\nok = ["入口", "人口"]\n', encoding="utf-8")
         at = ["--text", "-", "--table", str(table)]
         self.assertEqual(self.terms(*at, text="入口の人口")[0], 0)
-        self.assertEqual(self.terms(*at, text="入口と、サーバーの口")[0], 1)
+        self.assertEqual(self.terms(*at, text="入口と、サーバーの\u53e3")[0], 1)
 
     def test_a_narrowed_term_is_found_only_where_it_stands_as_a_word(self):
         version, fix = "\u7248", "\u76f4\u3057"

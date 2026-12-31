@@ -33,7 +33,7 @@ struct Term {
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
-    /// 1つの言葉として使ったときだけ(「版」は数え、「版権」「出版」は数えない)
+    /// 1つの言葉として使ったときだけ(前が漢字・カタカナでなく、後ろに助詞・句読点・行の終わりが続くとき)
     Alone,
     /// 名詞として使ったときだけ(後ろに助詞・句読点・行の終わりが続くとき)
     Noun,
