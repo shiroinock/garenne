@@ -202,7 +202,7 @@ fn a_registered_phone_answers_as_the_human() {
     let png = dir.join("画面 1.png");
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nxxxx").unwrap();
     std::fs::write(dir.join("fake.png"), "秘密").unwrap();
-    let back = format!("見本:{}\n{}", png.display(), dir.join("fake.png").display());
+    let back = format!("サンプル:{}\n{}", png.display(), dir.join("fake.png").display());
     let ask = [
         "ask",
         "色はどちらにするか",
@@ -488,7 +488,7 @@ fn a_registered_phone_is_told_only_the_count() {
     // 鍵を取り出しているあいだに取り消した端末にも、もう送らない
     let before = ops();
     std::fs::write(dir.join("slow"), "").unwrap();
-    let late = ask("鍵を待つあいだの質問");
+    let late = ask("キーを待つあいだの質問");
     wait_op(before);
     let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
     done(s.ask(json!({"op": "phone_remove", "device": id})));
