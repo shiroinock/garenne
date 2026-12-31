@@ -1185,7 +1185,7 @@ enum ProfileCmd {
     Check { file: Option<std::path::PathBuf> },
 }
 
-fn profile(cmd: &ProfileCmd, data: &std::path::Path) -> Result<()> {
+fn profile(cmd: &ProfileCmd) -> Result<()> {
     use clap::ValueEnum;
     use garenne::profile::{load, read_file, user_file};
     use garenne::session::Role;
@@ -1251,10 +1251,6 @@ fn profile(cmd: &ProfileCmd, data: &std::path::Path) -> Result<()> {
                     );
                     for n in names {
                         warn_reviews(n, all.pick(Some(n))?.1);
-                    }
-                    let old = garenne::models::outdated(&all, &garenne::models::own_env, &garenne::models::seen(data));
-                    for l in old.found.iter().chain(&old.unknown) {
-                        eprintln!("garenne: 注意:{}", visible_line(l));
                     }
                 }
                 // 指さなかったものは、無くてもよい
@@ -1666,7 +1662,7 @@ async fn run() -> Result<()> {
         // 定義のファイルを読むだけなので、本体を立てない
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
-        Cmd::Profile { cmd } => return profile(cmd, &data),
+        Cmd::Profile { cmd } => return profile(cmd),
         Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
             let done = client::restart_stale_server(&sock, &data, *newer_too).await;

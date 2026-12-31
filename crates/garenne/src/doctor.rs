@@ -86,8 +86,6 @@ pub struct Report {
     pub trials: Vec<crate::trial::Trial>,
     /// クラウドに未依頼のまま、決めた時間を過ぎたチケット
     pub cloud: Vec<LateTurn>,
-    /// プロファイルに固定してあり、もっと新しいものが出ているモデル
-    pub models: Vec<String>,
     /// 確かめられなかったこと
     pub unknown: Vec<String>,
 }
@@ -192,15 +190,6 @@ pub async fn run(data: &Path) -> Result<Report> {
             r.cloud = late.map(|(ticket, at, _)| LateTurn { ticket, age_ms: at_ms.saturating_sub(at) }).collect();
         }
         Err(e) => r.unknown.push(format!("クラウドに未依頼のチケットを見られない: {e:#}")),
-    }
-    match crate::profile::load() {
-        Ok(Some(all)) => {
-            let old = crate::models::outdated(&all, &crate::models::own_env, &crate::models::seen(data));
-            r.models = old.found;
-            r.unknown.extend(old.unknown);
-        }
-        Ok(None) => {}
-        Err(e) => r.unknown.push(format!("固定したモデルが最新かを見られない: {e:#}")),
     }
     if data.is_dir() {
         let line = Line {
@@ -734,12 +723,6 @@ pub fn print(r: &Report) {
         line("  出すなら `garenne ticket cloud <ID>`、手元に戻すなら `--back --why <わけ>` を付ける".into());
     }
 
-    if !r.models.is_empty() {
-        line(format!("最新でないモデルに固定してある設定: {} 件(このままでも動く)", r.models.len()));
-        for m in &r.models {
-            line(format!("  {m}"));
-        }
-    }
     if !r.unknown.is_empty() {
         line(format!("確かめられなかったこと: {} 件", r.unknown.len()));
         for u in &r.unknown {

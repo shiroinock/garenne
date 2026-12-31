@@ -10,11 +10,8 @@
 mod claude;
 mod codex;
 
-use crate::profile::Profiles;
 use crate::session::Agent;
 use anyhow::{Context, Result, bail};
-use std::collections::BTreeMap;
-use std::path::Path;
 
 /// 環境変数の引き方(始めるセッションの環境か、自分の環境)
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -109,80 +106,10 @@ pub fn used(agent: Agent, answer: &serde_json::Value, asked: Option<&str>) -> Op
     maker(agent).used(answer, asked).filter(|id| crate::adapter::usable_value(id))
 }
 
-/// バージョン付きの ID で固定したもののうち、同じ系列に、もっと新しいものがあるもの(人に見せる文)
-#[derive(Default)]
-pub struct Outdated {
-    pub found: Vec<String>,
-    /// 比べられなかったわけ
-    pub unknown: Vec<String>,
-}
-
-/// 設定 `all` に固定したモデルが、その系列の最新かを見る。CLI の一覧と比べ、一覧の無いものは `seen`(garenne の記録にある、
-/// 実際に使われたモデル)と、設定に書いてあるほかのものと比べる。
-/// 一覧が無いのに、もっと新しいものが見つからなければ、最新とは言わず、確かめられないと言う
-pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated {
-    let mut out = Outdated::default();
-    let mut lists: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for (at, a) in all.assignments() {
-        // 系列とバージョンを読めない ID は、比べられない
-        let of = maker(a.agent);
-        let Some((family, version)) = parts(of, &a.model) else { continue };
-        let listed = of.list(env).is_some();
-        let ids = lists.entry(a.agent.name()).or_insert_with(|| match of.list(env) {
-            Some(Ok(ids)) => ids,
-            Some(Err(e)) => {
-                out.unknown.push(format!("固定した {} のモデルが最新かを、確かめられない: {e:#}", a.agent.name()));
-                Vec::new()
-            }
-            None => {
-                let used = seen.iter().filter(|(s, _)| *s == a.agent).map(|(_, id)| id.clone());
-                used.chain(all.assignments().filter(|(_, b)| b.agent == a.agent).map(|(_, b)| b.model.clone()))
-                    .collect()
-            }
-        });
-        let best = newest(of, &family, ids.iter().map(String::as_str));
-        if let Some(best) = best.filter(|b| parts(of, b).is_some_and(|(_, v)| v > version)) {
-            out.found.push(crate::visible_line(&format!(
-                "{at}: {} に固定してある。{family} には、もっと新しい {} がある(いつも最新にするなら \"{family}\" と書く)",
-                a.model,
-                bare(best)
-            )));
-        } else if !listed {
-            // 一覧が無ければ、見つからないのは、まだ使っていないだけかもしれない
-            out.unknown.push(crate::visible_line(&format!(
-                "{at}: 固定した {} が {family} の最新かを、確かめられない({} はモデルの一覧を出さず、garenne でもっと新しい {family} を使った記録も無い)",
-                a.model,
-                a.agent.name()
-            )));
-        }
-    }
-    out
-}
-
-/// garenne の記録(データの置き場 `data`)にある、実際に使われたモデル(セッションと、レビュー・動かして確かめる段)
-pub fn seen(data: &Path) -> Vec<(Agent, String)> {
-    let sessions = std::fs::read(data.join("sessions.jsonl")).unwrap_or_default();
-    let mut all = crate::session::models(&sessions);
-    let tasks = std::fs::read_dir(data.join("tasks")).into_iter().flatten().flatten();
-    for text in tasks.filter_map(|d| std::fs::read(d.path().join("events.jsonl")).ok()) {
-        // モデルを書いた行だけを読む
-        for l in text.split(|&c| c == b'\n').filter(|l| l.windows(6).any(|w| w == b"\"ran\":")) {
-            let Ok(v) = serde_json::from_slice::<serde_json::Value>(l) else { continue };
-            for of in ["review", "verify", "made"].map(|k| &v["flow"][k]) {
-                let agent = serde_json::from_value::<Agent>(of["agent"].clone());
-                all.extend(agent.ok().zip(of["pick"]["ran"].as_str().map(String::from)));
-            }
-        }
-    }
-    all.sort_by(|a, b| a.1.cmp(&b.1));
-    all.dedup();
-    all
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     /// CODEX_HOME だけがある環境
     fn at(h: &Path) -> impl Fn(&str) -> Option<String> {
@@ -232,119 +159,6 @@ mod tests {
         assert!(resolve(Agent::Codex, "sol", &|_| None).is_err());
         let relative = |k: &str| (k == "CODEX_HOME").then(|| ".codex".to_string());
         assert!(format!("{:#}", resolve(Agent::Codex, "sol", &relative).unwrap_err()).contains("絶対パス"));
-    }
-
-    #[test]
-    fn a_pinned_model_that_is_no_longer_newest_is_reported() {
-        let h = home("pinned", Some(CACHE));
-        let text = r#"
-default = "p"
-[profile.p]
-light    = { agent = "codex", model = "luna" }
-standard = [{ agent = "codex", model = "gpt-6.9-sol" }, { agent = "claude", model = "claude-opus-5-5" }]
-heavy    = [{ agent = "codex", model = "gpt-6.10-sol" }, { agent = "claude", model = "claude-fable-5-2" }]
-[profile.p.start]
-lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
-"#;
-        let all = crate::profile::parse(text).unwrap();
-        let seen =
-            ["claude-opus-5-6[1m]", "claude-sonnet-5", "claude-fable-5-1"].map(|m| (Agent::Claude, m.to_string()));
-        let got = outdated(&all, &at(&h), &seen);
-        // もっと新しいものを使っていない fable と sonnet は、最新か分からない
-        assert!(
-            got.unknown.len() == 2 && got.unknown.iter().all(|l| l.contains("確かめられない")),
-            "{:?}",
-            got.unknown
-        );
-        // 一覧の無いものは、設定のほかの所に書いたものとも比べる。何も無ければ、最新だとは言わない
-        let text = |light: &str, heavy: &str| {
-            let one = |m: &str| format!("{{ agent = \"claude\", model = \"{m}\" }}");
-            let all = format!(
-                "default = \"p\"\n[profile.p]\nlight = {}\nstandard = {}\nheavy = {}\n",
-                one(light),
-                one("haiku"),
-                one(heavy)
-            );
-            outdated(&crate::profile::parse(&all).unwrap(), &|_| None, &[])
-        };
-        let both = text("claude-opus-4-1", "claude-opus-5-5");
-        assert!(both.found.len() == 1 && both.found[0].contains("新しい claude-opus-5-5"), "{:?}", both.found);
-        let alone = text("claude-opus-4-1", "fable");
-        assert!(alone.found.is_empty() && alone.unknown.len() == 1 && alone.unknown[0].contains("確かめられない"));
-        assert_eq!(got.found.len(), 2, "{:?}", got.found);
-        assert!(got.found.iter().any(|l| l.contains("gpt-6.9-sol") && l.contains("gpt-6.10-sol")));
-        assert!(got.found.iter().any(|l| l.contains("claude-opus-5-5") && l.contains("新しい claude-opus-5-6 ")));
-        // 一覧を読めなければ、最新だとは言わない
-        assert!(!outdated(&all, &|_| None, &seen).unknown.is_empty());
-    }
-
-    /// 一覧を出さない Claude は、使った記録から分かることだけを言う。一覧のある Codex は、一覧だけで決まる
-    #[test]
-    fn what_can_be_said_about_a_pinned_model_depends_on_what_is_known() {
-        #[derive(Debug, PartialEq)]
-        enum Told {
-            Newer(&'static str),
-            Unknown,
-            Nothing,
-        }
-        use Told::{Newer, Nothing, Unknown};
-        let told = |agent: &str, pin: &str, env: Env, seen: &[&str], newer: &'static str| {
-            let one = format!("{{ agent = \"{agent}\", model = \"{pin}\" }}");
-            let text = format!("default = \"p\"\n[profile.p]\nlight = {one}\nstandard = {one}\nheavy = {one}\n");
-            let seen: Vec<_> = seen.iter().map(|m| (Agent::Claude, m.to_string())).collect();
-            let got = outdated(&crate::profile::parse(&text).unwrap(), env, &seen);
-            // 同じものを3か所に書いてあるので、どちらか一方に3つ並ぶ
-            match (got.found.len(), got.unknown.len()) {
-                (3, 0) if got.found.iter().all(|l| l.contains(&format!("新しい {newer} "))) => Newer(newer),
-                (0, 3) => Unknown,
-                (0, 0) => Nothing,
-                _ => panic!("{pin}: {:?} {:?}", got.found, got.unknown),
-            }
-        };
-        let (older, same, new, other) = ("claude-opus-5-5", "claude-opus-5-6", "claude-opus-5-7", "claude-fable-5-9");
-        for (seen, want) in [
-            (&[][..], Unknown),
-            (&[older], Unknown),
-            (&[same], Unknown),
-            (&[older, same], Unknown),
-            (&[other], Unknown),
-            (&[new], Newer(new)),
-            (&[older, new], Newer(new)),
-            (&[same, new], Newer(new)),
-            (&[older, same, new, other], Newer(new)),
-        ] {
-            assert_eq!(told("claude", same, &|_| None, seen, new), want, "{seen:?}");
-        }
-        let h = home("table", Some(CACHE));
-        for (pin, want) in [
-            ("gpt-6.9-sol", Newer("gpt-6.10-sol")),
-            ("gpt-6.10-sol", Nothing),
-            ("gpt-6.11-sol", Nothing),
-            ("gpt-6.2-terra", Nothing),
-        ] {
-            assert_eq!(told("codex", pin, &at(&h), &[], "gpt-6.10-sol"), want, "{pin}");
-        }
-    }
-
-    /// レビューや動かして確かめる段だけで使ったモデルも、使ったものに数える
-    #[test]
-    fn models_used_only_in_steps_are_seen() {
-        let h = home("seen", None);
-        std::fs::create_dir_all(h.join("tasks/t-a")).unwrap();
-        let of = |k: &str, agent: &str, ran: &str| {
-            let pick = serde_json::json!({"model": "opus", "ran": ran});
-            serde_json::json!({"t": "flow", "flow": {"k": "x", k: {"agent": agent, "pick": pick}}}).to_string()
-        };
-        let lines = [
-            of("review", "claude", "claude-opus-5-6"),
-            "{".into(),
-            of("verify", "claude", "claude-opus-5-7"),
-            of("made", "codex", "gpt-6.2-sol"),
-        ];
-        std::fs::write(h.join("tasks/t-a/events.jsonl"), lines.join("\n")).unwrap();
-        let want =
-            [(Agent::Claude, "claude-opus-5-6"), (Agent::Claude, "claude-opus-5-7"), (Agent::Codex, "gpt-6.2-sol")];
-        assert_eq!(seen(&h), want.map(|(a, m)| (a, m.to_string())));
     }
 
     #[test]

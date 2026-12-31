@@ -236,14 +236,6 @@ fn the_resolved_model_is_recorded() {
     // 替わったときだけ、時刻と一緒に残る
     assert_eq!(changes.len(), 2, "{now}");
     assert!(changes[1]["at_ms"].as_u64().is_some_and(|t| t > 0) && changes[1]["model"] == "claude-opus-5-7");
-
-    // 前のモデルに戻しても、新しいモデルを使ったことは忘れない
-    hook("Stop", "claude-opus-5-6");
-    write(&l, &PROFILES.replace(r#"model = "opus""#, r#"model = "claude-opus-5-6""#));
-    let o = l.cli(&["profile", "check"]);
-    ok(&o);
-    let e = String::from_utf8_lossy(&o.stderr);
-    assert!(e.contains("もっと新しい claude-opus-5-7"), "{e}");
 }
 
 /// 設定は、サーバーでなく、呼んだ人の環境で探す(`profile show` で見たものと同じになるように)

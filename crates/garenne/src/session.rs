@@ -252,24 +252,6 @@ pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<
     out
 }
 
-/// 記録の中身から、実際に使われたモデルを、替わる前と、始め直す前のものも含めて全部集める
-pub(crate) fn models(buf: &[u8]) -> Vec<(Agent, String)> {
-    let (mut agents, mut out) = (BTreeMap::new(), Vec::new());
-    for raw in buf.split(|&c| c == b'\n') {
-        let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
-        match line.ev {
-            _ if line.v != LINE_VERSION => {}
-            Event::Started(r) => {
-                out.extend(r.model.map(|m| (r.agent, m)));
-                agents.insert(r.id, r.agent);
-            }
-            Event::Model { id, model } => out.extend(agents.get(&id).map(|a| (*a, model))),
-            _ => {}
-        }
-    }
-    out
-}
-
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
 pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeMap<String, SessionRec> {
     let mut list = BTreeMap::new();
@@ -1027,20 +1009,6 @@ mod tests {
             status: Some(("/s.sock", "tok")),
             read_only: false,
         }
-    }
-
-    #[test]
-    fn models_used_before_a_restart_are_kept() {
-        let rec = |id: &str| serde_json::json!({"id": id, "agent": "claude", "pty": "p", "pty_sock": "/s", "cwd": "/", "started_ms": 1});
-        let line = |at: u64, mut ev: serde_json::Value| {
-            (ev["v"], ev["at_ms"]) = (LINE_VERSION.into(), at.into());
-            ev.to_string()
-        };
-        let mut start = rec("a");
-        start["t"] = "started".into();
-        let used = |m: &str| serde_json::json!({"t": "model", "id": "a", "model": m});
-        let all = [line(1, start.clone()), line(2, used("x-7")), line(3, start), line(4, used("x-6"))].join("\n");
-        assert_eq!(models(all.as_bytes()), ["x-7", "x-6"].map(|m| (Agent::Claude, m.to_string())));
     }
 
     #[test]

@@ -85,7 +85,8 @@ impl Pick {
         // 指していなければ、CLI の既定(わけの「名指し」は、エージェントのこと)
         let model = match (&self.model, &self.ran) {
             (None, None) => "、既定のモデル".into(),
-            (None, ran) => of("既定のモデル", ran.as_deref()),
+            // 途中で替えたものかもしれないので、既定のものとは言わない
+            (None, ran) => of("実際のモデル", ran.as_deref()),
             (asked, ran) => of("モデル", model_text(asked.as_deref(), ran.as_deref()).as_deref()),
         };
         let effort = of("effort", self.effort.as_deref());
@@ -124,6 +125,18 @@ impl Made {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_model_is_told_by_how_it_was_decided() {
+        let text = |model: Option<&str>, ran: Option<&str>| {
+            let (model, ran) = (model.map(String::from), ran.map(String::from));
+            Pick { model, ran, effort: None, tier: None, why: Why::Named, rooms: Vec::new() }.text(Agent::Claude)
+        };
+        assert_eq!(text(None, None), "claude、既定のモデル(名指し)");
+        assert_eq!(text(None, Some("claude-opus-5-6")), "claude、実際のモデル claude-opus-5-6(名指し)");
+        assert_eq!(text(Some("opus"), Some("claude-opus-5-6")), "claude、モデル opus(実際は claude-opus-5-6)(名指し)");
+        assert_eq!(text(Some("opus"), None), "claude、モデル opus(名指し)");
+    }
 
     #[test]
     fn what_an_older_cli_does_not_say_is_not_guessed() {

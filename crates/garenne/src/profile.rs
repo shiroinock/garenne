@@ -91,15 +91,6 @@ impl Profile {
         self.start.iter().find(|(r, _)| *r == role).map_or(&[], |(_, a)| a)
     }
 
-    /// 書いてある割り当ての全部と、書いてある場所
-    fn assignments(&self) -> impl Iterator<Item = (String, &Assignment)> {
-        let base = Tier::value_variants().iter().map(|t| (t.name().to_string(), &self.base[*t as usize]));
-        let over = self.overrides.iter().map(|(r, t, a)| (format!("{}.{}", r.name(), t.name()), a));
-        let start = self.start.iter().map(|(r, a)| (format!("start.{}", r.name()), a));
-        let all = base.chain(over).chain(start);
-        all.flat_map(move |(at, list)| list.iter().map(move |a| (format!("profile.{}.{at}", self.name), a)))
-    }
-
     /// 引いたもの `a` を選んだわけ
     pub fn why(&self, role: Option<Role>, tier: Tier, a: &Assignment) -> crate::pick::Why {
         let profile = self.name.clone();
@@ -136,11 +127,6 @@ impl Profiles {
         self.profiles.keys().map(String::as_str)
     }
 
-    /// どのプロファイルにも書いてある割り当ての全部と、書いてある場所
-    pub fn assignments(&self) -> impl Iterator<Item = (String, &Assignment)> {
-        self.profiles.values().flat_map(Profile::assignments)
-    }
-
     /// 名前のプロファイル(無ければ既定のもの)
     pub fn pick(&self, name: Option<&str>) -> Result<(&str, &Profile)> {
         let name = name.unwrap_or(&self.default);
@@ -163,7 +149,7 @@ pub fn load() -> Result<Option<Profiles>> {
     user_file().map_or(Ok(None), |p| read_file(&p))
 }
 
-/// 呼んだ人の環境 `env` で探したもの。`XDG_CONFIG_HOME` も違う `HOME` も書いてなければ、自分の環境と同じ
+/// 呼んだ人の環境 `env` で探したもの
 pub fn load_as(env: &std::collections::BTreeMap<String, String>) -> Result<Option<Profiles>> {
     crate::config_dir_of(env).map_or(Ok(None), |d| read_file(&d.join("profiles.toml")))
 }
