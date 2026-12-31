@@ -252,31 +252,18 @@ pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<
     out
 }
 
-/// セッションごとの、エージェントと、実際に使ったモデル(届いた時刻と。古いものから)。None は、始めた(始め直した)ところ
-pub(crate) type Models = BTreeMap<String, (Agent, Vec<(u64, Option<String>)>)>;
-
-/// 記録の中身から、実際に使われたモデルを、替わる前のものも含めて全部集める
-pub(crate) fn models(buf: &[u8]) -> Models {
-    let (mut out, mut begun) = (Models::new(), BTreeMap::new());
+/// 記録の中身から、実際に使われたモデルを、替わる前と、始め直す前のものも含めて全部集める
+pub(crate) fn models(buf: &[u8]) -> Vec<(Agent, String)> {
+    let (mut agents, mut out) = (BTreeMap::new(), Vec::new());
     for raw in buf.split(|&c| c == b'\n') {
         let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
         match line.ev {
             _ if line.v != LINE_VERSION => {}
             Event::Started(r) => {
-                // 同じ ID で始め直しても、前に使ったものは残す
-                let (agent, l) = out.entry(r.id.clone()).or_insert((r.agent, Vec::new()));
-                *agent = r.agent;
-                // 同じ起動のまま書き直しただけの行もある
-                if begun.insert(r.id, r.started_ms) != Some(r.started_ms) {
-                    l.push((line.at_ms, None));
-                }
-                l.extend(r.model.map(|m| (line.at_ms, Some(m))));
+                out.extend(r.model.map(|m| (r.agent, m)));
+                agents.insert(r.id, r.agent);
             }
-            Event::Model { id, model } => {
-                if let Some((_, l)) = out.get_mut(&id) {
-                    l.push((line.at_ms, Some(model)));
-                }
-            }
+            Event::Model { id, model } => out.extend(agents.get(&id).map(|a| (*a, model))),
             _ => {}
         }
     }
@@ -1051,14 +1038,9 @@ mod tests {
         };
         let mut start = rec("a");
         start["t"] = "started".into();
-        // 同じ起動のまま書き直した行は、始め直しに数えない
-        let mut again = start.clone();
-        again["started_ms"] = 3.into();
         let used = |m: &str| serde_json::json!({"t": "model", "id": "a", "model": m});
-        let all = [line(1, start.clone()), line(1, start), line(2, used("x-7")), line(3, again), line(4, used("x-6"))]
-            .join("\n");
-        let some = |m: &str| Some(m.to_string());
-        assert_eq!(models(all.as_bytes())["a"].1, [(1, None), (2, some("x-7")), (3, None), (4, some("x-6"))]);
+        let all = [line(1, start.clone()), line(2, used("x-7")), line(3, start), line(4, used("x-6"))].join("\n");
+        assert_eq!(models(all.as_bytes()), ["x-7", "x-6"].map(|m| (Agent::Claude, m.to_string())));
     }
 
     #[test]

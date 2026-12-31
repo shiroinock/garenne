@@ -162,10 +162,7 @@ pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated 
 /// garenne の記録(データの置き場 `data`)にある、実際に使われたモデル(セッションと、レビュー・動かして確かめる段)
 pub fn seen(data: &Path) -> Vec<(Agent, String)> {
     let sessions = std::fs::read(data.join("sessions.jsonl")).unwrap_or_default();
-    let mut all: Vec<_> = crate::session::models(&sessions)
-        .into_values()
-        .flat_map(|(a, l)| l.into_iter().filter_map(move |(_, m)| Some((a, m?))))
-        .collect();
+    let mut all = crate::session::models(&sessions);
     let tasks = std::fs::read_dir(data.join("tasks")).into_iter().flatten().flatten();
     for text in tasks.filter_map(|d| std::fs::read(d.path().join("events.jsonl")).ok()) {
         // モデルを書いた行だけを読む
