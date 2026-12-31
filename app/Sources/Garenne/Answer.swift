@@ -812,7 +812,7 @@ private struct AnswerQuestion: View {
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     // 画像は、選ぶところも少し見えるくらいまでにする
-                    .environment(\.pictureCap, max(180, height * 0.7))
+                    .environment(\.pictureCap, height * 0.7)
                     .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
                     // 別の質問に移ったら、上から見せる
                     .id(a.id)

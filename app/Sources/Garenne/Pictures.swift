@@ -62,6 +62,11 @@ struct PicturedText {
         make(body, all: false, read: Dictionary(paths(body, all: false).prefix(limit).map { ($0, (real: $0, image: nil)) }, uniquingKeysWith: { a, _ in a }))
     }
 
+    /// 画像の並びがいくつあるか(ファイルは見ない)
+    static func rows(_ body: String?) -> Int {
+        body.flatMap(draft)?.pieces.filter { if case .pictures = $0 { true } else { false } }.count ?? 0
+    }
+
     /// 読める画像が無ければ nil(ファイルを読むので、主スレッドの外で呼ぶ)
     static func make(_ body: String) -> PicturedText? {
         var read: [String: (real: String, image: CGImage?)] = [:]
@@ -74,9 +79,12 @@ struct PicturedText {
         }
         guard let made = make(body, all: true, read: read) else { return nil }
         // 1枚だけの行は横幅いっぱいに出すので、その大きさでも文字が読めるように読み直す
+        var large: [String: CGImage] = [:]
         return PicturedText(pieces: made.pieces.map { p in
             guard case .pictures(let row) = p, row.count == 1, let one = row.first else { return p }
-            return .pictures([Picture(path: one.path, name: one.name, thumbnail: Picture.thumbnail(one.path, side: 2400) ?? one.thumbnail)])
+            let image = large[one.path] ?? Picture.thumbnail(one.path, side: 2400)
+            large[one.path] = image
+            return .pictures([Picture(path: one.path, name: one.name, thumbnail: image ?? one.thumbnail)])
         }, names: made.names)
     }
 

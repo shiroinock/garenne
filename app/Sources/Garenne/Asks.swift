@@ -145,8 +145,9 @@ struct AskCard: View {
         })
     }
 
-    /// 短い本文は、答える前に読めるように、いつも先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)
-    private var later: Bool { answersFirst && ask.brief == nil }
+    /// 短い本文は、答える前に読めるように、先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)。
+    /// 画像があれば短くないので、選ぶところを先にする
+    private var later: Bool { answersFirst && (ask.brief == nil || PicturedText.rows(ask.brief) > 0) }
 
     @ViewBuilder private var background: some View {
         if let b = ask.brief ?? ask.background {

@@ -178,15 +178,21 @@ private struct AskPane: View {
     let touched: () -> Void
     /// 質問がまた見えた(本体とつながり直したときなど)
     let back: () -> Void
-    /// 背が低いか。長い説明や画像の下に選択肢が隠れて、見えないまま数字で選べてしまうので、選ぶところを先に出す
-    @State private var low = false
+    /// ペインの高さ
+    @State private var height: CGFloat = 0
+
+    /// 選ぶところを先に出すか。背が低いときと、大きい画像が2つ以上続くときは、画像の下に選択肢が隠れて、見えないまま
+    /// 数字で選べてしまう
+    private func answersFirst(_ a: Ask) -> Bool { height < 640 || PicturedText.rows(a.brief ?? a.background) > 1 }
 
     var body: some View {
         let ask = model.asks.first { $0.id == id }
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let ask {
-                    AskCard(model: model, ask: ask, answersFirst: low, memory: memory, writes: memory.writes, send: { AskPaneView.send(ask) })
+                    AskCard(model: model, ask: ask, answersFirst: answersFirst(ask), memory: memory, writes: memory.writes, send: { AskPaneView.send(ask) })
+                        // 画像を先に出すなら、背の低いペイン(640)で 180 だったときより、選ぶところを下げない
+                        .environment(\.pictureCap, answersFirst(ask) ? height * 0.7 : max(180, height - 460))
                         .onAppear { DispatchQueue.main.async(execute: back) }
                     Text("1〜9 選ぶ   esc 欄から出る   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {
@@ -199,7 +205,7 @@ private struct AskPane: View {
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onGeometryChange(for: Bool.self, of: { $0.size.height < 640 }) { low = $0 }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
         .background(Color(nsColor: .windowBackgroundColor))
         .simultaneousGesture(TapGesture().onEnded(touched))
     }

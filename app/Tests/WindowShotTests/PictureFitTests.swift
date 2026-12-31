@@ -21,7 +21,7 @@ struct PictureFitTests {
         #expect(laid(CGSize(width: 64, height: 32), width: 800, cap: 600) == CGSize(width: 64, height: 32))
     }
 
-    /// 縦に長い画像だけが、上限まで縮む
+    /// 横幅に合わせた高さが上限を超える画像だけを縮める
     @Test func a_tall_picture_is_capped_not_the_wide_one() {
         let tall = laid(CGSize(width: 1200, height: 2600), width: 800, cap: 500)
         #expect(abs(tall.height - 500) < 1)
