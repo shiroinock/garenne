@@ -107,7 +107,7 @@ impl Pick {
             (None, None) => "、既定のモデル".into(),
             // 途中で替えたものかもしれないので、既定のものとは言わない
             (None, ran) => of("実際のモデル", ran.as_deref()),
-            (Some(asked), None) if let Some(sent) = &self.sent => format!("、モデル {asked}(渡した ID は {sent})"),
+            (Some(asked), None) if let Some(sent) = &self.sent => format!("、モデル {asked}(選んだ ID は {sent})"),
             (asked, ran) => of("モデル", model_text(asked.as_deref(), ran.as_deref()).as_deref()),
         };
         let effort = of("effort", self.effort.as_deref());
@@ -155,7 +155,7 @@ mod tests {
         };
         // 渡しただけの ID を、実際のものとは言わない。知らせてきたものがあれば、そちら
         let sent = |ran| Pick { sent: Some("gpt-6.10-sol".into()), ..pick(Some("sol"), ran) }.text(Agent::Codex);
-        assert_eq!(sent(None), "codex、モデル sol(渡した ID は gpt-6.10-sol)(名指し)");
+        assert_eq!(sent(None), "codex、モデル sol(選んだ ID は gpt-6.10-sol)(名指し)");
         let to = |sent: Option<&str>| Pick { sent: sent.map(String::from), ..pick(Some("sol"), Some("x")) };
         assert_eq!(
             [Some("gpt-6.10-sol"), None].map(|s| to(s).model_arg().map(String::from)),
