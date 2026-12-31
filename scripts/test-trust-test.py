@@ -64,6 +64,23 @@ class Trust(unittest.TestCase):
         self.assertEqual(r["numbers"]["flaky_tests"]["value"], 0)
         self.assertEqual([t["test"] for t in r["failed_after_change"]], ["core(tests/core/main.rs)::a"])
 
+    def a_failed_job_is_told_by_what_the_log_shows(self):
+        broken = "garenne> error: could not compile `garenne` (lib) due to 1 previous error\n"
+        done = "garenne>     Finished `release` profile [optimized] target(s) in 4m 33s\n"
+        # 並んで動く別のパッケージが済んでいても、garenne のリリース用は済んでいない
+        other = done.replace("garenne>", "garenne-pty>")
+        for text, want in [
+            (ci_log(a="FAILED"), "test"),
+            (done + broken, "test_build"),
+            (broken, "release_build"),
+            (other + broken, "release_build"),
+            ("error: unable to download 'https://cache.nixos.org/x.narinfo': Timeout was reached\n", "outside"),
+            ("error: Cannot build '/nix/store/x-garenne-spec.drv'.\n", "other"),
+        ]:
+            with self.subTest(want):
+                self.assertEqual(trust.read_log(text, "failure").failed_as, want)
+        self.assertIsNone(trust.read_log(ci_log(a="ok"), "success").failed_as)
+
     def an_unreadable_log_is_unknown_not_a_pass(self):
         whole = ci_log(a="ok", b="ok")
         cut = whole[: whole.index("test b")]

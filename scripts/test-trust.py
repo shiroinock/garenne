@@ -25,6 +25,8 @@
 - 中身が変わってから落ちて、同じ中身で通ったことの無いもの(直す前の不具合かもしれないもの)は、揺れと言わず別に数える
 - 流さなかったテスト(ignored)は、通ったとも落ちたとも数えない
 - 読めないログが1つでもあれば、揺れの数は「分からない」。見えた分だけを、途中の数として添える
+- CI の失敗の種類は、1つのログから読めることだけで分ける。リリース用のビルドで止まると、テスト用のビルドは動かないので、
+  「リリース用でだけ起きる失敗」は、多くても release_build の数まで、としか言えない
 - 線のどれか1つでも、分からないか、満たさなければ、全体も満たさない
 """
 
@@ -57,6 +59,9 @@ RESULT = re.compile(
     r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?(?:finished in ([\d.]+)s)?$"
 )
 PANIC = re.compile(r"^thread '(.+?)' (?:\(\d+\) )?panicked at (\S+?):?$")
+FINISHED = re.compile(r"^\s*Finished `(\w+)` profile")
+NOT_BUILT = re.compile(r"^error: could not compile `[^`]+` \((.+?)\)")
+OUTSIDE = re.compile(r"unable to download|cannot download|lost communication|No space left on device|HTTP error 5\d\d")
 OUTCOME = {"ok": "pass", "FAILED": "fail", "ignored": "ignored"}
 
 
@@ -69,6 +74,16 @@ class Log:
         self.suites = {}  # テストの組 → 秒
         self.panics = {}  # 名前 → (場所, 文)
         self.why = None
+        self.failed_as = None  # 落ちた回だけ。FAILURES のどれか
+
+
+FAILURES = {
+    "test": "テストの失敗",
+    "test_build": "テスト用のビルドの失敗",
+    "release_build": "リリース用のビルドの途中の失敗(テスト用でも起きるかは、このログからは分からない)",
+    "outside": "環境(取りに行けない・runner が止まる、など)",
+    "other": "ほか(テストとビルドのほかの検査か、わけが分からないもの)",
+}
 
 
 def read_log(text, conclusion):
@@ -76,6 +91,7 @@ def read_log(text, conclusion):
     target, suites = {}, {}  # どちらも、パッケージごと
     cut = []
     told = None  # 直前の行が panic の場所なら、そのテスト
+    released, broke = set(), None  # リリース用のビルドが済んだパッケージと、はじめに組み立たなかった所
 
     def close(package):
         s = suites.pop(package, None)
@@ -90,6 +106,10 @@ def read_log(text, conclusion):
         if told:
             log.panics[told] = (log.panics[told][0], line.strip()[:200])
             told = None
+        if (m := FINISHED.match(line)) and m.group(1) == "release":
+            released.add(package)
+        elif not broke and package and NOT_BUILT.match(line):
+            broke = "test_build" if package in released else "release_build"
         if m := RUNNING.match(line):
             close(package)
             # 同じ src/lib.rs でも crate で分ける。tests/ は、どのパッケージから流しても同じ名前にする
@@ -125,6 +145,8 @@ def read_log(text, conclusion):
         close(package)
 
     failed = "fail" in log.tests.values()
+    if conclusion == "failure":
+        log.failed_as = "test" if failed else broke or ("outside" if OUTSIDE.search(text) else "other")
     # 1つ落ちるか組み立たないと、nix は並べて流していたほうを途中で止める。そのときだけは、切れていて正しい
     stopped = conclusion == "failure" and (failed or "error: could not compile" in text)
     if not text.strip():
@@ -188,6 +210,16 @@ def flakes(runs):
         if only:
             changed[name] = {"fail": sum(c["fail"] for c in only)}
     return flaky, changed, compared, skipped - ran
+
+
+def failures(runs):
+    """落ちたジョブの数を、main・pr・くり返しごとに、種類で分ける"""
+    out = defaultdict(Counter)
+    for run, log in runs:
+        out[run.get("kind")]["jobs"] += 1
+        if log.failed_as:
+            out[run.get("kind")][log.failed_as] += 1
+    return {k: dict(v) for k, v in out.items()}
 
 
 def panics_of(runs, name):
@@ -325,6 +357,7 @@ def measure(runs, mutants, escapes):
             {"test": k, **v, "where": panics_of(runs, k)}
             for k, v in sorted(changed.items(), key=lambda x: -x[1]["fail"])
         ],
+        "failures": failures(runs),
         "never_ran": sorted(never),
         "unread": unread,
         "repeats": [
@@ -407,6 +440,12 @@ def markdown(r, top):
         table(["テスト", "落ちた / 流した", "落ちた所"], [(t["test"], f"{t['fail']} / {t['runs']}", where(t)) for t in r["flaky"]]),
         "## 落ちたが、同じ中身で通ったことは無いテスト",
         table(["テスト", "落ちた", "落ちた所"], [(t["test"], t["fail"], where(t)) for t in r["failed_after_change"]]),
+        "## 落ちたジョブの種類",
+        table(
+            ["種類", *r["failures"]],
+            [("流したジョブ", *(c.get("jobs", 0) for c in r["failures"].values()))]
+            + [(title, *(c.get(k, 0) for c in r["failures"].values())) for k, title in FAILURES.items()],
+        ),
         "## くり返し",
         table(["組", "回数", "1つでも落ちた回"], [(g["label"], g["runs"], g["red"]) for g in r["repeats"]]),
         "## わざと入れた間違い",
@@ -451,8 +490,18 @@ def markdown(r, top):
 # --- 集める ---
 
 
-def gh(path):
-    return subprocess.run(["gh", "api", path], check=True, capture_output=True).stdout.decode(errors="replace")
+def gh(path, *more):
+    return subprocess.run(["gh", "api", *more, path], check=True, capture_output=True).stdout.decode(errors="replace")
+
+
+def gh_log(path):
+    """CI のログには色の印が入っている。新しい gh は、そのまま出してよいと言わないと断り、古い gh は、その指定を知らない"""
+    try:
+        return gh(path, "--allow-escape-sequences")
+    except subprocess.CalledProcessError as e:
+        if b"unknown flag" not in e.stderr:
+            raise
+        return gh(path)
 
 
 def pages(path, key):
@@ -495,8 +544,9 @@ def fetch(folder, repo, workflow, last):
         kind, r, j = item
         path = f"logs/{j['id']}.log"
         try:
-            text = gh(f"repos/{repo}/actions/jobs/{j['id']}/logs")
-        except subprocess.CalledProcessError:
+            text = gh_log(f"repos/{repo}/actions/jobs/{j['id']}/logs")
+        except subprocess.CalledProcessError as e:
+            print(f"ログを取れない({j['id']}): {e.stderr.decode(errors='replace').strip()[:200]}", file=sys.stderr)
             text = ""
         (folder / path).write_text(text)
         m = TESTED.search(text)
