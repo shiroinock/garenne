@@ -27,6 +27,9 @@ const LIST: &str = "preset.json";
 pub struct Skill {
     pub name: String,
     pub description: String,
+    /// 人が読む名前と、いつ使うか(画面に出す)
+    pub title: String,
+    pub about: String,
     /// 渡すロール
     pub roles: Vec<Role>,
     pub body: String,
@@ -47,7 +50,18 @@ pub struct Preset {
 pub struct Listed {
     pub name: String,
     pub description: String,
+    /// 前の版が入れたものには無い(そのときは、画面に `name` を出す)
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub about: String,
     pub roles: Vec<Role>,
+}
+
+impl Listed {
+    pub fn for_all(&self) -> bool {
+        self.roles.len() == Role::value_variants().len()
+    }
 }
 
 /// 使うと人が決めたバージョン
@@ -113,7 +127,15 @@ fn parse(path: PathBuf) -> Result<Skill> {
     ensure!(!roles.is_empty(), "roles が空: {at}");
     let mut seen = Vec::new();
     roles.retain(|r| !seen.contains(r) && (seen.push(*r), true).1);
-    Ok(Skill { name, description: get("description")?, roles, body: body.into(), path })
+    Ok(Skill {
+        name,
+        description: get("description")?,
+        title: get("title")?,
+        about: get("about")?,
+        roles,
+        body: body.into(),
+        path,
+    })
 }
 
 /// `from` の skill を、エージェントとロールごとにまとめて `to` に作る(`to` は無いこと)
@@ -147,7 +169,8 @@ pub fn build(from: &Path, to: &Path) -> Result<Preset> {
             p.write(&Set { role: role.name(), version: &version, skills: &mine }, &dir)?;
         }
     }
-    let listed = |s: Skill| Listed { name: s.name, description: s.description, roles: s.roles };
+    let listed =
+        |s: Skill| Listed { name: s.name, description: s.description, title: s.title, about: s.about, roles: s.roles };
     let preset = Preset { version, skills: skills.into_iter().map(listed).collect(), files: sums(to)? };
     std::fs::write(to.join(LIST), serde_json::to_vec_pretty(&preset)?)?;
     Ok(preset)
@@ -275,6 +298,8 @@ pub struct Status {
     pub installed: Option<Preset>,
     /// 入れてあるものの場所
     pub path: Option<PathBuf>,
+    /// 入れた時刻
+    pub at_ms: Option<u64>,
     /// アプリに入っているもの
     pub bundled: Preset,
     /// 入れたはずのものを、渡せないわけ
@@ -291,21 +316,21 @@ impl Status {
 pub fn status(data: &Path, exe: &Path) -> Result<Status> {
     let tmp = Made::new(&std::env::temp_dir(), "garenne-preset")?;
     let bundled = put(exe, &tmp.path().join("preset"))?;
-    let (installed, path, trouble) = match installed(data) {
-        Ok(Some((dir, p))) => (Some(p), Some(dir), None),
-        Ok(None) => (None, None, None),
-        Err(e) => (None, None, Some(format!("{e:#}"))),
+    let (installed, path, at_ms, trouble) = match installed(data) {
+        Ok(Some((dir, p, at_ms))) => (Some(p), Some(dir), Some(at_ms), None),
+        Ok(None) => (None, None, None, None),
+        Err(e) => (None, None, None, Some(format!("{e:#}"))),
     };
-    Ok(Status { installed, path, bundled, trouble })
+    Ok(Status { installed, path, at_ms, bundled, trouble })
 }
 
-/// 記録のバージョンの場所と中身。記録が無ければ `None`。1つでも欠けていれば、失敗する
-fn installed(data: &Path) -> Result<Option<(PathBuf, Preset)>> {
+/// 記録のバージョンの場所・中身・入れた時刻。記録が無ければ `None`。1つでも欠けていれば、失敗する
+fn installed(data: &Path) -> Result<Option<(PathBuf, Preset, u64)>> {
     let Some(r) = record(data)? else { return Ok(None) };
     let dir = data.join(PRESETS).join(&r.dir);
     let p = list(&dir).with_context(|| format!("入れたはずの skill(バージョン {})が無い", r.version))?;
     whole(&dir, &p)?;
-    Ok(Some((dir, p)))
+    Ok(Some((dir, p, r.at_ms)))
 }
 
 /// セッションを始めるときに渡す引数と、渡せなかったわけ
@@ -319,7 +344,7 @@ pub struct Handed {
 pub fn hand(data: &Path, agent: Agent, role: Option<Role>) -> Handed {
     let Some((pack, role)) = skill_pack::of(agent).zip(role) else { return Handed::default() };
     let found = installed(data).and_then(|i| {
-        let Some((dir, p)) = i else { return Ok(None) };
+        let Some((dir, p, _)) = i else { return Ok(None) };
         if !p.skills.iter().any(|s| s.roles.contains(&role)) {
             return Ok(None);
         }

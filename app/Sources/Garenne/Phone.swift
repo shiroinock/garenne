@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage.CIFilterBuiltins
+import GarenneLogic
 import SwiftUI
 
 // スマホの口の窓(メニューの「セッション」→「スマホにつなぐ…」。アプリができるまで、メニューには出さない):入れる・切る・端末を登録する・取り消す。できるのは画面からだけで、
@@ -174,7 +175,7 @@ struct OperatingBadge: View {
     @ObservedObject var model: SessionsModel
     @State private var open = false
     /// ツールバーで、この印のために空けておく幅
-    static let width: CGFloat = 260
+    static let width: CGFloat = ToolbarRoom.operating
 
     var body: some View {
         if !model.operating.isEmpty {
