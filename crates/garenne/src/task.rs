@@ -1919,6 +1919,27 @@ pub(crate) fn facts(
             let pr = p.url.clone().unwrap_or_else(|| format!("{id}#{}", p.n));
             add(Thing::Pr(pr), did, &p.title, None);
         }
+        for a in &t.answers[answered.min(t.answers.len())..] {
+            let said = a.text.as_ref().unwrap_or(&a.label);
+            add(Thing::Ask(a.ask.clone()), Did::Answered, &a.question, Some(said.clone()));
+        }
+        let now = turns(t);
+        let done = &t.answers[answered.min(t.answers.len())..];
+        for (_, a) in asks.iter().filter(|(_, a)| !now.iter().any(|(_, b)| b.id == a.id)) {
+            if !done.iter().any(|d| d.ask == a.id) {
+                add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
+            }
+        }
+        for (human, a) in &now {
+            // 同じ ID のまま、返事を添えて出し直したものと、リードが人に上げたものも、聞いたとする
+            let did = match (asks.iter().find(|(_, b)| b.id == a.id), human) {
+                (None | Some((false, _)), true) => Did::Asked,
+                (None, false) => Did::AskedAgent,
+                (Some(_), _) => continue,
+            };
+            add(Thing::Ask(a.id.clone()), did, &a.question, None);
+        }
+        // あとから足した種類なので、1行の中では、いちばん後ろに並べる(crate::since の KINDS)
         // 段は、始まりと終わりだけを出す(途中の、だれに知らせたか・どのプロセスかなどは、段の様子を変えない)
         let runs: &[crate::flow::StepRun] = t.flow.as_ref().map_or(&[], |f| &f.runs);
         // ほとんどの行では変わらないので、先に比べる
@@ -1947,26 +1968,6 @@ pub(crate) fn facts(
         }
         if changed {
             ran = runs.iter().map(|r| (r.n, r.result)).collect();
-        }
-        for a in &t.answers[answered.min(t.answers.len())..] {
-            let said = a.text.as_ref().unwrap_or(&a.label);
-            add(Thing::Ask(a.ask.clone()), Did::Answered, &a.question, Some(said.clone()));
-        }
-        let now = turns(t);
-        let done = &t.answers[answered.min(t.answers.len())..];
-        for (_, a) in asks.iter().filter(|(_, a)| !now.iter().any(|(_, b)| b.id == a.id)) {
-            if !done.iter().any(|d| d.ask == a.id) {
-                add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
-            }
-        }
-        for (human, a) in &now {
-            // 同じ ID のまま、返事を添えて出し直したものと、リードが人に上げたものも、聞いたとする
-            let did = match (asks.iter().find(|(_, b)| b.id == a.id), human) {
-                (None | Some((false, _)), true) => Did::Asked,
-                (None, false) => Did::AskedAgent,
-                (Some(_), _) => continue,
-            };
-            add(Thing::Ask(a.id.clone()), did, &a.question, None);
         }
         asks = now;
     }
