@@ -211,7 +211,7 @@ fn a_challenge_and_an_untouched_session_run_out() {
         match ws.read() {
             Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
             Ok(_) => {}
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(Error::Io(e)) if nothing_yet(&e) => {}
             Err(e) => panic!("{e}"),
         }
         assert!(from.elapsed() < Duration::from_secs(10), "延びてしまう");
@@ -444,6 +444,11 @@ fn a_terminal_is_seen_and_typed_into() {
     assert!(!log.contains("ひみつの文") && !format!("{all:?}").contains("ひみつの文"));
 }
 
+/// まだ何も届いていないか、シグナルで割り込まれただけか(もう一度読めばよい)
+fn nothing_yet(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
+}
+
 #[test]
 fn only_touching_keeps_it_open() {
     let (l, _t) = launch_with(|_, cmd| {
@@ -473,7 +478,7 @@ fn only_touching_keeps_it_open() {
             ws.send(Message::text(json!({"t": "open", "session": "claude-none", "cols": 40, "rows": 20}).to_string()));
         match ws.read() {
             Ok(Message::Close(f)) => break f.unwrap().reason.to_string(),
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(Error::Io(e)) if nothing_yet(&e) => {}
             Ok(_) => {}
             Err(e) => panic!("{e}"),
         }
@@ -507,7 +512,7 @@ fn a_silent_phone_is_let_go() {
     let from = Instant::now();
     while from.elapsed() < Duration::from_secs(3) {
         match ws.read() {
-            Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(Error::Io(e)) if nothing_yet(&e) => {}
             m => assert!(!m.unwrap().is_close()),
         }
     }
