@@ -139,6 +139,7 @@ const CALLED: &[&str] = &[
     "scripts/ios-sim.py",
     "scripts/ios.sh",
     "scripts/mutants.sh",
+    "scripts/release-notes.sh",
     "scripts/release.sh",
     "scripts/swiftterm.sh",
 ];
@@ -265,6 +266,7 @@ mod tests {
         ("crates", "コードとテスト(Cargo.toml でテストを止める設定も)。レビューで見る"),
         ("Cargo.toml", "コード"),
         ("Cargo.lock", "コードの依存"),
+        ("LICENSE", "配る物にそのまま入れる文書。CI の動きは変わらない"),
         ("schema", "コードから書き出したもの"),
         ("docs/setup", "コードから書き出したもの"),
         ("app", "コード"),
