@@ -68,7 +68,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let ran = real_model(agent, model.as_deref(), &env)?;
     // 設定にも無いまま、CLI の既定で始まるなら、どれになるかを言う(CLI の設定が替わると、黙ってモデルが替わるので)
     let by_default = (model.is_none() && crate::profile::STARTS.iter().any(|r| Some(*r) == role)).then(|| {
-        let what = crate::models::default_text(agent, |k| env.get(k).cloned(), Path::new(&cwd));
+        let what = crate::models::default_text(agent, &|k| env.get(k).cloned(), Path::new(&cwd));
         format!(
             "モデルを指していないので、{what}で始める。決めておくなら、profiles.toml の [profile.<名前>.start] に {} を書く",
             role.map_or("", session::Role::name)
@@ -370,7 +370,7 @@ fn real_model(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<Option<String>> {
     let Some(m) = model else { return Ok(None) };
-    crate::models::resolve(agent, m, crate::models::codex_home(|k| env.get(k).cloned()).as_deref())
+    crate::models::resolve(agent, m, &|k| env.get(k).cloned())
 }
 
 /// タスクリードを始められないと、worktree を作る前に分かるように、モデルだけを先に決めてみる

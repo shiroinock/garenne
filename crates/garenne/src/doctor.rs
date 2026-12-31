@@ -195,8 +195,7 @@ pub async fn run(data: &Path) -> Result<Report> {
     }
     match crate::profile::load() {
         Ok(Some(all)) => {
-            let old =
-                crate::models::outdated(&all, crate::models::own_codex_home().as_deref(), &crate::models::seen(data));
+            let old = crate::models::outdated(&all, &crate::models::own_env, &crate::models::seen(data));
             r.models = old.found;
             r.unknown.extend(old.unknown);
         }

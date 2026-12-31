@@ -1179,14 +1179,16 @@ fn profile(cmd: &ProfileCmd, data: &std::path::Path) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
-            // 系列の名前で書いた Codex のモデルには、いま始めるとどれになるかを添える
-            let home = garenne::models::own_codex_home();
-            let now =
-                |a: &garenne::profile::Assignment| match garenne::models::resolve(a.agent, &a.model, home.as_deref()) {
-                    Ok(Some(id)) => format!("{a}[いまは {}]", visible_line(&id)),
-                    Ok(None) => a.to_string(),
-                    Err(e) => format!("{a}[いまは始められない: {}]", visible_line(&format!("{e:#}"))),
-                };
+            // 系列の名前を garenne が解決するもの(Codex)には、いま始めるとどれになるかを添える
+            let now = |a: &garenne::profile::Assignment| match garenne::models::resolve(
+                a.agent,
+                &a.model,
+                &garenne::models::own_env,
+            ) {
+                Ok(Some(id)) => format!("{a}[いまは {}]", visible_line(&id)),
+                Ok(None) => a.to_string(),
+                Err(e) => format!("{a}[いまは始められない: {}]", visible_line(&format!("{e:#}"))),
+            };
             let line = |t: Tier, r: Option<Role>| {
                 // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
                 let first = p.to_start(r, t);
@@ -1234,8 +1236,7 @@ fn profile(cmd: &ProfileCmd, data: &std::path::Path) -> Result<()> {
                     for n in names {
                         warn_reviews(n, all.pick(Some(n))?.1);
                     }
-                    let home = garenne::models::own_codex_home();
-                    let old = garenne::models::outdated(&all, home.as_deref(), &garenne::models::seen(data));
+                    let old = garenne::models::outdated(&all, &garenne::models::own_env, &garenne::models::seen(data));
                     for l in old.found.iter().chain(&old.unknown) {
                         eprintln!("garenne: 注意:{}", visible_line(l));
                     }

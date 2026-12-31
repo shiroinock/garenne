@@ -447,8 +447,7 @@ impl Reviewer {
     /// 流す前に、系列の名前を、いまのモデルの ID にする(決められなければ断る)。`env` は、流すコマンドの環境
     pub fn resolve(&mut self, env: &std::collections::BTreeMap<String, String>) -> Result<()> {
         let Some(m) = &self.model else { return Ok(()) };
-        let home = crate::models::codex_home(|k| env.get(k).cloned());
-        self.ran = crate::models::resolve(self.agent, m, home.as_deref())?;
+        self.ran = crate::models::resolve(self.agent, m, &|k| env.get(k).cloned())?;
         Ok(())
     }
 
@@ -459,10 +458,8 @@ impl Reviewer {
 
     /// 答えの標準出力から、実際に使ったモデルを読む
     pub fn used(&self, out: &[u8]) -> Option<String> {
-        match self.agent {
-            Agent::Claude => claude_result(out).and_then(|v| crate::models::used(&v, self.model.as_deref())),
-            Agent::Codex => self.ran.clone(),
-        }
+        let told = claude_result(out).and_then(|v| crate::models::used(self.agent, &v, self.model.as_deref()));
+        told.or_else(|| self.ran.clone())
     }
 
     /// 記録に残す形。`tier` は頼んだ重さ
