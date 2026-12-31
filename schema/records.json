@@ -7982,6 +7982,9 @@
         "$defs": {
           "Listed": {
             "properties": {
+              "about": {
+                "type": "string"
+              },
               "description": {
                 "type": "string"
               },
@@ -7993,11 +7996,16 @@
                   "$ref": "#/$defs/Role"
                 },
                 "type": "array"
+              },
+              "title": {
+                "type": "string"
               }
             },
             "required": [
               "name",
               "description",
+              "title",
+              "about",
               "roles"
             ],
             "type": "object"

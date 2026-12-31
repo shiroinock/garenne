@@ -1063,6 +1063,25 @@
       ],
       "type": "object"
     },
+    "Placed": {
+      "properties": {
+        "about": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "about",
+        "path"
+      ],
+      "type": "object"
+    },
     "PrState": {
       "description": "出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)",
       "oneOf": [
@@ -1443,6 +1462,17 @@
             "string",
             "null"
           ]
+        },
+        "skills": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillsView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "skills と、入れる・外す頼みの答え"
         },
         "task": {
           "anyOf": [
@@ -2514,6 +2544,45 @@
             "operate"
           ],
           "type": "object"
+        },
+        {
+          "description": "エージェントに入れるもの(版 35 から。下の頼みも、変えたあとの様子を返す)",
+          "properties": {
+            "op": {
+              "const": "skills",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "skill をインストールする。更新も同じ",
+          "properties": {
+            "op": {
+              "const": "skills_install",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "これから始めるセッションに、skill を渡さないようにする",
+          "properties": {
+            "op": {
+              "const": "skills_remove",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -2708,6 +2777,105 @@
           "type": "string"
         }
       ]
+    },
+    "SkillItem": {
+      "properties": {
+        "about": {
+          "description": "いつ使うか",
+          "type": "string"
+        },
+        "roles": {
+          "description": "渡るロール(人が読む名前。全部なら「全部のロール」)",
+          "type": "string"
+        },
+        "title": {
+          "description": "人が読む名前",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "about",
+        "roles"
+      ],
+      "type": "object"
+    },
+    "SkillState": {
+      "oneOf": [
+        {
+          "enum": [
+            "latest"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "absent",
+          "description": "まだインストールしていない",
+          "type": "string"
+        },
+        {
+          "const": "outdated",
+          "description": "アプリに、入っているものと違うバージョンがある",
+          "type": "string"
+        },
+        {
+          "const": "broken",
+          "description": "インストールしたはずのものを、渡せない(わけは `trouble`)",
+          "type": "string"
+        }
+      ]
+    },
+    "SkillsView": {
+      "properties": {
+        "always": {
+          "description": "インストールしなくても、いつも入っているもの",
+          "items": {
+            "$ref": "#/$defs/Placed"
+          },
+          "type": "array"
+        },
+        "bundled": {
+          "description": "アプリにあるバージョン",
+          "type": "string"
+        },
+        "path": {
+          "description": "入っている場所",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skills": {
+          "description": "入っている skill。入っていなければ、インストールすると入るもの",
+          "items": {
+            "$ref": "#/$defs/SkillItem"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/SkillState"
+        },
+        "trouble": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "入っているバージョン",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "bundled",
+        "skills",
+        "always"
+      ],
+      "type": "object"
     },
     "Skipped": {
       "properties": {

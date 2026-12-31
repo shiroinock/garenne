@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 34
+let screenRevision: UInt32 = 35
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -480,6 +480,12 @@ struct PhoneView: Codable, Equatable, Sendable {
     var url: String?
 }
 
+struct Placed: Codable, Equatable, Sendable {
+    var about: String
+    var path: String
+    var title: String
+}
+
 /// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
 enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
     case open
@@ -625,6 +631,8 @@ struct Reply: Codable, Equatable, Sendable {
     var role: Role?
     /// start の答え:立てたセッションの ID
     var session: String?
+    /// skills と、入れる・外す頼みの答え
+    var skills: SkillsView?
     /// task の答え
     var task: TaskPage?
     /// start と set_role の答え:メインエージェントを付けたときに、メインエージェントから外れたセッション
@@ -907,6 +915,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case phoneRemove(ScreenRequestPhoneRemove)
     /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
     case phoneStage(ScreenRequestPhoneStage)
+    /// エージェントに入れるもの(版 35 から。下の頼みも、変えたあとの様子を返す)
+    case skills
+    /// skill をインストールする。更新も同じ
+    case skillsInstall
+    /// これから始めるセッションに、skill を渡さないようにする
+    case skillsRemove
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -941,6 +955,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "phone_unpair": self = .phoneUnpair
         case "phone_remove": self = .phoneRemove(try ScreenRequestPhoneRemove(from: decoder))
         case "phone_stage": self = .phoneStage(try ScreenRequestPhoneStage(from: decoder))
+        case "skills": self = .skills
+        case "skills_install": self = .skillsInstall
+        case "skills_remove": self = .skillsRemove
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -1029,6 +1046,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case .phoneStage(let v):
             try c.encode("phone_stage", forKey: TagKey("op"))
             try v.encode(to: encoder)
+        case .skills:
+            try c.encode("skills", forKey: TagKey("op"))
+        case .skillsInstall:
+            try c.encode("skills_install", forKey: TagKey("op"))
+        case .skillsRemove:
+            try c.encode("skills_remove", forKey: TagKey("op"))
         }
     }
 }
@@ -1287,6 +1310,40 @@ enum Severity: String, Codable, Equatable, Sendable, CaseIterable {
     case important
     /// 直した方がよいが、このままでも困らない
     case nit
+}
+
+struct SkillItem: Codable, Equatable, Sendable {
+    /// いつ使うか
+    var about: String
+    /// 渡るロール(人が読む名前。全部なら「全部のロール」)
+    var roles: String
+    /// 人が読む名前
+    var title: String
+}
+
+enum SkillState: String, Codable, Equatable, Sendable, CaseIterable {
+    case latest
+    /// まだインストールしていない
+    case absent
+    /// アプリに、入っているものと違うバージョンがある
+    case outdated
+    /// インストールしたはずのものを、渡せない(わけは `trouble`)
+    case broken
+}
+
+struct SkillsView: Codable, Equatable, Sendable {
+    /// インストールしなくても、いつも入っているもの
+    var always: [Placed]
+    /// アプリにあるバージョン
+    var bundled: String
+    /// 入っている場所
+    var path: String?
+    /// 入っている skill。入っていなければ、インストールすると入るもの
+    var skills: [SkillItem]
+    var state: SkillState
+    var trouble: String?
+    /// 入っているバージョン
+    var version: String?
 }
 
 struct Skipped: Codable, Equatable, Sendable {

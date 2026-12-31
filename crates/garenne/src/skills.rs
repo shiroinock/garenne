@@ -27,6 +27,9 @@ const LIST: &str = "preset.json";
 pub struct Skill {
     pub name: String,
     pub description: String,
+    /// 人が読む名前と、いつ使うか(画面に出す)
+    pub title: String,
+    pub about: String,
     /// 渡すロール
     pub roles: Vec<Role>,
     pub body: String,
@@ -47,7 +50,15 @@ pub struct Preset {
 pub struct Listed {
     pub name: String,
     pub description: String,
+    pub title: String,
+    pub about: String,
     pub roles: Vec<Role>,
+}
+
+impl Listed {
+    pub fn for_all(&self) -> bool {
+        self.roles.len() == Role::value_variants().len()
+    }
 }
 
 /// 使うと人が決めたバージョン
@@ -113,7 +124,15 @@ fn parse(path: PathBuf) -> Result<Skill> {
     ensure!(!roles.is_empty(), "roles が空: {at}");
     let mut seen = Vec::new();
     roles.retain(|r| !seen.contains(r) && (seen.push(*r), true).1);
-    Ok(Skill { name, description: get("description")?, roles, body: body.into(), path })
+    Ok(Skill {
+        name,
+        description: get("description")?,
+        title: get("title")?,
+        about: get("about")?,
+        roles,
+        body: body.into(),
+        path,
+    })
 }
 
 /// `from` の skill を、エージェントとロールごとにまとめて `to` に作る(`to` は無いこと)
@@ -147,7 +166,8 @@ pub fn build(from: &Path, to: &Path) -> Result<Preset> {
             p.write(&Set { role: role.name(), version: &version, skills: &mine }, &dir)?;
         }
     }
-    let listed = |s: Skill| Listed { name: s.name, description: s.description, roles: s.roles };
+    let listed =
+        |s: Skill| Listed { name: s.name, description: s.description, title: s.title, about: s.about, roles: s.roles };
     let preset = Preset { version, skills: skills.into_iter().map(listed).collect(), files: sums(to)? };
     std::fs::write(to.join(LIST), serde_json::to_vec_pretty(&preset)?)?;
     Ok(preset)
