@@ -36,7 +36,9 @@ fn a_cut_conversation_is_told_its_role_and_work_again() {
     let k = ok(&l.cli(&["ticket", "add", "一覧を速くする", "--cwd", repo])).trim().to_string();
     let task = ok(&l.cli_as(Some(&desk), &["ticket", "start", &k, "--why", "x"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
-    let q = ok(&l.cli_as(Some(&lead), &["ask", "色は", "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let q = ok(&l.cli_as(Some(&lead), &["ask", "色は", "--option", "赤", "赤になる", "--option", "青", "青になる"]))
+        .trim()
+        .to_string();
     ok(&l.cli_as(Some(&lead), &["task", "pr", "plan", "測る", "--last"]));
 
     let s = claude(&l, Some(&lead), "compact");

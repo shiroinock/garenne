@@ -46,6 +46,9 @@ pub struct Question {
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 開けば読めるところに置く、くわしいこと
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// 答えが出るまで止まるもの(1行)。書いてあれば、ほかは進めている
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocks: Option<String>,
@@ -76,9 +79,36 @@ impl Question {
     pub fn ask(&self) -> Ask {
         // 止まるものは、急いで答えるかを決める材料なので、背景の頭に出す
         let stops = self.blocks.as_deref().map(stops_line);
-        let filled = self.review.as_ref().map(Request::text).or(self.permit.as_ref().map(Form::text));
-        let background = filled.or(self.background.clone());
-        let background = [stops, background].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+        let join =
+            |v: Vec<Option<String>>| v.into_iter().flatten().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let (choices, detail, short, full) = match &self.permit {
+            Some(f) => {
+                let mut choices = self.choices.clone();
+                // 前の版で聞いたものには、効果が付いていない
+                for c in &mut choices {
+                    c.effect = match c.key.as_str() {
+                        crate::permission::YES => Some(f.if_yes()),
+                        crate::permission::NO => Some(f.no.clone()),
+                        _ => None,
+                    };
+                }
+                (choices, Some(f.detail()), Some(f.background()), Some(f.text()))
+            }
+            None => {
+                let short = self.review.as_ref().map(Request::text).or(self.background.clone());
+                let each = self.choices.iter().filter_map(|c| Some(format!("- {}:{}", c.label, c.effect.as_ref()?)));
+                let each: Vec<String> = each.collect();
+                let each = (!each.is_empty()).then(|| format!("効果:\n{}", each.join("\n")));
+                let full = join(vec![short.clone(), each]);
+                (self.choices.clone(), self.detail.clone(), short, Some(full))
+            }
+        };
+        // `brief`・`detail`・`effect` を知らない画面(入れ替えていないスマホのアプリなど)でも、困ることなどが抜けないように、
+        // `background` には全部を入れる
+        let more = detail.as_ref().map(|d| format!("くわしく:\n{d}"));
+        let split = detail.is_some() || choices.iter().any(|c| c.effect.is_some());
+        let brief = split.then(|| join(vec![stops.clone(), short]));
+        let background = join(vec![stops, full, more]);
         Ask {
             id: self.id.clone(),
             task: self.task.clone(),
@@ -87,7 +117,9 @@ impl Question {
             ticket: self.ticket.clone(),
             question: self.question.clone(),
             background: Some(background).filter(|b| !b.is_empty()),
-            choices: self.choices.clone(),
+            brief,
+            detail,
+            choices,
             human: true,
             direct: false,
             desk: false,
@@ -320,23 +352,46 @@ impl Questions {
         task: Option<(String, String)>,
         ticket: Option<String>,
         question: &str,
-        background: Option<String>,
+        about: (Option<String>, Option<String>),
         blocks: Option<String>,
         choices: &[String],
+        effects: &[String],
     ) -> Result<Question> {
         if !(2..=MAX_CHOICES).contains(&choices.len()) {
             bail!("選べることは、2〜{MAX_CHOICES} 個にする");
         }
-        let background = background.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
-        if background.as_ref().is_some_and(|b| b.len() > crate::proto::MAX_BODY) {
-            bail!("背景が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を書く", crate::proto::MAX_BODY);
+        let question = one_line(question, "聞くこと")?;
+        let filled = |b: Option<String>| b.map(|b| b.trim().to_string()).filter(|b| !b.is_empty());
+        let (background, detail) = (filled(about.0), filled(about.1));
+        for (name, b) in [("背景", &background), ("くわしいこと", &detail)] {
+            if b.as_ref().is_some_and(|b| b.len() > crate::proto::MAX_BODY) {
+                bail!(
+                    "{name}が長すぎる({} バイトまで)。長いものはファイルに書き、その場所を書く",
+                    crate::proto::MAX_BODY
+                );
+            }
         }
         let blocks = blocks.map(|b| one_line(&b, "止まるもの")).transpose()?;
+        // 前の版の CLI は、効果を送らない
+        let bare: Vec<&str> = match effects.len() {
+            0 => Vec::new(),
+            n if n == choices.len() => {
+                choices.iter().zip(effects).filter(|(_, e)| e.trim().is_empty()).map(|(c, _)| c.trim()).collect()
+            }
+            _ => bail!("選べることと、効果の数が違う"),
+        };
+        if !bare.is_empty() {
+            bail!(
+                "選ぶと何が起きるか(困ることも)が無い:{}。背景をさかのぼらなくても、案の違いが分かるように書く",
+                bare.join("、")
+            );
+        }
         let mut keyed = Vec::new();
         for (i, c) in choices.iter().enumerate() {
-            keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, text: None });
+            let effect = effects.get(i).map(|e| one_line(e, "効果")).transpose()?;
+            keyed.push(Choice { key: (i + 1).to_string(), label: one_line(c, "選べること")?, effect, text: None });
         }
-        self.push(by, task, ticket, one_line(question, "聞くこと")?, background, blocks, keyed, None, None)
+        self.push(by, task, ticket, question, (background, detail), blocks, keyed, None, None)
     }
 
     /// セッション `by` が同じ文で聞いたもののうち、いちばん新しいもの(答えたものも)
@@ -360,7 +415,8 @@ impl Questions {
         };
         let old: Vec<String> = self.list.values().filter(old).map(|q| q.id.clone()).collect();
         let question = one_line(&r.draft.question, "聞くこと")?;
-        let q = self.push(by, Some(task), ticket, question, None, None, crate::request::choices(), Some(r), None)?;
+        let q =
+            self.push(by, Some(task), ticket, question, (None, None), None, crate::request::choices(), Some(r), None)?;
         for id in old {
             self.record(Event::Withdrawn { id })?;
         }
@@ -375,9 +431,17 @@ impl Questions {
         ticket: Option<String>,
         f: Form,
     ) -> Result<Question> {
-        let choice = |key: &str, label: &str| Choice { key: key.into(), label: label.into(), text: None };
-        let choices = vec![choice(crate::permission::YES, "いいよ"), choice(crate::permission::NO, "だめ")];
-        self.push(by, task, ticket, f.question(), None, None, choices, None, Some(f))
+        let choice = |key: &str, label: &str, effect: String| Choice {
+            key: key.into(),
+            label: label.into(),
+            effect: Some(effect),
+            text: None,
+        };
+        let choices = vec![
+            choice(crate::permission::YES, "いいよ", f.if_yes()),
+            choice(crate::permission::NO, "だめ", f.no.clone()),
+        ];
+        self.push(by, task, ticket, f.question(), (None, None), None, choices, None, Some(f))
     }
 
     /// 許しの質問の、PR の様子を読み直したものにして返す。もう答えたか、取り下げていれば断る
@@ -418,7 +482,7 @@ impl Questions {
         task: Option<(String, String)>,
         ticket: Option<String>,
         question: String,
-        background: Option<String>,
+        about: (Option<String>, Option<String>),
         blocks: Option<String>,
         mut choices: Vec<Choice>,
         review: Option<Request>,
@@ -443,7 +507,8 @@ impl Questions {
             title,
             ticket,
             question,
-            background,
+            background: about.0,
+            detail: about.1,
             blocks,
             choices,
             review,
@@ -512,13 +577,55 @@ mod tests {
     use crate::task::Answering;
 
     #[test]
+    fn a_permit_asked_by_the_last_version_still_says_what_happens() {
+        let dir = std::env::temp_dir().join(format!("garenne-question-old-permit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 前の版の形(課題と、案ごとの効果が無い)
+        let f: Form = serde_json::from_value(serde_json::json!({
+            "target": {"is": "text", "text": "old-a"}, "what": "枝を消す", "reasons": ["delete"],
+            "yes": "消す", "no": "残す", "change": "一覧が短くなる", "harm": "戻せない",
+        }))
+        .unwrap();
+        let mut q = Questions::load(&dir).unwrap().permit("s-1", None, None, f).unwrap();
+        q.choices.iter_mut().for_each(|c| c.effect = None);
+        let a = q.ask();
+        assert_eq!(a.question, "枝を消す。進めてよいですか?");
+        assert_eq!(a.choices[0].effect.as_deref(), Some("一覧が短くなる。ただし、戻せない"));
+        assert!(a.background.unwrap().contains("ただし、戻せない") && !a.brief.unwrap().contains("戻せない"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_choice_says_what_happens() {
+        let dir = std::env::temp_dir().join(format!("garenne-question-effects-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut q = Questions::load(&dir).unwrap();
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut add = |effects: &[&str]| {
+            let got = q.add("s-1", None, None, "色は", (None, None), None, &list(&["赤", "青"]), &list(effects));
+            got.map(|q| q.choices).map_err(|e| e.to_string())
+        };
+        let made = add(&["目立つ。印刷でつぶれる", "読みやすい"]).unwrap();
+        assert_eq!(made[0].effect.as_deref(), Some("目立つ。印刷でつぶれる"));
+        assert!(add(&["目立つ", " "]).unwrap_err().contains("困ることも)が無い:青。"));
+        assert!(add(&["目立つ"]).unwrap_err().contains("数が違う"));
+        // 前の版の CLI が送ったもの
+        assert!(add(&[]).unwrap().iter().all(|c| c.effect.is_none()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn questions_and_answers_survive_a_restart() {
         let d = std::env::temp_dir().join(format!("garenne-questions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let mut q = Questions::load(&d).unwrap();
         let two = ["赤".to_string(), "青".to_string()];
-        let ask = |q: &mut Questions, n: &[String], text: &str| q.add("claude-aaaaaa", None, None, text, None, None, n);
+        let ask = |q: &mut Questions, n: &[String], text: &str| {
+            q.add("claude-aaaaaa", None, None, text, (None, None), None, n, &[])
+        };
         for (n, text) in [(&two[..1], "色は"), (&two[..], ""), (&two[..], "a\nb")] {
             assert!(ask(&mut q, n, text).is_err(), "{n:?} {text:?}");
         }
@@ -564,7 +671,8 @@ mod tests {
         let by =
             |s: &str| crate::task::Answering { by: Some("s-9".into()), said: Some(s.into()), ..Default::default() };
         let mut add = |ask: &str, task: &str, reply: Option<(&str, Option<&str>, crate::task::Answering)>| {
-            let id = q.add("s-1", Some((task.into(), "題".into())), None, ask, None, None, &two).unwrap().id;
+            let id =
+                q.add("s-1", Some((task.into(), "題".into())), None, ask, (None, None), None, &two, &[]).unwrap().id;
             std::thread::sleep(std::time::Duration::from_millis(3));
             if let Some((choice, text, who)) = reply {
                 q.answer(&id, choice, text.map(Into::into), who).unwrap();

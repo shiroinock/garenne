@@ -367,10 +367,16 @@ pub enum Op {
         question: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<String>,
+        /// 開けば読めるところに置く、くわしいこと
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
         /// 答えが出るまで止まるもの(前の版の本体は、読まずに捨てる)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         blocks: Option<String>,
         choices: Vec<String>,
+        /// `choices` ごとの、選ぶと何が起きるか(前の版の CLI は送らない)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        effects: Vec<String>,
         /// どのチケットのものか。無ければ、担当しているチケットが1枚のときだけ、本体が付ける
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<String>,

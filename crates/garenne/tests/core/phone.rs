@@ -203,7 +203,18 @@ fn a_registered_phone_answers_as_the_human() {
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nxxxx").unwrap();
     std::fs::write(dir.join("fake.png"), "秘密").unwrap();
     let back = format!("見本:{}\n{}", png.display(), dir.join("fake.png").display());
-    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青", "--background", &back];
+    let ask = [
+        "ask",
+        "色はどちらにするか",
+        "--option",
+        "赤",
+        "赤になる",
+        "--option",
+        "青",
+        "青になる",
+        "--background",
+        &back,
+    ];
     let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
 
     let mut s = Screen::subscribed(&l.core.dir);
@@ -415,7 +426,11 @@ fn a_registered_phone_is_told_only_the_count() {
         }
     };
     let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let ask = |q: &str| {
+        ok(&l.cli_as(Some(&me), &["ask", q, "--option", "赤", "赤になる", "--option", "青", "青になる"]))
+            .trim()
+            .to_string()
+    };
     let first = ask("ひみつの質問");
     let mut s = Screen::subscribed(dir);
     let site = on(&mut s);
@@ -526,7 +541,11 @@ fn the_notice_goes_away_when_everything_is_answered() {
         }
     };
     let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-    let ask = |q: &str| ok(&l.cli_as(Some(&me), &["ask", q, "--choice", "赤", "--choice", "青"])).trim().to_string();
+    let ask = |q: &str| {
+        ok(&l.cli_as(Some(&me), &["ask", q, "--option", "赤", "赤になる", "--option", "青", "青になる"]))
+            .trim()
+            .to_string()
+    };
     let mut s = Screen::subscribed(dir);
     let site = on(&mut s);
     let token = site.pair(&mut s);
@@ -575,7 +594,7 @@ fn nothing_is_told_without_the_setting() {
     let token = site.pair(&mut s);
     assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
     let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-    ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+    ok(&l.cli_as(Some(&me), &["ask", "色は", "--option", "赤", "赤になる", "--option", "青", "青になる"]));
     std::thread::sleep(Duration::from_secs(1));
     assert!(!dir.join("config/garenne/push.toml").exists() && !dir.join("called").exists());
     // 同じ様子で設定を置くと、鍵を取り出しに行く(見ていなかったのではない)
@@ -656,7 +675,7 @@ fn a_stuck_key_reader_is_called_only_once() {
         let token = site.pair(&mut s);
         assert_eq!(site.post("/api/push", &token, json!({"token": "abcd1234", "topic": "x"})).status, 200);
         let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-        ok(&l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤", "--choice", "青"]));
+        ok(&l.cli_as(Some(&me), &["ask", "色は", "--option", "赤", "赤になる", "--option", "青", "青になる"]));
         let marker = l.core.data().join("push.stopped");
         wait("止めない", &|| marker.exists());
         // 窓口があとから来ても、届くまで知らせる
