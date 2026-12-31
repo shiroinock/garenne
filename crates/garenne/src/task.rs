@@ -1858,6 +1858,81 @@ pub(crate) fn decision_shape() -> crate::records::Form {
     crate::records::of::<IndexedDecision>(LINE_VERSION)
 }
 
+/// 記録から、PR と質問の出来事を読み出す([`crate::since`])。1行ずつ当てて、前と後の様子を比べる(どの種類の行で変わっても、
+/// 答えと一緒に書いた続きで変わっても、漏らさないように)
+pub(crate) fn facts(id: &str, raw: &[u8], copies: &mut crate::since::Copies) -> Result<Vec<crate::since::Fact>> {
+    use crate::since::{Did, Fact, Thing};
+    let mut out = Vec::new();
+    let mut rec: Option<TaskRec> = None;
+    for (line, l) in crate::since::rows::<Line<Event>>(&format!("tasks/{id}"), raw, LINE_VERSION, &mut out) {
+        let at_ms = l.at_ms;
+        let Some(t) = rec.as_mut() else {
+            if let Event::Created(c) = l.ev {
+                let (thing, title) = (Thing::Task(id.into()), c.title.clone());
+                out.push(Fact { line, at_ms, thing, did: Did::TaskStarted, title, note: None });
+                rec = Some(from_created(id, at_ms, c));
+                continue;
+            }
+            bail!("{line} 行目が、作る前にある");
+        };
+        if matches!(l.ev, Event::Created(_)) {
+            bail!("{line} 行目で、作り直している");
+        }
+        let prs: BTreeMap<u32, PrState> = t.prs.iter().map(|p| (p.n, p.state)).collect();
+        // 人の番か(リードに任せているあいだと、返事を待つあいだは違う)。だれも動かないので時間がたって人に出したことは、記録に
+        // 無いので分からない
+        let turns = |t: &TaskRec| -> Vec<_> { t.asks().into_iter().map(|a| (t.quiet(&a.id).is_none(), a)).collect() };
+        let (asks, answered) = (turns(t), t.answers.len());
+        let (done, closed) = (t.done, t.closed);
+        apply(t, at_ms, l.ev);
+        let mut add = |thing, did, title: &str, note| {
+            out.push(Fact { line, at_ms, thing, did, title: title.to_string(), note });
+        };
+        if t.done && !done {
+            add(Thing::Task(id.into()), Did::TaskDone, &t.title, None);
+        }
+        if t.closed && !closed {
+            add(Thing::Task(id.into()), Did::TaskClosed, &t.title, t.closed_reason.clone());
+        }
+        for p in &t.prs {
+            let was = prs.get(&p.n).copied().unwrap_or(PrState::NotCreated);
+            let did = match p.state {
+                _ if was == p.state => continue,
+                // 予定に戻すことは無い
+                PrState::NotCreated => continue,
+                PrState::Open => Did::PrOpened,
+                PrState::Merged => Did::PrMerged,
+                PrState::Closed => Did::PrClosed,
+                PrState::Superseded | PrState::Cancelled => Did::PrDropped,
+            };
+            let pr = p.url.clone().unwrap_or_else(|| format!("{id}#{}", p.n));
+            add(Thing::Pr(pr), did, &p.title, None);
+        }
+        for a in &t.answers[answered.min(t.answers.len())..] {
+            let said = a.text.as_ref().unwrap_or(&a.label);
+            add(Thing::Ask(a.ask.clone()), Did::Answered, &a.question, Some(said.clone()));
+        }
+        let now = turns(t);
+        let done = &t.answers[answered.min(t.answers.len())..];
+        for (_, a) in asks.iter().filter(|(_, a)| !now.iter().any(|(_, b)| b.id == a.id)) {
+            if !done.iter().any(|d| d.ask == a.id) {
+                add(Thing::Ask(a.id.clone()), Did::AskGone, &a.question, None);
+            }
+        }
+        for (human, a) in &now {
+            // 同じ ID のまま、返事を添えて出し直したものと、リードが人に上げたものも、聞いたとする
+            let did = match (asks.iter().find(|(_, b)| b.id == a.id), human) {
+                (None | Some((false, _)), true) => Did::Asked,
+                (None, false) => Did::AskedAgent,
+                (Some(_), _) => continue,
+            };
+            add(Thing::Ask(a.id.clone()), did, &a.question, None);
+        }
+    }
+    copies.extend(rec.iter().flat_map(|t| t.answers.iter().map(|a| a.notice(&t.id, &t.title))));
+    Ok(out)
+}
+
 fn load_one(id: &str, path: &Path) -> Result<Option<TaskRec>> {
     let Some(buf) = read_repaired(path)? else { return Ok(None) };
     parse(id, path, &buf, |what| eprintln!("garenne: {what}"))
