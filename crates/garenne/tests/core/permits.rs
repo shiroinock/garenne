@@ -80,10 +80,10 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
         "聞くこと",
         "聞く理由",
         "「いいよ」のあとにすること",
-        "「だめ」なら、読む人に起きること",
+        "「だめ」の効果",
         "答えが無いまま",
-        "「いいよ」なら、読む人に起きること",
-        "いま困っていること",
+        "「いいよ」の効果",
+        "課題",
         "「いいよ」のとき困ること",
     ] {
         assert!(e.contains(name), "{name}: {e}");
@@ -115,13 +115,13 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
     }
     assert!(a["brief"].as_str().unwrap().lines().all(|l| text.contains(l)), "{a}");
     // 前の版の画面のために、本文には全部を入れておく
-    for want in ["「いいよ」なら:一覧が速くなる", "「だめ」なら:閉じる", "聞く理由:注意の要るマージ"]
+    for want in ["「いいよ」の効果:一覧が速くなる", "「だめ」の効果:閉じる", "聞く理由:注意の要るマージ"]
     {
         assert!(a["background"].as_str().unwrap().contains(want), "{want}: {a}");
     }
-    // 答えごとに起きることは、会話では行に、画面では選ぶ所の横に出す
+    // 答えごとの効果は、会話では行に、画面では選ぶ所の横に出す
     assert_eq!((&a["choices"][0]["effect"], &a["choices"][1]["effect"]), (&"一覧が速くなる".into(), &"閉じる".into()));
-    assert!(text.contains("- 「いいよ」なら:一覧が速くなる\n- 「だめ」なら:閉じる\n"), "{text}");
+    assert!(text.contains("- 「いいよ」の効果:一覧が速くなる\n- 「だめ」の効果:閉じる\n"), "{text}");
     let labels: Vec<_> = a["choices"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["いいよ", "だめ", "文で答える"]);
 

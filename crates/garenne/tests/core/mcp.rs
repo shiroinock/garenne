@@ -330,10 +330,7 @@ fn a_permission_is_asked_in_the_fixed_form() {
     }
     let res = success(call(&l, Some(desk), "ask_permission", full));
     let text = res["text"].as_str().unwrap();
-    assert!(
-        text.contains("- いま困っていること:一覧が長い") && text.starts_with("古い枝を消していいですか?"),
-        "{text}"
-    );
+    assert!(text.contains("- 課題:一覧が長い") && text.starts_with("古い枝を消していいですか?"), "{text}");
     let asks: Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert_eq!((asks.as_array().unwrap().len(), &asks[0]["id"]), (1, &res["ask"]));
     // CLI で出し直しても、同じ文

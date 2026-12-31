@@ -156,6 +156,17 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     if !going() {
         return Ok(Opened::Stopped);
     }
+    let drafts = crate::workflow::parse(&f.def)?.drafts();
+    // 直して出し直すときは、下書きに戻してから push する(直すたびに、全部の検査が流れないように)。自分で出した PR だけ
+    if let Some(p) = have.as_ref().filter(|p| drafts && !p.is_draft && f.pr.as_ref() == Some(&p.url)) {
+        github::origin_as(dir, t.origin.as_deref())?;
+        // 下書きを使えないリポジトリでは、ふつうの PR のまま出し直す
+        github::set_draft(dir, &at, &p.url, true).or_else(|e| if github::no_drafts(&e) { Ok(()) } else { Err(e) })?;
+        // 戻しているあいだに、やめられたかもしれない
+        if !going() {
+            return Ok(Opened::Stopped);
+        }
+    }
     // GitHub に聞いているあいだに、変わったかもしれない
     github::origin_as(dir, t.origin.as_deref())?;
     github::push(dir, head, &branch)?;
@@ -172,7 +183,7 @@ fn open_pr(t: &TaskRec, head: &str, going: &dyn Fn() -> bool) -> Result<Opened> 
     if !going() {
         return Ok(Opened::Stopped);
     }
-    let made = github::create(dir, &at, &branch, &base, &title, crate::private_file(&body)?.path());
+    let made = github::create(dir, &at, &branch, &base, &title, crate::private_file(&body)?.path(), drafts);
     let url = made?;
     Ok(Opened::Done { note: format!("PR を作った: {url}"), url, merged: false, plan: Some(n), branch })
 }
@@ -225,6 +236,11 @@ pub(super) struct Looked {
 
 /// 関門を1回見る
 pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) -> Result<Looked> {
+    look_at(t, Some(require), head, waited)
+}
+
+/// `require` が無ければ、下書きの PR に付いた CI だけを見る
+fn look_at(t: &TaskRec, require: Option<&[String]>, head: &str, waited: Waited) -> Result<Looked> {
     let dir = Path::new(&t.worktree);
     let f = t.flow.as_ref().context("ワークフローを進めていない")?;
     let Place { at, branch, base } = place(t)?;
@@ -244,10 +260,24 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
             }
         },
     };
-    let judge = |seen: &Seen| crate::gate::judge(f, require, seen, &base, head, waited);
+    let judge = |seen: &Seen| match require {
+        Some(r) => crate::gate::judge(f, r, seen, &base, head, waited),
+        None => crate::gate::draft_ci(f, seen, &base, head, waited),
+    };
     let mut last = seen;
     let mut verdict = judge(&last);
-    if matches!(verdict, Verdict::Pass | Verdict::Ask(Consent::NoCi, _)) {
+    if verdict == Verdict::Pass && require.is_none() {
+        let user = crate::policy::user_file();
+        let Change { effects, .. } = crate::review::change(dir, head, Since::Main, user.as_deref())?;
+        let on_ci = crate::review::each(&effects, |e| &e.ci);
+        verdict = match crate::gate::dropped(f, &on_ci, head) {
+            Some(why) => Verdict::Moved(why),
+            None => crate::gate::draft_on_ci(&on_ci, &last, waited),
+        };
+    }
+    if matches!(verdict, Verdict::Pass | Verdict::Ask(Consent::NoCi, _))
+        && let Some(require) = require
+    {
         let (got, on_ci) = policy(t, require, head)?;
         // 人に聞く前に、GitHub で見るとした検査も通っていること。CI が1つも無くても、進めてよいかを聞く前に見る(よいと
         // 答えても、進めないので)
@@ -267,11 +297,20 @@ pub(super) fn look(t: &TaskRec, require: &[String], head: &str, waited: Waited) 
         }
     }
     // GitHub がマージを止めているわけが、方針の検査が付かない・落ちたことなら、待ち続けずにそう言う
-    if matches!(verdict, Verdict::Wait(_)) && last.merge_state == "BLOCKED" && waited.ci && last.running == 0 {
-        let (_, on_ci) = policy(t, require, head)?;
-        if let v @ (Verdict::Stuck(_) | Verdict::Fail(_)) = crate::gate::on_ci(&on_ci, &last, waited) {
-            verdict = v;
-        }
+    if let Some(require) = require
+        && matches!(verdict, Verdict::Wait(_))
+        && last.merge_state == "BLOCKED"
+        && waited.ci
+        && last.running == 0
+    {
+        // 方針が変わってやり直すなら、名前は見ない
+        verdict = match policy(t, require, head)? {
+            (moved @ Verdict::Moved(_), _) => moved,
+            (_, on_ci) => match crate::gate::on_ci(&on_ci, &last, waited) {
+                v @ (Verdict::Stuck(_) | Verdict::Fail(_)) => v,
+                _ => verdict,
+            },
+        };
     }
     // PR がもうあって `open-pr` を通らないワークフローでも、下の変更まで一緒にマージしない
     if matches!(verdict, Verdict::Pass | Verdict::Ask(..)) {
@@ -397,7 +436,51 @@ fn link(
     t.link(id, plan, url, state, head).map(drop)
 }
 
-pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<bool> {
+/// PR の下書きを外す。どこで落ちても、流し直せば続きからになる
+pub(super) async fn ready_step(s: &StepCtx<'_>) -> Result<bool> {
+    let Some((n, head)) = s.begin().await? else { return Ok(true) };
+    let (core, t, h) = (s.core.clone(), s.t.clone(), head.clone());
+    let got = blocking(move || {
+        let mut lifted = false;
+        let mut l = look_at(&t, None, &h, Waited { push: true, ci: true })?;
+        // 外したことを書く前に本体が落ちた、など。もう外れていれば、流れている CI は関門が待つ
+        if matches!(l.verdict, Verdict::Wait(_)) && l.seen.as_ref().is_some_and(|x| x.head == h && !x.draft) {
+            l.verdict = Verdict::Pass;
+        }
+        if l.verdict == Verdict::Pass {
+            let dir = Path::new(&t.worktree);
+            let at = place(&t)?.at;
+            let now = github::see(dir, &at, &l.url)?;
+            if now.head != h {
+                bail!("見ているあいだに、PR の head が {} に替わった", now.head);
+            }
+            // GitHub に聞いているあいだに、やめられたかもしれない
+            let going = running(core.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&t.id), n);
+            if now.draft && going {
+                github::set_draft(dir, &at, &l.url, false)?;
+                lifted = true;
+            }
+        }
+        Ok((l, lifted))
+    });
+    let (l, lifted) = match got.await {
+        Ok(got) => got,
+        Err(e) => return s.void(n, "で、PR の下書きを外せなかった", format!("{e:#}"), None, None).await,
+    };
+    match l.verdict {
+        Verdict::Pass => {
+            let wf = crate::workflow::parse(&s.f.def)?;
+            let note = if lifted { "PR の下書きを外した" } else { "PR は、もう下書きでなかった" }.to_string();
+            s.end(n, move |f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))).await
+        }
+        // 実機チェックのあいだに、CI を流し直した、など
+        Verdict::Wait(on) => s.void(n, "で、PR の下書きを外せなかった", format!("{on}を待っている"), None, None).await,
+        _ => settle(s, n, &head, l).await.map(|_| true),
+    }
+}
+
+/// `require` が無ければ、下書きの PR に付いた CI だけを待つ
+pub(super) async fn gate_step(s: &StepCtx<'_>, require: Option<Vec<String>>) -> Result<bool> {
     let Some((n, head)) = s.begin().await? else { return Ok(true) };
     let from = tokio::time::Instant::now();
     let (mut errors, mut green) = (0, false);
@@ -413,7 +496,7 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
         let told = s.core.questions.lock().unwrap_or_else(|e| e.into_inner()).said(&t.id);
         let write = scope_of(s.core, crate::scope::Kind::Nits, &t.repo).await?;
         let got = blocking(move || {
-            let mut l = look(&t, &r, &h, Waited { push: late, ci: late })?;
+            let mut l = look_at(&t, r.as_deref(), &h, Waited { push: late, ci: late })?;
             // 承認と一緒にマージも聞くなら、マージの質問と同じものを並べる(答えれば、マージの段ではもう聞かない)
             let both = t.flow.as_ref().is_some_and(|f| f.before_merge());
             if let (Verdict::Ask(Consent::Policy, why), Some(seen), true) = (&mut l.verdict, &l.seen, both) {
@@ -445,8 +528,20 @@ pub(super) async fn gate_step(s: &StepCtx<'_>, require: Vec<String>) -> Result<b
                 let v = &l.verdict;
                 // 遅れて付く CI を見落とさないよう、続けて2回見て通す
                 if *v == Verdict::Pass && green {
+                    // 次の段は、今の commit で始まる。通ったのを見ていない commit で始めない
+                    if require.is_none()
+                        && let Some(why) = s.moved(&head, "下書きの CI を待つあいだに").await?
+                    {
+                        return s.void(n, "で、下書きの CI が通ったのと別の中身になった", why, None, None).await;
+                    }
                     let wf = crate::workflow::parse(&s.f.def)?;
-                    let note = "関門を通った".to_string();
+                    let ran = l.seen.iter().flat_map(|x| &x.checks).any(|c| c.ok == Some(true) && !c.skipped);
+                    let note = match require.is_some() {
+                        true => "関門を通った",
+                        false if ran => "下書きの PR の CI が通った",
+                        false => "下書きの PR では、流れた CI が無かった(関門で見る)",
+                    }
+                    .to_string();
                     return s.end(n, move |f| FlowEvent::ended(n, RunResult::Passed, note, f.after(&wf, true))).await;
                 }
                 green = *v == Verdict::Pass;
