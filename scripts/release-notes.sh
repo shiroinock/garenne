@@ -51,7 +51,7 @@ gh attestation verify {name} --repo shiroinock/garenne \\
 tar -xzf {name}
 ```
 
-2行めと3行めは、この版が、main に入っている commit から、GitHub の Mac で組み立てられたことを確かめる。通らなければ、広げない。
+2行めと3行めは、この版が、main に入っている commit から、このリポジトリの release.yml で作られたことを確かめる。通らなければ、広げない。
 できた `garenne-{name.split('-')[1]}` フォルダの `Garenne.app` を開く。同じフォルダの `core` と離さない。置き場所はホームの下(`~/Applications` など)にする(`/Applications` では、動いている前の版の本体から切り替わらない)。前の版のフォルダは、その版で開いたシェルとセッションが全部終わるまで消さない(中のファイルを使い続けている)。
 
 Apple の開発者の署名はまだ付いていない。ブラウザで落とすと、macOS が開くのを止めるので、上のように `gh` で落とす。
