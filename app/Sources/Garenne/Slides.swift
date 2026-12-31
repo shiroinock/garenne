@@ -12,6 +12,7 @@ enum SlidesText {
     static let title = "読んでいない出来事"
     static let close = "閉じる(esc か ⌘⇧U)"
     static let next = "次へ(この1枚を読んだ)", previous = "前へ"
+    static let replied = "答えた", closed = "答えを待っていない"
     static let choose = "選ぶ", send = "答える"
     static let events = "1件ずつの記録", fewer = "記録をたたむ"
     static let unread = "読んでいないに戻す", all = "残りも全部読んだ", undoAll = "全部読んだのを取り消す"
@@ -335,6 +336,9 @@ private struct SlideCard: View {
 
     /// 答えを待っている質問(答えたら、本体の一覧から消える)
     private var ask: Ask? { slide.ask.flatMap { id in model.asks.first { $0.id == id } } }
+    /// 質問の1枚で、もう答えていれば、その答え
+    private var past: AnsweredAsk? { ask == nil ? slide.ask.flatMap { id in model.answered.first { $0.ask == id } } : nil }
+    private var asking: SlideAsk { .of(asks: slide.ask != nil, listed: ask != nil, linked: model.linked) }
     private var lead: SessionView? {
         slide.task.flatMap { t in model.tasks.first { $0.id == t }?.lead }.flatMap { id in model.sessions.first { $0.id == id } }
     }
@@ -352,25 +356,35 @@ private struct SlideCard: View {
             }
             .font(.title2)
             HStack(spacing: 8) {
-                Text(SlidesText.stand(slide.stand)).font(.title3.bold()).foregroundStyle(SlidesText.color(slide.stand))
+                // 質問の1枚は、めくったときでなく、いま待っているかで書く
+                let gone = asking == .gone
+                Text(gone ? (past == nil ? SlidesText.closed : SlidesText.replied) : SlidesText.stand(slide.stand))
+                    .font(.title3.bold()).foregroundStyle(gone ? (past == nil ? .secondary : .green) : SlidesText.color(slide.stand))
                 Spacer(minLength: 0)
                 if state.run.isDone { Button(SlidesText.unread) { state.putBack() }.fixedSize() }
                 if let s = lead { Button(SlidesText.toLead) { state.close(); model.show(s) }.fixedSize() }
             }
-            if ask == nil, let t = slide.title, !t.isEmpty {
+            if ask == nil, past == nil, let t = slide.title, !t.isEmpty {
                 Text(t).font(.title.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             ScrollViewReader { proxy in ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    switch SlideAsk.of(asks: slide.ask != nil, listed: ask != nil, linked: model.linked) {
+                    switch asking {
                     case .open: if let ask { AskCard(model: model, ask: ask, large: true, unfolded: $state.unfolded) }
                     case .gone:
-                        if let one = model.answered.first(where: { $0.ask == slide.ask }) { AnsweredChoices(one: one) } else { Text(SlidesText.answered).foregroundStyle(.secondary) }
+                        if let past {
+                            // 答える前と同じ所に、同じ大きさで残す
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(past.question).font(.title2.weight(.semibold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                if let b = past.full.brief ?? past.full.background { NoticeBody(text: b, cwd: model.cwd(of: past.full)) }
+                                AnsweredChoices(one: past)
+                            }
+                        } else { Text(SlidesText.answered).foregroundStyle(.secondary) }
                     case .unknown: Text(SlidesText.lost).foregroundStyle(.orange)
                     case .none: EmptyView()
                     }
                     // 質問そのものを出していれば、「人に聞いた」だけの行は要らない
-                    ForEach(ask != nil && !state.run.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: slide.title != nil, detailed: state.run.detailed) }
+                    ForEach((ask != nil || past != nil) && !state.run.detailed ? [] : slide.items, id: \.id) { SlideItemView(item: $0, alone: slide.title != nil, detailed: state.run.detailed) }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
