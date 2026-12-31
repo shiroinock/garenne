@@ -109,6 +109,9 @@ enum SheetTest {
             await toggle()
             check("on-\(spot)", st.isOpen && st.here == spot && shown())
             shot("2-\(spot)")
+            // 答えるモードで別のことをするキーは、そのときの名前で出る
+            let names = Set(st.sections.flatMap(\.rows).map(\.title)), other: Set = [AnswerText.moveToPane, AnswerText.moveToSpace, AnswerText.talkKey, AnswerText.backKey]
+            check("names-\(spot)", spot == .answer ? other.isSubset(of: names) && !names.contains("右に分ける") : other.isDisjoint(with: names) && names.contains("右に分ける"))
             // 後ろの画面には、キーが届かない
             await key("1", 18)
             await key("\r", 36)

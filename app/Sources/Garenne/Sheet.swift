@@ -56,7 +56,7 @@ final class SheetState: ObservableObject {
     /// 一覧に出す中身
     var sections: [SheetSection] {
         CheatSheet.sections(at: here, commands: Commands.all.compactMap { c in
-            c.key.map { SheetCommand(title: c.title, keys: $0.label, group: c.group.rawValue, spots: c.spots, isReady: c.isReady() && !c.isMissing(), series: c.series) }
+            c.key.map { SheetCommand(title: here == .answer ? c.inAnswer() ?? c.title : c.title, keys: $0.label, group: c.group.rawValue, spots: c.spots, isReady: c.isReady() && !c.isMissing(), series: c.series) }
         })
     }
 }

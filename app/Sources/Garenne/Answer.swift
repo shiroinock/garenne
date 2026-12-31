@@ -14,6 +14,8 @@ enum AnswerText {
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "ターミナルを閉じる", backHelp = "ターミナルを閉じて、質問に戻る(⌘[)"
+    /// ショートカットの一覧に出す、答えるモードでの ⌘D・⌘N・⌘]・⌘[ の名前
+    static let moveToPane = "質問をペインに出す", moveToSpace = "質問を新しいワークスペースに出す", talkKey = "ターミナルに移る", backKey = "質問や一覧に戻る"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
     static let undo = "取り消す"
