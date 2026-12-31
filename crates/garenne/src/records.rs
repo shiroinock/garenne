@@ -142,6 +142,8 @@ const LIGHT: &[(&str, &[&str])] = &[
             "started の pick の sent",
             "started の pick の ran",
             "started の pick の why の start",
+            // 渡した skill のバージョン。前のバージョンの skill で動いているセッションの一覧に出すためだけに使う
+            "started の skills",
         ],
     ),
     // 段を進めたものの、実際のモデルと、選んだわけ。見せるためと、集計だけに使う
@@ -1118,6 +1120,15 @@ mod tests {
         };
         assert_eq!(old("events.jsonl", &field("pr_planned", "on")).verdict, Verdict::Loses);
         assert_eq!(old("tickets.jsonl", &field("named", "short")).verdict, Verdict::Hides);
+        // 渡した skill のバージョンは、起動し直しの一覧に使うだけ。どこで動いているか(作業環境)は、軽くない
+        let session = |f: &'static str| {
+            move |r: &mut Shape| {
+                let rec = r.reads.pointer_mut("/$defs/SessionRec/properties").unwrap();
+                rec.as_object_mut().unwrap().remove(f).unwrap();
+            }
+        };
+        assert_eq!(old("sessions.jsonl", &session("skills")).verdict, Verdict::Hides);
+        assert_eq!(old("sessions.jsonl", &session("environment")).verdict, Verdict::Loses);
         let mut noted = new.clone();
         noted.records.iter_mut().find(|r| r.name == "events.jsonl").unwrap().light.push("pr_planned の on".into());
         let mut before = new.clone();
