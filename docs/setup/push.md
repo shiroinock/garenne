@@ -25,7 +25,7 @@
 
 ## 片付け
 
-設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、窓口にも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep push "<わけ>"` で、残すと書いておく。
+設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、メインエージェントにも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep push "<わけ>"` で、残すと書いておく。
 
 1. `garenne setup remove push` で、この Mac から消すもの(`push.toml`・`push.env.tpl`・`push.json`・`push.stopped`)を見て、`--yes` を付けて消す。
 2. **APNs の鍵**(Apple の開発者サイトの Keys):鍵を開いて Revoke を押す(戻せない。ほかで使っていないかを、先に確かめる)。 済んだら `garenne setup done push apple-key`。

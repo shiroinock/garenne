@@ -66,8 +66,8 @@ struct HushTests {
         #expect(try check("need", trial: false, hush: false).contains("動き続けた"))
         // 人が使うアプリには、部品を繋がず、入れない
         let package = try String(contentsOf: Self.root.appending(path: "Package.swift"), encoding: .utf8)
-        let linked = package.split(separator: "\n").filter { $0.contains(#"dependencies: ["GhosttyKit""#) }
-        #expect(linked.count == 1 && !linked[0].contains(#""Hush""#), "\(linked)")
+        let app = try #require(package.firstMatch(of: /\.executableTarget\(\s*name: "Garenne",\s*dependencies: \[([^\]]*)\]/), "アプリの依存が読めない")
+        #expect(app.1.contains("Backstage") && !app.1.contains("Hush"), "\(app.1)")
         let bundle = try String(contentsOf: Self.root.appending(path: "../scripts/app-bundle.sh"), encoding: .utf8)
         #expect(!bundle.contains("libhush"))
     }
