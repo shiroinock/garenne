@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import GhosttyKit
 
 /// libghostty の app を1つ持ち、実行時の呼び返し(起こす・action・クリップボード・閉じる)に答える。
@@ -254,6 +255,20 @@ final class GhosttyRuntime {
             let key = UInt(bitPattern: raw)
             DispatchQueue.main.async { TerminalNSView.live(key)?.onOpenFile?(link) }
             return true
+        case GHOSTTY_ACTION_SCROLLBAR:
+            // 出力のたびに来るので、主スレッドに送り直さず、その場で覚えるだけにする
+            guard Thread.isMainThread, target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface else { return false }
+            let bar = action.action.scrollbar
+            TerminalNSView.from(ghostty_surface_userdata(surface))?.rows = (Int(clamping: bar.total), Int(clamping: bar.len))
+            return true
+        case GHOSTTY_ACTION_SEARCH_TOTAL:
+            return search(target) { $0.total = PaneSearch.count(action.action.search_total.total) }
+        case GHOSTTY_ACTION_SEARCH_SELECTED:
+            return search(target) { $0.selected = PaneSearch.count(action.action.search_selected.selected) }
+        case GHOSTTY_ACTION_END_SEARCH:
+            guard let key = surfaceKey(target), !(Thread.isMainThread && MainActor.assumeIsolated { TerminalNSView.endingSearch }) else { return false }
+            DispatchQueue.main.async { TerminalNSView.live(key)?.closeSearch() }
+            return true
         case GHOSTTY_ACTION_SHOW_CHILD_EXITED:
             // 子が終わった。Ghostty の案内(キーを押すまで待つ)はそのまま出し、ペインに知らせる。シェルのペインは、
             // 持ち手の中でシェルが終わったと確かめられたら、すぐ閉じる(Ctrl+D で一度に閉じる)。
@@ -270,6 +285,21 @@ final class GhosttyRuntime {
             // ほかの action(分割・タブ・設定の再読み込みなど)は、まだ扱わない
             return false
         }
+    }
+
+    /// surface を持つ view の番地(view を物に戻すのは、主スレッドで `TerminalNSView.live` から)
+    private static func surfaceKey(_ target: ghostty_target_s) -> UInt? {
+        guard target.tag == GHOSTTY_TARGET_SURFACE, let surface = target.target.surface else { return nil }
+        return ghostty_surface_userdata(surface).map { UInt(bitPattern: $0) }
+    }
+
+    /// 検索の様子が変わった
+    private static func search(_ target: ghostty_target_s, _ change: @escaping @MainActor (inout PaneSearch) -> Void) -> Bool {
+        guard let key = surfaceKey(target) else { return false }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { if let m = TerminalNSView.live(key)?.search { change(&m.state) } }
+        }
+        return true
     }
 
     // MARK: - クリップボード(試作では text/plain だけ)

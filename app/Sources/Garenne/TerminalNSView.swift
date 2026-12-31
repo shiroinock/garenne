@@ -8,6 +8,7 @@
 // Ghostty のライセンスの全文は app/ThirdParty/ghostty/LICENSE にある。
 
 import AppKit
+import GarenneLogic
 import UniformTypeIdentifiers
 import GhosttyKit
 
@@ -73,6 +74,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil { placeSearch() }
         guard surface == nil, let window, let app = GhosttyRuntime.shared.app else { return }
         var cfg = ghostty_surface_config_new()
         cfg.platform_tag = GHOSTTY_PLATFORM_MACOS
@@ -155,7 +157,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     override func becomeFirstResponder() -> Bool {
         let ok = super.becomeFirstResponder()
         if ok, let surface { ghostty_surface_set_focus(surface, true) }
-        if ok { onFocus?() }
+        if ok {
+            searchHasKeys = false
+            onFocus?()
+        }
         return ok
     }
 
@@ -179,6 +184,109 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         bindingAction("select_all")
     }
 
+    // MARK: - 検索(GhosttyKit の検索を使う。言葉は、記録にもファイルにも残さない)
+
+    /// いま、エージェントが動いているペインか(シェルの中で立てたものも)
+    var isAgent: () -> Bool = { false }
+    /// ターミナルが持っている行と、見えている行の数
+    var rows = (total: 0, shown: 0) {
+        didSet { if let search, search.state.scope != scope { search.state.scope = scope } }
+    }
+    private var scope: PaneSearch.Scope { PaneSearch.Scope(isAgent: isAgent(), total: rows.total, shown: rows.shown) }
+
+    /// 検索の欄を出しているあいだの様子(出していなければ nil)
+    private(set) var search: SearchModel?
+    private var searchBar: SearchBarHost?
+    /// このペインでキーを受けるのが、ターミナルでなく検索の欄か(載せ替えたあとに、打っていた続きが中のプログラムに届かないように覚える)
+    var searchHasKeys = false
+
+    /// このペインがキーを受ける(検索の欄に打っていたなら、その続きから)
+    func takeKeys() {
+        if searchHasKeys, let searchBar { searchBar.takeKeys(all: false) } else { window?.makeFirstResponder(self) }
+    }
+
+    /// 検索のキー。使わなかったら false(中のプログラムに渡す)
+    func search(_ key: TerminalKey) -> Bool {
+        guard let to = key.move else {
+            openSearch()
+            return true
+        }
+        guard search != nil else { return false }
+        moveMatch(to)
+        return true
+    }
+
+    private func openSearch() {
+        if let searchBar { return searchBar.takeKeys(all: true) }
+        let m = SearchModel()
+        m.state.scope = scope
+        m.onText = { [weak self] in self?.bindingAction(PaneSearch.find($0)) }
+        m.onMove = { [weak self] in self?.moveMatch($0) }
+        m.onClose = { [weak self] in self?.endSearch() }
+        search = m
+        placeSearch()
+        searchBar?.takeKeys(all: true)
+    }
+
+    private func moveMatch(_ to: PaneSearch.Move) { bindingAction(to.action) }
+
+    /// `endSearch` の中か(Ghostty からの「終えた」は遅れて届くので、次に開いた欄まで閉じないように、そのあいだのものは受けない)
+    static var endingSearch = false
+
+    private func endSearch() {
+        // esc を押し続けても、閉じたあとの続きを、中のプログラムに渡さない(エージェントの仕事を止めてしまう)
+        if let e = NSApp.currentEvent, e.type == .keyDown, e.keyCode == 53 { HeldKey.hold(e.keyCode) }
+        Self.endingSearch = true
+        bindingAction(PaneSearch.end)
+        Self.endingSearch = false
+        closeSearch()
+        // ほかのペインから欄の × を押したときも、手前になったこのペインがキーを受ける
+        window?.makeFirstResponder(self)
+    }
+
+    /// 欄をしまい、キーをターミナルに戻す(Ghostty が検索を終えたときにも呼ばれる)
+    func closeSearch() {
+        guard search != nil else { return }
+        let bar = searchBar, had = bar != nil && SearchBarHost.holding(window?.firstResponder) === bar
+        (search, searchBar, searchHasKeys) = (nil, nil, false)
+        if had { window?.makeFirstResponder(self) }
+        bar?.removeFromSuperview()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        placeSearch()
+    }
+
+    /// 欄を、ターミナルと同じ器の右上に載せる(人が選んだ。ターミナルの大きさは変えない。答えるモードに貸すと、欄も付いていく)。
+    /// 載せ替えるたびに作り直す。同じものを載せ直すと、キーを受けたまま外れた欄に SwiftUI が受け手を戻し、手前のペインから奪う
+    private func placeSearch() {
+        searchBar?.removeFromSuperview()
+        searchBar = nil
+        guard let search, let superview else { return }
+        let bar = SearchBarHost(rootView: SearchBar(model: search))
+        searchBar = bar
+        bar.terminal = self
+        bar.onKey = { [weak self] in self?.search($0) ?? false }
+        // 欄のボタンを押しただけでは受け手が移らないので、キーが前のペインに残らないように、欄に移す
+        bar.onPress = { [weak self, weak bar] in
+            guard let self, let bar, bar === searchBar else { return }
+            onFocus?()
+            if SearchBarHost.holding(window?.firstResponder) === bar {
+                searchHasKeys = true
+            } else if window?.firstResponder !== self {
+                bar.takeKeys(all: true)
+            }
+        }
+        superview.addSubview(bar, positioned: .above, relativeTo: self)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.topAnchor.constraint(equalTo: superview.topAnchor, constant: 6),
+            bar.trailingAnchor.constraint(equalTo: superview.trailingAnchor, constant: -6),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: superview.leadingAnchor, constant: 6),
+        ])
+    }
+
     private func bindingAction(_ action: String) {
         guard let surface else { return }
         _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
@@ -189,6 +297,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Cmd+C・Cmd+V など、Ghostty のキーの束ね(binding)に当たるものは、メニューより先にターミナルに渡す
         guard event.type == .keyDown, window?.firstResponder === self, let surface else { return false }
+        if let k = TerminalKey(chars: event.charactersIgnoringModifiers, modifiers: event.modifierFlags), search(k) { return true }
         // Ctrl+Return と Ctrl+/ は、AppKit が鍵の代わりとして飲み込むので、ターミナルに渡す(Ghostty と同じ)
         if event.modifierFlags.contains(.control),
            ["\r", "/"].contains(event.charactersIgnoringModifiers ?? "") {
@@ -222,6 +331,10 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     var leftGap: Date?
 
     override func keyDown(with event: NSEvent) {
+        // 検索の欄が出ていれば、esc は欄を閉じるだけで、中のプログラムには渡さない(組み立て中の esc は IME のもの)
+        if event.keyCode == 53, search != nil, markedText.length == 0, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) {
+            return endSearch()
+        }
         typed += 1
         touched = Date()
         HandedInbox.strokes += 1
