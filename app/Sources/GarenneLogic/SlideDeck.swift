@@ -117,9 +117,11 @@ public struct SlideDeck: Equatable, Sendable {
 /// 紙芝居のキー
 public enum SlideKey: CaseIterable, Hashable, Sendable {
     case next(held: Bool), previous, down, up, escape
+    /// 質問の1枚で、選択肢を番号で選ぶ・「くわしく」を開け閉めする
+    case choose(Int), detail
 
     /// 修飾キーを押しているものは、ほかの操作のつもりなので受けない
-    public init?(code: UInt16, held: Bool, modified: Bool) {
+    public init?(code: UInt16, chars: String? = nil, held: Bool, modified: Bool) {
         guard !modified else { return nil }
         switch code {
         case 124: self = .next(held: held)
@@ -127,12 +129,14 @@ public enum SlideKey: CaseIterable, Hashable, Sendable {
         case 125: self = .down
         case 126: self = .up
         case 53: self = .escape
-        default: return nil
+        default:
+            guard let n = chars.flatMap({ Int($0) }), (0...9).contains(n) else { return nil }
+            self = n == 0 ? .detail : .choose(n)
         }
     }
 
     /// ショートカットの一覧に出す順
-    public static let allCases: [SlideKey] = [.next(held: false), .previous, .down, .up, .escape]
+    public static let allCases: [SlideKey] = [.next(held: false), .previous, .down, .up, .choose(1), .detail, .escape]
 
     public var line: KeyLine {
         switch self {
@@ -140,6 +144,8 @@ public enum SlideKey: CaseIterable, Hashable, Sendable {
         case .previous: KeyLine("前へ", "←")
         case .down: KeyLine("1件ずつの記録を出す・下に送る", "↓")
         case .up: KeyLine("上に送る", "↑")
+        case .choose: KeyLine("質問の選択肢を番号で選ぶ", "1〜9")
+        case .detail: KeyLine("質問の「くわしく」を開く・閉じる", "0")
         case .escape: KeyLine("記録をたたむ・閉じる", "esc")
         }
     }

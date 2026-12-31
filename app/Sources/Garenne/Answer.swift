@@ -929,23 +929,6 @@ private struct AnswerQuestion: View {
         }
     }
 
-    /// 答えたものを読み返すときの、選んだものと、ほかの選択肢
-    private func answered(_ r: AnsweredAsk) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(r.full.choices, id: \.key) { c in
-                let mine = c.key == r.key
-                Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
-                    .foregroundStyle(mine ? .primary : .secondary)
-                    .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)
-            }
-            if let s = r.said {
-                Text("あなたのひとこと").font(.callout).foregroundStyle(.secondary).padding(.top, 4)
-                Text(s).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            Text("\(ShortTime.text(r.atMs)) に答えた").font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
     @ViewBuilder private func question(_ a: Ask) -> some View {
         let draft = Binding(get: { model.drafts[a.id] ?? AskDraft() }, set: { model.drafts[a.id] = $0 })
         let d = draft.wrappedValue
@@ -996,7 +979,7 @@ private struct AnswerQuestion: View {
                 }
                 .id("send")
             } else if let r = state.past {
-                answered(r)
+                AnsweredChoices(one: r)
             } else if !model.linked {
                 Label(AnswerText.offline, systemImage: "bolt.horizontal.circle").foregroundStyle(.secondary)
             } else {

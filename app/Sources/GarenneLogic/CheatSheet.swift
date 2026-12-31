@@ -64,7 +64,7 @@ public enum CheatSheet {
             + [KeyLine("答えて次へ", CommandKey.send.label), KeyLine("答えたのを取り消す", CommandKey.undo.label)]
             // 上に並べていないものがあれば、終わりに出す
             + AnswerKey.allCases.map(\.line).filter { $0 != AnswerKey.close.line } + [AnswerKey.close.line]
-        case .slides: SlideKey.allCases.map(\.line)
+        case .slides: SlideKey.allCases.map(\.line) + [KeyLine("質問に答える", CommandKey.send.label)]
         case .kanban: [KanbanKey.up, .down, .close].map(\.line)
         case .overview: [OverviewKey.left, .open, .go].map(\.line) + OverviewKey.allCases.map(\.line)
         }

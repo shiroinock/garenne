@@ -105,6 +105,7 @@ enum SheetTest {
             await wait(1200)
             // 答えられるところまで選んでおく(後ろに ⌘↩ が届けば、送られる)
             if spot == .answer { AnswerState.shared.choose(1) }
+            if spot == .slides { SlidesState.shared.choose(1) }
             await wait(300)
             let had = window()?.firstResponder, picked = AnswerState.shared.picked, asks = SessionsModel.shared.asks.count
             await toggle()

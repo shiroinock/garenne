@@ -124,6 +124,8 @@ private func deck(_ n: Int = 3) -> SlideDeck {
 @Test func keysWithModifiersAreLeftAlone() {
     #expect(SlideKey(code: 124, held: false, modified: false) == .next(held: false))
     #expect(SlideKey(code: 124, held: true, modified: false) == .next(held: true))
+    #expect(SlideKey(code: 18, chars: "1", held: false, modified: false) == .choose(1) && SlideKey(code: 29, chars: "0", held: false, modified: false) == .detail)
+    #expect(SlideKey(code: 18, chars: "1", held: false, modified: true) == nil && SlideKey(code: 0, chars: "a", held: false, modified: false) == nil)
     #expect(SlideKey(code: 124, held: false, modified: true) == nil && SlideKey(code: 0, held: false, modified: false) == nil)
 }
 

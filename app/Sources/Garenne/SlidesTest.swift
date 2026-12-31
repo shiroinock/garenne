@@ -45,7 +45,10 @@ extension SelfTest {
         }
         let url = "https://github.com/example/sample/pull/45"
         let asked = Ask(background: "書き出したものを、表計算で開くか、ほかのプログラムに渡すかで決まる。",
-                        choices: [Choice(key: "1", label: "CSV"), Choice(key: "2", label: "JSON"), Choice(key: "other", label: "どれでもない(文で答える)", text: "答え")],
+                        brief: "利用者が、一覧を外に書き出せるようにする。形式を1つに決めないと、書き出しの部分を作り始められない。",
+                        choices: [Choice(effect: "表計算でそのまま開ける。入れ子の項目は、1つの欄にまとまる", key: "1", label: "CSV"),
+                                  Choice(effect: "入れ子の項目も、そのまま残る。表計算では、開く前に変換が要る", key: "2", label: "JSON"), Choice(key: "other", label: "どれでもない(文で答える)", text: "答え")],
+                        detail: "書き出す項目は 12 個。そのうち、入れ子は「ラベル」と「担当した人」の2つ。",
                         human: true, id: "q-sample", question: "書き出しの形式を、どちらにしますか?", task: "t-a", title: "書き出しを足す")
         let steps = (0..<14).map { i in SlideItem(events: [ev(UInt64(90 - i), "始めた"), ev(UInt64(89 - i), "通った", "見本の結果 \(i)")], id: "step:\(i)", label: "ステップ", stand: .done, title: "確かめること \(i)") }
         let deck = [
@@ -165,6 +168,11 @@ extension SelfTest {
                                                              context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124) else { return }
             w.sendEvent(e)
         }
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+            if !flags.contains(.command) || !w.performKeyEquivalent(with: e) { w.sendEvent(e) }
+        }
         func controls() -> [NSControl] {
             func all(_ v: NSView) -> [NSControl] { ((v as? NSControl).map { [$0] } ?? []) + v.subviews.flatMap(all) }
             return window()?.contentView.map(all)?.filter { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty } ?? []
@@ -213,6 +221,8 @@ extension SelfTest {
         let at = st.run.at, id = st.slide?.id
         check("named", st.slide?.repo != nil && st.slide?.work != nil)
         shot("1-question")
+        // 画像のある質問でも、開いたときに、選択肢の全部が見えている
+        check("choices-visible-at-once", radios().allSatisfy { r in r.enclosingScrollView.map { $0.convert($0.bounds, to: nil).contains(r.convert(r.bounds, to: nil)) } == true })
         check("radios", radios().count == ask.choices.count)
         // 「くわしく」は、1つ目の選択肢のすぐ上の行。閉じていて、押すと開き、下のものが下がる
         func gap() -> CGFloat? {
@@ -223,7 +233,7 @@ extension SelfTest {
         await rest(0.5)
         shot("2-effect")
         let folded = gap()
-        let opened = await click(radios().first, CGPoint(x: 4, y: -29))
+        let opened = await click(radios().first, CGPoint(x: 4, y: -33))
         await rest(0.5)
         check("detail-opens", opened && folded != nil && gap().map { abs($0 - folded!) > 20 } == true)
         shot("3-detail")
@@ -244,9 +254,20 @@ extension SelfTest {
         // 答えても、見ている1枚は動かず、めくるまでは読んだことにならない
         check("answering-keeps-the-slide", st.slide?.id == id && st.run.at == at && !st.run.done.contains(id ?? "") && st.error == nil)
         shot("5-answered")
+        check("the-answer-is-shown", model.answered.first { $0.ask == st.slide?.ask }?.choice == choice.label)
         right()
         await rest(0.6)
         check("then-turns", st.run.at == at + 1 && st.run.done.contains(id ?? "") && st.error == nil)
+        // 次の質問は、キーだけで答える
+        if let next = asked() {
+            key("2", 19)
+            await rest(0.5)
+            check("number-picks", model.drafts[next.id]?.choice == next.choices[1].key && model.asks.contains { $0.id == next.id })
+            shot("6-keys")
+            key("\r", 36, .command)
+            for _ in 0..<50 where model.asks.contains(where: { $0.id == next.id }) { await rest(0.1) }
+            check("cmd-return-answers", model.answered.first?.ask == next.id && model.answered.first?.key == next.choices[1].key)
+        } else { check("next-question", false) }
         log("SELFTEST done")
     }
 }

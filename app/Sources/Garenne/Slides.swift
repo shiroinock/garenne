@@ -12,6 +12,7 @@ enum SlidesText {
     static let title = "読んでいない出来事"
     static let close = "閉じる(esc か ⌘⇧U)"
     static let next = "次へ(この1枚を読んだ)", previous = "前へ"
+    static let choose = "選ぶ", send = "答える"
     static let events = "1件ずつの記録", fewer = "記録をたたむ"
     static let unread = "読んでいないに戻す", all = "残りも全部読んだ", undoAll = "全部読んだのを取り消す"
     static let toLead = "タスクリードのペインを開く", openPr = "PR を開く"
@@ -58,6 +59,10 @@ extension Slide {
     /// 読めなかった記録・出せないもの
     @Published private(set) var unknown: [String] = []
     @Published private(set) var missing = ""
+    /// 質問の「くわしく」を開いているか(めくると閉じる)
+    @Published var unfolded = false
+    /// 番号で選ぶたびに増える。選んだ所が見えるまで送る
+    @Published private(set) var chosen = 0
     /// 中身を上下に送る頼み
     let scroll = PassthroughSubjectBox()
 
@@ -158,8 +163,15 @@ extension Slide {
 
     // MARK: めくる
 
-    func next(held: Bool = false) { send(run.next(held: held)) }
-    func previous() { run.previous() }
+    func next(held: Bool = false) {
+        let at = run.at
+        send(run.next(held: held))
+        if run.at != at { unfolded = false }
+    }
+    func previous() {
+        run.previous()
+        unfolded = false
+    }
     func readAll() { send(run.readAll()) }
     func undoAll() { send(run.undoAll()) }
     func putBack() { send(run.putBack()) }
@@ -188,6 +200,13 @@ extension Slide {
     /// ↓:1件ずつの記録を出す。出ていれば、下に送る
     func down() { if run.down() { scroll.send(1) } }
     func up() { scroll.send(-1) }
+    /// 見ている1枚の質問の、`n` 番目を選ぶ(答えるまでは送らない)
+    func choose(_ n: Int) {
+        let model = SessionsModel.shared
+        guard let a = model.asks.first(where: { $0.id == slide?.ask }), a.choices.indices.contains(n - 1), model.drafts[a.id]?.sending != true else { return }
+        model.drafts[a.id, default: AskDraft()].choice = a.choices[n - 1].key
+        chosen += 1
+    }
     func toggleDetail() { run.toggleDetail() }
 
     #if DEBUG
@@ -311,6 +330,8 @@ private struct SlideCard: View {
     @ObservedObject private var state = SlidesState.shared
     @State private var spot = ScrollPosition(edge: .top)
     @State private var offset: CGFloat = 0
+    /// 中身を出しているところの高さ
+    @State private var height: CGFloat = 0
 
     /// 答えを待っている質問(答えたら、本体の一覧から消える)
     private var ask: Ask? { slide.ask.flatMap { id in model.asks.first { $0.id == id } } }
@@ -339,11 +360,12 @@ private struct SlideCard: View {
             if ask == nil, let t = slide.title, !t.isEmpty {
                 Text(t).font(.title.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
-            ScrollView {
+            ScrollViewReader { proxy in ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     switch SlideAsk.of(asks: slide.ask != nil, listed: ask != nil, linked: model.linked) {
-                    case .open: if let ask { AskCard(model: model, ask: ask) }
-                    case .gone: Text(SlidesText.answered).foregroundStyle(.secondary)
+                    case .open: if let ask { AskCard(model: model, ask: ask, large: true, unfolded: $state.unfolded) }
+                    case .gone:
+                        if let one = model.answered.first(where: { $0.ask == slide.ask }) { AnsweredChoices(one: one) } else { Text(SlidesText.answered).foregroundStyle(.secondary) }
                     case .unknown: Text(SlidesText.lost).foregroundStyle(.orange)
                     case .none: EmptyView()
                     }
@@ -354,9 +376,23 @@ private struct SlideCard: View {
             }
             .scrollPosition($spot)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { offset = $1 }
+            // 開いたときに、選択肢と「答える」まで見えるくらいの大きさにする(画像は、押すと大きく見られる)
+            .environment(\.pictureCap, height * 0.4)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+            .onChange(of: state.chosen) { proxy.scrollTo(AskCard.choicesID) }
+            }
             HStack(spacing: 16) {
                 hint("→", SlidesText.next)
                 hint("←", SlidesText.previous)
+                if ask != nil {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 16) {
+                            hint("1〜9", SlidesText.choose)
+                            hint(CommandKey.send.label, SlidesText.send)
+                        }
+                        Color.clear.frame(width: 0, height: 0)
+                    }
+                }
                 Spacer(minLength: 0)
                 Button { state.toggleDetail() } label: { state.run.detailed ? hint("esc", SlidesText.fewer) : hint("↓", SlidesText.events) }.buttonStyle(.plain)
             }
@@ -492,12 +528,14 @@ private struct SlidesKeys: NSViewRepresentable {
         private static func take(_ e: NSEvent) -> Bool {
             let state = SlidesState.shared
             let modified = !e.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
-            guard state.isOpen, let k = SlideKey(code: e.keyCode, held: e.isARepeat, modified: modified) else { return false }
+            guard state.isOpen, let k = SlideKey(code: e.keyCode, chars: e.charactersIgnoringModifiers, held: e.isARepeat, modified: modified) else { return false }
             switch k {
             case .next(let held): state.next(held: held)
             case .previous: state.previous()
             case .down: state.down()
             case .up: state.up()
+            case .choose(let n): state.choose(n)
+            case .detail: state.unfolded.toggle()
             case .escape: state.escape()
             }
             return true

@@ -106,6 +106,11 @@ struct AskCard: View {
     var writes = 0
     /// 「答える」を押したとき(無ければ、そのまま送る)
     var send: (() -> Void)?
+    /// 1枚だけを大きく見せる所(紙芝居):答えるモードと同じ大きさの字と番号で出す。どの仕事の話かは、囲む側が出す
+    var large = false
+    /// 「くわしく」を開いているか(キーで開け閉めする所が持つ。無ければ、押して開くだけ)
+    var unfolded: Binding<Bool>?
+    @State private var opened = false
     enum Field { case text, note }
     /// 選択肢までスクロールするときの目印
     static let choicesID = "choices"
@@ -115,13 +120,17 @@ struct AskCard: View {
         let draft = Binding(get: { model.drafts[ask.id] ?? AskDraft() }, set: { model.drafts[ask.id] = $0 })
         let d = draft.wrappedValue
         let picked = ask.choices.first { $0.key == d.choice }
-        VStack(alignment: .leading, spacing: 8) {
-            Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
-            Text(ask.question).font(.headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        let all = VStack(alignment: .leading, spacing: large ? 12 : 8) {
+            if !large {
+                Text(ask.source(model)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    .help([ask.task, ask.from].compactMap { $0 }.joined(separator: "\n"))
+            }
+            Text(ask.question).font(large ? .title2.weight(.semibold) : .headline).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             if !later { background }
             Picker("答え", selection: draft.choice) {
-                ForEach(ask.choices, id: \.key) { $0.shown($0.label).tag(String?.some($0.key)) }
+                ForEach(Array(ask.choices.enumerated()), id: \.element.key) { i, c in
+                    c.shown(large ? "\(i + 1). \(c.label)" : c.label).tag(String?.some(c.key))
+                }
             }
             .pickerStyle(.radioGroup)
             .labelsHidden()
@@ -141,6 +150,7 @@ struct AskCard: View {
                 AskField(AskDraft.hint(ask, picked), text: Binding(get: { d.note }, set: { draft.wrappedValue.write($0, for: ask) }), locked: d.sending)
                     .focused($field, equals: .note)
                 Button(d.sending ? "送っている…" : "答える") { if let send { send() } else { model.answer(ask) } }.buttonStyle(.borderedProminent)
+                    .keyboardShortcut(large ? CommandKey.send.shortcut : nil)
                     .disabled(d.sending || (picked.map { $0.text != nil && d.said($0).isEmpty } ?? true))
             }
             if let e = d.error {
@@ -149,7 +159,7 @@ struct AskCard: View {
             }
             if later { background }
         }
-        .card()
+        return Group { if large { all } else { all.card() } }
         // 選んだばかりの欄が並んでから移る
         .onChange(of: writes) { DispatchQueue.main.async { field = memory?.field } }
         .onChange(of: field) { if let field { memory?.field = field } }
@@ -168,12 +178,33 @@ struct AskCard: View {
             NoticeBody(text: b, cwd: model.cwd(of: ask))
         }
         if let d = ask.detail {
-            DisclosureGroup("くわしく") {
+            DisclosureGroup("くわしく", isExpanded: unfolded ?? $opened) {
                 NoticeBody(text: d, cwd: model.cwd(of: ask)).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
 
+}
+
+/// 答えたものを読み返すときの、選んだものと、ほかの選択肢と、添えた文
+struct AnsweredChoices: View {
+    let one: AnsweredAsk
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(one.full.choices, id: \.key) { c in
+                let mine = c.key == one.key
+                Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
+                    .foregroundStyle(mine ? .primary : .secondary)
+                    .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)
+            }
+            if let s = one.said {
+                Text("あなたのひとこと").font(.callout).foregroundStyle(.secondary).padding(.top, 4)
+                Text(s).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            Text("\(ShortTime.text(one.atMs)) に答えた").font(.callout).foregroundStyle(.secondary)
+        }
+    }
 }
 
 extension Choice {
