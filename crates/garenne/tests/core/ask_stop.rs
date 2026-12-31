@@ -59,8 +59,8 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
     let args = [
         "--target",
         "古いブランチ",
-        "--do",
-        "ブランチを消す",
+        "--question",
+        "古いブランチを消していいですか?",
         "--reason",
         "消すこと",
         "--if-yes",
@@ -68,11 +68,11 @@ fn only_the_desk_is_made_to_ask_in_the_fixed_form() {
         "--if-no",
         "残す",
     ];
-    let rest = ["--silence", "wait", "--change", "ブランチが減る", "--harm", "無い"];
+    let rest = ["--silence", "wait", "--change", "ブランチが減る", "--harm", "無い", "--problem", "一覧が長い"];
     let text = ok(&l.cli_as(Some(&desk), &[&["ask", "permit"], &args[..], &rest].concat()));
     assert_eq!(run(&desk, &format!("1つ、お願いがあります。\n\n{text}\n急ぎません。"), true), "");
     assert_eq!(run(&desk, &text, false), "");
-    let out = run(&desk, text.lines().last().unwrap(), false);
+    let out = run(&desk, text.lines().next().unwrap(), false);
     assert!(out.contains("block") && out.contains("--show"), "{out}");
     assert_eq!(run(&desk, &text, true), "");
     // 答えたあとは、もう開いていない

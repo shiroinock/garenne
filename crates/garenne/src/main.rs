@@ -286,12 +286,18 @@ enum Cmd {
         /// 聞くこと(1行)
         #[arg(required_unless_present = "withdraw")]
         question: Option<String>,
-        /// 選べること(1行。2〜8 個並べる)。「どれでもない(文で答える)」は、いつも足す
-        #[arg(long = "choice", value_name = "選べること")]
+        /// 案と、選ぶと何が起きるか(困ることも)。1行ずつ。2〜8 個並べる。「どれでもない(文で答える)」は、いつも足す
+        #[arg(long = "option", num_args = 2, value_names = ["案", "効果"])]
+        options: Vec<String>,
+        /// 前の版の書き方(効果が無いので、断る)
+        #[arg(long = "choice", hide = true)]
         choices: Vec<String>,
-        /// 決めるのに要る背景(何が起きたか・それぞれの良し悪し・自分の見立て)。`-` なら標準入力から読む
+        /// 決めるのに要る背景(課題・自分の見立て。案ごとの効果は `--option` に)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
+        /// くわしいこと(閉じて出て、開けば読める)。決めるのに、初めから要らないものを書く
+        #[arg(long)]
+        detail: Option<String>,
         /// 答えが出るまで止まるもの(1行。例:「2つめの PR の見た目」)。書いたもののほかは、答えを待たずに進める
         #[arg(long, value_name = "止まるもの")]
         blocks: Option<String>,
@@ -299,7 +305,7 @@ enum Cmd {
         #[arg(long, value_name = "ID")]
         ticket: Option<String>,
         /// 聞いたことを取り下げる(もう要らなくなった)
-        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "choices", "background", "blocks", "ticket"])]
+        #[arg(long, value_name = "ID", conflicts_with_all = ["question", "options", "choices", "background", "detail", "blocks", "ticket"])]
         withdraw: Option<String>,
     },
     /// 変更を人に見てもらう(タスクリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
@@ -547,33 +553,36 @@ struct PermitArgs {
     /// 対象:PR の URL・チケットの ID・文(コマンドやファイルなど)
     #[arg(long, value_name = "対象", default_value = "", hide_default_value = true)]
     target: String,
-    /// すること(1行。対象に何をするか)
-    #[arg(long = "do", value_name = "すること", default_value = "", hide_default_value = true)]
+    /// 聞くこと(「古いブランチを消していいですか?」のように、「…していいですか?」で終わる1文)
+    #[arg(long = "question", value_name = "聞くこと", default_value = "", hide_default_value = true)]
     what: String,
     /// 聞く理由:任せる範囲の表の「必ず人に聞く」の決まりの名前(`garenne scope`。2つ以上なら並べる)
     #[arg(long = "reason", value_name = "決まり")]
     reasons: Vec<String>,
-    /// 「いいよ」なら起きること(1行)
-    #[arg(long = "if-yes", value_name = "起きること", default_value = "", hide_default_value = true)]
+    /// 「いいよ」のあとに、聞いた側がすること(1行)
+    #[arg(long = "if-yes", value_name = "効果", default_value = "", hide_default_value = true)]
     yes: String,
-    /// 「だめ」なら起きること(1行)
-    #[arg(long = "if-no", value_name = "起きること", default_value = "", hide_default_value = true)]
+    /// 「だめ」の効果:読む人に起きること(1行)
+    #[arg(long = "if-no", value_name = "効果", default_value = "", hide_default_value = true)]
     no: String,
     /// 答えが無いまま:`wait`(待ち続ける)か、取り下げる時刻(18:00 か "2027-01-02 09:00")。「いいよ」とみなすことはできない
     #[arg(long, value_name = "wait か時刻", default_value = "", hide_default_value = true)]
     silence: String,
-    /// 変わること(1行)
+    /// 「いいよ」の効果:読む人に起きること(1行)
     #[arg(long, value_name = "変わること", default_value = "", hide_default_value = true)]
     change: String,
-    /// 悪くなること(1行。無ければ「無い」と書く)
-    #[arg(long, value_name = "悪くなること", default_value = "", hide_default_value = true)]
+    /// 「いいよ」のとき困ること(1行。無ければ「無い」と書く)
+    #[arg(long, value_name = "困ること", default_value = "", hide_default_value = true)]
     harm: String,
+    /// 課題:いま、読む人が困っていること(1行)
+    #[arg(long = "problem", value_name = "課題", default_value = "", hide_default_value = true)]
+    trouble: String,
 }
 
 impl From<PermitArgs> for garenne::permission::Draft {
     fn from(a: PermitArgs) -> Self {
-        let PermitArgs { target, what, reasons, yes, no, silence, change, harm } = a;
-        Self { target, what, reasons, yes, no, silence, change, harm }
+        let PermitArgs { target, what, reasons, yes, no, silence, change, harm, trouble } = a;
+        Self { target, what, reasons, yes, no, silence, change, harm, trouble }
     }
 }
 
@@ -2016,6 +2025,12 @@ async fn run() -> Result<()> {
             print_link(&res, ticket.as_deref());
             println!("{}", visible(&res.text.context("本体が、質問の文を返さなかった")?));
             for a in res.asks.unwrap_or_default() {
+                // 前の版の本体は、新しい欄を読まずに捨てる
+                if a.brief.is_none() {
+                    eprintln!(
+                        "garenne: 本体が前の版なので、課題は、人に見えない。返事に書き足すか、本体が新しくなってから聞き直す"
+                    );
+                }
                 eprintln!(
                     "garenne: 許しの質問 {id}。上の文を、そのまま返事に貼る。画面で答えれば知らせで届く。口で答えをもらったら `garenne answer {id} <yes か no。文なら other \"…\"> --human \"<言われたこと>\"`、出し直すなら `garenne ask permit --show {id}`、要らなくなったら `garenne ask --withdraw {id}`",
                     id = a.id
@@ -2027,11 +2042,28 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Withdraw { ask }).await?;
             Ok(())
         }
-        Cmd::Ask { question, choices, background, blocks, ticket, .. } => {
+        Cmd::Ask { question, options, choices, background, detail, blocks, ticket, .. } => {
+            if !choices.is_empty() {
+                bail!(
+                    "`--choice` は、`--option <案> <効果(選ぶと起きること。困ることも)>` に変わった。案ごとに書き直す"
+                );
+            }
+            // clap が2つずつに決めている
+            let (choices, effects): (Vec<String>, Vec<String>) =
+                options.chunks(2).map(|p| (p[0].clone(), p[1].clone())).unzip();
             let background = text_of(background, "背景", MAX_BODY)?;
             let wanted = ticket.clone();
             let stops = blocks.clone();
-            let op = Op::Ask { question: question.unwrap_or_default(), background, blocks, choices, ticket };
+            let told = (Vec::clone(&effects), detail.clone());
+            let op = Op::Ask {
+                question: question.unwrap_or_default(),
+                background,
+                detail,
+                blocks,
+                choices,
+                effects,
+                ticket,
+            };
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が聞いたことを返さなかった")?;
@@ -2045,6 +2077,11 @@ async fn run() -> Result<()> {
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
                 a.id, a.id
             );
+            if !client::effects_shown(&a, &told.0, told.1.as_deref()) {
+                eprintln!(
+                    "garenne: 本体が前の版なので、案ごとの効果とくわしいことは、人に見えない(背景に書いて聞き直すか、本体が新しくなってから聞く)"
+                );
+            }
             if let Some(blocks) = stops {
                 // 前の版の本体は、止まるものを読まずに捨てる
                 match client::blocks_shown(&a, &blocks) {
@@ -2665,8 +2702,12 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         let title = a.title.as_ref().map(|t| format!("「{}」", visible(t))).unwrap_or_default();
         let from = a.from.as_ref().map(|f| format!("({f} から)")).unwrap_or_default();
         println!("{}\t{}{title}{from}", a.id, visible(&a.question));
-        for l in a.background.iter().flat_map(|b| b.lines()) {
+        for l in a.brief.as_ref().or(a.background.as_ref()).iter().flat_map(|b| b.lines()) {
             println!("  {}", visible(l));
+        }
+        if let Some(d) = &a.detail {
+            println!("  くわしく:");
+            d.lines().for_each(|l| println!("    {}", visible(l)));
         }
         if a.human {
             println!("  人が決める(画面で答えるか、人に言われたことを --human に添えて答える)");
@@ -2677,7 +2718,8 @@ fn print_asks(asks: &[garenne::ask::Ask]) {
         for c in &a.choices {
             let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
             let human = if a.needs_human(&c.key) && !a.human { "(人が決める。--human が要る)" } else { "" };
-            println!("  - {}{text}\t{}{human}", c.key, visible(&c.label));
+            let effect = c.effect.as_ref().map(|e| format!(":{}", visible(e))).unwrap_or_default();
+            println!("  - {}{text}\t{}{effect}{human}", c.key, visible(&c.label));
         }
     }
 }

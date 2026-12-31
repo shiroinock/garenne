@@ -4114,7 +4114,9 @@
         "lapsed",
         "lapse_told",
         "refreshed",
-        "asked の permit"
+        "asked の permit",
+        "asked の detail",
+        "asked の choices の effect"
       ],
       "line": 1,
       "name": "questions.jsonl",
@@ -4221,6 +4223,12 @@
           },
           "Choice": {
             "properties": {
+              "effect": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "key": {
                 "type": "string"
               },
@@ -4259,6 +4267,9 @@
               },
               "target": {
                 "$ref": "#/$defs/Target"
+              },
+              "trouble": {
+                "type": "string"
               },
               "until_ms": {
                 "format": "uint64",
@@ -4407,6 +4418,12 @@
                   "$ref": "#/$defs/Choice"
                 },
                 "type": "array"
+              },
+              "detail": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "id": {
                 "type": "string"

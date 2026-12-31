@@ -694,7 +694,7 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
         &["task", "pr", "plan", "迷子"][..],
         &["task", "clean"],
         &["decision", "add", "迷子"],
-        &["ask", "どちら", "--choice", "x", "--choice", "y"],
+        &["ask", "どちら", "--option", "x", "xになる", "--option", "y", "yになる"],
         &["notify", "--up", "--kind", "report", "迷子"],
         &["task", "new", "--cwd", repo.to_str().unwrap(), "迷子", "--human", "いいよ"],
         &["start", "claude", "--role", "implement", "迷子"],
@@ -727,7 +727,7 @@ fn a_lead_of_two_tasks_is_told_apart_by_its_folder() {
     assert_eq!((prs(&a), prs(&b)), (1, 3));
 
     // 質問と報告は、いるフォルダのタスクと、そのチケットに付く
-    let choices = ["--choice", "x", "--choice", "y"];
+    let choices = ["--option", "x", "xになる", "--option", "y", "yになる"];
     let asked = |cwd: &std::path::Path, more: &[&str]| {
         let id = ok(&at(cwd, &[&["ask", "どちら"][..], &choices, more].concat())).trim().to_string();
         let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();

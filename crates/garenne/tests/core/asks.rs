@@ -55,11 +55,23 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
         assert!(!o.status.success(), "{o:?}");
         String::from_utf8(o.stderr).unwrap()
     };
-    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青", "--background", "青がよいと思う"];
+    let ask = [
+        "ask",
+        "色はどちらにするか",
+        "--option",
+        "赤",
+        "赤になる",
+        "--option",
+        "青",
+        "青になる",
+        "--background",
+        "青がよいと思う",
+    ];
+    let ask = [&ask[..], &["--detail", "印刷で試した"]].concat();
     // 答えを知らせる先が分からないものは聞けない
     assert!(err(l.cli(&ask)).contains("セッションから"));
     assert!(err(l.cli_as(Some("claude-zzzzzz"), &ask)).contains("動いているセッションでない"));
-    assert!(err(l.cli_as(Some(&me), &["ask", "色は", "--choice", "赤"])).contains("2〜8 個"));
+    assert!(err(l.cli_as(Some(&me), &["ask", "色は", "--option", "赤", "赤になる"])).contains("2〜8 個"));
 
     // 画面に出て、選んで答えると、聞いたセッションに届く
     let mut s = Screen::subscribed(&l.core.dir);
@@ -69,6 +81,13 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
         (&asks[0]["id"], &asks[0]["from"], &asks[0]["human"]),
         (&id.as_str().into(), &me.as_str().into(), &true.into())
     );
+    // くわしいことは、背景と分けて渡す
+    assert_eq!((&asks[0]["brief"], &asks[0]["detail"]), (&"青がよいと思う".into(), &"印刷で試した".into()));
+    assert_eq!(asks[0]["choices"][0]["effect"], "赤になる");
+    // 前の版の画面のために、本文には全部を入れておく
+    let full = "青がよいと思う\n\n効果:\n- 赤:赤になる\n- 青:青になる\n\nくわしく:\n印刷で試した";
+    assert_eq!(asks[0]["background"], full);
+    assert!(ok(&l.cli(&["asks"])).contains("くわしく:\n    印刷で試した"));
     assert!(asks[0]["task"].is_null() && asks[0]["choices"].as_array().unwrap().len() == 3, "{asks:?}");
     // 本体が落ちても、聞いたことは残る
     l.crash_and_restart();
@@ -135,7 +154,7 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
     let repo = repo_with_origin(&dir);
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
-    let ask = ["ask", "続きも出すか", "--choice", "出す", "--choice", "出さない"];
+    let ask = ["ask", "続きも出すか", "--option", "出す", "出すになる", "--option", "出さない", "出さないになる"];
     let until = |what: &str, f: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(60);
         while !f() {
@@ -170,7 +189,7 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
 
     // 切り捨てた背景では聞かない(上限のすぐあとに改行があっても)
     let long = format!("{}\n大事な行", "a".repeat(256 * 1024));
-    let args = ["ask", "色は", "--choice", "赤", "--choice", "青", "--background", "-"];
+    let args = ["ask", "色は", "--option", "赤", "赤になる", "--option", "青", "青になる", "--background", "-"];
     let o = cli_at(&l.core.dir, Some(&desk), &args, Some(&long));
     assert!(String::from_utf8_lossy(&o.stderr).contains("背景が長すぎる"), "{o:?}");
 
@@ -194,7 +213,7 @@ fn the_desk_hears_a_human_answer_to_someone_else_without_being_woken() {
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let task = ok(&l.cli(&["task", "new", "--cwd", repo.to_str().unwrap(), "色決め"])).trim().to_string();
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
-    let ask = ["ask", "色はどちらにするか", "--choice", "赤", "--choice", "青"];
+    let ask = ["ask", "色はどちらにするか", "--option", "赤", "赤になる", "--option", "青", "青になる"];
     let peek = |who: &str| {
         let s = ok(&l.cli(&["inbox", "--peek", "--json", "--session", who]));
         serde_json::from_str::<Vec<serde_json::Value>>(&s).unwrap()
@@ -248,20 +267,52 @@ fn a_question_says_what_it_holds_up() {
     let l = Launcher::new();
     let id = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
     let ask = |more: &[&str]| {
-        let o =
-            l.cli_as(Some(&id), &[&["ask", "並びは", "--choice", "新しい順", "--choice", "名前順"][..], more].concat());
+        let o = l.cli_as(
+            Some(&id),
+            &[
+                &["ask", "並びは", "--option", "新しい順", "新しい順になる", "--option", "名前順", "名前順になる"][..],
+                more,
+            ]
+            .concat(),
+        );
         let q = ok(&o).trim().to_string();
         let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
         let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
-        (q["background"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
+        (q["brief"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
     };
-    let (background, told) = ask(&["--blocks", "一覧の画面", "--background", "新しい順がよい"]);
-    assert_eq!(background, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n新しい順がよい");
+    let (brief, told) = ask(&["--blocks", "一覧の画面", "--background", "新しい順がよい"]);
+    assert_eq!(brief, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n新しい順がよい");
     assert!(told.contains("待たずに進める"), "{told}");
     assert_eq!(ask(&["--background", "新しい順がよい"]).0, "新しい順がよい");
-    assert!(ask(&[]).0.is_null());
-    let o = l.cli_as(Some(&id), &["ask", "x", "--choice", "a", "--choice", "b", "--blocks", " "]);
+    assert_eq!(ask(&[]).0, "");
+    let o = l.cli_as(Some(&id), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
+}
+
+/// 質問には、リポジトリと、関係するチケットの題が付く。タスクがはじめに受けた仕事の題では代えない
+#[test]
+fn the_header_names_the_ticket_the_question_is_about() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let name = repo.file_name().unwrap().to_str().unwrap();
+    let add = |t: &str| ok(&l.cli(&["ticket", "add", t, "--cwd", repo.to_str().unwrap()])).trim().to_string();
+    let (first, second) = (add("はじめの仕事"), add("値段の並べ方"));
+    let task = ok(&l.cli(&["ticket", "start", &first, "--why", "x"])).trim().to_string();
+    ok(&l.cli(&["ticket", "give", &second, "--to", &task, "--why", "x"]));
+    let show: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["task", "show", &task, "--json"]))).unwrap();
+    let own = std::path::PathBuf::from(show["worktree"].as_str().unwrap());
+    let id = show["lead"].as_str().unwrap().to_string();
+    let ask = |cwd: &std::path::Path, more: &[&str]| {
+        let base = ["ask", "並びは", "--option", "安い順", "安い順になる", "--option", "名前順", "名前順になる"];
+        let q = ok(&l.cli_at(cwd, Some(&id), &[&base[..], more].concat(), &[])).trim().to_string();
+        let all: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
+        let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
+        (q["repo"].clone(), q["about"].clone())
+    };
+    assert_eq!(ask(&own, &["--ticket", &second]), (name.into(), "値段の並べ方".into()));
+    // どのチケットか分からなければ、止まるもの。それも無ければ、リポジトリだけ
+    assert_eq!(ask(&own, &["--blocks", "一覧の画面"]), (name.into(), "一覧の画面".into()));
+    assert_eq!(ask(&own, &[]), (name.into(), serde_json::Value::Null));
 }
 
 /// 使わないと決めた言葉(docs/terms.toml)。このファイルも用語の検査を通るよう、文字の番号で書く
@@ -278,18 +329,31 @@ fn a_question_with_a_coined_term_is_not_sent() {
         assert!(!o.status.success() && o.stdout.is_empty(), "{o:?}");
         assert!(e.contains("質問を出していない") && e.contains(&format!("{at}の「{COINED}」→ ブランチ")), "{e}");
     };
-    let ask = |q, c, b, s| ["ask", q, "--choice", "赤", "--choice", c, "--background", b, "--blocks", s];
+    let ask = |q, c, b, s| {
+        ["ask", q, "--option", "赤", "赤になる", "--option", c, "色が変わる", "--background", b, "--blocks", s]
+    };
     refused(&ask(&bad, "青", "x", "x"), "質問");
     refused(&ask("色は", &bad, "x", "x"), "選択肢");
     refused(&ask("色は", "青", &bad, "x"), "背景");
     refused(&ask("色は", "青", "x", &bad), "止まるもの");
+    let two = ["ask", "色は", "--option", "赤", "赤になる", "--option", "青"];
+    refused(&[&two[..], &[bad.as_str()]].concat(), "効果");
+    refused(&[&two[..], &["青になる", "--detail", &bad]].concat(), "くわしいこと");
     // 許しを聞く質問の、どの項目でも
-    let names =
-        ["対象", "すること", "「いいよ」なら起きること", "「だめ」なら起きること", "変わること", "悪くなること"];
+    let names = [
+        "対象",
+        "聞くこと",
+        "「いいよ」のあとにすること",
+        "「だめ」の効果",
+        "「いいよ」の効果",
+        "「いいよ」のとき困ること",
+        "課題",
+    ];
     for (n, name) in names.iter().enumerate() {
         let of = |i| if i == n { bad.as_str() } else { "x" };
-        let head = ["ask", "permit", "--target", of(0), "--do", of(1), "--reason", "外への投稿", "--silence", "wait"];
-        let tail = ["--if-yes", of(2), "--if-no", of(3), "--change", of(4), "--harm", of(5)];
+        let head =
+            ["ask", "permit", "--target", of(0), "--question", of(1), "--reason", "外への投稿", "--silence", "wait"];
+        let tail = ["--if-yes", of(2), "--if-no", of(3), "--change", of(4), "--harm", of(5), "--problem", of(6)];
         refused(&[&head[..], &tail].concat(), name);
     }
     assert_eq!(ok(&l.cli(&["asks", "--json"])).trim(), "[]", "出ていないこと");
@@ -301,7 +365,9 @@ fn a_question_with_a_coined_term_is_not_sent() {
 fn a_quoted_term_in_a_question_is_allowed() {
     let l = Launcher::new();
     let me = ok(&l.cli(&["start", "claude", "--role", "none"])).trim().to_string();
-    let ask = |q: &str| l.cli_as(Some(&me), &["ask", q, "--choice", "直す", "--choice", "残す"]);
+    let ask = |q: &str| {
+        l.cli_as(Some(&me), &["ask", q, "--option", "直す", "新しい名前になる", "--option", "残す", "いまのまま"])
+    };
     ok(&ask(&format!("画面の「{COINED}」を直すか")));
     ok(&ask(&format!("`{COINED}.md` の名前を替えるか")));
     // ふつうの言葉の中の、同じ文字も

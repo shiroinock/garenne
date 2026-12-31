@@ -15,6 +15,8 @@ import sys
 
 TABLE = pathlib.Path(__file__).resolve().parent.parent / "docs/terms.toml"
 KATAKANA = "[ァ-ヴー]"
+# 数える所を絞る言葉の、前に来てはいけない文字と、後ろに来る文字(行の終わりもよい)。crates/garenne/src/terms.rs と同じ
+KINDS = {None: ("", ""), "alone": ("[一-龠々ァ-ヶー]", "のをがにはでとも、。・)"), "noun": ("", "をがはのにでと、。")}
 HUNK = re.compile(rb"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
@@ -38,12 +40,14 @@ def load(path):
     seen = set()
     for n, t in enumerate(terms, 1):
         at = f"用語の表の {n} 件目: {path}"
-        if not isinstance(t, dict) or set(t) != {"avoid", "instead", "ok"}:
-            raise Unchecked(f"avoid・instead・ok の3つが揃っていないか、ほかの欄がある({at})")
+        if not isinstance(t, dict) or not {"avoid", "instead", "ok"} <= set(t) <= {"avoid", "instead", "ok", "kind"}:
+            raise Unchecked(f"avoid・instead・ok の3つが揃っていないか、ほかの項目がある({at})")
         if not all(isinstance(t[k], str) and t[k].strip() for k in ("avoid", "instead")):
             raise Unchecked(f"avoid か instead が、空か文字列でない({at})")
         if not isinstance(t["ok"], list) or not all(isinstance(o, str) and t["avoid"] in o for o in t["ok"]):
             raise Unchecked(f"ok が、avoid の入った言葉の並びでない({at})")
+        if "kind" in t and t["kind"] not in ("alone", "noun"):
+            raise Unchecked(f"kind が、alone でも noun でもない({at})")
         if t["avoid"] in seen:
             raise Unchecked(f"「{t['avoid']}」が2回ある({at})")
         seen.add(t["avoid"])
@@ -65,10 +69,15 @@ def find(text, terms):
         word = t["avoid"]
         fine = [p for o in t["ok"] for p in places(text, o)]
         whole = re.fullmatch(KATAKANA + "+", word)
+        before, after = KINDS[t.get("kind")]
         for a, b in places(text, word):
             if any(x <= a and b <= y for x, y in fine):
                 continue
             if whole and any(re.fullmatch(KATAKANA, c) for c in (text[a - 1 : a], text[b : b + 1])):
+                continue
+            if before and re.fullmatch(before, text[a - 1 : a]):
+                continue
+            if after and text[b : b + 1] not in after:
                 continue
             out.append(t)
             break

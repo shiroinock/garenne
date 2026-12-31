@@ -68,7 +68,7 @@ class Terms(unittest.TestCase):
 
     def test_every_term_in_the_table_is_found(self):
         for t in TERMS:
-            code, out, _ = self.terms("--text", "-", text=f"これは{t['avoid']}の話\n")
+            code, out, _ = self.terms("--text", "-", text=f"これは、{t['avoid']}の話\n")
             self.assertEqual(code, 1, t)
             self.assertIn(t["instead"], out)
 
@@ -104,6 +104,13 @@ class Terms(unittest.TestCase):
         self.assertEqual(self.terms(*at, text="入口の人口")[0], 0)
         self.assertEqual(self.terms(*at, text="入口と本体の口")[0], 1)
 
+    def test_a_narrowed_term_is_found_only_where_it_stands_as_a_word(self):
+        version, fix = "\u7248", "\u76f4\u3057"
+        for text in (f"前の{version}に戻す", f"新しい{version}", f"{fix}を頼む"):
+            self.assertEqual(self.terms("--text", "-", text=text)[0], 1, text)
+        for text in (f"出{version}の話", f"{version}権の話", f"{fix}て送る", f"やり{fix}を頼む"):
+            self.assertEqual(self.terms("--text", "-", text=text), (0, "", ""), text)
+
     def test_a_missing_base_fails_instead_of_passing(self):
         for base in ("no-such-ref", "", "--stat"):
             code, _, err = self.terms(f"--base={base}")
@@ -124,6 +131,7 @@ class Terms(unittest.TestCase):
             "[[term]]\n" + good + "[other]\nx = 1\n",
             '[[term]]\navoid = "a"\ninstead = "b"\n',
             "[[term]]\n" + good + "more = 1\n",
+            "[[term]]\n" + good + 'kind = "any"\n',
             '[[term]]\navoid = ""\ninstead = "b"\nok = []\n',
             '[[term]]\navoid = "a"\ninstead = " "\nok = []\n',
             '[[term]]\navoid = "a"\ninstead = "b"\nok = ["c"]\n',

@@ -60,6 +60,16 @@ extension SelfTest {
         toggle()
         await rest(1)
         check("open", st.isOpen && st.picked == asks[0].id && responder() == "KeyView")
+        check("the_answer_screen_shows_no_lead_pane_by_default", !st.talking && st.listShown && front() == nil && home?.superview === box)
+        shot("1-open")
+        // 聞き直すと、右にターミナルが出るだけで、一覧と質問の左の端は動かない。書きかけの答えも変わらない
+        let left = st.left
+        model.drafts[asks[0].id] = AskDraft(choice: asks[0].choices[1].key, note: "書きかけ")
+        func talks() -> [String] {
+            ((try? String(contentsOfFile: Launch.stateDir() + "/answer.jsonl", encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.contains("\"ask-lead\"") }
+        }
+        let talked = talks().count
+        key("]", 30, .command)
         // Mac が混んでいると載るまで間があるので、載るまで待ち、かかった時間を書く
         var waited = 1.0
         while front()?.terminal !== home, waited < 4 {
@@ -67,7 +77,27 @@ extension SelfTest {
             waited += 0.1
         }
         check("borrow \(String(format: "%.1f", waited))s", home != nil && front()?.terminal === home && home?.superview !== box)
-        shot("1-open")
+        await rest(0.5)
+        check("asking_the_lead_shows_the_question_beside_its_pane", st.talking && st.typing && st.shown?.id == asks[0].id)
+        check("asking_the_lead_keeps_the_list_and_the_question_where_they_were \(Int(left)) \(Int(st.left))", left > 0 && st.left == left && st.listShown)
+        shot("1-asked")
+        let line = talks().last.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        check("the_switch_count_is_recorded_without_any_text", talks().count == talked + 1 && line.map { Set($0.keys) } == ["t", "at_ms"])
+        key("[", 33, .command)
+        await rest(0.6)
+        check("switching_keeps_the_draft_answer", !st.talking && front() == nil && st.left == left && model.drafts[asks[0].id]?.note == "書きかけ" && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+        // 出したまま質問に移っても、⌘[ で閉じる
+        key("]", 30, .command)
+        for _ in 0..<40 where !st.typing { await rest(0.1) }
+        st.toQuestion(keepTalking: true)
+        await rest(0.3)
+        let kept = st.talking && st.column == .question
+        key("[", 33, .command)
+        await rest(0.3)
+        check("close-from-question", kept && !st.talking && st.column == .question)
+        model.drafts[asks[0].id] = nil
+        st.go(.choice(0))
+        await rest(0.3)
         // いる列は、いつも1つだけ。開いたときは質問にいて、1つ目の選択肢に枠がある(選んだことにはならない)
         func at(_ c: AnswerState.Column, _ s: AnswerState.Spot) -> Bool { st.column == c && st.spot == s }
         check("spot", at(.question, .choice(0)) && model.drafts[asks[0].id]?.choice == nil)
@@ -126,7 +156,7 @@ extension SelfTest {
         check("choose", model.drafts[asks[0].id]?.choice == asks[0].choices[1].key && model.asks.count >= 3)
         // ターミナルに打つ・戻る。打っているあいだの esc と数字は、ターミナルのもの
         key("]", 30, .command)
-        await rest(0.5)
+        for _ in 0..<40 where !(st.typing && responder() == "TerminalNSView") { await rest(0.1) }
         check("terminal", st.typing && responder() == "TerminalNSView" && window()?.firstResponder === home)
         key("\u{1b}", 53); key("1", 18)
         await rest(0.3)
@@ -223,8 +253,25 @@ extension SelfTest {
                 return v.selectedText ?? ""
             }
             model.sessions[i].activity = AgentStatus(state: "blocked")
+            let asked = talks().count
             st.pick(id)
             await rest(0.3)
+            // 承認などを待っているものは、選ぶと右に出る。⌘[ で閉じられ、質問に移ると閉じる。聞き直した回数には数えない
+            let shown = st.talking
+            key("[", 33, .command)
+            await rest(0.3)
+            let closed = !st.talking
+            st.pick(id)
+            await rest(0.3)
+            model.sessions[i].activity = before
+            await rest(0.3)
+            let stays = st.talking
+            model.sessions[i].activity = AgentStatus(state: "blocked")
+            st.pick(asks[0].id)
+            await rest(0.3)
+            check("waiting-opens \(shown) \(closed) \(stays)", shown && closed && stays && !st.talking)
+            st.pick(id)
+            await rest(0.6)
             post(.keyDown, " ", 49)
             for _ in 0..<5 { await rest(0.1); post(.keyDown, "w", 49, again: true) }
             await rest(0.3)
@@ -233,6 +280,7 @@ extension SelfTest {
             post(.keyDown, "v", 9); post(.keyUp, "v", 9)
             await rest(0.4)
             let after = text()
+            check("waiting-not-counted", talks().count == asked)
             check("held keys=\(keys != nil) went=\(went) kept=\(!held.contains("w")) typed=\(after.contains("v"))", went && !held.contains("w") && after.contains("v"))
             // 選択肢の無いものを見ているときの ↑↓ は、前後のものへ
             st.pick(id)
@@ -277,6 +325,22 @@ extension SelfTest {
         key("\r", 36, .command)
         await rest(AnswerState.grace + 2)
         check("sent", st.pending == nil && !model.asks.contains { $0.id == asks[0].id })
+        // 答えたものを押すと、質問の全部と、選んだものを読み返せる。答え直すことはできない
+        if let last = model.answered.first {
+            let was = st.picked
+            st.answeredOpen = true
+            st.read(last)
+            await rest(0.6)
+            check("read-answered", st.shown == asks[0] && last.key == asks[0].choices[1].key && !st.stillAsked)
+            shot("2-read")
+            key("1", 18)
+            await rest(0.3)
+            check("read-only", model.drafts[asks[0].id]?.choice != asks[0].choices[0].key && st.past != nil)
+            st.pick(was)
+            await rest(0.5)
+            check("read-back", st.past == nil && st.picked == was)
+            st.answeredOpen = false
+        } else { check("no-answered", false) }
         // 一覧の出ない窓でも、答えた跡は質問の下に出る(絵で見る)
         size(700, 900)
         await rest(0.8)
@@ -331,7 +395,7 @@ extension SelfTest {
             await rest(0.3)
             shot("4-pick")
             // 2枚めも、本物のクリックで選べる(足さなければ、選び直しになる)
-            await DragTest.click(w, CGPoint(x: 524, y: 314))
+            await DragTest.click(w, CGPoint(x: 900, y: 314))
             await rest(0.6)
             check("pick-other", pick.items.map { ($0 as NSString).lastPathComponent } == ["window.png"])
             if let i = pick.items.first { pick.press((i as NSString).deletingLastPathComponent + "/絵 の 1.png", adding: true) }
@@ -423,6 +487,32 @@ extension SelfTest {
         log("SELFTEST done")
     }
 
+    /// 答えたものが並んだ一覧を撮る(GARENNE_SELFTEST=answer-list)。用意は `answer` と同じ
+    static func answerList() async {
+        let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] ?? "."
+        let st = AnswerState.shared, model = SessionsModel.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible } }
+        await rest(4)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
+        let now = UInt64(Date().timeIntervalSince1970 * 1000)
+        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, key: "1", said: said, atMs: now - min * 60_000, full: model.asks[0]) }
+        model.show(answered: [
+            one("GitHub の検査に、Mac のアプリのテストを足していいですか?", "いいよ:警告音が鳴るなどの不具合を、マージの前に GitHub が見つける。ただし、Mac の検査が1分ほど長くなる(いまは10〜12分)", nil, 12),
+            one("許しを聞くツールを main に入れていいですか?", "いいよ", nil, 40),
+            one("右のサイドバーの行を、どの高さにしますか?", "詰める", "ただ、名前が切れないようにして", 65),
+            one("質問の画面の並べ方を、どうしますか?", nil, "答えるときは質問に集中したいので、ターミナルは聞き直すときだけ出して", 90),
+            one("スマホの通知を、入れ替えまで止めておいていいですか?", "いいよ", nil, 130),
+        ])
+        st.open()
+        await rest(2)
+        shoot(window(), "\(shots)/2-folded.png")
+        st.answeredOpen = true
+        await rest(0.8)
+        shoot(window(), "\(shots)/1-open.png")
+        SelfTest.log("SELFTEST done")
+    }
+
     /// 質問を、答えるモードからペインとワークスペースに移す試し(GARENNE_SELFTEST=answer-out)。用意は `answer` と同じ
     static func answerOut() async {
         guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
@@ -443,9 +533,9 @@ extension SelfTest {
             c.flags = flags
             if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD menu") }
         }
-        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], again: Bool = false) {
             guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: w.windowNumber,
-                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code) else { return }
+                                                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: again, keyCode: code) else { return }
             if flags.contains(.command) { _ = w.performKeyEquivalent(with: e) } else { w.sendEvent(e) }
         }
 
@@ -458,6 +548,8 @@ extension SelfTest {
 
         // このモードだけのターミナルごと、ペインに移す
         st.open(ask.id)
+        await rest(0.3)
+        st.toTerminal()
         await until { st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }?.window != nil }
         let mine = st.partner.flatMap { st.pane(of: $0) }.flatMap { TerminalStore.shared.existing($0.id) }
         model.drafts[ask.id] = AskDraft(note: "書きかけ")
@@ -467,6 +559,11 @@ extension SelfTest {
         check("same-terminal", mine != nil && terminal() === mine && mine?.window != nil && (mine?.superview as? TerminalContainer)?.front == false)
         check("keys", responder() == "AskPaneView" && model.drafts[ask.id]?.note == "書きかけ")
         shoot(window(), "\(shots)/1-pane.png")
+        key("1", 18)
+        await rest(0.3)
+        // 画像の下に隠れている選択肢は、1回目では選ばずに見せ、もう一度押すと選ぶ
+        check("reveal-first", model.drafts[ask.id]?.choice == nil)
+        shoot(window(), "\(shots)/1-revealed.png")
         key("1", 18)
         await rest(0.3)
         check("choose", model.drafts[ask.id]?.choice == ask.choices[0].key)
@@ -507,6 +604,10 @@ extension SelfTest {
             click(w, at(4, box.bounds.height - 6))
             await rest(0.6)
             check("margin-again", responder() == "AskPaneView")
+            // 選択肢までスクロールしているので、頭に戻してから
+            func scroll(_ v: NSView) -> NSScrollView? { (v as? NSScrollView).flatMap { $0.documentView is NSText ? nil : $0 } ?? v.subviews.lazy.compactMap(scroll).first }
+            if let s = scroll(box) { s.contentView.scroll(to: .zero); s.reflectScrolledClipView(s.contentView) } else { log("SELFTEST BAD no-scroll") }
+            await rest(0.4)
             // 質問の文を引いて選ぶと、選んだままになり、引用は、質問を書いたリードに入る
             let (from, to) = (at(26, 57), at(150, 57))
             for (t, p) in [(NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, CGPoint(x: (from.x + to.x) / 2, y: from.y)), (.leftMouseDragged, to), (.leftMouseUp, to)] {
@@ -523,7 +624,12 @@ extension SelfTest {
             model.error = nil
             click(w, at(4, box.bounds.height - 6))
             await rest(0.6)
-            // 「どれでもない」を数字で選ぶと、そのまま書ける
+            // 「どれでもない」を数字で選ぶと、そのまま書ける(頭に戻して選択肢が隠れたので、1回目は見せるだけ)
+            key("\(ask.choices.count)", 18)
+            await rest(0.6)
+            key("\(ask.choices.count)", 18, again: true)
+            await rest(0.3)
+            check("reveal-again", model.drafts[ask.id]?.choice == ask.choices[0].key)
             key("\(ask.choices.count)", 18)
             await rest(0.6)
             check("write-other", model.drafts[ask.id]?.choice == AskDraft.other && (w.firstResponder as? NSTextView)?.isEditable == true)

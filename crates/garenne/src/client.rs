@@ -51,6 +51,12 @@ pub fn blocks_shown(ask: &crate::ask::Ask, blocks: &str) -> bool {
         == Some(crate::question::stops_line(blocks.trim()).as_str())
 }
 
+/// 案ごとの効果と、くわしいことが伝わったか(前の版の本体は、読まずに捨てる)
+pub fn effects_shown(ask: &crate::ask::Ask, effects: &[String], detail: Option<&str>) -> bool {
+    (effects.is_empty() || ask.choices.iter().any(|c| c.effect.is_some()))
+        && (detail.is_none_or(|d| d.trim().is_empty()) || ask.detail.is_some())
+}
+
 /// MCP が CLI と同じ口で頼む。呼び手を道具の入力で指定させない
 pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
     let from = caller_session().context("セッションの ID が無い")?;
@@ -64,8 +70,21 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
         Op::Ask { blocks, .. } => blocks.clone(),
         _ => None,
     };
+    let told = match &op {
+        Op::Ask { effects, detail, .. } => Some((effects.clone(), detail.clone())),
+        _ => None,
+    };
+    let permit = matches!(op, Op::AskPermit { .. });
     let (mut res, _) = send(sock, Some(from), op, Via::Mcp).await?;
     let mut lost = Vec::new();
+    if let Some((effects, detail)) = told
+        && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| !effects_shown(a, &effects, detail.as_deref()))
+    {
+        lost.push("effect・detail (効果・くわしいこと)");
+    }
+    if permit && res.asks.as_ref().and_then(|a| a.first()).is_some_and(|a| a.brief.is_none()) {
+        lost.push("problem (課題)");
+    }
     if wanted.is_some_and(|id| !ticket_recorded(&res, &id)) {
         lost.push("ticket (チケット)");
     }
@@ -89,10 +108,12 @@ pub async fn request_tool(sock: &Path, op: Op) -> Result<Response> {
 /// 人への質問なら、使わないと決めた言葉が無いかを見る(CLI も MCP も、ここを通る)
 fn check_terms(op: &Op) -> Result<()> {
     match op {
-        Op::Ask { question, background, blocks, choices, .. } => crate::terms::check_question(
+        Op::Ask { question, background, detail, blocks, choices, effects, .. } => crate::terms::check_question(
             [("質問", question.as_str())]
                 .into_iter()
                 .chain(choices.iter().map(|c| ("選択肢", c.as_str())))
+                .chain(effects.iter().map(|e| ("効果", e.as_str())))
+                .chain(detail.iter().map(|d| ("くわしいこと", d.as_str())))
                 .chain(background.iter().map(|b| ("背景", b.as_str())))
                 .chain(blocks.iter().map(|b| ("止まるもの", b.as_str()))),
         ),

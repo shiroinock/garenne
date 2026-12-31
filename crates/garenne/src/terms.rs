@@ -25,6 +25,17 @@ struct Term {
     instead: String,
     /// 当たっても直さない場合
     ok: Vec<String>,
+    /// 数える所を絞る(無ければ、どこでも数える)
+    kind: Option<Kind>,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    /// 1つの言葉として使ったときだけ(「版」は数え、「版権」「出版」は数えない)
+    Alone,
+    /// 名詞として使ったときだけ(「直しを」は数え、「直して」は数えない)
+    Noun,
 }
 
 fn parse(text: &str) -> Result<Vec<Term>> {
@@ -44,6 +55,11 @@ fn places<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = (usize, usiz
     text.char_indices().map(|(i, _)| i).filter(move |i| text[*i..].starts_with(word)).map(move |i| (i, i + word.len()))
 }
 
+/// 漢字かカタカナ(前にあれば、別の言葉の途中)
+fn joined(c: char) -> bool {
+    matches!(c, '一'..='龠' | '々' | 'ァ'..='ヶ' | 'ー')
+}
+
 fn katakana(c: char) -> bool {
     matches!(c, 'ァ'..='ヴ' | 'ー')
 }
@@ -55,7 +71,13 @@ impl Term {
         places(text, &self.avoid).any(|(a, b)| {
             let inside = fine.iter().any(|(x, y)| *x <= a && b <= *y);
             let part = whole && (text[..a].ends_with(katakana) || text[b..].starts_with(katakana));
-            !inside && !part
+            let next = |set: &str| text[b..].chars().next().is_none_or(|c| c == '\n' || set.contains(c));
+            let used = match self.kind {
+                None => true,
+                Some(Kind::Alone) => !text[..a].ends_with(joined) && next("のをがにはでとも、。・)"),
+                Some(Kind::Noun) => next("をがはのにでと、。"),
+            };
+            !inside && !part && used
         })
     }
 }
@@ -131,7 +153,7 @@ mod tests {
     #[test]
     fn every_term_in_the_bundled_table_is_found_and_its_exceptions_are_not() {
         for t in parse(TABLE).unwrap() {
-            let e = check_question([("選択肢", format!("これは{}の話", t.avoid).as_str())]).unwrap_err().to_string();
+            let e = check_question([("選択肢", format!("これは、{}の話", t.avoid).as_str())]).unwrap_err().to_string();
             assert!(e.contains("選択肢の") && e.contains(&t.avoid) && e.contains(&t.instead), "{e}");
             for o in &t.ok {
                 assert!(!bad(o), "{o}");
@@ -140,6 +162,24 @@ mod tests {
         // カタカナ語の中は数えない
         assert!(!bad(&format!("タスク{LEAD}・ス{LEAD}・ス{LEAD}ー")) && bad(&format!("この{LEAD}に")));
         assert!(bad(&format!("{BRANCH}分かれした{BRANCH}")));
+    }
+
+    #[test]
+    fn a_narrowed_term_is_found_only_where_it_stands_as_a_word() {
+        let (version, fix) = ("\u{7248}", "\u{76f4}\u{3057}");
+        for text in [
+            format!("前の{version}に戻す"),
+            format!("新しい{version}"),
+            format!("{version}\nを"),
+            format!("{fix}を頼む"),
+        ] {
+            assert!(bad(&text), "{text}");
+        }
+        for text in
+            [format!("出{version}の話"), format!("{version}権の話"), format!("{fix}て送る"), format!("やり{fix}を頼む")]
+        {
+            assert!(!bad(&text), "{text}");
+        }
     }
 
     #[test]
@@ -177,6 +217,7 @@ mod tests {
             "term = []".into(),
             "[[term]]\navoid = \"a\"\ninstead = \"b\"\n".into(),
             format!("[[term]]\n{good}more = 1\n"),
+            format!("[[term]]\n{good}kind = \"any\"\n"),
             "[[term]]\navoid = \"\"\ninstead = \"b\"\nok = []\n".into(),
             "[[term]]\navoid = \"a\"\ninstead = \"b\"\nok = [\"c\"]\n".into(),
             format!("[[term]]\n{good}[[term]]\n{good}"),

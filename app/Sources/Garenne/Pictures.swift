@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -13,7 +14,18 @@ struct Picture: Identifiable {
     let name: String
     /// まだ読んでいなければ nil(場所だけを取っておく)
     let thumbnail: CGImage?
+    /// 元の画像の、縦横の画素の数。並べた画像を同じ率で縮めるのに使う(縮めて読んだものの数では、率がずれる)
+    var pixels: CGSize?
     var id: String { path }
+
+    /// 元の画像の、見せる向きでの画素の数
+    static func pixels(_ path: String) -> CGSize? {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let p = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = p[kCGImagePropertyPixelWidth] as? CGFloat, let h = p[kCGImagePropertyPixelHeight] as? CGFloat else { return nil }
+        // 5〜8 は、横倒しで入っている
+        return (p[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+    }
 
     /// `side` は、長い辺の画素の数。読めなければ nil(主スレッドの外で呼ぶ)
     static func thumbnail(_ path: String, side: Int = 800) -> CGImage? {
@@ -71,7 +83,19 @@ struct PicturedText {
                   let image = Picture.thumbnail(real) else { continue }
             read[t] = (real, image)
         }
-        return make(body, all: true, read: read)
+        guard let made = make(body, all: true, read: read) else { return nil }
+        // 大きく出しても文字が読めるように読み直す
+        var large: [String: CGImage] = [:]
+        return PicturedText(pieces: made.pieces.map { p in
+            guard case .pictures(let row) = p else { return p }
+            // 並べる枚数が増えるほど1枚は小さく出るので、読む大きさも減らす
+            return .pictures(row.map { one in
+                let key = "\(row.count > 1) \(one.path)"
+                let image = large[key] ?? Picture.thumbnail(one.path, side: row.count > 1 ? 1600 : 2400)
+                large[key] = image
+                return Picture(path: one.path, name: one.name, thumbnail: image ?? one.thumbnail, pixels: Picture.pixels(one.path))
+            })
+        }, names: made.names)
     }
 
     /// 見分けの付くところまで、上のフォルダを付けた名前
@@ -119,18 +143,22 @@ struct PicturedText {
     }
 }
 
-/// 横に並べた画像。1枚なら大きめに出す
+extension EnvironmentValues {
+    /// 1枚だけの画像の、高さの上限。質問の画面は、画面の高さに合わせて広げる
+    @Entry var pictureCap: CGFloat = 360
+}
+
+/// 続けて書いてあった画像。1枚なら横幅いっぱいに、2枚以上なら、同じ率で縮めて並べる
 struct PictureRow: View {
     let pictures: [Picture]
     @Environment(\.pictured) private var pictured
+    @Environment(\.pictureCap) private var cap
 
     var body: some View {
-        LazyVGrid(columns: pictures.count == 1 ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 120), spacing: 8, alignment: .top)],
-                  alignment: .leading, spacing: 8) {
+        PictureGrid {
             ForEach(pictures) { p in
                 VStack(alignment: .leading, spacing: 4) {
-                    Group { if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable().scaledToFit() } else { Color.clear } }
-                        .frame(maxWidth: .infinity).frame(height: pictures.count == 1 ? 180 : 110)
+                    sized(p)
                         .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.quaternary))
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     Text(p.name).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -142,6 +170,17 @@ struct PictureRow: View {
         }
         .background(PictureMark(paths: Set(pictures.map(\.path))))
         .onChange(of: Set(pictures.map(\.path)), initial: true) { _, p in pictured?(p) }
+    }
+
+    /// 読めるまでは、ウィンドウを撮ったものに近い形で場所を取っておく
+    private func pixels(_ p: Picture) -> CGSize {
+        p.pixels ?? p.thumbnail.map { CGSize(width: $0.width, height: $0.height) } ?? CGSize(width: 1600, height: 1000)
+    }
+
+    private func sized(_ p: Picture) -> some View {
+        FittedPicture(pixels: pixels(p), cap: cap, around: PictureFit.around(pictures.map(pixels))) {
+            if let t = p.thumbnail { Image(decorative: t, scale: 2).resizable() } else { Color.clear }
+        }
     }
 
     static func open(_ p: Picture) {

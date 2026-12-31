@@ -27,9 +27,22 @@ pub struct Ask {
     /// どのチケットのものか(分からなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<String>,
+    /// どのリポジトリの話か(名前だけ。分からなければ無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// 何の話か:チケットの題。チケットが無ければ、聞いた側が書いた「止まるもの」。タスクがはじめに受けた仕事の題では代えない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 選ぶ所の上に出す、短い本文。あれば `background` の代わりに出し、案ごとの `effect` は選ぶ所の横に、`detail` は閉じて出す
+    /// (`background` には、これらを知らない画面のために、全部が入っている)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<String>,
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub choices: Vec<Choice>,
     /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、タスクリードとメインエージェントが決めてよい)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -62,6 +75,9 @@ impl Ask {
 pub struct Choice {
     pub key: String,
     pub label: String,
+    /// 選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
     /// 選ぶときに添える文が要るなら、その名前
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -224,7 +240,7 @@ pub fn other() -> Choice {
 }
 
 fn choice(key: &str, label: &str, text: Option<&str>) -> Choice {
-    Choice { key: key.into(), label: label.into(), text: text.map(Into::into) }
+    Choice { key: key.into(), label: label.into(), effect: None, text: text.map(Into::into) }
 }
 
 /// 人に上げるときに背景へ添える、リードか窓口の見立て
@@ -355,8 +371,12 @@ impl TaskRec {
             title: Some(self.title.clone()),
             from: None,
             ticket: None,
+            repo: None,
+            about: None,
             question,
             background,
+            brief: None,
+            detail: None,
             choices,
             human: false,
             direct: false,

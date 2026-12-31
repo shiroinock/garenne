@@ -74,6 +74,7 @@ pub fn choices() -> Vec<Choice> {
     let c = |key: &str, label: &str, text: Option<&str>| Choice {
         key: key.into(),
         label: label.into(),
+        effect: None,
         text: text.map(Into::into),
     };
     vec![c(OK, "よい(このまま進める)", None), c(FIX, "直してほしい", Some("直してほしいこと"))]
