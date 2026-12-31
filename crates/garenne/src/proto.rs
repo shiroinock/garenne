@@ -318,6 +318,31 @@ pub enum Op {
         /// 口からは渡せない
         #[serde(skip)]
         for_task: Option<String>,
+        /// 本体の中だけで使う:指した作業環境(`StartIn` から)。口からは渡せない
+        #[serde(skip)]
+        environment: Option<crate::environment::Environment>,
+    },
+    // Start に項目を足すと、前の版の本体が読み飛ばして、この Mac で立ててしまうので、別の頼みにした
+    /// 作業環境 `environment`(名前)を指して、セッションを立てる。環境の中身は、本体が自分の設定から読む。ほかは `Start` と同じ
+    StartIn {
+        environment: String,
+        /// 環境で決まるなら、無くてよい
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<crate::session::Agent>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        cwd: String,
+        env: std::collections::BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<crate::session::Role>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_role: bool,
     },
     // TaskNew・Tasks・Task も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// タスクを立てる:`cwd` を含むリポジトリに worktree の枠を用意して新しいブランチを切り、その中にリードの

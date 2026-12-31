@@ -8,6 +8,7 @@ mod cloud;
 mod codex;
 mod disk;
 mod doctor;
+mod environment;
 mod far;
 mod flows;
 mod harness;

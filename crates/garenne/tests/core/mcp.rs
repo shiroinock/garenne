@@ -344,3 +344,24 @@ fn a_permission_is_asked_in_the_fixed_form() {
     let calls = std::fs::read_to_string(l.core.data().join("calls.jsonl")).unwrap();
     assert!(calls.lines().any(|c| c.contains("ask_permit") && c.contains(res["ask"].as_str().unwrap())), "{calls}");
 }
+
+#[test]
+fn a_session_starts_in_an_environment() {
+    let l = Launcher::new();
+    let me = ok(&l.cli(&["start", "claude", "--role", "none"]));
+    let me = me.trim();
+    let dir = l.core.dir.join("config/garenne");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "[environment.box]\nkind = \"codex-cloud\"\nrepo = \"me/tool\"\nid = \"dummy\"\n";
+    std::fs::write(dir.join("environments.toml"), text).unwrap();
+    let all = success(call(&l, Some(me), "list_environments", json!({})));
+    assert_eq!(all["environments"][1], json!({"name":"box", "kind":"Codex のクラウド", "repo":"me/tool"}));
+    assert!(!all.to_string().contains("dummy"));
+    let bad = call(&l, Some(me), "start_session", json!({"environment":"nai", "prompt":"直して"}));
+    assert_eq!(bad["isError"], true);
+    let res = success(call(&l, Some(me), "start_session", json!({"environment":"box", "prompt":"直して"})));
+    let id = res["session"].as_str().unwrap();
+    let out = l.out_of("codex", id);
+    assert_eq!(out[..5], ["--cloud", "--env", "dummy", "--", "直して"]);
+    assert_eq!(l.sessions().len(), 2);
+}

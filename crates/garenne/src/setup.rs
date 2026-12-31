@@ -86,6 +86,14 @@ const FEATURES: &[Known] = &[
         about: |t| Some(!crate::places::over_ssh(t)?.is_empty()),
         places: crate::far::places,
     },
+    Known {
+        feature: crate::environment::setup,
+        steps: crate::environment::STEPS,
+        // 使ったかは残していないので、設定を外したときだけ出す
+        unused: |_, _, _| None,
+        about: crate::environment::about,
+        places: crate::environment::made_for,
+    },
 ];
 
 /// 1つの機能の、使っている様子と、片付けたところ

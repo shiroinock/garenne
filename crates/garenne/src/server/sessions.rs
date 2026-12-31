@@ -143,7 +143,10 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             // 状態の印は出さない(読めた呼び手が、ペインのエージェントの状態を書き換えられないように)
             let rec = SessionRec { status_token: None, ..rec };
             proto::SessionView {
-                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)),
+                picked: rec.pick.as_ref().map(|p| match &rec.environment {
+                    Some(e) => format!("{}、作業環境 {}", p.text(rec.agent), e.name),
+                    None => p.text(rec.agent),
+                }),
                 rec,
                 state: state.into(),
                 exit,
@@ -181,6 +184,7 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
     let exe = std::env::current_exe()?;
     match op {
         op @ Op::Start { .. } => start(core, op, from, exe).await,
+        op @ Op::StartIn { .. } => start_in(core, op, from, exe).await,
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Conversation { conversation } => {
             let id = from.context("会話の ID は、セッションからしか届けられない")?;

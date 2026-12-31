@@ -46,7 +46,7 @@ garenne inbox --peek --session lead              # 済ませずに、済んで�
 garenne start claude --model sonnet -- "最初のプロンプト"   # ID を出す。--attach で、そのままつなぐ
 garenne start codex --model gpt-6.2-sol --effort high --cwd ~/git/foo
 garenne start --tier standard --role implement -- "最初のプロンプト"   # エージェントとモデルを、プロファイル(下の「プロファイル」)から引く
-garenne sessions                                          # ID・エージェント・役・様子(not-begun・running・exited・gone)・作業フォルダ
+garenne sessions                                          # ID・エージェント・役・様子(not-begun・running・exited・gone)・作業フォルダ・作業環境
 garenne attach claude-k3x9q2
 garenne stop claude-k3x9q2                                # 止める。止まったものをもう一度止めると、持ち手の一覧から外れる
 ```
@@ -676,6 +676,32 @@ garenne doctor --json
   - 消した量は、そのフォルダの `cleaned.jsonl` に時刻つきで残す。前にも消した場所には `back` が付く(多ければ、消すのが早すぎる)。
 - **記録:** 流した時刻・かかった長さ・見つけた数を、`<データの置き場>/doctor.jsonl` に1行ずつ残す。
 
+### 作業環境:セッションをどこで動かすか
+
+セッションを動かせる所(この Mac・Codex のクラウド)の一覧を、`$XDG_CONFIG_HOME/garenne/environments.toml` に書く。名前を指して始めると、クラウドのセッションも、この Mac のものと同じように、ペインで様子を見て話しかけられる。設定が無ければ、この Mac(`here`)だけで、始め方は前と同じ。
+
+```toml
+[environment.garenne-cloud]     # 名前は自由。here は、書かなくてもこの Mac
+kind = "codex-cloud"            # local(この Mac)か codex-cloud(Codex のクラウド)
+repo = "shiroinock/garenne"
+id = "<環境の ID>"              # Codex の環境の設定画面の URL にある。リポジトリには書かない
+```
+
+```sh
+garenne env check                              # 書き間違いを全部出して 1 で終わる。ファイルを指せば、そのファイル
+garenne env list                               # 名前・種類・リポジトリ
+garenne start --in garenne-cloud -- "頼むこと"  # クラウドで始める。ID を出す。--attach で、そのままつなぐ
+garenne start claude --in here                 # この Mac。--in を付けないときと同じ
+```
+
+- **Codex のクラウド:** ペインの中で `codex --cloud --env <ID>` の対話の画面を起動するだけで、Codex のトークンは読まず、内部の API も呼ばない。使えるエージェントは codex だけ。`--model`・`--effort` は渡せて、`--tier` は使えない。作業するのは環境のリポジトリで、始めたフォルダの変更は渡らない。
+- **クラウドのセッションは、まだ garenne とつながらない。** garenne の hook も MCP も渡さないので、通知は届かず(`notify` はエラーになる)、状態も出ず、ロールも付けられない。頼みの続きは、人がペインで話す。
+@@FOUND@@
+- 始めた環境の名前は、`garenne sessions` の最後のカラム(指さなければ `here`)と、アプリの cmd+P のエージェントの行にポインタを置いたときの説明に出る。
+- 始め方の違いは `crates/garenne/src/environment.rs` だけが知っている。種類を足すときも、そこを直す。
+- 重い処理をどの機械で動かすかの `places.toml`(「[実行先](#実行先重い処理をどこで流すか)」)とは別の一覧。`places.toml` は、知らない書き方が1つでもあると重い処理を全部待たせるので、分けてある。
+- 用意と片付けは [docs/setup/codex-cloud.md](docs/setup/codex-cloud.md)。
+
 ### プロファイル(重さの段階からエージェントとモデルを引く)
 
 ワークフローのエージェントの段には、エージェントの名前でなく、重さの段階(`light`・`standard`・`heavy`)を書く。段階をどのエージェントのどのモデルに当てるかは、`$XDG_CONFIG_HOME/garenne/profiles.toml`(`~/.config/garenne/profiles.toml`)に書く。無ければプロファイルを使わない。
@@ -1002,6 +1028,7 @@ garenne skill remove     # これから始めるセッションに渡さない
 | `read_inbox` | 自分宛ての知らせを見る。返答末尾の `next` で長い本文の続きを読み、`ack` を次の呼び出しで渡して読めた分だけ済みにする |
 | `show_task`・`plan_pr`・`finish_step` | タスクを見る・PR の予定を足すか取りやめる・段の結果を出す |
 | `show_ticket`・`list_tickets`・`add_ticket`・`finish_ticket` | チケットを見る・並べる・候補を書く・PR の無い仕事の完了を伝える |
+| `list_environments`・`start_session` | 作業環境の一覧を見る・環境を指してセッションを始める |
 | `show_scope` | 任せる範囲を見る |
 
 Claude Code には先頭の3つを初めから読み込むように指定する。ほかは必要になったときに探せる。重い処理は引き続き CLI の `garenne queue run --` で流す。人の言葉を添えて答える操作や、routine をオンにする操作、任せる範囲の変更はツールに出さない。
