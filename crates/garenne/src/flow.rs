@@ -384,6 +384,16 @@ pub struct StepRun {
 }
 
 impl StepRun {
+    /// GitHub で見る分がある検査の段の、結果の文。手元の結果だけで済んだように見せない(ほかの段なら無し)
+    pub fn on_ci_text(&self) -> Option<&'static str> {
+        match self.result {
+            _ if self.on_ci.is_empty() => None,
+            Some(RunResult::Skipped) => Some("GitHub で見る"),
+            Some(RunResult::Passed) => Some("手元の分は通った。GitHub でも見る"),
+            _ => None,
+        }
+    }
+
     /// 検査の段の名前に添える印:手元で流さずに GitHub で見るものと、手元で通って GitHub でも見るもの。飛ばしただけ・手元の分で
     /// 済んだのと、見分けられるように
     pub fn on_ci_mark(&self) -> &'static str {
@@ -852,6 +862,8 @@ pub enum Action {
     Merge,
     /// 小さい指摘を issue に残す
     Nits,
+    DraftCi,
+    Ready,
     /// レビューを流す
     Review(ReviewStep),
     /// 動かして確かめる
@@ -861,7 +873,10 @@ pub enum Action {
     /// 判定してほしいこと・止まったこと・済んだことを知らせる
     Tell,
     /// 進めない(聞く)。`limit` は、上限に達したので人が決めるもの
-    Ask { reason: String, limit: bool },
+    Ask {
+        reason: String,
+        limit: bool,
+    },
 }
 
 fn ask(reason: String) -> Action {
@@ -921,7 +936,23 @@ impl Flow {
         wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && matches!(s.kind, StepKind::Agent { .. })))
     }
 
-    /// 今の段が、関門かマージか
+    /// 進めているあいだ、PR を下書きにしておくか(下書きを外す段を、まだ通っていない)
+    pub fn drafting(&self) -> bool {
+        let Ok(wf) = crate::workflow::parse(&self.def) else { return false };
+        let at = |id: &str| wf.steps.iter().position(|s| s.id == id);
+        let ready = wf.builtin(crate::workflow::Builtin::Ready).and_then(at);
+        self.active() && ready.zip(at(&self.at)).is_some_and(|(ready, now)| now <= ready)
+    }
+
+    /// 下書きを外した時刻(いまの head で外したときだけ)
+    pub fn readied(&self, head: &str) -> Option<u64> {
+        let wf = crate::workflow::parse(&self.def).ok()?;
+        let id = wf.builtin(crate::workflow::Builtin::Ready)?;
+        let last = self.runs.iter().rev().find(|r| r.step == id && r.result == Some(RunResult::Passed))?;
+        last.ended_ms.filter(|_| last.head == head)
+    }
+
+    /// 今の段が、GitHub の様子を見て進む段か(下書きの CI・関門・マージなど)
     pub fn gating(&self) -> bool {
         let wf = crate::workflow::parse(&self.def).ok();
         wf.is_some_and(|w| w.steps.iter().any(|s| s.id == self.at && s.guards()))
@@ -1137,6 +1168,8 @@ impl Flow {
             StepKind::Script { script: Script::Builtin(Builtin::OpenPr), .. } => Some(Action::OpenPr),
             StepKind::Script { script: Script::Builtin(Builtin::Merge), .. } => Some(Action::Merge),
             StepKind::Script { script: Script::Builtin(Builtin::Nits), .. } => Some(Action::Nits),
+            StepKind::Script { script: Script::Builtin(Builtin::DraftCi), .. } => Some(Action::DraftCi),
+            StepKind::Script { script: Script::Builtin(Builtin::Ready), .. } => Some(Action::Ready),
             StepKind::Gate { require, .. } => Some(Action::Gate(require.clone())),
             StepKind::Review { max_rounds, on_limit, .. } if self.rounds_done() >= *max_rounds => {
                 Some(match on_limit {
