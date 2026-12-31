@@ -119,16 +119,25 @@ fn check_within(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path, limit:
 pub(crate) struct Limit {
     until: Instant,
     len: Duration,
+    /// 答えとして取っておく長さ
+    max: u64,
 }
 
 impl Limit {
     pub(crate) fn new(len: Duration) -> Self {
-        Limit { until: Instant::now() + len, len }
+        Limit { until: Instant::now() + len, len, max: MAX_ANSWER }
+    }
+
+    /// 長い答えを取るもの
+    pub(crate) fn long(self, max: u64) -> Self {
+        Limit { max, ..self }
     }
 }
 
 pub(crate) struct Answer {
     pub(crate) ok: bool,
+    /// 終了コード(シグナルで終わったら無い)
+    pub(crate) code: Option<i32>,
     pub(crate) out: Vec<u8>,
     pub(crate) err: Vec<u8>,
 }
@@ -173,7 +182,7 @@ fn ask_from(mut cmd: Command, input: Stdio, limit: Limit) -> Result<Answer, Stri
                 let _ = tx.send(buf);
                 return;
             };
-            let _ = f.by_ref().take(MAX_ANSWER).read_to_end(&mut buf);
+            let _ = f.by_ref().take(limit.max).read_to_end(&mut buf);
             let _ = tx.send(buf);
             let _ = std::io::copy(&mut f, &mut std::io::sink());
         });
@@ -197,7 +206,7 @@ fn ask_from(mut cmd: Command, input: Stdio, limit: Limit) -> Result<Answer, Stri
     let get = |rx: std::sync::mpsc::Receiver<Vec<u8>>| {
         rx.recv_timeout(Duration::from_secs(1)).map_err(|_| format!("{name} の答えを読み切れない"))
     };
-    Ok(Answer { ok: status.success(), out: get(out)?, err: get(err)? })
+    Ok(Answer { ok: status.success(), code: status.code(), out: get(out)?, err: get(err)? })
 }
 
 /// `claude auth status` の答えのうち、種類の項目
@@ -379,11 +388,11 @@ mod tests {
     use super::*;
 
     fn claude(json: &str) -> Auth {
-        claude_answer(&Answer { ok: true, out: json.into(), err: Vec::new() })
+        claude_answer(&Answer { ok: true, code: None, out: json.into(), err: Vec::new() })
     }
 
     fn codex(ok: bool, err: &str) -> Auth {
-        codex_answer(&Answer { ok, out: Vec::new(), err: err.into() })
+        codex_answer(&Answer { ok, code: None, out: Vec::new(), err: err.into() })
     }
 
     fn vars(cwd: &Path, home: Option<&Path>) -> Result<Option<(PathBuf, Vec<String>)>, String> {
@@ -408,7 +417,7 @@ mod tests {
         let sub = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"a@example.com","subscriptionType":"max"}"#;
         assert_eq!(claude(sub), Auth::Subscription);
         // 失敗で終わったら、答えがサブスクリプションでも通さない
-        let failed = claude_answer(&Answer { ok: false, out: sub.into(), err: Vec::new() });
+        let failed = claude_answer(&Answer { ok: false, code: None, out: sub.into(), err: Vec::new() });
         assert!(matches!(failed, Auth::Unknown(_)));
         assert_eq!(claude(r#"{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}"#), Auth::LoggedOut);
         for (method, want) in

@@ -130,11 +130,9 @@ pub(super) async fn question_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         Op::Ask { question, background, detail, blocks, choices, effects, ticket } => {
             let Asker { me, role, task, ticket, hint } = asker(core, &from, ticket).await?;
             let hint = super::tickets::both(hint, unchecked.clone());
-            // 人にも見えるように、背景の頭に出す
-            let background = super::tickets::both(unchecked, background);
             let of = ticket.clone();
             let q = with_questions(core, move |q| {
-                q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects)
+                q.add(&me, task, of, &question, (background, detail), blocks, &choices, &effects, unchecked)
             })
             .await?;
             // 窓口は、画面で答えたときのほかは起こされないので、そう伝えられるよう役も返す

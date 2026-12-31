@@ -13,6 +13,9 @@ use std::time::Duration;
 /// 時間で決めるわけ:止まったコマンドは、待っても終わるか分からない。ふつうは 0.3 秒もかからない
 const WAIT: Duration = Duration::from_secs(5);
 
+/// 読む答えの長さ。途中で切れると、見つかったのに判定できないことになるので、質問の長さの上限より、ずっと長くする
+const MAX: u64 = 4 << 20;
+
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct Setting {
@@ -71,10 +74,10 @@ pub async fn check(op: &Op, data: &Path) -> Result<Option<String>> {
     let Some(path) = crate::config_dir().map(|d| d.join("terms.toml")).filter(|_| !parts.is_empty()) else {
         return Ok(None);
     };
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Ok(Some(told(&format!("設定が読めない:{e}")))),
+    let text = match crate::read_setting(&path) {
+        Ok(Some(t)) => t,
+        Ok(None) => return Ok(None),
+        Err(e) => return Ok(Some(told(&format!("設定の terms.toml を{e:#}")))),
     };
     let data = data.to_path_buf();
     let asked = {
@@ -87,7 +90,7 @@ pub async fn check(op: &Op, data: &Path) -> Result<Option<String>> {
         Ok(found) => {
             let line = |f: &Found| format!("- {}の「{}」→ {}", place(&parts, f.start), f.term, f.instead);
             bail!(
-                "質問を出していない。使わないと決めた言葉がある:\n{}\n書き直して、もう一度聞く。言葉そのものを指すなら、「」(20 字まで)かバッククォートで囲む",
+                "質問を出していない。使わないと決めた言葉がある:\n{}\n書き直して、もう一度聞く。言葉そのものを指すときは、その言葉だけを「」で引用する",
                 found.iter().map(line).collect::<Vec<_>>().join("\n")
             )
         }
@@ -159,13 +162,18 @@ fn ask(setting: &str, input: &str, data: &Path) -> Result<Vec<Found>> {
     }
     let mut cmd = std::process::Command::new(command);
     cmd.arg("--terms").arg(list).arg("--json");
-    let a = crate::auth::ask_with(cmd, input.as_bytes(), data, crate::auth::Limit::new(WAIT))
+    let a = crate::auth::ask_with(cmd, input.as_bytes(), data, crate::auth::Limit::new(WAIT).long(MAX))
         .map_err(anyhow::Error::msg)?;
-    // 0 は無い、1 はある、ほかは判定できない。1 なのに中身が無いものも、判定できないとみなす
-    match (a.ok, serde_json::from_slice::<Answer>(&a.out)) {
-        (true, Ok(v)) if v.findings.is_empty() => Ok(Vec::new()),
-        (false, Ok(v)) if !v.findings.is_empty() => Ok(v.findings),
-        _ => bail!("コマンドが失敗した:{}", String::from_utf8_lossy(&a.err).trim()),
+    // 0 は無い、1 はある、ほかは判定できない
+    let found = serde_json::from_slice::<Answer>(&a.out).map(|v| v.findings);
+    match (a.code, found) {
+        (Some(0), Ok(v)) if v.is_empty() => Ok(v),
+        (Some(1), Ok(v)) if !v.is_empty() => Ok(v),
+        (Some(0 | 1), _) => bail!("コマンドの答えの形が違う"),
+        (code, _) => {
+            let code = code.map_or("シグナル".into(), |c| c.to_string());
+            bail!("コマンドが失敗した(終了コード {code}):{}", String::from_utf8_lossy(&a.err).trim())
+        }
     }
 }
 

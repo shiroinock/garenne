@@ -156,11 +156,19 @@ fn permission_and_stuck_workflow_questions_are_checked_too() {
 fn a_question_goes_through_when_the_check_cannot_judge_and_both_sides_are_told_why() {
     let l = Launcher::new();
     let (me, c) = (session(&l), Checker::new(&l));
-    let cases: [(&str, &str, &str, &str); 4] = [
+    let cases: [(&str, &str, &str, &str); 6] = [
         ("no-such-command", "list.md", "", "コマンドが無い"),
         ("term-check", "no-such-list.md", "", "一覧が読めない"),
         ("term-check", "list.md", "echo '辞書が無い' >&2; exit 2", "辞書が無い"),
         ("term-check", "list.md", "sleep 600", "時間内"),
+        // 答えらしいものを出していても、2 なら判定できていない。わけが無くても、終了コードは言う
+        (
+            "term-check",
+            "list.md",
+            r#"echo '{"findings":[{"term":"a","instead":"b","start":0}]}'; exit 2"#,
+            "終了コード 2",
+        ),
+        ("term-check", "list.md", "echo x", "答えの形が違う"),
     ];
     for (n, (command, list, sh, why)) in cases.iter().enumerate() {
         c.set(command, list);
@@ -182,6 +190,25 @@ fn a_question_goes_through_when_the_check_cannot_judge_and_both_sides_are_told_w
             }
         }
     }
+}
+
+/// 設定のリンクの先が無いのは、設定が無いのとは違う
+#[test]
+fn a_dangling_setting_is_told() {
+    let l = Launcher::new();
+    let me = session(&l);
+    let d = l.core.dir.join("config/garenne");
+    std::fs::create_dir_all(&d).unwrap();
+    std::os::unix::fs::symlink("/no/such/terms.toml", d.join("terms.toml")).unwrap();
+    // 背景が上限いっぱいでも、検査できなかっただけで断らない
+    let long = l.core.dir.join("long");
+    std::fs::write(&long, "あ".repeat(garenne::proto::MAX_BODY / 3)).unwrap();
+    let mut args = ASK.to_vec();
+    args[9] = "-";
+    let o = l.cli_from(Some(&me), &args, std::fs::File::open(&long).unwrap());
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(NOT_CHECKED), "{o:?}");
+    assert!(asks(&l)[0]["brief"].as_str().unwrap().contains(NOT_CHECKED));
 }
 
 #[test]
