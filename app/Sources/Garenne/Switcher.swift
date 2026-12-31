@@ -195,7 +195,7 @@ enum SwitchTree {
         let desks = sessions.filter { $0.role == .desk }
         let shownDesks = desks.filter { hits($0) }
         if !shownDesks.isEmpty {
-            rows.append(TreeRow(kind: .header("窓口"), depth: 0))
+            rows.append(TreeRow(kind: .header("メインエージェント"), depth: 0))
             rows += shownDesks.flatMap { row($0, 0) }
         }
 
@@ -341,7 +341,7 @@ struct SwitcherOverlay: View {
                     case .sub(let a, _):
                         SubagentRow(agent: a).padding(.horizontal, 10).padding(.vertical, 2)
                     case .shared(_, let title):
-                        Text("リードは「\(title)」と同じ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text("タスクリードは「\(title)」と同じ").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             .padding(.horizontal, 10).padding(.vertical, 2)
                     }
                 }

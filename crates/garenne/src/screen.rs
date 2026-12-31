@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 32;
+pub const REVISION: u32 = 34;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -55,7 +55,7 @@ pub enum ScreenOp {
         env: BTreeMap<String, String>,
         cols: u16,
         rows: u16,
-        /// 付ける役。無ければ、動いている窓口がまだ無いときに窓口にする(`no_role` で付けない)
+        /// 付ける役。無ければ、動いているメインエージェントがまだ無いときにメインエージェントにする(`no_role` で付けない)
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<Role>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -74,7 +74,7 @@ pub enum ScreenOp {
     /// `session` 宛ての最近の知らせを、済んだものも含めて、新しいものから `limit` 件まで返す(本文が長ければ、それより
     /// 少ないことがある)。済んだことにはしない
     Recent { session: String, limit: u32 },
-    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
+    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクリード(いなければメインエージェント)か、聞いたセッションに知らせる
     Answer {
         ask: String,
         /// 選んだものの `key`
@@ -82,7 +82,7 @@ pub enum ScreenOp {
         /// 選ぶものに `text` があるときに添える文
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
-        /// リードへのひとこと
+        /// タスクリードへのひとこと
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
@@ -173,7 +173,7 @@ pub struct Reply {
     /// start の答え:付けた役
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<Role>,
-    /// start と set_role の答え:窓口を付けたときに、窓口から外れたセッション
+    /// start と set_role の答え:メインエージェントを付けたときに、メインエージェントから外れたセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unassigned: Option<String>,
     /// peek の答え
@@ -236,7 +236,7 @@ pub struct TaskRef {
     pub title: String,
 }
 
-/// 人に見せるチケット。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す
+/// 人に見せるチケット。書いた人とタスクリードは、セッションの ID でなく、役と仕事の題で示す
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct TicketView {
     pub id: String,
@@ -254,7 +254,7 @@ pub struct TicketView {
     /// 書いたときに添えた、着手してよいという人の言葉(版 19 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
-    /// 担当のタスクと、その題
+    /// 担当するタスクと、その題
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,14 +264,14 @@ pub struct TicketView {
     pub created_ms: u64,
     /// 今の状態になった時刻
     pub moved_ms: u64,
-    /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 担当するタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sole: bool,
     /// あとはマージを待つだけ:このチケットの PR を最後まで出してあり、CI かマージを待っている(CI が落ちた・下書き・ぶつかっているものは除く。版 22 から)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge_wait: bool,
-    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
+    /// タスクリードがいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prs: Vec<PrView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -430,7 +430,7 @@ pub struct OperatingView {
     /// 開いているターミナルのセッション(まだ開いていなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// そのセッションの呼び名(例:「看板の速さ」のリード)
+    /// そのセッションの呼び名(例:「看板の速さ」のタスクリード)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub who: Option<String>,
 }
@@ -451,7 +451,7 @@ pub struct TaskView {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
-    /// リードも含めた、タスクのセッション
+    /// タスクリードも含めた、タスクのセッション
     pub sessions: Vec<String>,
     /// もう終わった
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

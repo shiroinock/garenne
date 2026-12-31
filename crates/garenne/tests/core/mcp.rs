@@ -31,7 +31,7 @@ fn success(r: Value) -> Value {
 }
 
 fn question() -> Value {
-    json!({"question":"図の色は？","choices":["赤","青"],"background":"印刷すると青のほうが濃い","blocks":"図の仕上げ"})
+    json!({"question":"図の色は？","choices":[{"name":"赤","effect":"目立つ"},{"name":"青","effect":"印刷で濃い"}],"background":"印刷すると青のほうが濃い","blocks":"図の仕上げ"})
 }
 
 #[test]
@@ -69,16 +69,22 @@ fn refuses_like_the_cli() {
             vec!["task", "pr", "plan", "--task", task, "--last", "よそから"],
             "plan_pr",
             json!({"task":task,"action":{"kind":"add","title":"よそから","more":false}}),
-            "リード",
+            "タスクリード",
         ),
         (
             me,
             vec!["task", "pr", "drop", "--task", task, "1"],
             "plan_pr",
             json!({"task":task,"action":{"kind":"drop","n":1}}),
-            "リード",
+            "タスクリード",
         ),
-        (me, vec!["task", "flow", "done", "--task", task, "1"], "finish_step", json!({"task":task,"run":1}), "リード"),
+        (
+            me,
+            vec!["task", "flow", "done", "--task", task, "1"],
+            "finish_step",
+            json!({"task":task,"run":1}),
+            "タスクリード",
+        ),
         (
             me,
             vec!["notify", "--up", "--kind", "report", "報告"],
@@ -91,10 +97,12 @@ fn refuses_like_the_cli() {
             vec![
                 "ask",
                 "図の色は？",
-                "--choice",
+                "--option",
                 "赤",
-                "--choice",
+                "赤になる",
+                "--option",
                 "青",
+                "青になる",
                 "--background",
                 "印刷すると青のほうが濃い",
                 "--blocks",
@@ -106,9 +114,9 @@ fn refuses_like_the_cli() {
         ),
         (
             me,
-            vec!["ask", "色", "--choice", "赤", "--background", "図", "--blocks", "印刷"],
+            vec!["ask", "色", "--option", "赤", "赤になる", "--background", "図", "--blocks", "印刷"],
             "ask_human",
-            json!({"question":"色","choices":["赤"],"background":"図","blocks":"印刷"}),
+            json!({"question":"色","choices":[{"name":"赤","effect":"目立つ"}],"background":"図","blocks":"印刷"}),
             "2〜8",
         ),
     ];
@@ -134,7 +142,8 @@ fn calls_are_recorded_as_tools() {
     use std::io::Write;
     std::fs::OpenOptions::new().append(true).open(l.core.data().join("calls.jsonl")).unwrap().write_all(b"{").unwrap();
     l.restart();
-    let cli = ok(&l.cli_as(Some(me), &["ask", "形は？", "--choice", "丸", "--choice", "三角"]));
+    let cli =
+        ok(&l.cli_as(Some(me), &["ask", "形は？", "--option", "丸", "丸になる", "--option", "三角", "三角になる"]));
     let log = std::fs::read_to_string(l.core.data().join("calls.jsonl")).unwrap();
     assert!(!log.contains("印刷") && !log.contains("三角"));
     let rows: Vec<Value> =
@@ -316,11 +325,10 @@ fn a_permission_is_asked_in_the_fixed_form() {
     let l = Launcher::new();
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"]));
     let desk = desk.trim();
-    let full = json!({"target":"古い枝","what":"枝を消す","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
-                      "silence":"wait","change":"一覧が短くなる","harm":"無い"});
+    let full = json!({"target":"古い枝","question":"古い枝を消していいですか?","reasons":["消すこと"],"if_yes":"消す","if_no":"残す",
+                      "silence":"wait","change":"一覧が短くなる","harm":"無い","problem":"一覧が長い"});
     // 本体が、CLI と同じわけで断る(空の項目・表に無い理由)
-    for (k, v, why) in [("harm", json!(" "), "悪くなること"), ("reasons", json!(["念のため"]), "念のため")]
-    {
+    for (k, v, why) in [("harm", json!(" "), "困ること"), ("reasons", json!(["念のため"]), "念のため")] {
         let mut args = full.clone();
         args[k] = v;
         let r = call(&l, Some(desk), "ask_permission", args);
@@ -328,7 +336,7 @@ fn a_permission_is_asked_in_the_fixed_form() {
     }
     let res = success(call(&l, Some(desk), "ask_permission", full));
     let text = res["text"].as_str().unwrap();
-    assert!(text.contains("- 聞く理由:消すこと") && text.contains("進めてよいですか?"), "{text}");
+    assert!(text.contains("- 課題:一覧が長い") && text.starts_with("古い枝を消していいですか?"), "{text}");
     let asks: Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
     assert_eq!((asks.as_array().unwrap().len(), &asks[0]["id"]), (1, &res["ask"]));
     // CLI で出し直しても、同じ文

@@ -87,7 +87,7 @@ enum Commands {
                    words: "きりかえる せっしょんをさがす switch session") { _ in SwitcherState.shared.toggle() },
         AppCommand(id: "palette", title: "コマンドパレット…", about: "操作を探して使う", group: .session, place: .sessions, key: CommandKey("p", [.command, .shift]),
                    words: "こまんどぱれっと command palette") { _ in PaletteState.shared.toggle() },
-        AppCommand(id: "answer", title: AnswerText.title, about: "質問の一覧・質問・リードのターミナルを並べて、答える", group: .session, place: .sessions, key: CommandKey("a", [.command, .shift]),
+        AppCommand(id: "answer", title: AnswerText.title, about: "質問の一覧・質問・タスクリードのターミナルを並べて、答える", group: .session, place: .sessions, key: CommandKey("a", [.command, .shift]),
                    words: "こたえるもーど しつもんにこたえる answer questions") { _ in AnswerState.shared.toggle() },
         AppCommand(id: "kanban", title: KanbanText.title, about: "チケットを5列に並べて、窓いっぱいに出す", group: .session, place: .sessions, key: CommandKey("j", [.command, .shift]),
                    words: "かんばん kanban") { _ in KanbanState.shared.toggle() },
@@ -95,7 +95,7 @@ enum Commands {
                    words: "よんでいないできごと かみしばい slides unread catch up") { _ in SlidesState.shared.toggle() },
         AppCommand(id: "routines", title: RoutineText.title, about: "決めた時刻にチケットを書く作業を、看板で見る。オン・オフもここで", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
                    words: "ていきのさぎょう るーちん routines schedule recurring") { _ in KanbanState.shared.toggleRoutines() },
-        AppCommand(id: "desk", title: "窓口に戻る", about: "窓口のセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),
+        AppCommand(id: "desk", title: "メインエージェントに戻る", about: "メインエージェントのセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),
                    words: "まどぐちにもどる desk home", isReady: { SessionsModel.shared.desk != nil }) { _ in
             SwitcherState.command { SessionsModel.shared.showDesk() }
         },

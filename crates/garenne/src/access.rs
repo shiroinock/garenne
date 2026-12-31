@@ -13,6 +13,8 @@
 //! | 決定を記録する | 画面から(入り口はまだ無い) | ○ | 自分のタスクだけ | × |
 //! | チケットを書く | 未着手 | 候補(人の言葉を添えれば未着手) | 候補 | 候補 |
 //! | チケットを渡す | ○ | ○ | × | × |
+//! | チケットに、どこでもできる(クラウドに出してよい)と付ける・決まっていないに戻す | ○ | ○ | × | × |
+//! | クラウドに頼む文を取る・頼んだと書く・手元に戻す | ○ | ○ | × | × |
 //! | 候補を選ぶ・候補に戻す・担当を変える・取りやめる | ○ | 人の言葉を添えて | × | ×(自分の書いた候補の取りやめだけ) |
 //! | チケットを済ませる | ○ | ○ | 自分のタスクのもの | × |
 //! | 渡していないチケットを、マージ済みの PR を根拠に済ませる | ○ | ○ | ○(開いているタスクのリード) | × |
@@ -104,15 +106,15 @@ pub fn new_task(c: &Caller, tasks: &Tasks) -> Result<Option<String>> {
         (_, Some(Role::Lead)) => c
             .led_task(tasks)?
             .map(|t| Some(t.id.clone()))
-            .context("リードだが、どのタスクのリードでもない。子のタスクは、タスクのリードから頼む"),
-        _ => bail!("タスクを頼めるのは、人・窓口・リードだけ"),
+            .context("タスクリードだが、どのタスクのタスクリードでもない。子のタスクは、タスクリードから頼む"),
+        _ => bail!("タスクを頼めるのは、人・メインエージェント・タスクリードだけ"),
     }
 }
 
 /// タスクを進める・片付けることを頼んでよいか
 pub fn act_on_task(c: &Caller, t: &TaskRec) -> Result<()> {
     if !c.runs(t) {
-        bail!("タスク {} に頼めるのは、人・窓口・そのタスクのリードだけ", t.id);
+        bail!("タスク {} に頼めるのは、人・メインエージェント・そのタスクのタスクリードだけ", t.id);
     }
     Ok(())
 }
@@ -127,7 +129,7 @@ pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
         Policy => bail!(
             "これは、人が自分で答える(garenne の画面か、人のターミナルから)。人の言葉を伝えて答えることはできない"
         ),
-        Merge | Resend if !desk => bail!("マージしてよいという人の言葉を伝えられるのは、窓口だけ"),
+        Merge | Resend if !desk => bail!("マージしてよいという人の言葉を伝えられるのは、メインエージェントだけ"),
         _ => Ok(()),
     }
 }
@@ -136,7 +138,9 @@ pub fn allow(c: &Caller, what: crate::flow::Consent) -> Result<()> {
 pub fn answer_question(c: &Caller, by: &str, t: Option<&TaskRec>) -> Result<()> {
     let asker = matches!(c, Caller::Session { id, .. } if id == by);
     if !(c.human() || asker || c.role() == Some(Role::Desk) || t.is_some_and(|t| c.leads(t))) {
-        bail!("この質問に、人の言葉を伝えられるのは、窓口・そのタスクのリード・聞いたセッションだけ");
+        bail!(
+            "この質問に、人の言葉を伝えられるのは、メインエージェント・そのタスクのタスクリード・聞いたセッションだけ"
+        );
     }
     Ok(())
 }
@@ -165,7 +169,7 @@ pub fn ticket_by_human(c: &Caller, said: Option<&str>, what: &str) -> Result<()>
         Caller::Session { role: Some(Role::Desk), .. } => {
             bail!("{what}のは人が決める。人に言われたら、その言葉を --human に添える")
         }
-        _ => bail!("{what}のは人が決める。頼めるのは、人と、人の言葉を添えた窓口だけ"),
+        _ => bail!("{what}のは人が決める。頼めるのは、人と、人の言葉を添えたメインエージェントだけ"),
     }
 }
 
@@ -188,7 +192,24 @@ pub fn mark_read(c: &Caller) -> Result<()> {
 /// チケットを渡してよいか
 pub fn give_ticket(c: &Caller) -> Result<()> {
     if !runs_tickets(c) {
-        bail!("チケットを渡せるのは、人と窓口だけ");
+        bail!("チケットを渡せるのは、人とメインエージェントだけ");
+    }
+    Ok(())
+}
+
+/// どこでできるかに `place` を付けてよいか。クラウドに出しうるほうへ動かすのは、人と窓口だけ(この Mac が要ると付けるのは、
+/// 直してよいセッションなら、だれでも)
+pub fn place_ticket(c: &Caller, place: crate::cloud::Where) -> Result<()> {
+    if place != crate::cloud::Where::Mac && !runs_tickets(c) {
+        bail!("どこでもできると付ける・決まっていないに戻すのは、人とメインエージェントだけ");
+    }
+    Ok(())
+}
+
+/// クラウドに頼む文を取る・頼んだと書く・手元に戻すのを頼んでよいか
+pub fn cloud_ticket(c: &Caller) -> Result<()> {
+    if !runs_tickets(c) {
+        bail!("クラウドに頼む文を取る・頼んだと書く・手元に戻すのは、人とメインエージェントだけ");
     }
     Ok(())
 }
@@ -196,17 +217,17 @@ pub fn give_ticket(c: &Caller) -> Result<()> {
 /// 自分のもう1つのタスクとして、チケット `t` を始めてよいか。元のタスクのほかに1つまでで、同じリポジトリのものだけ
 pub fn take_ticket(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
     let Caller::Session { id, role: Some(Role::Lead), .. } = c else {
-        bail!("もう1つのタスクとして始められるのは、タスクのリードだけ(窓口と人は `garenne ticket start`)");
+        bail!("もう1つのタスクとして始められるのは、タスクリードだけ(メインエージェントと人は `garenne ticket start`)");
     };
     let held = tasks.held(id);
     let [own] = held.as_slice() else {
         match held.len() {
-            0 => bail!("どのタスクのリードでもないので、もう1つは始められない"),
+            0 => bail!("どのタスクのタスクリードでもないので、もう1つは始められない"),
             _ => bail!("もうタスクを {} つ持っている。どちらかを片付けてから始める", held.len()),
         }
     };
     if !c.leads(own) {
-        bail!("タスク {} のリードでないので、もう1つは始められない", own.id);
+        bail!("タスク {} のタスクリードでないので、もう1つは始められない", own.id);
     }
     if own.repo != t.repo {
         bail!("チケット {} は、ほかのリポジトリ({})のもの。始められるのは、同じリポジトリのものだけ", t.id, t.repo);
@@ -222,7 +243,7 @@ fn own_candidate(c: &Caller, t: &Ticket) -> bool {
 /// チケットを直してよいか
 pub fn edit_ticket(c: &Caller, t: &Ticket) -> Result<()> {
     if !(runs_tickets(c) || own_candidate(c, t)) {
-        bail!("チケットを直せるのは、人・窓口と、まだ候補のものを書いたセッションだけ");
+        bail!("チケットを直せるのは、人・メインエージェントと、まだ候補のものを書いたセッションだけ");
     }
     Ok(())
 }
@@ -241,7 +262,7 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
         return e;
     }
     anyhow::anyhow!(
-        "{e:#}。もう片付いているなら、窓口とリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`)",
+        "{e:#}。もう片付いているなら、メインエージェントとタスクリードは、マージ済みの PR を根拠に済みにできる(`garenne ticket done {} --by-pr <PR の URL>`)",
         t.id
     )
 }
@@ -249,13 +270,13 @@ fn with_pr_hint(e: anyhow::Error, t: &Ticket) -> anyhow::Error {
 /// マージ済みの PR を根拠に、チケットを済みにしてよいか
 pub fn finish_by_pr(c: &Caller, t: &Ticket, tasks: &Tasks) -> Result<()> {
     if !(runs_tickets(c) || c.leads_any(tasks)) {
-        bail!("PR を根拠にチケットを済みにできるのは、人・窓口・開いているタスクのリードだけ");
+        bail!("PR を根拠にチケットを済みにできるのは、人・メインエージェント・開いているタスクのタスクリードだけ");
     }
     match t.state {
         State::Candidate | State::Todo => Ok(()),
         State::Assigned => {
             bail!(
-                "チケット {} は担当がいる。その最後の PR がマージされれば、本体が済みにする。PR の無い仕事なら、担当のリードか窓口が `garenne ticket done {0} --why <根拠>` で伝える",
+                "チケット {} は、もうタスクリードに渡してある。その最後の PR がマージされれば、本体が済みにする。PR の無い仕事なら、担当するタスクリードかメインエージェントが `garenne ticket done {0} --why <根拠>` で伝える",
                 t.id
             )
         }
@@ -270,7 +291,9 @@ pub fn finish_ticket(c: &Caller, t: &Ticket, task: Option<&TaskRec>) -> Result<(
         return Err(with_pr_hint(e, t));
     }
     if !(runs_tickets(c) || task.is_some_and(|t| c.leads(t))) {
-        let e = anyhow::anyhow!("チケットを済みにできるのは、人・窓口・担当のタスクのリードだけ");
+        let e = anyhow::anyhow!(
+            "チケットを済みにできるのは、人・メインエージェント・そのチケットを担当するタスクリードだけ"
+        );
         return Err(with_pr_hint(e, t));
     }
     Ok(())
@@ -295,7 +318,7 @@ pub fn scope_by_human(c: &Caller) -> Result<()> {
 /// routine をオフにしてよいか
 pub fn routine_off(c: &Caller) -> Result<()> {
     if !runs_tickets(c) {
-        bail!("routine をオフにできるのは、人と窓口だけ");
+        bail!("routine をオフにできるのは、人とメインエージェントだけ");
     }
     Ok(())
 }
@@ -303,14 +326,14 @@ pub fn routine_off(c: &Caller) -> Result<()> {
 /// 決定を記録する人の ID。人の決定は、エージェントが人のふりをして記録しないよう、CLI からは受け付けない
 pub fn decider(from: Option<String>) -> Result<String> {
     from.context(
-        "人の決定は、garenne の画面の入り口から記録する(画面には、まだ入り口が無い)。セッションの中からは、リードか窓口が記録する",
+        "人の決定は、garenne の画面の入り口から記録する(画面には、まだ入り口が無い)。セッションの中からは、タスクリードかメインエージェントが記録する",
     )
 }
 
 /// タスク `t` の決定を記録してよいか(人のものは、先に `decider` で断る)
 pub fn decide(c: &Caller, t: &TaskRec) -> Result<()> {
     if c.human() || !c.runs(t) {
-        bail!("決定を記録できるのは、そのタスクのリードと窓口だけ");
+        bail!("決定を記録できるのは、そのタスクのタスクリードとメインエージェントだけ");
     }
     Ok(())
 }
@@ -319,7 +342,7 @@ pub fn decide(c: &Caller, t: &TaskRec) -> Result<()> {
 /// 下で動くもの)
 pub fn start(from: Option<&str>, role: Option<Role>) -> Result<()> {
     if from.is_some() && role == Some(Role::Desk) {
-        bail!("窓口は人が決める。エージェントの中からは、窓口のセッションを立てられない");
+        bail!("メインエージェントは人が決める。エージェントの中からは、メインエージェントのセッションを立てられない");
     }
     Ok(())
 }
@@ -327,7 +350,7 @@ pub fn start(from: Option<&str>, role: Option<Role>) -> Result<()> {
 /// タスクのリードが、そのタスクの中に、役 `role` のセッションを立ててよいか(リードは、人がタスクを立てて付ける)
 pub fn start_in_task(role: Option<Role>) -> Result<()> {
     if role == Some(Role::Lead) {
-        bail!("タスクの中には、リードの役のセッションを立てられない。子のタスクは `garenne task new` で頼む");
+        bail!("タスクの中には、タスクリードの役のセッションを立てられない。子のタスクは `garenne task new` で頼む");
     }
     Ok(())
 }
@@ -338,7 +361,7 @@ pub fn set_role(c: &Caller, target: &str, now: Option<Role>, to: Option<Role>, i
     let Caller::Session { id, role, .. } = c else { return Ok(()) };
     // 窓口の役そのものを動かす(付ける・外す・移す)のは人だけ(エージェントが窓口を取り違えて動かさないように)
     if to == Some(Role::Desk) {
-        bail!("窓口は人が付ける。セッションの中からは付けられない");
+        bail!("メインエージェントは人が付ける。セッションの中からは付けられない");
     }
     if id == target {
         bail!("自分の役は、セッションの中からは変えられない");
@@ -350,20 +373,20 @@ pub fn set_role(c: &Caller, target: &str, now: Option<Role>, to: Option<Role>, i
         Some(Role::Lead) => {
             if !matches!(to, None | Some(Role::Implement)) {
                 bail!(
-                    "リードが付けられるのは実装の役だけ(レビューは `--role review` で立てる。リードと窓口は人が付ける)"
+                    "タスクリードが付けられるのは実装の役だけ(レビューは `--role review` で立てる。タスクリードとメインエージェントは人が付ける)"
                 );
             }
             if !matches!(now, None | Some(Role::Implement)) {
-                bail!("リードが変えられるのは、実装の役か役の無いセッションだけ");
+                bail!("タスクリードが変えられるのは、実装の役か役の無いセッションだけ");
             }
             if !in_task {
-                bail!("リードが役を変えられるのは、自分のタスクの中のセッションだけ");
+                bail!("タスクリードが役を変えられるのは、自分のタスクの中のセッションだけ");
             }
         }
-        _ => bail!("ほかのセッションの役を変えられるのは、窓口・人・そのタスクのリードだけ"),
+        _ => bail!("ほかのセッションの役を変えられるのは、メインエージェント・人・そのタスクのタスクリードだけ"),
     }
     if now == Some(Role::Desk) {
-        bail!("窓口の役は人が外す。セッションの中からは外せない");
+        bail!("メインエージェントの役は人が外す。セッションの中からは外せない");
     }
     Ok(())
 }
@@ -524,7 +547,7 @@ mod tests {
         assert_eq!(one.led_task(&t).unwrap().unwrap().id, a);
         let c = t.mint_id().unwrap();
         t.create(&c, created("c")).unwrap();
-        assert!(t.take(&c, "claude-iiiiii").is_err(), "リードでないセッションは、2つ持てない");
+        assert!(t.take(&c, "claude-iiiiii").is_err(), "タスクリードでないセッションは、2つ持てない");
         t.take(&c, "claude-llllll").unwrap();
         let at =
             |dir: &str| Caller::Session { id: "claude-llllll".into(), role: Some(Role::Lead), dir: Some(dir.into()) };
@@ -558,7 +581,7 @@ mod tests {
         assert!(led_in(&t, "/w/c").unwrap_err().contains("もう終わったタスク"));
         assert_eq!((led_in(&t, "/tmp"), led_in(&t, &slot)), (Ok(a.clone()), Ok(a.clone())));
         // ほかのリードのいるタスクは持てない
-        assert!(t.take(&b, "claude-llllll").unwrap_err().to_string().contains("もうリード"));
+        assert!(t.take(&b, "claude-llllll").unwrap_err().to_string().contains("もうタスクリード"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -581,6 +604,12 @@ mod tests {
             said: None,
             routine: None,
             spare: None,
+            place: Default::default(),
+            github: None,
+            github_id: None,
+            cloud: None,
+            stay: None,
+            returned: false,
             state: State::Todo,
             created_ms: 0,
             moves: Vec::new(),
@@ -632,6 +661,25 @@ mod tests {
     }
 
     const STATES: [State; 5] = [State::Candidate, State::Todo, State::Assigned, State::Done, State::Cancelled];
+
+    /// クラウドに出しうるほうへ動かせるのは、人と窓口だけ
+    #[test]
+    fn only_the_human_and_the_desk_let_work_go_to_the_cloud() {
+        use crate::cloud::Where;
+        for (c, may) in [
+            (Caller::Human, true),
+            (who("claude-dddddd", Some(Role::Desk)), true),
+            (who("claude-llllll", Some(Role::Lead)), false),
+            (who("claude-iiiiii", Some(Role::Implement)), false),
+            (who("claude-rrrrrr", Some(Role::Review)), false),
+            (who("claude-xxxxxx", None), false),
+        ] {
+            assert!(place_ticket(&c, Where::Mac).is_ok(), "{c:?}");
+            assert_eq!(place_ticket(&c, Where::Anywhere).is_ok(), may, "{c:?}");
+            assert_eq!(place_ticket(&c, Where::Undecided).is_ok(), may, "{c:?}");
+            assert_eq!(cloud_ticket(&c).is_ok(), may, "{c:?}");
+        }
+    }
 
     /// 人の言葉を質問の答えとして伝えられるのは、人・窓口・そのタスクのリード・聞いた本人だけ
     #[test]

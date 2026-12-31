@@ -206,6 +206,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 priority,
                 after: Vec::new(),
                 said: None,
+                place: Default::default(),
             }),
             ScreenOp::TicketPick { ticket, seen } => {
                 Ask::Ticket(TicketAct::Pick { id: ticket, said: None, seen: Some(seen) })

@@ -35,7 +35,7 @@ fn check(name: &str, conclusion: &str) -> String {
 }
 
 fn full<'a>(target: &'a str, reason: &'a str) -> Vec<&'a str> {
-    let head = ["ask", "permit", "--target", target, "--do", "main に入れる", "--reason", reason];
+    let head = ["ask", "permit", "--target", target, "--question", "main に入れていいですか?", "--reason", reason];
     let rest = [
         "--if-yes",
         "マージする",
@@ -47,6 +47,8 @@ fn full<'a>(target: &'a str, reason: &'a str) -> Vec<&'a str> {
         "一覧が速くなる",
         "--harm",
         "無い",
+        "--problem",
+        "一覧が遅い",
     ];
     head.into_iter().chain(rest).collect()
 }
@@ -75,13 +77,14 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
     let e = err(ask(&["ask", "permit"]));
     for name in [
         "対象",
-        "すること",
+        "聞くこと",
         "聞く理由",
-        "「いいよ」なら起きること",
-        "「だめ」なら起きること",
+        "「いいよ」のあとにすること",
+        "「だめ」の効果",
         "答えが無いまま",
-        "変わること",
-        "悪くなること",
+        "「いいよ」の効果",
+        "課題",
+        "「いいよ」のとき困ること",
     ] {
         assert!(e.contains(name), "{name}: {e}");
     }
@@ -98,24 +101,34 @@ fn permission_is_asked_in_one_shape_and_only_for_what_was_shown() {
         !text.contains("himitsu")
             && !std::fs::read_to_string(l.core.data().join("questions.jsonl")).unwrap().contains("himitsu")
     );
+    assert!(text.contains("main に入れていいですか?") && text.contains(&format!("- 対象:{URL}")), "{text}");
+    assert!(text.contains("- 注意:守りに関わるファイルの変更 1"), "{text}");
+    let a = asks(&l).remove(0);
     for want in [
-        "PR「一覧を速くする」",
+        "「一覧を速くする」",
         "commit:aaaa1111aaaa",
         "1 つ通った",
         "2 個(src/a.rs・.github/workflows/ci.yml)",
-        "main に入れる。進めてよいですか?",
+        "聞く理由:注意の要るマージ",
     ] {
-        assert!(text.contains(want), "{want}: {text}");
+        assert!(a["detail"].as_str().unwrap().contains(want) && !text.contains(want), "{want}: {a}");
     }
-    let a = asks(&l).remove(0);
-    assert!(text.starts_with(a["background"].as_str().unwrap()), "{a}");
+    assert!(a["brief"].as_str().unwrap().lines().all(|l| text.contains(l)), "{a}");
+    // 前の版の画面のために、本文には全部を入れておく
+    for want in ["「いいよ」の効果:一覧が速くなる", "「だめ」の効果:閉じる", "聞く理由:注意の要るマージ"]
+    {
+        assert!(a["background"].as_str().unwrap().contains(want), "{want}: {a}");
+    }
+    // 答えごとの効果は、会話では行に、画面では選ぶ所の横に出す
+    assert_eq!((&a["choices"][0]["effect"], &a["choices"][1]["effect"]), (&"一覧が速くなる".into(), &"閉じる".into()));
+    assert!(text.contains("- 「いいよ」の効果:一覧が速くなる\n- 「だめ」の効果:閉じる\n"), "{text}");
     let labels: Vec<_> = a["choices"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["いいよ", "だめ", "文で答える"]);
 
     // 出し直すと、いまの検査の結果になる。同じことを聞き直せば、前のものは取り下がる
     std::fs::write(dir.join("ci"), format!("{},{}", check("nix", "SUCCESS"), check("apps", "FAILURE"))).unwrap();
     let again = ok(&ask(&["ask", "permit", "--show"]));
-    assert!(again.contains("落ちた: apps") && asks(&l)[0]["background"].as_str().unwrap().contains("落ちた: apps"));
+    assert!(again.contains("落ちた検査 1") && asks(&l)[0]["detail"].as_str().unwrap().contains("落ちた: apps"));
     ok(&ask(&args));
     let open = asks(&l);
     assert!(open.len() == 1 && open[0]["id"] != a["id"], "{open:?}");
@@ -161,7 +174,7 @@ fn a_question_left_alone_is_withdrawn_and_never_allowed() {
     let i = args.iter().position(|a| *a == "wait").unwrap();
     args[i] = "2099-01-01 09:00";
     let text = ok(&l.cli_as(Some(&desk), &args));
-    assert!(text.contains("に取り下げる(進めない)"), "{text}");
+    assert!(asks(&l).iter().any(|a| a["detail"].as_str().unwrap().contains("に取り下げる(進めない)")), "{text}");
     l.crash();
     let file = l.core.data().join("questions.jsonl");
     let old = std::fs::read_to_string(&file).unwrap();

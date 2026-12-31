@@ -358,7 +358,7 @@ final class SessionsModel: ObservableObject {
     /// 窓口に戻る
     func showDesk() {
         guard let d = desk else {
-            error = "窓口のセッションがまだ無い。⌘P の切り替えの画面で、セッションを右クリックして役を付ける"
+            error = "メインエージェントのセッションがまだ無い。⌘P の切り替えの画面で、セッションを右クリックして役を付ける"
             return
         }
         error = nil
@@ -627,8 +627,8 @@ enum RoleName {
 
     static func label(_ role: Role) -> String {
         switch role {
-        case .desk: "窓口"
-        case .lead: "リード"
+        case .desk: "メインエージェント"
+        case .lead: "タスクリード"
         case .implement: "実装"
         case .review: "レビュー"
         }
