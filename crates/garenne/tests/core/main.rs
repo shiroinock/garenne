@@ -35,6 +35,7 @@ mod sessions;
 mod setup;
 mod skills;
 mod tasks;
+mod terms;
 mod tickets;
 mod usage;
 mod windows;

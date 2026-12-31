@@ -1113,13 +1113,16 @@ impl Tasks {
     }
 
     /// 人への質問 `w.ask` の文を書く。聞いていないものと、内輪の言葉の入ったものは断る
-    pub fn word(&mut self, id: &str, w: Worded, tickets: &[String]) -> Result<TaskRec> {
+    pub fn word(&mut self, id: &str, w: Worded, tickets: &[String], unchecked: Option<String>) -> Result<TaskRec> {
         let t = self.open(id)?;
         if !t.asks().iter().any(|a| a.id == w.ask) {
             bail!("{} は、もう聞いていない(`garenne asks` で見る)", w.ask);
         }
-        let w = Worded { ask: w.ask, question: w.question.trim().into(), body: w.body.trim().into() };
+        let mut w = Worded { ask: w.ask, question: w.question.trim().into(), body: w.body.trim().into() };
         w.check(t, tickets)?;
+        if let Some(why) = unchecked {
+            w.body = format!("{why}\n\n{}", w.body);
+        }
         self.record(id, Event::Worded(w))
     }
 

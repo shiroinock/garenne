@@ -18,7 +18,7 @@ struct Ask {
     question: String,
     #[schemars(length(min = 2, max = 8))]
     choices: Vec<Pick>,
-    /// 課題(いま、読む人が困っていること)と、自分の見立て(案ごとの効果は choices に)
+    /// 課題(いま、読む人が困っていること)と、自分の意見(案ごとの効果は choices に)
     background: String,
     /// 決めるのに初めから要らないこと。閉じて出て、開けば読める
     detail: Option<String>,

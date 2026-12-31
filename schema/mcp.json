@@ -9,7 +9,7 @@
       "additionalProperties": false,
       "properties": {
         "background": {
-          "description": "課題(いま、読む人が困っていること)と、自分の見立て(案ごとの効果は choices に)",
+          "description": "課題(いま、読む人が困っていること)と、自分の意見(案ごとの効果は choices に)",
           "type": "string"
         },
         "blocks": {

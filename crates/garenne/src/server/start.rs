@@ -568,7 +568,7 @@ pub(super) async fn check_trust(
         ]
         .map(String::from);
         let blocks = Some("Codex に頼もうとした仕事".into());
-        q.add(&me, task, None, &question, (Some(background), None), blocks, &choices, &effects)
+        q.add(&me, task, None, &question, (Some(background), None), blocks, &choices, &effects, None)
     })
     .await?;
     match &q.answer {

@@ -165,7 +165,14 @@ pub enum TaskAct {
         can_word: bool,
     },
     /// 人への質問 `ask` の、題と短い説明を書く
-    Word { ask: String, question: String, body: String },
+    Word {
+        ask: String,
+        question: String,
+        body: String,
+        /// 言葉の検査ができなかったわけ(サーバーが付ける)
+        #[serde(skip)]
+        unchecked: Option<String>,
+    },
     /// 片付ける:PR の状態と残った変更を確かめ、タスクのセッションを止め、ブランチを消して枠を空ける
     Clean,
     /// ワークフロー `name` を始める(進めているものがあれば断る)。`def` は定義の TOML(呼び手が見つけて確かめたものを

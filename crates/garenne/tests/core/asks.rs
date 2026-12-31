@@ -280,10 +280,10 @@ fn a_question_says_what_it_holds_up() {
         let q = all.as_array().unwrap().iter().find(|a| a["id"] == q.as_str()).unwrap().clone();
         (q["brief"].clone(), String::from_utf8_lossy(&o.stderr).to_string())
     };
-    let (brief, told) = ask(&["--blocks", "一覧の画面", "--background", "見立て"]);
-    assert_eq!(brief, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n見立て");
+    let (brief, told) = ask(&["--blocks", "一覧の画面", "--background", "新しい順がよい"]);
+    assert_eq!(brief, "止まるもの:一覧の画面(ほかは、答えを待たずに進める)\n\n新しい順がよい");
     assert!(told.contains("待たずに進める"), "{told}");
-    assert_eq!(ask(&["--background", "見立て"]).0, "見立て");
+    assert_eq!(ask(&["--background", "新しい順がよい"]).0, "新しい順がよい");
     assert_eq!(ask(&[]).0, "");
     let o = l.cli_as(Some(&id), &["ask", "x", "--option", "a", "aになる", "--option", "b", "bになる", "--blocks", " "]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("止まるもの"), "{o:?}");
