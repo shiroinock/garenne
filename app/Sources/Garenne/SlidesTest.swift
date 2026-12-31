@@ -149,5 +149,76 @@ extension SelfTest {
         st.held = false
         log("SELFTEST done")
     }
+
+    /// 紙芝居の1枚の上で、質問に答える試し(GARENNE_SELFTEST=slides-answer)。テスト用のサーバーに出した質問に、マウスで選んで答える
+    static func slidesAnswer() async {
+        guard let shots = ProcessInfo.processInfo.environment["GARENNE_SELFTEST_SHOTS"] else { return }
+        let st = SlidesState.shared, model = SessionsModel.shared
+        func rest(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.styleMask.contains(.titled) } }
+        func shot(_ name: String) { shoot(window(), "\(shots)/\(name).png") }
+        func check(_ name: String, _ ok: Bool) {
+            log("SELFTEST \(ok ? "ok" : "BAD") \(name) at=\(st.run.at)/\(st.deck.count) done=\(st.run.done.count) responder=\(window()?.firstResponder.map { "\(type(of: $0))" } ?? "-")")
+        }
+        func right() {
+            guard let w = window(), let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: w.windowNumber,
+                                                             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 124) else { return }
+            w.sendEvent(e)
+        }
+        func controls() -> [NSControl] {
+            func all(_ v: NSView) -> [NSControl] { ((v as? NSControl).map { [$0] } ?? []) + v.subviews.flatMap(all) }
+            return window()?.contentView.map(all)?.filter { !$0.isHiddenOrHasHiddenAncestor && !$0.visibleRect.isEmpty } ?? []
+        }
+        /// 見えている所を、マウスで1回押す。見つからなければ false
+        func click(_ v: NSView?) async -> Bool {
+            guard let v, let w = window() else { return false }
+            let r = v.convert(v.visibleRect, to: nil)
+            await DragTest.click(w, CGPoint(x: r.minX + min(r.width / 2, 12), y: w.frame.height - r.midY))
+            await rest(0.6)
+            return true
+        }
+        func button(_ title: String) -> NSControl? { controls().first { ($0 as? NSButton)?.title.hasPrefix(title) == true } }
+
+        log("SELFTEST start")
+        await rest(2)
+        window()?.setFrame(NSRect(x: 60, y: 60, width: 1280, height: 820), display: true)
+        await rest(2)
+        st.open()
+        for _ in 0..<100 where st.loading { await rest(0.1) }
+        // 「効果」と「くわしく」のある質問の1枚まで、めくる
+        func asked() -> Ask? { st.slide?.ask.flatMap { id in model.asks.first { $0.id == id } } }
+        for _ in 0..<st.deck.count where asked()?.detail == nil || asked()?.choices.first?.effect == nil {
+            right()
+            await rest(0.5)
+        }
+        guard let ask = asked(), ask.detail != nil else {
+            check("question-with-effect-and-detail", false)
+            return log("SELFTEST done")
+        }
+        let at = st.run.at, id = st.slide?.id
+        check("named", st.slide?.repo != nil && st.slide?.work != nil)
+        shot("1-question")
+        for c in controls() { log("SELFTEST control \(type(of: c)) \((c as? NSButton)?.title.prefix(12) ?? "") \(c.convert(c.bounds, to: nil))") }
+        // ひとことを書いているあいだの → では、めくらない
+        let wrote = await click(controls().first { ($0 as? NSTextField)?.isEditable == true })
+        right()
+        await rest(0.4)
+        check("arrow-in-the-note-does-not-turn", wrote && st.run.at == at && !st.run.done.contains(id ?? ""))
+        let choice = ask.choices[0]
+        let picked = await click(button(choice.label))
+        check("click-picks", picked && model.drafts[ask.id]?.choice == choice.key)
+        shot("2-picked")
+        let sent = await click(button("答える"))
+        for _ in 0..<50 where model.asks.contains(where: { $0.id == ask.id }) { await rest(0.1) }
+        await rest(0.5)
+        check("answered", sent && !model.asks.contains { $0.id == ask.id } && model.answered.first?.ask == ask.id && model.answered.first?.key == choice.key)
+        // 答えても、見ている1枚は動かず、めくるまでは読んだことにならない
+        check("answering-keeps-the-slide", st.slide?.id == id && st.run.at == at && !st.run.done.contains(id ?? "") && st.error == nil)
+        shot("3-answered")
+        right()
+        await rest(0.6)
+        check("then-turns", st.run.at == at + 1 && st.run.done.contains(id ?? "") && st.error == nil)
+        log("SELFTEST done")
+    }
 }
 #endif
