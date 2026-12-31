@@ -439,7 +439,7 @@ final class SessionsModel: ObservableObject {
                 drafts[ask.id]?.sent = true
                 let said = [op.text, op.note].compactMap { $0 }.joined(separator: " · ")
                 let one = AnsweredAsk(ask: ask.id, question: ask.question, choice: c.key == AskDraft.other ? nil : c.label, said: said.isEmpty ? nil : said,
-                                      atMs: UInt64(Date().timeIntervalSince1970 * 1000))
+                                      atMs: UInt64(Date().timeIntervalSince1970 * 1000), full: ask)
                 answered = Array(([one] + answered).prefix(AnsweredAsk.kept))
             }
             if screen.linked { settleDrafts() }

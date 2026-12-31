@@ -59,6 +59,8 @@ struct AnsweredAsk: Identifiable, Equatable {
     /// 添えた文
     let said: String?
     let atMs: UInt64
+    /// 答えたときの質問の全部(背景・ほかの選択肢)。あとから読み返せるように
+    let full: Ask
 }
 
 /// ツールバーの、人を待っているものの印。押すと答えるモードを開く。待っているものが無ければ出さない

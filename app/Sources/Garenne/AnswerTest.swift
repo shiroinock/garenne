@@ -325,6 +325,22 @@ extension SelfTest {
         key("\r", 36, .command)
         await rest(AnswerState.grace + 2)
         check("sent", st.pending == nil && !model.asks.contains { $0.id == asks[0].id })
+        // 答えたものを押すと、質問の全部と、選んだものを読み返せる。答え直すことはできない
+        if let last = model.answered.first {
+            let was = st.picked
+            st.answeredOpen = true
+            st.read(last)
+            await rest(0.6)
+            check("read-answered", st.shown == asks[0] && last.choice == asks[0].choices[1].label && !st.stillAsked)
+            shot("2-read")
+            key("1", 18)
+            await rest(0.3)
+            check("read-only", model.drafts[asks[0].id]?.choice != asks[0].choices[0].key && st.past != nil)
+            st.pick(was)
+            await rest(0.5)
+            check("read-back", st.past == nil && st.picked == was)
+            st.answeredOpen = false
+        } else { check("no-answered", false) }
         // 一覧の出ない窓でも、答えた跡は質問の下に出る(絵で見る)
         size(700, 900)
         await rest(0.8)
@@ -480,7 +496,7 @@ extension SelfTest {
         await rest(4)
         window()?.setFrame(NSRect(x: 60, y: 60, width: 1440, height: 900), display: true)
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
-        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, said: said, atMs: now - min * 60_000) }
+        func one(_ q: String, _ c: String?, _ said: String?, _ min: UInt64) -> AnsweredAsk { AnsweredAsk(ask: q, question: q, choice: c, said: said, atMs: now - min * 60_000, full: model.asks[0]) }
         model.show(answered: [
             one("GitHub の検査に、Mac のアプリのテストを足していいですか?", "いいよ:警告音が鳴るなどの不具合を、マージの前に GitHub が見つける。ただし、Mac の検査が1分ほど長くなる(いまは10〜12分)", nil, 12),
             one("許しを聞くツールを main に入れていいですか?", "いいよ", nil, 40),
