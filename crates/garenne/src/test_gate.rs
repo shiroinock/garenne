@@ -104,6 +104,10 @@ const CARGO_WITH_VALUE: &[&str] = &[
     "--binaries-metadata",
     "--target-dir-remap",
     "--tool-config-file",
+    "--user-config-file",
+    "--show-progress",
+    "--stress-count",
+    "--stress-duration",
     "-Z",
     "-C",
 ];
@@ -175,14 +179,28 @@ fn cargo(args: &[String]) -> Asked {
     }
 }
 
+/// 中で動かすコマンドを渡す指定か(`-Lc` のように、ほかの短い指定とまとめたものも)
+fn takes_command(a: &str) -> bool {
+    let short = a.strip_prefix('-').and_then(|a| a.strip_suffix('c'));
+    a == "--command" || short.is_some_and(|s| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
+}
+
+/// `nix` 自身への引数(中で動かすコマンドと、`--` の後ろの、アプリに渡すものを除く)
+fn own(args: &[String]) -> &[String] {
+    args.split(|a| a == "--" || takes_command(a)).next().unwrap_or_default()
+}
+
 fn nix(args: &[String]) -> Asked {
-    let inner = args.iter().position(|a| ["-c", "--command"].contains(&a.as_str()));
-    let own = &args[..inner.unwrap_or(args.len())];
+    let own = own(args);
     let has = |w: &str| own.iter().any(|a| a == w);
-    if own.windows(2).any(|w| w == ["flake", "check"]) && !has("--help") && !has("--no-build") {
-        return Asked::Big;
+    let sub = own.iter().map(String::as_str).find(|a| ["flake", "develop", "shell", "run", "build"].contains(a));
+    match sub {
+        Some("flake") if own.windows(2).any(|w| w == ["flake", "check"]) && !has("--help") && !has("--no-build") => {
+            Asked::Big
+        }
+        Some("develop" | "shell") if args.get(own.len()).is_some_and(|a| takes_command(a)) => Asked::Inside,
+        _ => Asked::Other,
     }
-    if inner.is_some() && (has("develop") || has("shell")) { Asked::Inside } else { Asked::Other }
 }
 
 /// このフォルダのリポジトリが、大きいテストを GitHub で動かすと決めているか
@@ -202,8 +220,8 @@ fn guarded(dir: &Path) -> bool {
 
 /// 引数で指した、テストするリポジトリの中の場所(指していなければ無し)
 fn aimed(tool: &str, args: &[String]) -> Option<PathBuf> {
-    let own = args.split(|a| ["--", "-c", "--command"].contains(&a.as_str())).next().unwrap_or_default();
     if tool == "cargo" {
+        let own = args.split(|a| a == "--").next().unwrap_or_default();
         let value = |k: &str| {
             let at = own.iter().position(|a| a == k || a.strip_prefix(k).is_some_and(|r| r.starts_with('=')))?;
             own[at].split_once('=').map(|(_, v)| v.to_string()).or_else(|| own.get(at + 1).cloned())
@@ -215,6 +233,7 @@ fn aimed(tool: &str, args: &[String]) -> Option<PathBuf> {
         };
     }
     // nix の、フォルダを指す flake の場所(`path:/x`・`./x#name`)
+    let own = own(args);
     let at = own.iter().position(|a| ["check", "develop", "shell"].contains(&a.as_str()))?;
     own[at + 1..].iter().filter(|a| !a.starts_with('-') && a.contains(['/', '.'])).find_map(|a| {
         let a = a.split(['#', '?']).next()?;
@@ -237,9 +256,8 @@ pub fn gate(args: &[OsString], data: &Path) -> ! {
     }
     let Ok(here) = std::env::current_dir() else { std::process::exit(0) };
     let there = aimed(&tool.to_string_lossy(), &args).and_then(|d| here.join(d).canonicalize().ok());
-    // `nix develop <場所> -c …` の中のコマンドは、いまのフォルダで動く
-    let by_here = there.is_none() || asked == Asked::Inside;
-    if !(there.is_some_and(|d| guarded(&d)) || by_here && guarded(&here)) {
+    // 引数の読み違いで働かなくならないように、別の場所を指していても、いまいるところも見る
+    if !guarded(&here) && !there.is_some_and(|d| guarded(&d)) {
         std::process::exit(0);
     }
     if asked == Asked::Inside {
@@ -316,7 +334,7 @@ fn script(tool: &str, exe: &Path, again: &Path) -> Option<String> {
          for _tgate_a do\n\
          shift; set -- \"$@\" \"$_tgate_a\"\n\
          case $_tgate_in$_tgate_a in\n\
-         -c|--command) _tgate_in=1; set -- \"$@\" /bin/sh -c 'PATH=$0:$PATH; export PATH; exec \"$@\"' {again} ;;\n\
+         -c|--command|-[a-zA-Z]c|-[a-zA-Z][a-zA-Z]c) _tgate_in=1; set -- \"$@\" /bin/sh -c 'PATH=$0:$PATH; export PATH; exec \"$@\"' {again} ;;\n\
          esac\n\
          done ;;\n\
          esac ;;\n\
@@ -348,6 +366,7 @@ mod tests {
             ("test --no-run", Other),
             ("nextest run --run-ignored all --status-level fail", Big),
             ("nextest run queue --run-ignored all", Small),
+            ("nextest run --show-progress none --stress-count 5", Big),
             ("nextest list", Other),
             ("build -p test", Other),
             ("run -- test", Other),
@@ -367,7 +386,12 @@ mod tests {
             ("develop", Other),
             ("develop --max-jobs 1 -c nix flake check", Inside),
             ("shell nixpkgs#cargo --command cargo test", Inside),
+            ("develop -Lc cargo test", Inside),
+            ("develop . -- -c x", Other),
+            ("flake check --override-input a path:../a", Big),
             ("run .#x -- -c", Other),
+            ("run .#manage -- shell -c print(1)", Other),
+            ("run .#x -- flake check", Other),
         ] {
             let args: Vec<String> = line.split_whitespace().map(String::from).collect();
             assert_eq!(nix(&args), want, "nix {line}");
