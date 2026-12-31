@@ -72,6 +72,7 @@ pub(super) async fn touched(core: &Arc<Core>, thing: crate::since::Thing) {
 pub(super) async fn since_op(
     core: &Arc<Core>,
     act: Option<crate::since::MarkAct>,
+    task: Option<String>,
     from: Option<String>,
 ) -> Result<Response> {
     let who = caller(core, &from).await?;
@@ -79,13 +80,25 @@ pub(super) async fn since_op(
     if act.is_some() {
         access::mark_read(&who)?;
     }
+    // 聞けなければ、記録から分かる様子のまま出す
+    let asks = asks(core).await.map(|(shown, _)| shown.into_iter().map(|a| a.id).collect());
+    let asks = asks.inspect_err(|e| eprintln!("garenne: 人に出している質問を見られない: {e:#}")).ok();
     let (dir, reading) = (core.data_dir.clone(), core.reading.clone());
     let look = move || {
-        let _one = reading.lock().unwrap_or_else(|e| e.into_inner());
-        match &act {
-            Some(act) => crate::since::mark(&dir, act),
-            None => crate::since::look(&dir),
+        let mut shown = reading.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = match act {
+            Some(act) => crate::since::mark(&dir, &shown.resolve(act)?)?,
+            None => crate::since::look(&dir)?,
+        };
+        if let Some(asks) = &asks {
+            s.asked(asks);
         }
+        s.only(task.as_deref());
+        // 覚えるのは、人に返したものだけ(エージェントが何度見ても、人が見た一覧を忘れないように)
+        if who.human() {
+            s.list = Some(shown.add(crate::since::digest(&s, task.as_deref())));
+        }
+        Ok::<_, anyhow::Error>(s)
     };
     let since = tokio::task::spawn_blocking(look).await??;
     Ok(Response { ok: true, since: Some(since), ..Default::default() })
