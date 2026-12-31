@@ -488,7 +488,7 @@ fn a_registered_phone_is_told_only_the_count() {
     // 鍵を取り出しているあいだに取り消した端末にも、もう送らない
     let before = ops();
     std::fs::write(dir.join("slow"), "").unwrap();
-    let late = ask("キーを待つあいだの質問");
+    let late = ask("API キーを待つあいだの質問");
     wait_op(before);
     let id = done(s.ask(json!({"op": "phone"})))["phone"]["devices"][0]["id"].as_str().unwrap().to_string();
     done(s.ask(json!({"op": "phone_remove", "device": id})));
