@@ -668,6 +668,22 @@ pub struct Marks {
     /// 読んだとする(古いものが、一度に出ないように)
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     late: BTreeMap<String, u64>,
+    /// この印を書いた版が数えていた、出来事の種類([`KINDS`])
+    #[serde(default)]
+    kinds: u32,
+}
+
+/// 数える出来事の種類を足したら上げ、[`added`] に足す。前の版の印には、足した種類の古い出来事が読んだと書いてないので、上げた版で
+/// 初めて読むときに、それまでのものを読んだとする(昔の分が、一度に出ないように)。
+/// 出来事の名前は「何行目の何番目か」なので、足す種類は、1行の中で、前からある種類の後ろに並べる
+const KINDS: u32 = 2;
+
+/// その種類を数え始めた版
+fn added(d: Did) -> u32 {
+    match d {
+        Did::StepStarted | Did::StepPassed | Did::StepFailed | Did::StepSkipped | Did::StepCut => 2,
+        _ => 0,
+    }
 }
 
 pub(crate) fn shape() -> crate::records::Form {
@@ -723,7 +739,7 @@ impl Marks {
             let more = keys.iter().filter(|k| k.line >= upto && read(k)).map(|k| (k.line, k.nth)).collect();
             files.insert(file.to_string(), File { upto, more });
         }
-        Marks { files, late: BTreeMap::new() }
+        Marks { files, late: BTreeMap::new(), kinds: KINDS }
     }
 
     /// 頼まれたとおりに動かす。`all` は、いまある出来事の全部を、起きた順に
@@ -973,7 +989,7 @@ pub fn look(data: &Path) -> Result<Since> {
 fn marks(data: &Path, all: &All) -> Result<Marks> {
     let bad = |name: &str| all.unknown.iter().any(|(f, _)| f == name);
     let m = match Marks::load(data)? {
-        Some(m) if m.late.keys().all(|f| bad(f)) => return Ok(m),
+        Some(m) if m.kinds >= KINDS && m.late.keys().all(|f| bad(f)) => return Ok(m),
         Some(mut m) => {
             // 使い始めたときに読めなかったものが、読めるようになった。フォルダごと読めなかったなら、その中の全部
             let (late, ready): (BTreeMap<_, _>, BTreeMap<_, _>) =
@@ -982,7 +998,8 @@ fn marks(data: &Path, all: &All) -> Result<Marks> {
                 let dir = if f.starts_with("inbox/") { "sessions" } else { f.split('/').next().unwrap_or(f) };
                 ready.get(f).or(ready.get(dir)).copied()
             };
-            let old = all.list.iter().filter(|(k, f)| begun(&k.file).is_some_and(|at| f.at_ms <= at));
+            let new_kind = |f: &Fact| added(f.did) > m.kinds;
+            let old = all.list.iter().filter(|(k, f)| new_kind(f) || begun(&k.file).is_some_and(|at| f.at_ms <= at));
             let old: BTreeSet<&Key> = old.map(|(k, _)| k).collect();
             let new = Marks::of(&all.keys(), |k| m.has(k) || old.contains(k));
             Marks { late, ..new.with(m) }
@@ -1175,7 +1192,7 @@ mod tests {
         let read = || std::fs::read_to_string(d.join(FILE)).unwrap();
         // 行の番号だけで、時刻は無い。読んだり戻したりしても、増えない
         let start = read();
-        assert_eq!(start, r#"{"files":{"tasks/t-1":{"upto":5},"waits":{"upto":3}}}"#);
+        assert_eq!(start, r#"{"files":{"tasks/t-1":{"upto":5},"waits":{"upto":3}},"kinds":2}"#);
         let all = All::load(&d).keys();
         for _ in 0..3 {
             mark(&d, &MarkAct::UnreadFrom { key: all[0].to_string() }).unwrap();
@@ -1754,6 +1771,25 @@ mod tests {
         // どのチケットのものか書いてない PR を、はじめの仕事の名前で出さない
         assert_eq!(name(of("task:t-1")).1, UNSURE);
         assert_eq!(u.slides.len(), 3);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn steps_from_before_the_update_are_not_shown_all_at_once() {
+        let d = tmp("kinds");
+        sample(&d);
+        let flow = |at: u64, flow: serde_json::Value| json!({"v": 1, "at_ms": at, "t": "flow", "flow": flow});
+        let run = |at: u64, n: u32| flow(at, json!({"k": "run", "n": n, "head": "a"}));
+        let started = flow(20, json!({"k": "started", "name": "w", "def": "", "first": "impl"}));
+        add(&d, "tasks/t-1/events.jsonl", &[started, run(21, 1)]);
+        // 段を数えない版が書いた印:PR のマージ(5行目)までを読んである
+        let old = r#"{"files":{"tasks/t-1":{"upto":4},"waits":{"upto":3}}}"#;
+        std::fs::write(d.join(FILE), old).unwrap();
+        // 読んでいなかったものは残り、昔の段は出ない。上げたあとの段は出る
+        assert_eq!(seen(&look(&d).unwrap()), [(9, Did::PrMerged)]);
+        add(&d, "tasks/t-1/events.jsonl", &[run(30, 2)]);
+        let now = seen(&look(&d).unwrap());
+        assert_eq!(now, [(9, Did::PrMerged), (30, Did::StepCut), (30, Did::StepStarted)]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
