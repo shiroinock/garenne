@@ -8,6 +8,7 @@
 // Ghostty のライセンスの全文は app/ThirdParty/ghostty/LICENSE にある。
 
 import AppKit
+import GarenneLogic
 import UniformTypeIdentifiers
 import GhosttyKit
 
@@ -179,6 +180,84 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
         bindingAction("select_all")
     }
 
+    // MARK: - 検索(GhosttyKit の検索を使う。言葉は、記録にもファイルにも残さない)
+
+    /// エージェントのペインか
+    var isAgent = false
+    /// ターミナルが持っている行と、見えている行の数
+    var rows = (total: 0, shown: 0) {
+        didSet { if let search, search.state.scope != scope { search.state.scope = scope } }
+    }
+    private var scope: PaneSearch.Scope { PaneSearch.Scope(isAgent: isAgent, total: rows.total, shown: rows.shown) }
+
+    /// 検索の欄を出しているあいだの様子(出していなければ nil)
+    private(set) var search: SearchModel?
+    private var searchBar: NSView?
+
+    /// 検索のキー。使わなかったら false(中のプログラムに渡す)
+    func search(_ key: TerminalKey) -> Bool {
+        guard let to = key.move else {
+            openSearch()
+            return true
+        }
+        guard search != nil else { return false }
+        moveMatch(to)
+        return true
+    }
+
+    private func openSearch() {
+        if let search { return search.focus += 1 }
+        let m = SearchModel()
+        m.state.scope = scope
+        m.onText = { [weak self] in self?.bindingAction(PaneSearch.find($0)) }
+        m.onMove = { [weak self] in self?.moveMatch($0) }
+        m.onClose = { [weak self] in self?.endSearch() }
+        let bar = SearchBarHost(rootView: SearchBar(model: m))
+        bar.onKey = { [weak self] in self?.search($0) ?? false }
+        bar.onPress = { [weak self] in self?.onFocus?() }
+        (search, searchBar) = (m, bar)
+        placeSearch()
+    }
+
+    private func moveMatch(_ to: PaneSearch.Move) { bindingAction(to.action) }
+
+    /// `endSearch` の中か(Ghostty からの「終えた」は遅れて届くので、次に開いた欄まで閉じないように、そのあいだのものは受けない)
+    static var endingSearch = false
+
+    private func endSearch() {
+        Self.endingSearch = true
+        bindingAction(PaneSearch.end)
+        Self.endingSearch = false
+        closeSearch()
+    }
+
+    /// 欄をしまい、キーをターミナルに戻す(Ghostty が検索を終えたときにも呼ばれる)
+    func closeSearch() {
+        guard let bar = searchBar else { return }
+        let had = SearchBarHost.holding(window?.firstResponder) === bar
+        (search, searchBar) = (nil, nil)
+        if had { window?.makeFirstResponder(self) }
+        bar.removeFromSuperview()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        placeSearch()
+    }
+
+    /// 欄を、ターミナルと同じ器の右下に載せる。上だと、さかのぼって見つけた行(いちばん上に出る)を隠す(ターミナルの大きさは変えない。答えるモードに貸すと、欄も付いていく)
+    private func placeSearch() {
+        guard let bar = searchBar else { return }
+        guard let superview else { return bar.removeFromSuperview() }
+        superview.addSubview(bar, positioned: .above, relativeTo: self)
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            bar.bottomAnchor.constraint(equalTo: superview.bottomAnchor, constant: -6),
+            bar.trailingAnchor.constraint(equalTo: superview.trailingAnchor, constant: -6),
+            bar.leadingAnchor.constraint(greaterThanOrEqualTo: superview.leadingAnchor, constant: 6),
+        ])
+    }
+
     private func bindingAction(_ action: String) {
         guard let surface else { return }
         _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
@@ -189,6 +268,7 @@ final class TerminalNSView: NSView, @preconcurrency NSTextInputClient {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // Cmd+C・Cmd+V など、Ghostty のキーの束ね(binding)に当たるものは、メニューより先にターミナルに渡す
         guard event.type == .keyDown, window?.firstResponder === self, let surface else { return false }
+        if let k = TerminalKey(chars: event.charactersIgnoringModifiers, modifiers: event.modifierFlags), search(k) { return true }
         // Ctrl+Return と Ctrl+/ は、AppKit が鍵の代わりとして飲み込むので、ターミナルに渡す(Ghostty と同じ)
         if event.modifierFlags.contains(.control),
            ["\r", "/"].contains(event.charactersIgnoringModifiers ?? "") {

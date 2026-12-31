@@ -776,6 +776,7 @@ final class TerminalStore {
         // シェルは、持ち手の中で終わったと確かめられたら、すぐペインごと閉じる(Ctrl+D で一度に閉じる)。
         // 持ち手とやりとりできないとき(止まった、つなげない)は、案内を読めるよう、キーを待つ。
         // セッションは、終わったあとの出力を読めるよう、キーを待つ
+        if case .session = pane.content { v.isAgent = true }
         if case .shell(let key) = pane.content {
             v.onChildExited = { [weak v] ms in
                 // 立ててすぐ(1 秒より前に)終わったもの(シェルを立てられなかった、など)は、案内を読めるよう閉じない
@@ -1081,7 +1082,7 @@ final class TerminalContainer: NSView {
 
     /// ターミナルを自分に載せる
     func adopt(_ v: NSView) {
-        subviews.filter { $0 !== v }.forEach { $0.removeFromSuperview() }
+        subviews.filter { $0 !== v && !($0 is SearchBarHost && v.superview === self) }.forEach { $0.removeFromSuperview() }
         v.frame = bounds
         v.autoresizingMask = [.width, .height]
         if v.superview !== self { addSubview(v) }
@@ -1301,6 +1302,10 @@ enum SelfTest {
         }
         if mode == "links" {
             links()
+            return
+        }
+        if mode == "search" {
+            Task { await SearchTest.run() }
             return
         }
         if mode == "keys" {

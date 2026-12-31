@@ -1123,7 +1123,8 @@ struct AnswerKeys: NSViewRepresentable {
             let state = AnswerState.shared
             guard state.isOpen, let w = window else { return }
             let r = w.firstResponder
-            if let t = r as? TerminalNSView, (t.superview as? TerminalContainer)?.front == true {
+            // ターミナルの中の検索の欄も、ターミナルにいるのと同じ
+            if ((r as? TerminalNSView ?? SearchBarHost.holding(r))?.superview as? TerminalContainer)?.front == true {
                 state.terminal(true)
                 return
             }

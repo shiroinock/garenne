@@ -698,6 +698,9 @@ struct SearchField: NSViewRepresentable {
     let onSubmit: () -> Void
     let onCancel: () -> Void
     var onSide: ((Int) -> Void)?
+    var font = NSFont.preferredFont(forTextStyle: .title3)
+    /// 増えたら、受け手を取り直して、字を全部選ぶ
+    var focus = 0
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -706,17 +709,22 @@ struct SearchField: NSViewRepresentable {
         f.isBordered = false
         f.drawsBackground = false
         f.focusRingType = .none
-        f.font = .preferredFont(forTextStyle: .title3)
+        f.font = font
         f.hint = placeholder
         f.delegate = context.coordinator
         f.stringValue = text
         context.coordinator.seen = text
+        context.coordinator.focus = focus
         return f
     }
 
     func updateNSView(_ f: Field, context: Context) {
         context.coordinator.parent = self
         if f.hint != placeholder { f.hint = placeholder }
+        if context.coordinator.focus != focus {
+            context.coordinator.focus = focus
+            DispatchQueue.main.async { f.window?.makeFirstResponder(f) }
+        }
         // 外から変えられたときだけ入れる(欄の字と比べて入れると、変換の途中で遅れて届いた描き直しが、変換を終わらせる)
         if context.coordinator.seen != text {
             context.coordinator.seen = text
@@ -769,6 +777,7 @@ struct SearchField: NSViewRepresentable {
         var parent: SearchField
         /// 欄とこちらで、最後にそろえた字
         var seen = ""
+        var focus = 0
         init(_ parent: SearchField) { self.parent = parent }
 
         func typed(_ f: Field) {
