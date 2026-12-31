@@ -16,7 +16,18 @@ final class AskMemory: ObservableObject {
     var field: AskCard.Field?
     /// `field` に受け手を移すよう頼んだ回数
     @Published var writes = 0
+    /// 選択肢の全部が見えているか
+    var sees = false { didSet { if oldValue, !sees { revealed = false } } }
+    /// 見えていないときに押した数字で、選択肢までスクロールした(全部は入りきらないこともあるので、次は選べるようにする)
+    private(set) var revealed = false
+    /// 選択肢までスクロールするよう頼んだ回数
+    @Published private(set) var reveals = 0
     private var watch: [AnyCancellable] = []
+
+    func reveal() {
+        revealed = true
+        reveals += 1
+    }
 
     init(_ id: String, _ model: SessionsModel) {
         watch = [
@@ -144,6 +155,8 @@ final class AskPaneView: NSHostingView<AnyView> {
               let n = e.charactersIgnoringModifiers.flatMap(Int.init), a.choices.indices.contains(n - 1) else { return super.keyDown(with: e) }
         var d = SessionsModel.shared.drafts[a.id] ?? AskDraft()
         guard !d.sending else { return }
+        // 選択肢が画面の外にあるなら、選ばずに、まず見せる(大きい画像の下にあるときなど)
+        guard memory.sees || memory.revealed else { return memory.reveal() }
         d.choice = a.choices[n - 1].key
         SessionsModel.shared.drafts[a.id] = d
         // 文の要るものは、そのまま書けるように
@@ -181,18 +194,16 @@ private struct AskPane: View {
     /// ペインの高さ
     @State private var height: CGFloat = 0
 
-    /// 選ぶところを先に出すか。背が低いときと、大きい画像が2つ以上続くときは、画像の下に選択肢が隠れて、見えないまま
-    /// 数字で選べてしまう
-    private func answersFirst(_ a: Ask) -> Bool { height < 640 || PicturedText.rows(a.brief ?? a.background) > 1 }
+    /// 背が低いときは、長い説明の下に選択肢が隠れるので、選ぶところを先に出す
+    private var low: Bool { height < 640 }
 
     var body: some View {
         let ask = model.asks.first { $0.id == id }
-        ScrollView {
+        ScrollViewReader { proxy in ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let ask {
-                    AskCard(model: model, ask: ask, answersFirst: answersFirst(ask), memory: memory, writes: memory.writes, send: { AskPaneView.send(ask) })
-                        // 画像を先に出すなら、背の低いペイン(640)で 180 だったときより、選ぶところを下げない
-                        .environment(\.pictureCap, answersFirst(ask) ? height * 0.7 : max(180, height - 460))
+                    AskCard(model: model, ask: ask, answersFirst: low, memory: memory, writes: memory.writes, send: { AskPaneView.send(ask) })
+                        .environment(\.pictureCap, height * 0.7)
                         .onAppear { DispatchQueue.main.async(execute: back) }
                     Text("1〜9 選ぶ   esc 欄から出る   ⌘↩ 答える   ⌘⇧A 答えるモードで開く").font(.callout).foregroundStyle(.secondary)
                 } else {
@@ -204,6 +215,8 @@ private struct AskPane: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onChange(of: memory.reveals) { proxy.scrollTo(AskCard.choicesID, anchor: .center) }
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
         .background(Color(nsColor: .windowBackgroundColor))

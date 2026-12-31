@@ -62,11 +62,6 @@ struct PicturedText {
         make(body, all: false, read: Dictionary(paths(body, all: false).prefix(limit).map { ($0, (real: $0, image: nil)) }, uniquingKeysWith: { a, _ in a }))
     }
 
-    /// 画像の並びがいくつあるか(ファイルは見ない)
-    static func rows(_ body: String?) -> Int {
-        body.flatMap(draft)?.pieces.filter { if case .pictures = $0 { true } else { false } }.count ?? 0
-    }
-
     /// 読める画像が無ければ nil(ファイルを読むので、主スレッドの外で呼ぶ)
     static func make(_ body: String) -> PicturedText? {
         var read: [String: (real: String, image: CGImage?)] = [:]

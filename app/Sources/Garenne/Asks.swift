@@ -102,6 +102,8 @@ struct AskCard: View {
     /// 「答える」を押したとき(無ければ、そのまま送る)
     var send: (() -> Void)?
     enum Field { case text, note }
+    /// 選択肢までスクロールするときの目印
+    static let choicesID = "choices"
     @FocusState private var field: Field?
 
     var body: some View {
@@ -119,6 +121,9 @@ struct AskCard: View {
             .pickerStyle(.radioGroup)
             .labelsHidden()
             .disabled(d.sending)
+            .id(Self.choicesID)
+            .onScrollVisibilityChange(threshold: 0.98) { memory?.sees = $0 }
+            .onDisappear { memory?.sees = false }
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
                 AskField(what, text: draft.text, locked: d.sending).focused($field, equals: .text)
@@ -145,9 +150,8 @@ struct AskCard: View {
         })
     }
 
-    /// 短い本文は、答える前に読めるように、先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)。
-    /// 画像があれば短くないので、選ぶところを先にする
-    private var later: Bool { answersFirst && (ask.brief == nil || PicturedText.rows(ask.brief) > 0) }
+    /// 短い本文は、答える前に読めるように、いつも先に出す(許しの質問の対象と注意が、「答える」の下に隠れないように)
+    private var later: Bool { answersFirst && ask.brief == nil }
 
     @ViewBuilder private var background: some View {
         if let b = ask.brief ?? ask.background {
