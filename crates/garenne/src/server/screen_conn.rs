@@ -70,6 +70,7 @@ enum Ask {
     },
     Board,
     Monitor,
+    Unread(Option<crate::since::MarkAct>),
     Queue(QueueAct, crate::queue::Which),
     Task(String),
     TaskFile {
@@ -80,6 +81,29 @@ enum Ask {
     Ticket(crate::ticket::TicketAct),
     Routine(crate::routine::RoutineAct),
     Phone(PhoneAct),
+    Skills(SkillsAct),
+}
+
+#[derive(Clone, Copy)]
+enum SkillsAct {
+    Show,
+    Install,
+    Remove,
+}
+
+async fn skills_op(core: &Core, act: SkillsAct) -> Result<crate::skills_view::SkillsView> {
+    let data = core.data_dir.clone();
+    tokio::task::spawn_blocking(move || {
+        let exe = std::env::current_exe()?;
+        match act {
+            SkillsAct::Show => {}
+            SkillsAct::Install => _ = crate::skills::install(&data, &exe)?,
+            SkillsAct::Remove => _ = crate::skills::remove(&data)?,
+        }
+        let view = crate::skills_view::view(&data, &exe);
+        if let SkillsAct::Show = act { view } else { view.context("変えたが、いまの様子を読めない") }
+    })
+    .await?
 }
 
 /// 画面用の口の1つのつなぎ。頼みを1行ずつ読み、答えと一覧を1行ずつ書く(書くのは1つの作業にまとめる)
@@ -188,6 +212,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Answer { ask, choice, text, note } => Ask::Answer { ask, choice, text, note },
             ScreenOp::Board => Ask::Board,
             ScreenOp::Monitor => Ask::Monitor,
+            ScreenOp::Unread => Ask::Unread(None),
+            ScreenOp::UnreadRead { keys } => Ask::Unread(Some(crate::since::MarkAct::Read { keys })),
+            ScreenOp::UnreadBack { keys } => Ask::Unread(Some(crate::since::MarkAct::Unread { keys })),
             ScreenOp::QueueFirst { job: id, queued_ms } => Ask::Queue(QueueAct::First, Which { id, queued_ms }),
             ScreenOp::QueueWithdraw { job: id, queued_ms } => Ask::Queue(QueueAct::Withdraw, Which { id, queued_ms }),
             ScreenOp::QueueStop { job: id, queued_ms } => Ask::Queue(QueueAct::Stop, Which { id, queued_ms }),
@@ -222,6 +249,9 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::PhoneUnpair => Ask::Phone(PhoneAct::Unpair),
             ScreenOp::PhoneRemove { device } => Ask::Phone(PhoneAct::Remove(device)),
             ScreenOp::PhoneStage { device, operate } => Ask::Phone(PhoneAct::Stage(device, operate)),
+            ScreenOp::Skills => Ask::Skills(SkillsAct::Show),
+            ScreenOp::SkillsInstall => Ask::Skills(SkillsAct::Install),
+            ScreenOp::SkillsRemove => Ask::Skills(SkillsAct::Remove),
         };
         // 終わろうとしていれば断る。数えてから見る
         let busy = Busy::new(&core.busy);
@@ -234,7 +264,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
         tokio::spawn(async move {
             let _busy = busy;
             let (mut list, mut shown, mut page, mut path, mut phone) = (None, None, None, None, None);
-            let mut seen = None;
+            let (mut seen, mut unread, mut skills) = (None, None, None);
             let res = match ask {
                 Ask::Recent { session, limit } => recent(&core, session, limit).await.map(|r| {
                     list = Some(r);
@@ -249,6 +279,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 }),
                 Ask::Monitor => monitor(&core).await.map(|m| {
                     seen = Some(Box::new(m));
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Unread(act) => slides(&core, act).await.map(|u| {
+                    unread = Some(Box::new(u));
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Queue(act, w) => {
@@ -266,6 +300,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                 Ask::Routine(act) => routine_op(&core, act, None, true).await,
                 Ask::Phone(act) => phone_op(&core, act).await.map(|v| {
                     phone = Some(Box::new(v));
+                    Response { ok: true, ..Default::default() }
+                }),
+                Ask::Skills(act) => skills_op(&core, act).await.map(|v| {
+                    skills = Some(Box::new(v));
                     Response { ok: true, ..Default::default() }
                 }),
                 Ask::Op(op @ Op::Peek { .. }) => {
@@ -296,9 +334,11 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     recent: list,
                     board: shown,
                     monitor: seen,
+                    unread,
                     task: page,
                     path,
                     phone,
+                    skills,
                     ..Default::default()
                 },
                 Ok(r) => Reply::err(id, r.error.unwrap_or_default()),

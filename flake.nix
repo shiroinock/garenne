@@ -200,6 +200,7 @@
                 ./mods/garenne-claude/.claude-plugin
                 ./mods/garenne-claude/.mcp.json
                 ./mods/garenne-claude/hooks
+                ./mods/skills
               ];
             };
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
@@ -213,6 +214,8 @@
             postInstall = ''
               mkdir -p $out/share/garenne/mods
               cp -r mods/garenne-claude $out/share/garenne/mods/
+              # 渡すロールが書いていないものや、知らないロールがあれば、ここで失敗する
+              $out/bin/garenne skill build mods/skills $out/share/garenne/presets
               rm -f $out/share/garenne/mods/garenne-claude/hooks/*.test.ts
             '';
             meta = {

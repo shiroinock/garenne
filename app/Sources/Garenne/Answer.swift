@@ -14,6 +14,8 @@ enum AnswerText {
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
     static let back = "ターミナルを閉じる", backHelp = "ターミナルを閉じて、質問に戻る(⌘[)"
+    /// ショートカットの一覧に出す、答えるモードでの ⌘D・⌘N・⌘]・⌘[ の名前
+    static let moveToPane = "質問をペインに出す", moveToSpace = "質問を新しいワークスペースに出す", talkKey = "ターミナルに移る", backKey = "ターミナルを閉じる・前の列に戻る"
     static let skip = "あとで", skipHelp = "飛ばして、次へ進む。一覧の「あとで」に残る"
     static let send = "答える", sending = "送っている…", next = "次へ"
     static let undo = "取り消す"
@@ -187,6 +189,7 @@ final class AnswerState: ObservableObject {
             SwitcherState.closeSearch()
             OverviewState.shared.close()
             KanbanState.shared.close()
+            SlidesState.shared.close()
             (isOpen, terminal, column, opened) = (true, TerminalColumn(), .question, Date())
             // 隠れたところで選んであった画像を、入れないように
             PicturePick.shared.clear()
@@ -928,23 +931,6 @@ private struct AnswerQuestion: View {
         }
     }
 
-    /// 答えたものを読み返すときの、選んだものと、ほかの選択肢
-    private func answered(_ r: AnsweredAsk) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(r.full.choices, id: \.key) { c in
-                let mine = c.key == r.key
-                Label { c.shown(c.label) } icon: { Image(systemName: mine ? "largecircle.fill.circle" : "circle").foregroundStyle(mine ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)) }
-                    .foregroundStyle(mine ? .primary : .secondary)
-                    .accessibilityLabel(mine ? "選んだもの:\(c.label)" : c.label)
-            }
-            if let s = r.said {
-                Text("あなたのひとこと").font(.callout).foregroundStyle(.secondary).padding(.top, 4)
-                Text(s).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            }
-            Text("\(ShortTime.text(r.atMs)) に答えた").font(.callout).foregroundStyle(.secondary)
-        }
-    }
-
     @ViewBuilder private func question(_ a: Ask) -> some View {
         let draft = Binding(get: { model.drafts[a.id] ?? AskDraft() }, set: { model.drafts[a.id] = $0 })
         let d = draft.wrappedValue
@@ -995,7 +981,7 @@ private struct AnswerQuestion: View {
                 }
                 .id("send")
             } else if let r = state.past {
-                answered(r)
+                AnsweredChoices(one: r)
             } else if !model.linked {
                 Label(AnswerText.offline, systemImage: "bolt.horizontal.circle").foregroundStyle(.secondary)
             } else {

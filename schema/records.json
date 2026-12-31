@@ -7934,6 +7934,130 @@
       "rewritten": true
     },
     {
+      "label": "インストールした skill のバージョン",
+      "light": [
+        "*"
+      ],
+      "line": 1,
+      "name": "skills.json",
+      "on_unknown": "careful",
+      "reads": {
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "v",
+          "version",
+          "dir",
+          "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
+      "label": "インストールした skill の一覧",
+      "light": [
+        "*"
+      ],
+      "line": 0,
+      "name": "preset.json",
+      "on_unknown": "careful",
+      "reads": {
+        "$defs": {
+          "Listed": {
+            "properties": {
+              "about": {
+                "default": "",
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "roles": {
+                "items": {
+                  "$ref": "#/$defs/Role"
+                },
+                "type": "array"
+              },
+              "title": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "description",
+              "roles"
+            ],
+            "type": "object"
+          },
+          "Role": {
+            "oneOf": [
+              {
+                "const": "desk",
+                "type": "string"
+              },
+              {
+                "const": "lead",
+                "type": "string"
+              },
+              {
+                "const": "implement",
+                "type": "string"
+              },
+              {
+                "const": "review",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/$defs/Listed"
+            },
+            "type": "array"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "skills",
+          "files"
+        ],
+        "type": "object"
+      },
+      "rewritten": true
+    },
+    {
       "label": "スマホの通知の届け先",
       "light": [],
       "line": 0,
@@ -8218,6 +8342,60 @@
         },
         "type": "array",
         "uniqueItems": true
+      },
+      "rewritten": true
+    },
+    {
+      "label": "決まった時刻に動くワークフローの、最後に見た回",
+      "light": [],
+      "line": 0,
+      "name": "runs-seen.json",
+      "on_unknown": "halt",
+      "reads": {
+        "$defs": {
+          "Looked": {
+            "properties": {
+              "at_ms": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "default": 0,
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "number": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "open": {
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array",
+                "uniqueItems": true
+              },
+              "repo": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "number"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": {
+          "$ref": "#/$defs/Looked"
+        },
+        "type": "object"
       },
       "rewritten": true
     }

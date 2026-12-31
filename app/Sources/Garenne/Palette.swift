@@ -42,7 +42,7 @@ final class PaletteState: ObservableObject {
         guard c.isReady(), !c.isMissing() else { return }
         close()
         recent = [c.id] + recent.filter { $0 != c.id }
-        PaletteLog.ran(c)
+        if !c.unlogged { PaletteLog.ran(c) }
         whenFocused { c.run(openWindow) }
     }
 
@@ -148,6 +148,7 @@ struct PaletteOverlay: View {
     // 使えるか・ワークスペースの名前・入り切りの印が変わったら、描き直す
     @ObservedObject private var ws = Workspace.shared
     @ObservedObject private var model = SessionsModel.shared
+    @ObservedObject private var answer = AnswerState.shared
     @Environment(\.openWindow) private var openWindow
 
     private struct Section: Identifiable {

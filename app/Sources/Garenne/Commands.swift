@@ -27,10 +27,14 @@ struct AppCommand: Identifiable {
     let words: String
     /// 題の横に添える、いまの様子(ワークスペースの名前など)
     var detail: () -> String? = { nil }
+    /// 使った時刻を、記録に残さない(読んでいない出来事:人がいつ席にいたかの記録になるので)
+    var unlogged = false
     /// 入り切りするものの、いまの様子
     var isOn: (() -> Bool)?
     /// ショートカットの一覧で、同じ名前のものを1行にまとめる
     var series: String?
+    /// 答えるモードでは別のことをするキーの、そのときの名前。ショートカットの一覧に出す
+    var inAnswer: (() -> String?) = { nil }
     /// いま使えるか。パレットでは薄く出し、選べなくする(どのキーかは見えるように)。メニューはいつも押せる
     /// (止めると、そのキーがターミナルに入るので)
     var isReady: () -> Bool = { true }
@@ -54,6 +58,8 @@ enum Commands {
                    words: "こたえるもーど しつもんにこたえる answer questions") { _ in AnswerState.shared.toggle() },
         AppCommand(id: "kanban", title: KanbanText.title, about: "チケットを5列に並べて、窓いっぱいに出す", group: .session, place: .sessions, key: CommandKey("j", [.command, .shift]),
                    words: "かんばん kanban") { _ in KanbanState.shared.toggle() },
+        AppCommand(id: "slides", title: SlidesText.title, about: "最後に読んだ所から後に起きたことを、仕事ごとに1枚ずつめくる", group: .session, place: .sessions, key: CommandKey("u", [.command, .shift]),
+                   words: "よんでいないできごと かみしばい slides unread catch up", unlogged: true) { _ in SlidesState.shared.toggle() },
         AppCommand(id: "routines", title: RoutineText.title, about: "決めた時刻にチケットを書く作業を、看板で見る。オン・オフもここで", group: .session, place: .sessions, key: CommandKey("t", [.command, .shift]),
                    words: "ていきのさぎょう るーちん routines schedule recurring") { _ in KanbanState.shared.toggleRoutines() },
         AppCommand(id: "desk", title: "メインエージェントに戻る", about: "メインエージェントのセッションを、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("0"),
@@ -68,6 +74,8 @@ enum Commands {
                    words: "こーでっくすをたてる start new codex agent") { _ in SessionsModel.shared.start(.codex) },
         AppCommand(id: "phone", title: PhoneState.menuTitle, about: "スマホのアプリをつなぐための窓を出す", group: .session, place: .sessionSettings,
                    words: "すまほにつなぐ phone mobile") { $0(id: PhoneState.window) },
+        AppCommand(id: "skills", title: SkillsState.menuTitle, about: "skill のインストール・更新と、どこに何が入っているかを見る", group: .session, place: .sessionSettings,
+                   words: "えーじぇんとにいれるもの すきる いんすとーる skill install update plugin") { $0(id: SkillsState.window) },
         AppCommand(id: "notify", title: "答えを待っているときに通知する", about: "答えを待っているものがあると、macOS の通知を出す", group: .session, place: .sessionSettings,
                    words: "こたえをまっているときにつうちする notifications alert", isOn: { Notifier.isOn }) { _ in
             let on = !Notifier.isOn
@@ -78,7 +86,7 @@ enum Commands {
 
     private static let panes: [AppCommand] = [
         AppCommand(id: "split-right", title: "右に分ける", about: "手前のペインを左右に分け、右にシェルを開く", group: .pane, place: .new, key: CommandKey("d"),
-                   words: "みぎにわける ぶんかつ split right vertical pane") { _ in
+                   words: "みぎにわける ぶんかつ split right vertical pane", inAnswer: { AnswerState.shared.canMove ? AnswerText.moveToPane : nil }) { _ in
             // 答えるモードでは、見ている質問を出す
             AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) }
         },
@@ -87,12 +95,12 @@ enum Commands {
         AppCommand(id: "viewer", title: "ファイルを見る", about: "手前のペインのフォルダを、右のビューワーで開く", group: .pane, place: .new, key: CommandKey("o"),
                    words: "ふぁいるをみる びゅーわー open file viewer") { _ in SwitcherState.command { Workspace.shared.openViewer() } },
         AppCommand(id: "next-pane", title: "次のペイン", about: "次のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("]"),
-                   words: "つぎのぺいん next pane focus", isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "つぎのぺいん next pane focus", inAnswer: { AnswerText.talkKey }, isReady: { AnswerState.shared.isOpen ? AnswerState.shared.partner != nil : Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) }
         },
         AppCommand(id: "previous-pane", title: "前のペイン", about: "前のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("["),
-                   words: "まえのぺいん previous pane focus", isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "まえのぺいん previous pane focus", inAnswer: { AnswerText.backKey }, isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) }
         },
@@ -112,7 +120,7 @@ enum Commands {
         AppCommand(id: "overview", title: "ワークスペースの一覧", about: "開いているワークスペースを、縮小した絵で並べる", group: .workspace, place: .workspaces, key: CommandKey("e", [.command, .shift]),
                    words: "わーくすぺーすのいちらん overview expose workspaces") { _ in OverviewState.shared.toggle() },
         AppCommand(id: "new-workspace", title: "新しいワークスペース", about: "シェルが1枚のワークスペースを足す", group: .workspace, place: .newSpace, key: CommandKey("n"),
-                   words: "あたらしいわーくすぺーす new workspace") { _ in
+                   words: "あたらしいわーくすぺーす new workspace", inAnswer: { AnswerState.shared.canMove ? AnswerText.moveToSpace : nil }) { _ in
             AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() }
         },
         AppCommand(id: "rename-workspace", title: "ワークスペースの名前を変える…", about: "いまのワークスペースの名前を変える", group: .workspace,

@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 34
+let screenRevision: UInt32 = 36
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -480,6 +480,12 @@ struct PhoneView: Codable, Equatable, Sendable {
     var url: String?
 }
 
+struct Placed: Codable, Equatable, Sendable {
+    var about: String
+    var path: String
+    var title: String
+}
+
 /// 出す予定の PR の状態(設計の文書の「3.」の「束ね役を本体にした理由」、`spec/task_cleanup.qnt`)
 enum PrState: String, Codable, Equatable, Sendable, CaseIterable {
     case open
@@ -625,10 +631,14 @@ struct Reply: Codable, Equatable, Sendable {
     var role: Role?
     /// start の答え:立てたセッションの ID
     var session: String?
+    /// skills と、入れる・外す頼みの答え
+    var skills: SkillsView?
     /// task の答え
     var task: TaskPage?
     /// start と set_role の答え:メインエージェントを付けたときに、メインエージェントから外れたセッション
     var unassigned: String?
+    /// unread・unread_read・unread_back の答え
+    var unread: Unread?
 }
 
 struct ReportView: Codable, Equatable, Sendable {
@@ -870,6 +880,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case board
     /// リソースモニターに見せるもの(Mac の重さと、重い処理の列)を返す(版 24 から)
     case monitor
+    /// 人がまだ読んでいない出来事を、1枚ずつ見せる形で返す(版 32 から。下の2つも)
+    case unread
+    /// 指した出来事(めくった1枚のもの)を読んだとして、残りを返す。人が1枚めくるごとに頼む
+    case unreadRead(ScreenRequestUnreadRead)
+    /// 指した出来事を、読んでいないことに戻して、残りを返す
+    case unreadBack(ScreenRequestUnreadBack)
     /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
     /// `monitor` の `running`・`waiting` のもの(番号は本体を立て直すと振り直されるので、両方で見分ける)
     case queueFirst(ScreenRequestQueueFirst)
@@ -907,6 +923,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case phoneRemove(ScreenRequestPhoneRemove)
     /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
     case phoneStage(ScreenRequestPhoneStage)
+    /// エージェントに入れるもの(版 35 から。下の頼みも、変えたあとの様子を返す)
+    case skills
+    /// skill をインストールする。更新も同じ
+    case skillsInstall
+    /// これから始めるセッションに、skill を渡さないようにする
+    case skillsRemove
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: TagKey.self)
@@ -923,6 +945,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "answer": self = .answer(try ScreenRequestAnswer(from: decoder))
         case "board": self = .board
         case "monitor": self = .monitor
+        case "unread": self = .unread
+        case "unread_read": self = .unreadRead(try ScreenRequestUnreadRead(from: decoder))
+        case "unread_back": self = .unreadBack(try ScreenRequestUnreadBack(from: decoder))
         case "queue_first": self = .queueFirst(try ScreenRequestQueueFirst(from: decoder))
         case "queue_withdraw": self = .queueWithdraw(try ScreenRequestQueueWithdraw(from: decoder))
         case "queue_stop": self = .queueStop(try ScreenRequestQueueStop(from: decoder))
@@ -941,6 +966,9 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "phone_unpair": self = .phoneUnpair
         case "phone_remove": self = .phoneRemove(try ScreenRequestPhoneRemove(from: decoder))
         case "phone_stage": self = .phoneStage(try ScreenRequestPhoneStage(from: decoder))
+        case "skills": self = .skills
+        case "skills_install": self = .skillsInstall
+        case "skills_remove": self = .skillsRemove
         default:
             throw DecodingError.dataCorruptedError(forKey: TagKey("op"), in: c, debugDescription: "知らない op: \(tag)")
         }
@@ -978,6 +1006,14 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try c.encode("board", forKey: TagKey("op"))
         case .monitor:
             try c.encode("monitor", forKey: TagKey("op"))
+        case .unread:
+            try c.encode("unread", forKey: TagKey("op"))
+        case .unreadRead(let v):
+            try c.encode("unread_read", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .unreadBack(let v):
+            try c.encode("unread_back", forKey: TagKey("op"))
+            try v.encode(to: encoder)
         case .queueFirst(let v):
             try c.encode("queue_first", forKey: TagKey("op"))
             try v.encode(to: encoder)
@@ -1029,6 +1065,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case .phoneStage(let v):
             try c.encode("phone_stage", forKey: TagKey("op"))
             try v.encode(to: encoder)
+        case .skills:
+            try c.encode("skills", forKey: TagKey("op"))
+        case .skillsInstall:
+            try c.encode("skills_install", forKey: TagKey("op"))
+        case .skillsRemove:
+            try c.encode("skills_remove", forKey: TagKey("op"))
         }
     }
 }
@@ -1098,6 +1140,16 @@ struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var note: String?
     /// 選ぶものに `text` があるときに添える文
     var text: String?
+}
+
+/// 指した出来事(めくった1枚のもの)を読んだとして、残りを返す。人が1枚めくるごとに頼む
+struct ScreenRequestUnreadRead: Codable, Equatable, Sendable {
+    var keys: [String]
+}
+
+/// 指した出来事を、読んでいないことに戻して、残りを返す
+struct ScreenRequestUnreadBack: Codable, Equatable, Sendable {
+    var keys: [String]
 }
 
 /// 列で待っているものを、先頭に出す(版 25 から。下の2つも)。`job` と `queued_ms` は、
@@ -1289,6 +1341,53 @@ enum Severity: String, Codable, Equatable, Sendable, CaseIterable {
     case nit
 }
 
+struct SkillItem: Codable, Equatable, Sendable {
+    /// いつ使うか
+    var about: String
+    /// 渡るロール(人が読む名前。全部なら「全部のロール」)
+    var roles: String
+    /// 人が読む名前
+    var title: String
+}
+
+enum SkillState: String, Codable, Equatable, Sendable, CaseIterable {
+    case latest
+    /// まだインストールしていない
+    case absent
+    /// アプリに、入っているものと違うバージョンがある
+    case outdated
+    /// インストールしたはずのものを、渡せない(わけは `trouble`)
+    case broken
+}
+
+struct SkillsView: Codable, Equatable, Sendable {
+    /// インストールしなくても、いつも入っているもの
+    var always: [Placed]
+    /// アプリにあるバージョン
+    var bundled: String
+    /// インストールした時刻
+    var installedMs: UInt64?
+    /// 入っている場所
+    var path: String?
+    /// 入っている skill。入っていなければ、インストールすると入るもの
+    var skills: [SkillItem]
+    var state: SkillState
+    var trouble: String?
+    /// 入っているバージョン
+    var version: String?
+
+    enum CodingKeys: String, CodingKey {
+        case always
+        case bundled
+        case installedMs = "installed_ms"
+        case path
+        case skills
+        case state
+        case trouble
+        case version
+    }
+}
+
 struct Skipped: Codable, Equatable, Sendable {
     var atMs: UInt64
     var why: String
@@ -1297,6 +1396,48 @@ struct Skipped: Codable, Equatable, Sendable {
         case atMs = "at_ms"
         case why
     }
+}
+
+/// 1枚:仕事1つか、仕事に入れずに出すもの1つ
+struct Slide: Codable, Equatable, Sendable {
+    /// 答えを待っている質問の ID
+    var ask: String?
+    var id: String
+    var items: [SlideItem]
+    /// どのリポジトリの、どの仕事(チケット)の話か。画面は、どの1枚でも、同じ所に出す
+    var repo: String?
+    var stand: Stand
+    /// どのタスクのものか
+    var task: String?
+    /// 仕事に入れずに出すものの題(仕事をまとめた1枚なら無し)
+    var title: String?
+    var work: String?
+}
+
+struct SlideEvent: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var key: String
+    var note: String?
+    var text: String
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case key
+        case note
+        case text
+    }
+}
+
+/// 1枚の中の、PR・質問・チケット・ステップなど1つ
+struct SlideItem: Codable, Equatable, Sendable {
+    /// もとの出来事の全部(起きた順)
+    var events: [SlideEvent]
+    var id: String
+    /// 種類(PR は、リポジトリと番号も)
+    var label: String
+    var stand: Stand
+    var title: String
+    var url: String?
 }
 
 struct Snapshot: Codable, Equatable, Sendable {
@@ -1325,6 +1466,17 @@ enum Stage: String, Codable, Equatable, Sendable, CaseIterable {
     case spawned
     /// エージェントが始まり、最初の頼みを待っている
     case ready
+}
+
+/// いまの様子。並べる順
+enum Stand: String, Codable, Equatable, Sendable, CaseIterable {
+    case done
+    /// 人の答えを待っている
+    case waiting
+    /// 失敗して止まっている
+    case failed
+    /// 進んでいる(通知も)
+    case going
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身をメインエージェントに渡し終えた数
@@ -1523,6 +1675,18 @@ struct TicketView: Codable, Equatable, Sendable {
         case title
         case waiting
     }
+}
+
+/// 画面に、1枚ずつめくって見せるもの
+struct Unread: Codable, Equatable, Sendable {
+    /// 読んでいない出来事の数
+    var count: UInt32
+    /// 記録に無いので、出せないもの
+    var missing: String
+    /// 見せる順(答えを待っているもの・失敗して止まっているもの・終わったもの・進んでいるもの)
+    var slides: [Slide]
+    /// 読めなかった記録(ここの出来事は、上に入っていない)
+    var unknown: [String]
 }
 
 /// 画面に見せる、枠ごとのペース。見込みがあるのは週の枠だけで、ほかの枠は期間の始まりだけを入れる

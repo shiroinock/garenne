@@ -591,7 +591,7 @@ mod tests {
     }
 
     /// 設定のフォルダから読むもののうち、人の好みを書くだけのもの(外に作るものは無く、消せば既定に戻る)
-    const PLAIN: [&str; 10] = [
+    const PLAIN: [&str; 11] = [
         "cloud.toml",
         "disk.toml",
         "merge.toml",
@@ -599,6 +599,7 @@ mod tests {
         "profiles.toml",
         "queue.toml",
         "routines",
+        "runs.toml",
         "scope.toml",
         "tickets.toml",
         "workflows",
