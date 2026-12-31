@@ -518,9 +518,18 @@ fn start(
 ) -> Result<String> {
     prune(state);
     let (prog, args) = cmd.split_first().context("コマンドが空")?;
-    let pair = native_pty_system()
-        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-        .context("PTY を開けない")?;
+    let records = {
+        let mut p = state.lock().unwrap().sock.as_os_str().to_owned();
+        p.push(".restore.jsonl");
+        std::path::PathBuf::from(p)
+    };
+    let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
+    let pair = crate::open::open(
+        || native_pty_system().openpty(size),
+        std::thread::sleep,
+        |r| crate::open::record(&records, &r),
+    )
+    .context("PTY を開けない")?;
     // 相対のコマンドパス(scripts/agent など)は、作業フォルダから解決する
     // (portable-pty は ./ と ../ で始まるものしか作業フォルダから引かない)
     let prog_path = Path::new(prog);
@@ -594,12 +603,7 @@ fn start(
     let (input, mut input_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     let (changed, _) = watch::channel(());
 
-    let (vt, records) = {
-        let st = state.lock().unwrap();
-        let mut p = st.sock.as_os_str().to_owned();
-        p.push(".restore.jsonl");
-        (st.vt.clone(), std::path::PathBuf::from(p))
-    };
+    let vt = state.lock().unwrap().vt.clone();
     let feed = screen::Feed::new(vt.is_some(), cols, rows);
     let session = Arc::new(Session {
         id: id.clone(),

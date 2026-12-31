@@ -35,6 +35,17 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     let Op::TaskNew { title, body, cwd, base, name, agent, named, model, effort, env, cols, rows, said: _ } = op else {
         unreachable!()
     };
+    // 立てられないと分かっているのに、枠とタスクを作らない(立てるときにも、もう一度見る)。頼みそのものが通らないものでは、
+    // 人に聞かない(わけは make_task が言う)。枠の場所には設定が無いので、元のチェックアウトで見る
+    if agent == crate::session::Agent::Codex {
+        check_title(&title, "タスクの題")?;
+        may_make(core, &None, &from).await?;
+        let at = PathBuf::from(&cwd);
+        if let Ok(repo) = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(&at)).await? {
+            let t = super::start::look_trust(&env, &repo.top.to_string_lossy()).await?;
+            super::start::check_trust(core, t, &from, None).await?;
+        }
+    }
     let rec = make_task(core, Plan { title, body, cwd, base, name, take: None }, &from).await?;
     let id = rec.id.clone();
 
@@ -66,22 +77,25 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
     .await;
     // 立ったセッション(役が付かなくても、記録に入れられなくても、立ってはいる)
     let mut spawned: Option<String> = None;
+    let mut hint = None;
     let joined: Result<(String, crate::task::TaskRec)> = async {
         let r = started?;
-        let lead = r.session.context("リードの ID が返らなかった")?;
+        let lead = r.session.context("タスクリードの ID が返らなかった")?;
         spawned = Some(lead.clone());
+        hint = r.hint;
         // 役が付かなかったら、動いているかを聞き直す。終わったと分かったものだけリードにせず、聞けなかった
         // だけなら役を付け直す(持ち手の答えが遅れただけで、動いているリードを止めないように)
         if r.role != Some(Role::Lead) {
             let l2 = lead.clone();
-            let srec = with_sessions(core, move |s, _| s.get(&l2).cloned().context("立てたリードの記録が無い")).await?;
+            let srec =
+                with_sessions(core, move |s, _| s.get(&l2).cloned().context("立てたタスクリードの記録が無い")).await?;
             if let Ok(false) = agent_running(core, &srec).await {
                 bail!("{lead} は立ったが、すぐ終わった");
             }
             let l2 = lead.clone();
             with_sessions(core, move |s, _| s.set_role(&l2, Some(Role::Lead)))
                 .await
-                .with_context(|| format!("{lead} は立ったが、リードの役を付けられない"))?;
+                .with_context(|| format!("{lead} は立ったが、タスクリードの役を付けられない"))?;
         }
         let (id2, lead2) = (id.clone(), lead.clone());
         let rec = with_tasks(core, move |t| t.join(&id2, &lead2, true)).await?;
@@ -94,6 +108,7 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             session: Some(lead),
             role: Some(Role::Lead),
             tasks: Some(vec![rec]),
+            hint,
             ..Default::default()
         }),
         Err(e) => {
@@ -103,10 +118,10 @@ pub(super) async fn task_new(core: &Arc<Core>, op: Op, from: Option<String>) -> 
             {
                 eprintln!("garenne: タスク {id} のために立てた {s} を止められない: {se:#}");
             }
-            let (id2, why) = (id.clone(), format!("リードを立てられなかった: {e:#}"));
+            let (id2, why) = (id.clone(), format!("タスクリードを立てられなかった: {e:#}"));
             let _ = with_tasks(core, move |t| t.close(&id2, &why)).await;
             bail!(
-                "タスク {id} の worktree は {} に用意したが、リードを立てられなかった(タスクは終わりにした): {e:#}",
+                "タスク {id} の worktree は {} に用意したが、タスクリードを立てられなかった(タスクは終わりにした): {e:#}",
                 rec.worktree
             )
         }
@@ -260,7 +275,7 @@ pub(super) async fn make_task(core: &Arc<Core>, plan: Plan, from: &Option<String
 
 /// リードに渡す最初のプロンプト
 pub(super) fn lead_prompt(t: &crate::task::TaskRec) -> String {
-    let mut p = format!("garenne のタスク {} のリードとして動く。\n\n題: {}\n", t.id, t.title);
+    let mut p = format!("garenne のタスク {} のタスクリードとして動く。\n\n題: {}\n", t.id, t.title);
     if let Some(b) = &t.body {
         p.push_str(&format!("\n{b}\n"));
     }

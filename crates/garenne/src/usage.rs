@@ -1,11 +1,8 @@
 //! Claude と Codex のサブスクリプションの使用量(週の枠・5時間の枠)を、公式の CLI に聞く。
 //!
-//! トークンや資格情報のファイルには触らない。聞いても使用量は減らず、会話の記録も残らない(Claude Code 2.1.358・
-//! Codex 0.180.0 で確かめた)。
+//! トークンや資格情報のファイルには触らない。聞いても使用量は減らず、会話の記録も残らない。
 //!
-//! - Claude:`claude -p /usage`。人に見せる文しか無いので、決まった形の行(`Current week (all models): 12% used · resets …`)
-//!   だけを読む。`TZ=UTC` で流し、戻る時刻を UTC で書かせる。
-//! - Codex:`codex app-server` の `account/rateLimits/read`(experimental)。割合と時刻が数で返る。
+//! CLI への聞き方と、答えの読み方は、`usage/claude.rs` と `usage/codex.rs` だけに書く。ここと呼ぶ側は、答えの形を知らない。
 //!
 //! 形が変わって読めなければ「分からない」とする(0% とは見せない)。CLI の答えには残高なども入るので、答えそのものは記録にも
 //! エラーにも出さない(ためてあるリセットの1件ごとの中身と、Claude の答えの、リセットのことを書いた読めない行だけは、形を知るために
@@ -13,16 +10,16 @@
 //!
 //! 記録は `<データの置き場>/usage.jsonl`。数字かわけが変わったときと、変わらなくても1時間ごとに、1行足す。
 
-use crate::auth::{Limit, ask};
-use crate::session::{Agent, CODEX_PROVIDER};
+mod claude;
+mod codex;
+
+use crate::session::Agent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 /// 使用量の枠の1つ
@@ -48,10 +45,13 @@ pub struct Banked {
 }
 
 impl Banked {
-    fn view(&self) -> BankedResets {
-        let usable = |c: &&Value| c["status"].as_str().is_none_or(|s| s == "available");
-        let at = |c: &Value| c["expiresAt"].as_u64().and_then(|s| s.checked_mul(1000));
-        let mut expires_ms: Vec<u64> = self.credits.iter().filter(usable).filter_map(at).collect();
+    /// `agent` の CLI が答えた1件ごとの中身から、期限を読む
+    fn view(&self, agent: Agent) -> BankedResets {
+        let at = |c: &Value| match agent {
+            Agent::Codex => codex::expires_ms(c),
+            Agent::Claude => None,
+        };
+        let mut expires_ms: Vec<u64> = self.credits.iter().filter_map(at).collect();
         expires_ms.sort_unstable();
         expires_ms.truncate(self.count as usize);
         BankedResets { count: self.count, expires_ms }
@@ -69,6 +69,14 @@ pub struct BankedResets {
 
 /// 期限がこれより近いのに使っていないリセットは、知らせる。時間で決めるわけ:期限そのものが時刻で、過ぎると使えなくなる
 pub const EXPIRES_SOON: u64 = 48 * HOUR;
+
+/// ためてあるリセットを、人がどこで使うか(ためる仕組みの無いものは None)
+pub fn use_at(agent: Agent) -> Option<&'static str> {
+    match agent {
+        Agent::Codex => Some(codex::USE_AT),
+        Agent::Claude => None,
+    }
+}
 
 impl BankedResets {
     /// もうすぐ期限の来るもの
@@ -174,7 +182,7 @@ impl Usage {
         // 取れなかったときは、前の数字と、それを取った時刻を残す
         if l.why.is_none() {
             (a.windows, a.at_ms) = (l.windows.clone(), Some(l.at_ms));
-            a.banked = l.banked.as_ref().map(Banked::view);
+            a.banked = l.banked.as_ref().map(|b| b.view(l.agent));
         }
     }
 
@@ -218,8 +226,8 @@ pub fn read(agent: Agent, env: &BTreeMap<String, String>, cwd: &Path, now: u64) 
     let mut cmd = Command::new(program);
     cmd.env_clear().envs(env).current_dir(cwd);
     let got = match agent {
-        Agent::Claude => claude(cmd, now),
-        Agent::Codex => codex(cmd),
+        Agent::Claude => claude::read(cmd, now),
+        Agent::Codex => codex::read(cmd),
     };
     let (got, why) = got.map_or_else(|why| (Answer::default(), Some(why)), |a| (a, None));
     Some(Line { at_ms: now, agent, windows: got.windows, why, banked: got.banked, unread: got.unread })
@@ -238,194 +246,8 @@ const WAIT: Duration = Duration::from_secs(30);
 /// 人に見せる名前にしてよい長さ
 const MAX_NAME: usize = 40;
 
-fn claude(mut cmd: Command, now: u64) -> Result<Answer, String> {
-    // 会話の記録を残さず、人の設定・hook・MCP サーバーも読まない
-    cmd.args(["-p", "/usage", "--output-format", "json", "--no-session-persistence"]);
-    cmd.args(["--setting-sources", "", "--strict-mcp-config"]).env("TZ", "UTC");
-    let a = ask(cmd, Limit::new(WAIT))?;
-    let v: Value = serde_json::from_slice(&a.out).map_err(|_| "claude の答えを読めない")?;
-    let text = v["result"].as_str().unwrap_or("");
-    let windows = claude_windows(text, now);
-    if !a.ok || windows.is_empty() {
-        return Err("claude の答えに、使用量の行が無い".into());
-    }
-    Ok(Answer { windows, banked: None, unread: unread(text, now) })
-}
-
-/// 残しておく、読めない行の数と長さ
-const MAX_UNREAD: (usize, usize) = (5, 200);
-
-/// リセットのことを書いているのに、枠として読めない行。ほかの行(使い方の内訳など)は残さない
-fn unread(text: &str, now: u64) -> Vec<String> {
-    let odd = |l: &&str| l.to_ascii_lowercase().contains("reset") && claude_windows(l, now).is_empty();
-    let cut = |l: &str| crate::visible_line(l.trim()).chars().take(MAX_UNREAD.1).collect();
-    text.lines().filter(odd).take(MAX_UNREAD.0).map(cut).collect()
-}
-
-/// `Current week (all models): 13% used · day 2 of 7 · resets Jan 1, 2027 at 2pm (UTC)` の形の行を読む
-fn claude_windows(text: &str, now: u64) -> Vec<UsageWindow> {
-    let one = |l: &str| {
-        let (label, rest) = l.trim().strip_prefix("Current ")?.split_once(": ")?;
-        let used = rest.split_once("% used")?.0.trim().parse::<f64>().ok().filter(|u| (0.0..=1000.0).contains(u))?;
-        let name = match label {
-            "session" => "5時間".into(),
-            "week (all models)" | "week" => "週".into(),
-            _ => match label.strip_prefix("week (").and_then(|l| l.strip_suffix(')')) {
-                Some(of) => format!("週({of})"),
-                None => label.to_string(),
-            },
-        };
-        let resets_ms = rest.split_once("resets ").and_then(|(_, at)| utc_time(at, now));
-        Some(UsageWindow { name: short(&name), used: used as u32, resets_ms })
-    };
-    text.lines().filter_map(one).collect()
-}
-
 fn short(s: &str) -> String {
     crate::visible_line(s).chars().take(MAX_NAME).collect()
-}
-
-/// いま戻るところと見なす、過ぎた長さ
-const JUST_NOW: u64 = 5 * 60_000;
-
-/// `Jan 1, 2027 at 2pm (UTC)`・`Jan 1 at 2:59pm (UTC)`・`2:59pm (UTC)`。年や日が無ければ、`now` のあとで最初に来るもの
-fn utc_time(s: &str, now: u64) -> Option<u64> {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let s = s.split_once("(UTC)")?.0.trim();
-    let (day, clock) = match s.split_once(" at ") {
-        Some((d, c)) => (Some(d), c),
-        None => (None, s),
-    };
-    let clock = clock.trim().to_ascii_lowercase();
-    let (hm, pm) = match (clock.strip_suffix("am"), clock.strip_suffix("pm")) {
-        (Some(c), _) => (c, false),
-        (_, Some(c)) => (c, true),
-        _ => return None,
-    };
-    let (h, m) = hm.trim().split_once(':').unwrap_or((hm.trim(), "0"));
-    let (h, m): (i32, i32) = (h.parse().ok()?, m.parse().ok()?);
-    if !(1..=12).contains(&h) || !(0..60).contains(&m) {
-        return None;
-    }
-    let mut t: libc::tm = unsafe { std::mem::zeroed() };
-    let secs = libc::time_t::try_from(now / 1000).ok()?;
-    if unsafe { libc::gmtime_r(&secs, &mut t) }.is_null() {
-        return None;
-    }
-    (t.tm_hour, t.tm_min, t.tm_sec) = (h % 12 + if pm { 12 } else { 0 }, m, 0);
-    let mut year_known = false;
-    if let Some(day) = day {
-        let (day, year) = match day.split_once(',') {
-            Some((d, y)) => (d, Some(y.trim().parse::<i32>().ok()?)),
-            None => (day, None),
-        };
-        let (month, d) = day.trim().split_once(' ')?;
-        t.tm_mon = MONTHS.iter().position(|m| month.starts_with(m))? as i32;
-        t.tm_mday = d.trim().parse().ok().filter(|d| (1..=31).contains(d))?;
-        year_known = year.is_some();
-        t.tm_year = year.map_or(t.tm_year, |y| y - 1900);
-    }
-    let ms = |mut t: libc::tm| u64::try_from(unsafe { libc::timegm(&mut t) }).ok().map(|s| s * 1000);
-    let at = ms(t)?;
-    // 分までしか書かれないので、いま戻るところのものは、少し前の時刻に見える
-    if at + JUST_NOW >= now || year_known {
-        return Some(at);
-    }
-    if day.is_some() {
-        t.tm_year += 1;
-    } else {
-        t.tm_mday += 1;
-    }
-    ms(t)
-}
-
-fn codex(mut cmd: Command) -> Result<Answer, String> {
-    cmd.args(["-c", CODEX_PROVIDER, "app-server"]);
-    let hello = json!({ "id": 1, "method": "initialize", "params": {
-        "clientInfo": { "name": "garenne", "title": "garenne", "version": env!("CARGO_PKG_VERSION") } } });
-    let ask = [hello, json!({ "method": "initialized" }), json!({ "id": 2, "method": "account/rateLimits/read" })];
-    let answer = talk(cmd, &ask, 2)?;
-    let windows = codex_windows(&answer["result"]);
-    if windows.is_empty() {
-        return Err("codex の答えに、使用量が無い".into());
-    }
-    Ok(Answer { windows, banked: codex_banked(&answer["result"]), unread: Vec::new() })
-}
-
-/// 残しておく、ためてあるリセットの数
-const MAX_CREDITS: usize = 50;
-
-/// ためてあるリセット。答えに無ければ無し(0 件とはしない)
-fn codex_banked(r: &Value) -> Option<Banked> {
-    let b = &r["rateLimitResetCredits"];
-    let credits: Vec<Value> = b["credits"].as_array().into_iter().flatten().take(MAX_CREDITS).cloned().collect();
-    let count = match b["availableCount"].as_u64() {
-        Some(n) => u32::try_from(n).unwrap_or(u32::MAX),
-        None if b["credits"].is_array() => credits.len() as u32,
-        None => return None,
-    };
-    Some(Banked { count, credits })
-}
-
-/// JSON の1行ずつでやりとりする相手に `say` を送り、`id` の答えを待つ。答えが来たら(来なくても)、相手を止める
-fn talk(mut cmd: Command, say: &[Value], id: u64) -> Result<Value, String> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("codex を流せない: {}", e.kind()))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (mut stdin, stdout) = (child.stdin.take(), child.stdout.take());
-    std::thread::spawn(move || {
-        // 長すぎる答えは、途中で切れて読めないものとして扱う
-        let lines = stdout.into_iter().flat_map(|s| BufReader::new(s.take(4 << 20)).lines());
-        for l in lines.map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&l)
-                && v["id"] == id
-            {
-                let _ = tx.send(v);
-                return;
-            }
-        }
-    });
-    let lines: String = say.iter().map(|v| format!("{v}\n")).collect();
-    // 書いたあとも、答えが来るまで閉じない(閉じると、相手は答える前に終わる)
-    let wrote = stdin.as_mut().is_some_and(|s| s.write_all(lines.as_bytes()).is_ok());
-    let got = if wrote { rx.recv_timeout(WAIT).ok() } else { None };
-    drop(stdin);
-    crate::runner::kill_group(child.id());
-    let _ = child.wait();
-    got.ok_or_else(|| "codex app-server が答えない".into())
-}
-
-fn codex_windows(r: &Value) -> Vec<UsageWindow> {
-    let mut out = Vec::new();
-    let mut add = |limit: &Value| {
-        // いつもの枠のほかに、モデルごとの枠があることがある
-        let of = match limit["limitId"].as_str() {
-            None | Some("codex") => String::new(),
-            Some(id) => format!("({})", limit["limitName"].as_str().unwrap_or(id)),
-        };
-        for w in [&limit["primary"], &limit["secondary"]] {
-            let Some(used) = w["usedPercent"].as_u64().filter(|u| *u <= 1000) else { continue };
-            let name = match w["windowDurationMins"].as_u64() {
-                Some(10_080) => "週".into(),
-                Some(m) if m > 0 && m % 1440 == 0 => format!("{}日", m / 1440),
-                Some(m) if m > 0 && m % 60 == 0 => format!("{}時間", m / 60),
-                Some(m) => format!("{m}分"),
-                None => "枠".into(),
-            };
-            let resets_ms = w["resetsAt"].as_u64().and_then(|s| s.checked_mul(1000));
-            out.push(UsageWindow { name: short(&format!("{name}{of}")), used: used as u32, resets_ms });
-        }
-    };
-    match r["rateLimitsByLimitId"].as_object().filter(|m| !m.is_empty()) {
-        Some(all) => all.values().for_each(&mut add),
-        None => add(&r["rateLimits"]),
-    }
-    out
 }
 
 /// ある期間に、枠をどれだけ使ったか
@@ -480,6 +302,7 @@ pub(crate) fn later_round(a: Option<u64>, b: Option<u64>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// 2026-12-27 05:56:00 UTC
     const NOW: u64 = 1_798_350_960_000;
@@ -497,11 +320,11 @@ mod tests {
             Current month: soon\n\n  95%  Check which models your subagents use\nLast 24h · 3287 requests\n";
         let reset = 1_798_812_000_000;
         assert_eq!(
-            claude_windows(text, NOW),
+            claude::windows(text, NOW),
             [w("5時間", 41, Some(1_798_358_340_000)), w("週", 13, Some(reset)), w("週(Fable)", 3, Some(reset)),]
         );
         // 形が変わった・読めない時刻は、0% や間違った時刻にしない
-        assert_eq!(claude_windows("Current week (all models): lots used", NOW), []);
+        assert_eq!(claude::windows("Current week (all models): lots used", NOW), []);
         for bad in [
             "resets Jan 1, 2027 at 2pm (Asia/Tokyo)",
             "resets soon (UTC)",
@@ -509,20 +332,20 @@ mod tests {
             "resets Foo 1 at 2pm (UTC)",
             "",
         ] {
-            assert_eq!(claude_windows(&format!("Current week: 5% used · {bad}"), NOW), [w("週", 5, None)], "{bad}");
+            assert_eq!(claude::windows(&format!("Current week: 5% used · {bad}"), NOW), [w("週", 5, None)], "{bad}");
         }
     }
 
     #[test]
     fn a_time_without_a_day_is_the_next_one() {
         let day = 24 * HOUR;
-        assert_eq!(utc_time("5:56am (UTC)", NOW), Some(NOW));
+        assert_eq!(claude::utc_time("5:56am (UTC)", NOW), Some(NOW));
         // 書かれるのは分までなので、秒の分だけ過ぎて見えるものは、翌日にしない
-        assert_eq!(utc_time("5:56am (UTC)", NOW + 20_000), Some(NOW));
-        assert_eq!(utc_time("5:46am (UTC)", NOW), Some(NOW - 600_000 + day));
-        assert_eq!(utc_time("12am (UTC)", NOW), Some(NOW - 356 * 60_000 + day));
+        assert_eq!(claude::utc_time("5:56am (UTC)", NOW + 20_000), Some(NOW));
+        assert_eq!(claude::utc_time("5:46am (UTC)", NOW), Some(NOW - 600_000 + day));
+        assert_eq!(claude::utc_time("12am (UTC)", NOW), Some(NOW - 356 * 60_000 + day));
         // 年が過ぎていれば来年
-        assert_eq!(utc_time("Dec 26 at 5:56am (UTC)", NOW), Some(NOW + 364 * day));
+        assert_eq!(claude::utc_time("Dec 26 at 5:56am (UTC)", NOW), Some(NOW + 364 * day));
     }
 
     #[test]
@@ -532,18 +355,18 @@ mod tests {
             "credits": { "balance": "62500.0" } });
         let extra = json!({ "limitId": "x", "limitName": "Spark", "primary": win(1, 1440), "secondary": null });
         let at = Some(1_798_866_766_000);
-        assert_eq!(codex_windows(&json!({ "rateLimits": main })), [w("週", 6, at), w("5時間", 20, at)]);
+        assert_eq!(codex::windows(&json!({ "rateLimits": main })), [w("週", 6, at), w("5時間", 20, at)]);
         assert_eq!(
-            codex_windows(&json!({ "rateLimits": main, "rateLimitsByLimitId": { "codex": main, "x": extra } })),
+            codex::windows(&json!({ "rateLimits": main, "rateLimitsByLimitId": { "codex": main, "x": extra } })),
             [w("週", 6, at), w("5時間", 20, at), w("1日(Spark)", 1, at)]
         );
-        assert_eq!(codex_windows(&json!({ "rateLimits": { "primary": { "usedPercent": "many" } } })), []);
-        assert_eq!(codex_windows(&Value::Null), []);
+        assert_eq!(codex::windows(&json!({ "rateLimits": { "primary": { "usedPercent": "many" } } })), []);
+        assert_eq!(codex::windows(&Value::Null), []);
     }
 
     fn line_with(at_ms: u64, r: &Value) -> Line {
         let windows = vec![w("週", 6, Some(9 * HOUR))];
-        Line { at_ms, agent: Agent::Codex, windows, why: None, banked: codex_banked(r), unread: Vec::new() }
+        Line { at_ms, agent: Agent::Codex, windows, why: None, banked: codex::banked(r), unread: Vec::new() }
     }
 
     #[test]
@@ -572,12 +395,12 @@ mod tests {
         let l = line_with(1, &none);
         assert!(serde_json::to_string(&l).unwrap().contains(r#""banked":{"count":0}"#));
         // 答えに無いのは、0 件とは違う。変われば、1時間たたなくても残す
-        assert_eq!(codex_banked(&json!({ "rateLimitResetCredits": null })), None);
+        assert_eq!(codex::banked(&json!({ "rateLimitResetCredits": null })), None);
         let mut u = Usage::default();
         assert!(u.take(line_with(0, &Value::Null)) && u.take(l) && !u.take(line_with(2, &none)));
         assert_eq!(u.all()[0].banked, Some(BankedResets::default()));
         // 中身の一覧が無くても、数は残す
-        let only = codex_banked(&json!({ "rateLimitResetCredits": { "availableCount": 2, "credits": null } }));
+        let only = codex::banked(&json!({ "rateLimitResetCredits": { "availableCount": 2, "credits": null } }));
         assert_eq!(only, Some(Banked { count: 2, credits: Vec::new() }));
     }
 
@@ -587,11 +410,11 @@ mod tests {
         let l = line_with(1, &json!({ "rateLimitResetCredits": { "credits": odd } }));
         let b = l.banked.unwrap();
         assert_eq!((b.count, Value::from(b.credits.clone())), (2, odd));
-        assert_eq!(b.view().expires_ms, [] as [u64; 0]);
+        assert_eq!(b.view(Agent::Codex).expires_ms, [] as [u64; 0]);
         // Claude の答えは、リセットのことを書いた、読めない行だけを残す
         let text = "Current week (all models): 13% used · resets Jan 1, 2027 at 2pm (UTC)\n\
             You have 2 banked resets\nLast 24h · 3287 requests\n";
-        assert_eq!(unread(text, NOW), ["You have 2 banked resets"]);
+        assert_eq!(claude::unread(text, NOW), ["You have 2 banked resets"]);
     }
 
     #[test]

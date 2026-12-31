@@ -471,7 +471,28 @@ pub(super) async fn asks(core: &Arc<Core>) -> Result<(Vec<crate::ask::Ask>, Vec<
     }
     // エージェントが聞いたものは、聞いた側が今要ると決めて出し、要らなくなれば取り下げる
     shown.extend(open_questions(core).await?.iter().map(|q| q.ask()));
-    Ok((shown, quiet))
+    Ok((named(core, shown).await?, quiet))
+}
+
+/// どのリポジトリの、何のチケットの話かを付ける
+async fn named(core: &Arc<Core>, asks: Vec<crate::ask::Ask>) -> Result<Vec<crate::ask::Ask>> {
+    let repos = with_tasks(core, |t| {
+        Ok(t.all().map(|t| (t.id.clone(), t.repo.clone())).collect::<std::collections::HashMap<_, _>>())
+    })
+    .await?;
+    super::tickets::with_tickets(core, move |tickets| {
+        Ok(asks
+            .into_iter()
+            .map(|mut a| {
+                let ticket = a.ticket.as_ref().and_then(|id| tickets.get(id).ok());
+                let repo = ticket.map(|t| t.repo.clone()).or_else(|| repos.get(a.task.as_ref()?).cloned());
+                a.repo = repo.and_then(|r| Some(Path::new(&r).file_name()?.to_str()?.to_string()));
+                a.about = ticket.map(|t| t.title.clone()).or(a.about);
+                a
+            })
+            .collect())
+    })
+    .await
 }
 
 /// 画面に流すタスク:開いているものと、終わったがセッションが一覧(`ids`)に残っているもの(古いものから)
@@ -587,7 +608,7 @@ async fn task_act_as(
         }
         // 枠を見る前に断る(残った変更が無い、などの関係の無いわけを返さないように)
         TaskAct::LeftRaise { ref ask, .. } if !ask.contains("/left-") && t.heard_on(ask).is_none() => bail!(
-            "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、リードか窓口が決めてよいか、もう人に出ている"
+            "{ask} は、人に上げるものでない。上げられるのは、止まったワークフロー(flow-)と、片付けで消える変更(left-)。ほかは、タスクリードかメインエージェントが決めてよいか、もう人に出ている"
         ),
         // 人に出すものは、先に、読んで分かる文を書いておく(書く口の無い前の版の CLI からは、本体の文で出す)
         TaskAct::LeftRaise { ref ask, can_word: true, .. } | TaskAct::FlowRaise { ref ask, can_word: true, .. }
@@ -704,7 +725,9 @@ async fn task_act_as(
         TaskAct::Words { ask, text } => {
             // 届ける先がいなければ、答えたのに何も起きないので、断る
             if contact(core, &t).await.is_none() {
-                bail!("いまは、リードも窓口も動いていないので、文を届けられない。選んで答えるか、窓口を立ててから送る");
+                bail!(
+                    "いまは、タスクリードもメインエージェントも動いていないので、文を届けられない。選んで答えるか、メインエージェントを立ててから送る"
+                );
             }
             let dir = PathBuf::from(&t.worktree);
             let head = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &["rev-parse", "HEAD"])).await?;
@@ -856,9 +879,9 @@ pub(super) async fn settle_tasks(core: &Arc<Core>, stale: Stale) {
         let id2 = id.clone();
         let done = with_tasks(core, move |t| match candidate {
             Some(l) if t.held(&l.id).is_empty() => t.join(&id2, &l.id, true).map(|_| ()),
-            _ if untouched => t.close(&id2, "リードを立てる途中で本体が止まった").map(|_| ()),
+            _ if untouched => t.close(&id2, "タスクリードを立てる途中で本体が止まった").map(|_| ()),
             _ => {
-                eprintln!("garenne: タスク {id2} のリードが見つからない。リードのいないまま開いておく");
+                eprintln!("garenne: タスク {id2} のタスクリードが見つからない。タスクリードのいないまま開いておく");
                 Ok(())
             }
         })
@@ -886,7 +909,7 @@ pub(super) async fn task_lead_of(
         None => holder_of(core, crate::session::Role::Desk)
             .await
             .map(Some)
-            .with_context(|| format!("タスク {} のリードが動いておらず、窓口も無い", task.id)),
+            .with_context(|| format!("タスク {} のタスクリードが動いておらず、メインエージェントも無い", task.id)),
     }
 }
 

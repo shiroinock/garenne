@@ -67,7 +67,8 @@ final class Quote {
                 // 貼っているあいだに、ほかの質問に移っていれば、キーは動かさない
                 let done = await put(m, files, now, v)
                 guard state.isOpen, state.picked == at, state.partner?.id == to.id else { return }
-                if done { state.toTerminal() } else if !state.typing, state.narrow || !state.writing { state.toQuestion(keepTalking: true) }
+                // 貼っているあいだに人がターミナルを閉じたら、開き直さない
+                if done { if state.talking { state.toTerminal() } } else if !state.typing, state.narrow || !state.writing { state.toQuestion(keepTalking: true) }
             }
             return
         }
@@ -302,7 +303,8 @@ final class Quote {
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
     /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、ほかの画面の選択は外れるので、先に読んでおく
     private var held: (text: String, kind: String)?
-    func hold() { held = source(window?.firstResponder) }
+    /// `keeping`:重ねたものから別の重ねたものへ直に移った。選択はもう外れているので、前に読んだものを残す
+    func hold(keeping: Bool) { held = source(window?.firstResponder) ?? (keeping ? held : nil) }
     func release() { held = nil }
     #if DEBUG
     /// 試しが見る、いま引用に使う文

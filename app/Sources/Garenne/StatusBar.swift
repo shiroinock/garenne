@@ -1,5 +1,6 @@
 import Charts
 import SwiftUI
+import UsageBar
 #if DEBUG
 import Vision
 #endif
@@ -21,7 +22,7 @@ struct StatusBar: View {
         // 時刻のもの(戻るまで・古さ)を、数字が届かなくても直す
         TimelineView(.periodic(from: .now, by: 30)) { now in
             HStack(spacing: 14) {
-                ForEach(model.usage, id: \.agent) { UsageMeter(usage: $0, paces: model.paces, now: now.date) }
+                UsageMeters(all: model.usage, paces: model.paces, now: now.date)
                 Spacer(minLength: 0)
                 DeskBadge(now: now.date)
                 QueueBadge(model: model)
@@ -59,55 +60,28 @@ extension UsageWindow {
 extension AgentUsage {
     var name: String { agent == .claude ? "Claude" : "Codex" }
 
-    /// バーに並べる利用枠。リセットされたはずのものは除く。`keep` を渡すと、使用率の高いものからその数だけを、元の順で残す
-    func live(_ now: Date, keep: Int? = nil) -> [UsageWindow] {
-        let all = windows.filter { !$0.isOver(now) }
-        guard let keep, keep < all.count else { return all }
-        let top = all.indices.sorted { (all[$0].used, $1) > (all[$1].used, $0) }.prefix(keep)
-        return top.sorted().map { all[$0] }
-    }
+    /// バーに並べる利用枠。リセットされたはずのものは除く
+    func live(_ now: Date) -> [UsageWindow] { windows.filter { !$0.isOver(now) } }
 
-    /// バーに出す利用枠の名前。モデル別のもの(「週(Fable)」)は、モデルの名前だけにする。同じ名前が2つになるなら、短くしない
-    func short(_ w: UsageWindow) -> String {
-        func cut(_ s: String) -> String {
-            guard let from = s.firstIndex(of: "("), s.hasSuffix(")") else { return s }
-            let inner = s[s.index(after: from)...].dropLast()
-            return inner.isEmpty ? s : String(inner)
-        }
-        let name = cut(w.name)
-        return windows.count { cut($0.name) == name } > 1 ? w.name : name
-    }
+    /// 名前と使用率だけにしたもの(並べ方は UsageBar が決める)
+    func slots(_ now: Date) -> [Slot] { live(now).map { Slot(name: $0.name, used: Int($0.used)) } }
 
     /// リセットの前に、この利用枠を使い切りそうか(もう使い切ったものも)。見込みがあるのは、週の利用枠だけ
     func over(_ w: UsageWindow, _ paces: [UsagePace], _ now: Date) -> Bool { pace(w, paces, now)?.over == true }
 
     /// バーに出すものを、読み上げる文にしたもの(画面には出さない注意の文も入れる)
     func spoken(_ paces: [UsagePace], _ now: Date) -> String {
-        let all = live(now).map { w in
-            "\(short(w)) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
+        let all = zip(live(now), UsageBar.names(slots(now))).map { w, name in
+            "\(name) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
         }
-        return all.isEmpty ? "不明" : all.joined(separator: "、") + (stockText(now).map { "、\($0)" } ?? "") + (old(now).map { "、\($0)の数字" } ?? "")
+        return all.isEmpty ? "不明" : all.joined(separator: "、") + (stock?.text(now).map { "、\($0)" } ?? "") + (old(now).map { "、\($0)の数字" } ?? "")
     }
 
     /// ためてあるリセット(使うと 0% に戻る)。無ければ nil
-    var stock: BankedResets? { banked.flatMap { $0.count > 0 ? $0 : nil } }
-
-    /// 期限の近い(48時間より短い)リセットがあるか。サーバーの `usage.rs` の `EXPIRES_SOON` と同じ
-    func expiring(_ now: Date) -> Bool {
-        stock?.expiresMs?.contains { let left = Double($0) / 1000 - now.timeIntervalSince1970; return left > 0 && left <= 48 * 3600 } ?? false
-    }
-
-    /// 「リセット 2 回分(1/7 まで)」。期限が1つでも分かれば、いちばん早いものを書く
-    func stockText(_ now: Date) -> String? {
-        guard let stock else { return nil }
-        let first = stock.expiresMs?.first.map { ms in
-            let f = DateFormatter()
-            f.locale = Locale(identifier: "ja_JP")
-            // 期限の近いものは、時刻まで書く
-            f.dateFormat = expiring(now) ? "M/d(E) H:mm" : "M/d"
-            return "(\(stock.count > 1 && (stock.expiresMs?.count ?? 0) > 1 ? "早いものは " : "")\(f.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))) まで)"
+    var stock: Stock? {
+        banked.flatMap { b in
+            b.count == 0 ? nil : Stock(count: Int(b.count), expires: (b.expiresMs ?? []).map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
-        return "リセット \(stock.count) 回分" + (first ?? "")
     }
 
     /// いつ取った数字か(ポップオーバーに出す)
@@ -123,55 +97,105 @@ extension AgentUsage {
     }
 }
 
-/// 1つのエージェントの、利用枠の全部。クリックすると、リセットの時刻などの詳細を出す
-private struct UsageMeter: View {
-    let usage: AgentUsage
+/// 全部のエージェントの利用枠。ウィンドウが狭ければ、バー全体で使用率の低いものから省く
+private struct UsageMeters: View {
+    let all: [AgentUsage]
     let paces: [UsagePace]
     let now: Date
-    @State private var open = false
+    /// 詳細を開いているエージェント
+    @State private var open: Agent?
+    /// 各エージェントのボタンの位置(詳細を出す所)
+    @State private var places: [Agent: CGRect] = [:]
+    private static let space = "usage-meters"
 
     var body: some View {
-        let said = usage.spoken(paces, now), count = usage.live(now).count
-        Button { open.toggle() } label: {
-            // ウィンドウが狭ければ、使用率の低い利用枠から省く
-            ViewThatFits(in: .horizontal) {
-                ForEach(Array((0..<max(count, 1)).reversed()), id: \.self) { row(usage.live(now, keep: $0 + 1)) }
-                // それでも入らなければ、ゲージを省いて、名前の途中で切る(ウィンドウより広がって、ペインを動かさないように)
-                row(usage.live(now, keep: 1), narrow: true)
-            }
-            .contentShape(Rectangle())
+        let slots = all.map { $0.slots(now) }, spare = UsageBar.spare(slots)
+        ViewThatFits(in: .horizontal) {
+            ForEach(0...spare, id: \.self) { row(UsageBar.kept(slots, drop: $0)) }
+            // それでも入らなければ、ゲージを省く
+            row(UsageBar.kept(slots, drop: spare), narrow: true)
+            // 省いたものの警告も省き、名前の途中で切る(ウィンドウより広がって、ペインを動かさないように)
+            row(UsageBar.kept(slots, drop: spare), narrow: true, cut: true)
         }
-        .buttonStyle(.plain)
-        .help("\(usage.name) \(said)\nクリックすると、リセットの時刻と、いつ取った数字かを出す")
-        .accessibilityLabel("\(usage.name) の使用量")
-        .accessibilityValue(said)
-        .popover(isPresented: $open, arrowEdge: .top) { UsageDetail(usage: usage, paces: paces, now: now) }
-    }
-
-    private func row(_ windows: [UsageWindow], narrow: Bool = false) -> some View {
-        HStack(spacing: 12) {
-            Text(usage.name).fontWeight(.medium)
-            ForEach(windows, id: \.name) { w in
-                HStack(spacing: 4) {
-                    Text(usage.short(w)).foregroundStyle(.secondary)
-                    if !narrow { SlimGauge(window: w) }
-                    // 名前を切っても、使用率は残す
-                    Text("\(w.used)%").monospacedDigit().fixedSize()
-                        .foregroundStyle(w.used >= 75 ? AnyShapeStyle(w.tint) : AnyShapeStyle(.primary))
-                    if usage.over(w, paces, now) { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+        // 詳細は、ボタンでなくここに付ける。省く数が変わると ViewThatFits がボタンを作り直し、ボタンに付けた詳細は閉じてしまう
+        .background {
+            ForEach(all, id: \.agent) { usage in
+                Color.clear.popover(isPresented: Binding(
+                    get: { open == usage.agent },
+                    set: { open = $0 ? usage.agent : open == usage.agent ? nil : open }
+                ), attachmentAnchor: .rect(.rect(places[usage.agent] ?? .zero)), arrowEdge: .top) {
+                    UsageDetail(usage: usage, paces: paces, now: now)
                 }
             }
-            if windows.isEmpty { Text("不明").foregroundStyle(.secondary) }
+        }
+        .coordinateSpace(.named(Self.space))
+    }
+
+    private func row(_ kept: [[Int]], narrow: Bool = false, cut: Bool = false) -> some View {
+        HStack(spacing: 14) {
+            ForEach(Array(zip(all, kept)), id: \.0.agent) { usage, kept in
+                UsageMeter(usage: usage, kept: kept, paces: paces, now: now, narrow: narrow, cut: cut) { open = open == usage.agent ? nil : usage.agent }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named(Self.space)) }) { places[usage.agent] = $0 }
+            }
+        }
+    }
+}
+
+/// 1つのエージェントの利用枠。クリックすると、リセットの時刻などの詳細を出す
+private struct UsageMeter: View {
+    let usage: AgentUsage
+    /// 出す利用枠の番号
+    let kept: [Int]
+    let paces: [UsagePace]
+    let now: Date
+    /// ゲージを出さない
+    let narrow: Bool
+    /// 省いたものの警告も出さず、名前を途中で切ってよい
+    let cut: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        let said = usage.spoken(paces, now)
+        Button(action: toggle) { row.contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .help("\(usage.name) \(said)\nクリックすると、リセットの時刻と、いつ取った数字かを出す")
+            .accessibilityLabel("\(usage.name) の使用量")
+            .accessibilityValue(said)
+    }
+
+    private var warning: some View { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+
+    private var row: some View {
+        let live = usage.live(now), names = UsageBar.names(usage.slots(now)), over = live.map { usage.over($0, paces, now) }
+        return HStack(spacing: narrow ? 6 : 12) {
+            Text(usage.name).fontWeight(.medium)
+            ForEach(UsageBar.cells(kept: kept, over: over, warnings: !cut), id: \.self) { cell in
+                HStack(spacing: 4) {
+                    switch cell {
+                    case .full(let i):
+                        Text(names[i]).foregroundStyle(.secondary)
+                        if !narrow { SlimGauge(window: live[i]) }
+                        // 名前を切っても、使用率は残す
+                        Text("\(live[i].used)%").monospacedDigit().fixedSize()
+                            .foregroundStyle(live[i].used >= 75 ? AnyShapeStyle(live[i].tint) : AnyShapeStyle(.primary))
+                        if over[i] { warning }
+                    case .warning(let i):
+                        Text(names[i]).foregroundStyle(.secondary)
+                        warning
+                    }
+                }
+            }
+            if live.isEmpty { Text("不明").foregroundStyle(.secondary) }
             // ためてあるリセットは、あるときだけ。期限が近ければオレンジ
             if !narrow, let stock = usage.stock {
                 HStack(spacing: 2) {
                     Image(systemName: "arrow.counterclockwise")
                     Text("\(stock.count)").monospacedDigit()
                 }
-                .font(.caption).foregroundStyle(usage.expiring(now) ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .font(.caption).foregroundStyle(stock.expiring(now) ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
             }
         }
-        .lineLimit(1).fixedSize(horizontal: !narrow, vertical: true)
+        .lineLimit(1).fixedSize(horizontal: !cut, vertical: true)
         // 古い数字か、いま取れないときは、全体を薄くする(理由はポップオーバー)
         .opacity(usage.old(now) == nil ? 1 : 0.5)
     }
@@ -240,9 +264,9 @@ private struct UsageDetail: View {
                     }
                 }
             }
-            if let text = usage.stockText(now) {
+            if let stock = usage.stock, let text = stock.text(now) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(text, systemImage: "arrow.counterclockwise").foregroundStyle(usage.expiring(now) ? .orange : .primary)
+                    Label(text, systemImage: "arrow.counterclockwise").foregroundStyle(stock.expiring(now) ? .orange : .primary)
                     Text("使うと、使用率が 0% に戻る。使うときは、\(usage.name) のアプリの設定(Usage & billing)で操作する").font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -270,25 +294,12 @@ extension UsagePace {
     var over: Bool { outMeanMs != nil || outRecentMs != nil }
 
     /// ためてあるリセットを使った場合の見込み。使い切る速さのうち、1つでも足りなくなるなら、その時刻を書く
-    var withStock: String {
-        Self.span([outMeanMs == nil ? nil : bankedMeanMs, outRecentMs == nil ? nil : bankedRecentMs])
-            .map { "リセットを使うと、\($0)まで使える" } ?? "リセットを使えば、使い切らない"
-    }
+    var withStock: String { Times.withStock([outMeanMs == nil ? nil : date(bankedMeanMs), outRecentMs == nil ? nil : date(bankedRecentMs)]) }
 
-    /// 使い切りそうな時刻。2つの速さで違えば「2/5(金) 13時ごろ〜2/6(土) 2時ごろ」
-    var out: String? { Self.span([outMeanMs, outRecentMs]) }
+    /// 使い切りそうな時刻
+    var out: String? { Times.span([date(outMeanMs), date(outRecentMs)]) }
 
-    private static func span(_ times: [UInt64?]) -> String? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ja_JP")
-        f.dateFormat = "M/d(E) H時ごろ"
-        let at = times.compactMap { $0 }.sorted().map { Date(timeIntervalSince1970: Double($0) / 1000) }
-        guard let first = at.first, let last = at.last else { return nil }
-        let from = f.string(from: first)
-        if from == f.string(from: last) { return from }
-        if Calendar.current.isDate(first, inSameDayAs: last) { f.dateFormat = "H時ごろ" }
-        return "\(from)〜\(f.string(from: last))"
-    }
+    private func date(_ ms: UInt64?) -> Date? { ms.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 }
 
 extension AgentUsage {
@@ -499,11 +510,6 @@ extension SelfTest {
             return r.representation(using: .png, properties: [:])
         }
         /// リセットを使えば足りるもの
-        func b0(_ p: UsagePace) -> UsagePace {
-            var p = p
-            (p.bankedMeanMs, p.bankedRecentMs) = (nil, nil)
-            return p
-        }
         var heights: [CGFloat] = []
         log("SELFTEST start")
         step(1.5) { bar.set(true, forKey: StatusBarState.key); size(1200); SelfTest.front(main()) }
@@ -519,25 +525,17 @@ extension SelfTest {
         }
         step(5.2) { SelfTest.front(main()) }
         step(5.4) {
-            // バーに並べるもの(名前は、チケット tk-ihkh29 のもの)
+            // 並べる順と名前は、UsageBarTests で確かめる
             func check(_ name: String, _ ok: Bool) { log("SELFTEST \(ok ? "ok" : "BAD") \(name)") }
             let now = Date()
             let u = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -40)
-            check("the_bar_lists_every_live_window", u.live(now).map(u.short) == ["5時間", "週", "Fable"])
             let done = usage(.claude, [("5時間", 92, -5), ("週", 63, 5000)], at: -1)
             check("a_reset_window_is_left_out", done.live(now).map(\.name) == ["週"])
-            check("a_narrow_bar_drops_the_least_used_first", u.live(now, keep: 2).map(\.name) == ["5時間", "週"] && u.live(now, keep: 1).map(\.name) == ["週"])
-            let same = usage(.claude, [("5時間(Fable)", 1, 80), ("週(Fable)", 3, 5000)], at: -1)
-            check("same_short_names_are_kept_apart", same.live(now).map(same.short) == ["5時間(Fable)", "週(Fable)"])
             var rich = usage(.codex, [("週", 80, 3 * 1440)], at: -1)
             rich.banked = BankedResets(count: 2, expiresMs: [ms(1440), ms(20 * 1440)])
             var out = week(.codex, used: 80, past: 4.0 / 7, mean: 140, recent: 140, out: [1440, 1440])
             (out.bankedMeanMs, out.bankedRecentMs) = (ms(11 * 1440), ms(11 * 1440))
-            var none = rich
-            none.banked = BankedResets(count: 0)
-            check("banked-text", rich.stockText(now)?.hasPrefix("リセット 2 回分(早いものは ") == true && rich.expiring(now) && none.stockText(now) == nil)
-            check("banked-pace", out.withStock.hasPrefix("リセットを使うと、") && b0(out).withStock == "リセットを使えば、使い切らない")
-            for (name, v) in [("16-banked", picture(UsageDetail(usage: rich, paces: [out], now: now))), ("17-banked-bar", picture(UsageMeter(usage: rich, paces: [out], now: now).padding(12)))] {
+            for (name, v) in [("16-banked", picture(UsageDetail(usage: rich, paces: [out], now: now))), ("17-banked-bar", picture(UsageMeters(all: [rich], paces: [out], now: now).padding(12)))] {
                 try? v?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
             }
             // 描いた画像から文字を読んで確かめる
@@ -549,10 +547,13 @@ extension SelfTest {
                 try? VNImageRequestHandler(cgImage: image).perform([ask])
                 return (ask.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
             }
-            let bar = words(UsageMeter(usage: u, paces: [over], now: now).padding(12)), more = words(UsageDetail(usage: u, paces: [over], now: now))
-            log("SELFTEST read \(bar.debugDescription) / \(more.debugDescription)")
-            check("the_bar_has_no_reset_time_or_age_text", bar.contains("63%") && bar.contains("Fable") && !["リセット", "分前", "気味", ":"].contains { bar.contains($0) })
-            check("the_popover_still_shows_reset_and_fetch_time", more.contains("リセット") && more.contains("取った"))
+            // 新しい数字でないと、使い切りそうな見込みが使われない
+            let fresh = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1)
+            check("the_week_is_running_out", fresh.over(fresh.windows[1], [over], now))
+            let bar = [u, fresh].map { words(UsageMeters(all: [$0], paces: [over], now: now).padding(12)) }, more = words(UsageDetail(usage: u, paces: [over], now: now))
+            log("SELFTEST read \(bar) / \(more.debugDescription)")
+            check("the_bar_has_no_reset_time_or_age_text", bar.allSatisfy { b in b.contains("63%") && b.contains("Fable") && !["リセット", "分前", "気味", ":"].contains { b.contains($0) } })
+            check("the_popover_still_shows_reset_and_fetch_time", ["にリセット", "に取った"].allSatisfy { more.range(of: "\\d:\\d\\d\\s*\($0)", options: .regularExpression) != nil })
         }
         step(5.6) { log("SELFTEST key \(main()?.isKeyWindow ?? false)"); shot("1-tight", main()) }
         step(6) { size(700) }
@@ -582,8 +583,8 @@ extension SelfTest {
             if heights[1] <= heights[0] || heights[2] != heights[0] { log("SELFTEST BAD heights") }
             model.usage = [usage(.claude, [("5時間", 92, 80), ("週", 60, 5000), ("週(Fable)", 12, -5)], at: -40, why: "claude が時間内(30 秒)に答えない")]
         }
-        step(11) {
-            // Claude のメーターを、本物のクリックで押す
+        // Claude のメーターを、本物のクリックで押す
+        func click() {
             guard let w = main() else { return }
             let at = NSPoint(x: 40, y: 4 + StatusBarState.height / 2)
             for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -592,7 +593,9 @@ extension SelfTest {
                     .map { NSApp.postEvent($0, atStart: false) }
             }
         }
-        step(12) { shot("6-detail", NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") }) }
+        func popover() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") } }
+        step(11) { click() }
+        step(12) { shot("6-detail", popover()) }
         // ペース:余り気味・使いすぎ気味・始まったばかり
         func detail(_ u: AgentUsage, _ p: UsagePace) -> Data? { picture(UsageDetail(usage: u, paces: [p], now: Date())) }
         step(12.8) {
@@ -621,8 +624,36 @@ extension SelfTest {
             (model.usage, model.paces) = ([calm, usage(.codex, [("5時間", 70, 80), ("週", 66, 0.56 * 10080)], at: -1)],
                                          [a, b, UsagePace(agent: .codex, name: "5時間", startMs: ms(-220))])
         }
-        step(13.4) { shot("7-pace", main()) }
-        step(13.8) {
+        step(13.4) { shot("7-pace", main()); size(500) }
+        // 省いた利用枠の警告は残る
+        step(13.7) { shot("7b-pace-narrow", main()); size(420) }
+        step(13.95) { shot("7c-pace-narrowest", main()) }
+        // 詳細を開いたまま、省く利用枠の数が変わる
+        func stays(_ name: String, _ want: Bool) {
+            log("SELFTEST \((popover() != nil) == want ? "ok" : "BAD") \(name)")
+            // 詳細は、押したメーターのすぐ上に出る
+            guard want, let p = popover()?.frame, let w = main()?.frame else { return }
+            log("SELFTEST detail x=\(p.midX - w.minX) y=\(p.minY - w.minY)")
+            if !(18...400).contains(p.midX - w.minX) || !(0...40).contains(p.minY - w.minY) { log("SELFTEST BAD \(name) の位置") }
+        }
+        step(14) {
+            size(900)
+            model.queue = QueueCount(running: 0, waiting: 0)
+            model.usage = [usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1), usage(.codex, [("5時間", 50, 80), ("週", 18, 4000)], at: -1)]
+        }
+        step(15) { stays("detail-open", true); size(520) }
+        // いちばん狭い幅で、三角のアイコンと重い処理の数が両方出ても、名前が欠けない
+        step(15.5) {
+            size(420)
+            model.paces = [week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])]
+            model.queue = QueueCount(running: 1, waiting: 3)
+        }
+        step(16) { stays("detail-stays-open-when-narrowed", true); shot("16-detail-narrow", main()); size(700); model.queue = QueueCount(running: 0, waiting: 0) }
+        step(17) { stays("detail-stays-open-when-widened", true); model.queue = QueueCount(running: 1, waiting: 3) }
+        step(18) { stays("detail-stays-open-with-queue", true); click() }
+        step(19) { stays("detail-closes-on-second-click", false); click() }
+        step(20) { stays("detail-opens-again", true); click() }
+        step(21) {
             bar.set(kept, forKey: StatusBarState.key)
             log("SELFTEST done")
         }

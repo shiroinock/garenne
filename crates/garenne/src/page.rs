@@ -99,6 +99,9 @@ pub struct RunView {
     /// だれが(エージェント・モデル・重さ)、どうして選ばれて進めたか。人に見せる文(記録が無ければ無し。版 29 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked: Option<String>,
+    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_text: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
@@ -184,7 +187,7 @@ fn run(r: &StepRun, name: &str) -> RunView {
     };
     RunView {
         n: r.n,
-        name: format!("{name}{}", r.on_ci_mark()),
+        name: name.into(),
         result: r.result,
         started_ms: r.started_ms,
         ended_ms: r.ended_ms,
@@ -195,6 +198,7 @@ fn run(r: &StepRun, name: &str) -> RunView {
         output: r.output.clone(),
         ticket: None,
         picked: r.made.as_ref().map(crate::pick::Made::text),
+        result_text: r.on_ci_text().map(Into::into),
     }
 }
 

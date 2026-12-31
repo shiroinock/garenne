@@ -159,6 +159,11 @@ fn local(ms: u64) -> Option<libc::tm> {
     (!unsafe { libc::localtime_r(&secs, &mut t) }.is_null()).then_some(t)
 }
 
+/// 人に見せる時刻(この Mac の、月/日 時:分)
+pub(crate) fn clock(ms: u64) -> String {
+    local(ms).map_or_else(|| "-".into(), |t| format!("{}/{} {:02}:{:02}", t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min))
+}
+
 /// 人の書いた、これからの時刻:`18:00`(次に来る 18 時)か `2027-01-02 09:00`。読めないか、もう過ぎていれば None
 pub(crate) fn parse_time(s: &str, now: u64) -> Option<u64> {
     let (day, clock) = s.trim().split_once(' ').map_or((None, s.trim()), |(d, c)| (Some(d), c.trim()));

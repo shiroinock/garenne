@@ -143,7 +143,7 @@ pub enum Kind {
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Leads => "リードの上限",
+            Kind::Leads => "タスクリードの上限",
             Kind::Memory => "メモリ",
             Kind::Cpu => "CPU",
             Kind::Queue => "重い処理の列",
@@ -186,7 +186,7 @@ impl Look {
     /// 見た数字(1行)
     pub fn text(&self) -> String {
         let n = &self.numbers;
-        let mut v = vec![format!("作業中のリード {} 人・待っているだけ {} 人", n.busy, n.idle)];
+        let mut v = vec![format!("作業中のタスクリード {} 人・待っているだけ {} 人", n.busy, n.idle)];
         match &n.mac {
             Some(m) => v.push(format!(
                 "負荷 {:.1}/{} コア、空きメモリ {}%・圧力は{}・スワップ {:.1}GB",
@@ -203,7 +203,7 @@ impl Look {
             let five = n.five_hours.map_or("分からない".into(), |f| format!("{f}%"));
             v.push(format!("{} の週の枠 {w}%・5時間の枠 {five}", a.name()));
         }
-        v.push(format!("人の答え待ち {} 件・手の空いたリードの開いた PR {} 件", n.asks, n.prs));
+        v.push(format!("人の答え待ち {} 件・手の空いたタスクリードの開いた PR {} 件", n.asks, n.prs));
         v.join("、")
     }
 }
@@ -258,7 +258,7 @@ pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
         }
     };
     let max = s.max_leads;
-    lack(n.busy >= max, Kind::Leads, format!("作業中のリードが {} 人いて、上限({max} 人)に達している", n.busy));
+    lack(n.busy >= max, Kind::Leads, format!("作業中のタスクリードが {} 人いて、上限({max} 人)に達している", n.busy));
     let text = format!("重い処理が {} つ待っている({} つまでで始める)", n.heavy_waiting, l.waiting);
     lack(n.heavy_waiting > l.waiting, Kind::Queue, text);
     for (name, used) in [("週", n.week), (FIVE_HOURS, n.five_hours)] {
@@ -267,7 +267,7 @@ pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
         lack(used > l.used, Kind::Usage, format!("{agent} の{name}の枠を {used}% 使った({}% までで始める)", l.used));
     }
     lack(n.asks > l.asks, Kind::People, format!("人の答えを待つ質問が {} 件({} 件までで始める)", n.asks, l.asks));
-    let text = format!("手の空いたリードの開いた PR が {} 件({} 件までで始める)", n.prs, l.prs);
+    let text = format!("手の空いたタスクリードの開いた PR が {} 件({} 件までで始める)", n.prs, l.prs);
     lack(n.prs > l.prs, Kind::People, text);
     let gap = l.gap_minutes * 60_000;
     let text = format!("前に始めてから {} 分たっていない", l.gap_minutes);

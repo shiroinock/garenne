@@ -41,7 +41,7 @@ else:
 print(f"""
 ## 入れ方
 
-Apple シリコンの Mac(macOS 26 から)だけで動く。`git` と `gh` が要る。
+Apple シリコンの Mac(macOS 26 以降)で動きます。`git` と `gh` が必要です。
 
 ```sh
 gh release download build-{name.split('-')[1]} --repo shiroinock/garenne --pattern '{name}' &&
@@ -51,10 +51,15 @@ gh attestation verify {name} --repo shiroinock/garenne \\
 tar -xzf {name}
 ```
 
-2行めと3行めは、この版が、main に入っている commit から、GitHub の Mac で組み立てられたことを確かめる。通らなければ、広げない。
-できた `garenne-{name.split('-')[1]}` フォルダの `Garenne.app` を開く。同じフォルダの `core` と離さない。置き場所はホームの下(`~/Applications` など)にする(`/Applications` では、動いている前の版の本体から切り替わらない)。前の版のフォルダは、その版で開いたシェルとセッションが全部終わるまで消さない(中のファイルを使い続けている)。
+2行目と3行目のコマンドは、ダウンロードしたファイルが、main のコミットから GitHub の Mac でビルドされたものかを確かめます。どちらかが失敗したら、ファイルを展開しないでください。
 
-Apple の開発者の署名はまだ付いていない。ブラウザで落とすと、macOS が開くのを止めるので、上のように `gh` で落とす。
+展開してできた `garenne-{name.split('-')[1]}` フォルダの中の `Garenne.app` を開きます。
 
-使っている部品のライセンスは、`core/share/garenne/third-party-licenses.txt` にある。""")
+- `Garenne.app` と、同じフォルダにある `core` フォルダは、一緒に置いてください。`Garenne.app` は、`core` の中のコマンドを使います。
+- フォルダは、ホームフォルダの下(`~/Applications` など)に置いてください。`/Applications` に置くと、動いている前のバージョンから切り替わりません。
+- 前のバージョンのフォルダは、そのバージョンで開いたシェルとセッションを全部終えるまで、消さないでください。中のファイルを使い続けています。
+
+Apple の開発者の署名は、まだ付けていません。ブラウザでダウンロードすると、macOS がアプリを開くのを止めます。上のコマンドのように、`gh` でダウンロードしてください。
+
+同梱しているライブラリのライセンスは、`core/share/garenne/third-party-licenses.txt` にあります。""")
 PY

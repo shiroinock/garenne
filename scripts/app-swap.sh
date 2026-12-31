@@ -11,13 +11,17 @@
 #     --no-open          アプリを開かない
 #   app-swap.sh check <新しい版の garenne> <アプリ>     入れ替える前に、いまの版に戻せるかを言う(0 戻せる、3 分からない、4 失うものがある)
 #   app-swap.sh install <新しいアプリ> <置く場所>       いまのアプリを残してから、置く(新しいアプリは、もう版のフォルダにあるものでもよい)
+#   app-swap.sh install-release <展開したフォルダ> <置く場所>   GitHub のリリース(Garenne.app と core)を、版のフォルダに入れてから、置く
+#                        (出所は確かめない。確かめてから呼ぶのは scripts/app-release.sh)
 #
 # 動いているエージェントは、持ち手の中で動き続ける(持ち手は替えない)。画面は閉じて開き直し、本体は立て直す。
 set -euo pipefail
 caller_path="$PATH"
 PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
-data="${GARENNE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/garenne}"
+# 本体(crates/garenne の data_dir)と同じに、絶対でない XDG_DATA_HOME は使わず、絶対でない GARENNE_DATA_DIR は、いまのフォルダから読む
+case "${XDG_DATA_HOME:-}" in /*) data="$XDG_DATA_HOME/garenne" ;; *) data="$HOME/.local/share/garenne" ;; esac
+case "${GARENNE_DATA_DIR:-}" in "") ;; /*) data="$GARENNE_DATA_DIR" ;; *) data="$PWD/$GARENNE_DATA_DIR" ;; esac
 apps="$data/apps"
 screen="${XDG_STATE_HOME:-$HOME/.local/state}/garenne/screen"
 layout="$screen/layout.json"
@@ -40,10 +44,15 @@ key_of() {
   echo "$build-$sum"
 }
 
-# そのアプリの本体。Info.plist に無ければ(リリースで配るもの)、自分の版のフォルダの core
+# そのアプリの本体。Info.plist に無ければ(リリースで配るもの)、アプリと同じ順に、隣の core(版が同じときだけ)か、自分の版のフォルダの core
 core_of() {
-  local key
+  local key beside
   plist "$1" GarenneGARENNE_BIN && return
+  beside="$(dirname "$1")/core"
+  if [ -d "$1" ] && [ -f "$beside/share/garenne/build" ] && [ "$(cat "$beside/share/garenne/build")" = "$(plist "$1" CFBundleVersion)" ]; then
+    echo "$beside/bin/garenne"
+    return
+  fi
   [ -d "$1" ] && key="$(key_of "$1")" && echo "$apps/$key/core/bin/garenne"
 }
 
@@ -61,8 +70,10 @@ note() {
 }
 
 # 終わるとき:作りかけを片付け、アプリを閉じたまま途中で止まったなら、開き直す
-closed="" env_file=""
+closed="" env_file="" fresh=""
 finish() {
+  # 入れるのをやめた版を、残してある版に数えさせない
+  if [ -n "$fresh" ] && [ "$(key_of "$app" || true)" != "$(basename "$fresh")" ]; then rm -rf "${fresh:?}"; fi
   # 環境には鍵が入っていることがあるので、残さない
   [ -z "$env_file" ] || rm -f "$env_file"
   if [ -n "$app" ]; then
@@ -184,6 +195,20 @@ save() {
         return 1
       fi
       ;;
+    # 展開したまま、隣の core で使っていたリリース。隣は次の版で替わりうるので、本体も版のフォルダに残す
+    "$(dirname "$app")/core/bin/garenne")
+      if [ ! -e "$dir/core" ]; then
+        rm -rf "$tmp"
+        mkdir -p "$tmp"
+        if ! cp -R "$(dirname "$app")/core" "$tmp/core" || ! mv "$tmp/core" "$dir/core"; then
+          rm -rf "$tmp"
+          # 本体の無い写しは残さない
+          [ -z "$new" ] || rm -rf "$dir"
+          return 1
+        fi
+        rm -rf "$tmp"
+      fi
+      ;;
   esac
 }
 
@@ -203,12 +228,15 @@ keep_layout() { [ ! -d "$apps/$1" ] || cp "$layout" "$apps/$1/layout.json" 2>/de
 
 # 使ったのが古いものから消し、`keep` 個だけ残す。$1 は、いま置いてある版(数えず、消さない)
 prune() {
-  local n=0 k running
+  local n=0 k p running placed=" "
+  # ほかの場所に置いてあるアプリの版も、消さない(リリースの本体は、版のフォルダにしか無い)
+  while IFS= read -r p; do [ ! -d "$p" ] || placed+="$(key_of "$p" || true) "; done < <(cat "$apps/places" 2>/dev/null)
   # 見られなければ、消さない
   # (2つを一緒に頼むと、実行ファイルの場所が 16 文字で切られるので、別に頼む)
   running="$(ps -axww -o comm= && ps -axww -o command=)" && [ -n "$running" ] || return 0
   for k in $(kept); do
     [ "$k" != "$1" ] || continue
+    case "$placed" in *" $k "*) continue ;; esac
     # 本体が無くなった版には戻せないので、数えずに片付ける
     if [ ! -x "$(core_of "$apps/$k/Garenne.app" || true)" ]; then
       in_use "$k" || rm -rf "${apps:?}/$k"
@@ -232,6 +260,7 @@ place() {
   local tmp="$1.tmp.$$" old="$1.old.$$"
   if [ -e "$1" ]; then mv "$1" "$old" || { rm -rf "$tmp"; die "置いてあるアプリを動かせない: $1"; }; fi
   mv "$tmp" "$1" || { [ ! -e "$old" ] || mv "$old" "$1"; die "置けない: $1"; }
+  grep -qxF -- "$1" "$apps/places" 2>/dev/null || printf '%s\n' "$1" >> "$apps/places"
   if [ -n "${2:-}" ] && [ -e "$old" ]; then
     rm -rf "$apps/unsaved.app"
     if mv "$old" "$apps/unsaved.app"; then
@@ -340,6 +369,7 @@ login_env() {
     esac
   done < "$out"
   rm -f "$out"
+  [ "${1:-}" != as-finder ] || return 0
   # 置き場とソケットは、この台本が見ているものにそろえる(ふつうは、どれも無い)
   for v in XDG_DATA_HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR GARENNE_DATA_DIR GARENNE_CORE_SOCK GARENNE_SCREEN_SOCK \
     GARENNE_PTY_SOCK GARENNE_USAGE_POLL_MS GARENNE_NAMES_POLL_MS GARENNE_WINDOWS_POLL_MS GARENNE_REVERTS_POLL_MS GARENNE_PHONE_PORT; do
@@ -368,9 +398,63 @@ place_for_app() {
   if [ -e "$1" ] && [ ! -d "$1/Contents" ]; then die "そこにあるのは、アプリでない: $1"; fi
 }
 
-install_app() {
+# 展開したリリース $1 を、版のフォルダに入れる。できた写しの場所を released に置く。同じものがもうあれば、触らない(動いている本体が
+# 使っているかもしれない)
+released=""
+keep_release() {
+  local from="$1/Garenne.app" key dir tmp="$apps/.new.$$" f a b got v finder
+  if [ ! -d "$from/Contents" ] || [ ! -d "$1/core" ]; then die "リリースを展開したフォルダでない(Garenne.app と core が要る): $1"; fi
+  ! plist "$from" GarenneGARENNE_BIN > /dev/null || die "リリースのアプリでない(本体の場所が書いてある): $from"
+  key="$(key_of "$from")" || die "アプリの版が読めない: $from"
+  [ "$(cat "$1/core/share/garenne/build" 2>/dev/null)" = "$(plist "$from" CFBundleVersion)" ] || die "アプリと本体の版が違う: $1"
+  codesign --verify "$from" 2>/dev/null || die "アプリの署名が合わない: $from"
+  for f in garenne garenne-pty garenne-vt; do
+    codesign --verify "$1/core/bin/$f" 2>/dev/null || die "本体の署名が合わない: $1/core/bin/$f"
+  done
+  # いまのアプリより古い版は、新しい版の書いた記録を読めないことがある。向きの違う確かめが要るので、ここでは入れない
+  if [ -e "$app" ] && [ -z "${GARENNE_NO_WAY_BACK:-}" ]; then
+    a="$(plist "$from" CFBundleVersion)" b="$(plist "$app" CFBundleVersion || true)"
+    if [ "$a" != "$b" ] && [ "$(printf '%s\n%s\n' "$a" "$b" | sort -t. -k1,1n -k2,2n | tail -1)" = "$b" ]; then
+      die "いまのアプリ($b)より古い版($a)なので、入れない。前に使っていた版に戻すなら $apps/back"
+    fi
+    check "$1/core/bin/garenne" "$app" >&2 || die "置かない。分かったうえで替えるなら GARENNE_NO_WAY_BACK=1"
+  fi
+  dir="$apps/$key"
+  [ -e "$dir" ] || fresh="$dir"
+  rm -rf "$tmp"
+  (umask 077; mkdir -p "$tmp" "$dir")
+  for f in core Garenne.app; do
+    if [ -e "$dir/$f" ]; then
+      diff -r "$1/$f" "$dir/$f" > /dev/null 2>&1 || die "同じ版の、中身の違うものが、もう入っている: $dir/$f"
+      continue
+    fi
+    cp -Rc "$1/$f" "$tmp/$f" 2>/dev/null || { rm -rf "${tmp:?}/$f"; cp -R "$1/$f" "$tmp/$f"; } || { rm -rf "$tmp"; die "写せない: $dir"; }
+    mv "$tmp/$f" "$dir/$f" || { rm -rf "$tmp"; die "置けない: $dir/$f"; }
+  done
+  # 替える前に、この Mac で本体が動くかと、入れた形(隣に core が無い)で Finder から開いたアプリが、この本体を見つけるかを見る。
+  # この口の無い版を動かすと、ふつうに画面が立つので、先に中身で確かめる
+  "$dir/core/bin/garenne" --version > /dev/null || die "この Mac で、その版の本体が動かない。まだ何も替えていない"
+  # 置き場を変える設定は、アプリと同じに、ログインシェルから読む(このターミナルだけのものは、アプリには見えない)
+  login_env as-finder
+  finder=("HOME=$HOME" PATH=/usr/bin:/bin)
+  for v in "${login[@]}"; do case "$v" in XDG_DATA_HOME=*) finder+=("$v") ;; esac; done
+  if [ -n "${GARENNE_SWAP_TEST:-}" ] && [ -n "${GARENNE_DATA_DIR:-}" ]; then finder+=("GARENNE_DATA_DIR=$data"); fi
+  mkdir "$tmp/probe"
+  cp -Rc "$dir/Garenne.app" "$tmp/probe/Garenne.app" 2>/dev/null || cp -R "$dir/Garenne.app" "$tmp/probe/Garenne.app"
+  got=""
+  if grep -aqF -- '--print-program-path' "$tmp/probe/Garenne.app/Contents/MacOS/Garenne"; then
+    got="$(env -i "${finder[@]}" "$tmp/probe/Garenne.app/Contents/MacOS/Garenne" --print-program-path garenne 2>/dev/null || true)"
+  fi
+  rm -rf "$tmp"
+  if [ -z "$got" ] || ! [ "$got" -ef "$dir/core/bin/garenne" ]; then
+    die "この版のアプリは、入れた形では自分の本体を見つけられない(20261231.81122 までの版か、データの置き場を、このターミナルだけか GARENNE_DATA_DIR で変えている)。まだ何も替えていない"
+  fi
+  { wc -l < "$apps/log.jsonl" 2>/dev/null || echo 0; } | tr -d ' ' > "$dir/used"
+  released="$dir/Garenne.app"
+}
+
+install_app() { # <新しいアプリ> <置く場所>。先に lock を取る
   local from="" unsaved=""
-  lock
   if [ -e "$2" ]; then
     # 組み立てているあいだに、ほかの入れ替えで、置いてあるものが替わっていることがあるので、実際に替えるもので見る
     if [ -z "${GARENNE_NO_WAY_BACK:-}" ]; then
@@ -541,7 +625,19 @@ case "${1:-}" in
     no_open=1
     app="$(absolute "$3")"
     place_for_app "$app"
+    lock
     install_app "$(absolute "$2")" "$app"
+    exit
+    ;;
+  install-release)
+    [ $# = 3 ] || die "使い方: install-release <展開したフォルダ> <置く場所>"
+    no_open=1
+    app="$(absolute "$3")"
+    place_for_app "$app"
+    lock
+    keep_release "$(absolute "$2")"
+    install_app "$released" "$app"
+    fresh=""
     exit
     ;;
 esac

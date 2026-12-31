@@ -43,7 +43,10 @@ type Prs = HashMap<String, (tokio::time::Instant, String, Pr)>;
 type Kept = HashMap<String, (u64, BTreeSet<On>, Option<Next>)>;
 
 /// PR の URL ごとの、head と、その CI の終わり方(終わっていなければ無し)。もう開いていなければ、その様子
-type Ends = HashMap<String, Result<(String, Option<End>), PrState>>;
+type Ends = HashMap<String, Result<(String, Option<End>, crate::gate::Ran), PrState>>;
+
+/// 見て回るあいだにマージされた(閉じた)PR の、終わりに見た head と CI
+type Last = HashMap<String, (String, End, crate::gate::Ran)>;
 
 /// CI の終わり方
 enum End {
@@ -64,7 +67,7 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
     let mut kept = match tokio::task::spawn_blocking(move || crate::waits::last(&dir)).await {
         Ok(Ok(k)) => k,
         Ok(Err(e)) => {
-            eprintln!("garenne: リードの待ちの記録を読めないので、残さない: {e:#}");
+            eprintln!("garenne: タスクリードの待ちの記録を読めないので、残さない: {e:#}");
             return;
         }
         Err(_) => return,
@@ -76,16 +79,27 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
         }
         let prs = prs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Err(e) = look(&core, &prs, &mut kept).await {
-            eprintln!("garenne: リードの待ちを見られない: {e:#}");
+            eprintln!("garenne: タスクリードの待ちを見られない: {e:#}");
         }
     }
 }
 
 impl End {
+    /// もう開いていない PR の、CI の終わり(マージできるかは、もう関係ない)
+    fn over(seen: &crate::github::Seen) -> Option<End> {
+        match crate::gate::ci_passed(seen) {
+            Some(true) => Some(End::Passed),
+            _ => crate::gate::ci_failed(seen).map(End::Failed),
+        }
+    }
+
     /// まだ終わっていなければ無し
-    fn of(seen: &crate::github::Seen) -> Option<End> {
+    ///
+    /// `drafting` は、ワークフローが下書きのまま進めている PR か。下書きを外すまでは、本体が続きを進めるので、通ったと知らせない
+    fn of(seen: &crate::github::Seen, drafting: bool) -> Option<End> {
         // 必須の検査がまだ付いていないうちは、終わったとみなさない
-        let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
+        let sure = !(seen.draft && drafting)
+            && (seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE"));
         match crate::gate::ci_passed(seen) {
             // マージできるかを調べている途中なら、決まってから知らせる
             Some(true) if seen.merge_state == "UNKNOWN" => None,
@@ -93,6 +107,15 @@ impl End {
             Some(true) if sure => Some(End::Passed),
             _ => crate::gate::ci_failed(seen).map(End::Failed),
         }
+    }
+
+    /// commit `head` の、どの終わりを知らせたかの印
+    fn mark(&self, head: &str) -> Result<String> {
+        Ok(match self {
+            End::Passed => format!("{head} ok"),
+            End::Blocked => format!("{head} blocked"),
+            End::Failed(ran) => format!("{head} ng {}", serde_json::to_string(ran)?),
+        })
     }
 
     /// PR の題に続ける文
@@ -200,14 +223,7 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<(
                     ("merged".into(), "がマージされた")
                 }
                 (PrState::Open, Some(Err(_))) => ("closed".into(), "が、マージされずに閉じられた"),
-                (PrState::Open, Some(Ok((head, Some(e))))) => {
-                    let mark = match e {
-                        End::Passed => "ok".into(),
-                        End::Blocked => "blocked".into(),
-                        End::Failed(ran) => format!("ng {}", serde_json::to_string(ran)?),
-                    };
-                    (format!("{head} {mark}"), e.text())
-                }
+                (PrState::Open, Some(Ok((head, Some(e), _)))) => (e.mark(head)?, e.text()),
                 _ => continue,
             };
             // 開いているところを見ていないもの(前の版のときに済んだもの)は、覚えるだけにする
@@ -233,7 +249,11 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<(
 }
 
 async fn save_told(core: &Core, told: &HashMap<String, String>) -> Result<()> {
-    let (file, text) = (told_file(core), serde_json::to_vec(told)?);
+    keep_file(told_file(core), serde_json::to_vec(told)?).await
+}
+
+/// `file` の中身を、`text` に置き換える(途中で落ちても、書きかけにならない)
+pub(super) async fn keep_file(file: PathBuf, text: Vec<u8>) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, text).and_then(|()| crate::discard::swap(&tmp, &file))
@@ -353,13 +373,63 @@ async fn take_in_lower(
     Ok(())
 }
 
+/// 記録した終わり `m` と、いまの終わりが同じ回か。落ちたものは、検査が足されただけなら同じ。通ったものは、足された検査も通って
+/// 初めてマージできるので、別に数える
+fn same_end(m: &str, now: &str) -> bool {
+    use crate::waits::CiEnd;
+    type Mark = (String, CiEnd, crate::gate::Ran);
+    let read = |s: &str| serde_json::from_str::<Mark>(s).ok();
+    match (read(m), read(now)) {
+        (Some((a, CiEnd::Failed, before)), Some((b, CiEnd::Failed, after))) => {
+            a == b && crate::gate::same_run(&before, &after)
+        }
+        // 承認が付いて、止まっていたマージができるようになっただけなら、CI は終わり直していない
+        (Some((a, was, before)), Some((b, end, after))) if was != CiEnd::Failed && end != CiEnd::Failed => {
+            a == b && before == after
+        }
+        _ => m == now,
+    }
+}
+
+/// CI が終わったのを見た PR を、同じ回は1度だけ記録する(落ちたことも。タスクリードに知らせられたかには寄らない)
+async fn keep_ends(core: &Arc<Core>, ends: &Ends, last: &mut Last, kept: &mut HashMap<String, String>) -> Result<()> {
+    let open = ends.iter().filter_map(|(url, end)| match end {
+        Ok((head, Some(end), ran)) => Some((url, head, end, ran)),
+        _ => None,
+    });
+    let mut unsaved = BTreeSet::new();
+    for (url, head, end, ran) in open.chain(last.iter().map(|(url, (head, end, ran))| (url, head, end, ran))) {
+        let (how, ran) = match end {
+            End::Passed => (crate::waits::CiEnd::Passed, ran),
+            End::Blocked => (crate::waits::CiEnd::Blocked, ran),
+            End::Failed(ran) => (crate::waits::CiEnd::Failed, ran),
+        };
+        let mark = serde_json::to_string(&(head, how, ran))?;
+        if kept.get(url).is_some_and(|m| same_end(m, &mark)) {
+            continue;
+        }
+        // 書けなければ、次の回に書き直す
+        if save(core, Event::CiEnded { url: url.clone(), end: how, mark: mark.clone() }).await {
+            kept.insert(url.clone(), mark);
+        } else {
+            unsaved.insert(url.clone());
+        }
+    }
+    last.retain(|url, _| unsaved.contains(url));
+    Ok(())
+}
+
 async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
-    let (mut ends, mut failed) = (Ends::new(), HashMap::new());
+    let (mut ends, mut last, mut failed) = (Ends::new(), Last::new(), HashMap::new());
+    let dir = core.data_dir.clone();
+    // 読めなければ、もう1度書くことがあるだけ
+    let kept = tokio::task::spawn_blocking(move || crate::waits::last_ends(&dir)).await;
+    let mut kept = kept.map_err(Into::into).flatten().unwrap_or_default();
     // 読めなければ、知らせていないとみなす(知らせ損ねるより、もう1度知らせるほうがよい)
     let mut told: HashMap<String, String> =
         std::fs::read(told_file(&core)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     while !core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
-        if let Err(e) = look_prs(&core, every * 3, &prs, &mut ends).await {
+        if let Err(e) = look_prs(&core, every * 3, &prs, &mut ends, &mut last).await {
             eprintln!("garenne: 開いている PR を見られない: {e:#}");
         }
         let stuck = prs
@@ -374,8 +444,11 @@ async fn watch_prs(core: Arc<Core>, every: Duration, prs: Arc<Mutex<Prs>>) {
         if was != *core.stuck_prs.lock().unwrap_or_else(|e| e.into_inner()) {
             core.touch();
         }
+        if let Err(e) = keep_ends(&core, &ends, &mut last, &mut kept).await {
+            eprintln!("garenne: CI が終わったことを記録できない: {e:#}");
+        }
         if let Err(e) = tell_ends(&core, &ends, &mut told).await {
-            eprintln!("garenne: CI が終わったことを、リードに知らせられない: {e:#}");
+            eprintln!("garenne: CI が終わったことを、タスクリードに知らせられない: {e:#}");
         }
         if let Err(e) = take_in_lower(&core, &ends, &mut told, &mut failed).await {
             eprintln!("garenne: 積んだ PR を見られない: {e:#}");
@@ -512,18 +585,28 @@ fn flow_wait(t: &TaskRec) -> Option<On> {
 }
 
 /// 開いている PR の様子を聞く。聞いてから `keep` までのものは聞き直さず、聞けなかったものは、前の様子のままにする
-async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut Ends) -> Result<()> {
+async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut Ends, last: &mut Last) -> Result<()> {
     let lock = || prs.lock().unwrap_or_else(|e| e.into_inner());
-    // タスク・worktree・予定の番号・URL
-    let mut open: Vec<(String, PathBuf, u32, String)> = Vec::new();
-    for t in open_tasks(core).await? {
-        for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
-            open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u)));
+    // タスク・worktree・予定の番号・URL・ワークフローが下書きで進めているなら、いま GitHub を見る段か
+    let mut open: Vec<(String, PathBuf, u32, String, Option<bool>)> = Vec::new();
+    // 前に開いているのを見たものは、ほかの見張りが先にマージに気付いていても(タスクが終わっていても)、CI の終わりを見るために、
+    // もう1度だけ見る
+    let tracked: BTreeSet<String> = ends.iter().filter(|(_, e)| e.is_ok()).map(|(u, _)| u.clone()).collect();
+    let watched = move |t: &TaskRec, p: &crate::task::PlannedPr| {
+        !t.closed && p.state == PrState::Open || p.url.as_ref().is_some_and(|u| tracked.contains(u))
+    };
+    let w = watched.clone();
+    let some = move |t: &&TaskRec| t.prs.iter().any(|p| w(t, p));
+    for t in with_tasks(core, move |t| Ok(t.all().filter(some).cloned().collect::<Vec<_>>())).await? {
+        let flow = t.flow.as_ref().filter(|f| f.drafting());
+        for p in t.prs.iter().filter(|p| watched(&t, p)) {
+            let drafting = flow.filter(|f| f.pr == p.url).map(crate::flow::Flow::gating);
+            open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u, drafting)));
         }
     }
-    lock().retain(|u, _| open.iter().any(|(.., url)| url == u));
-    ends.retain(|u, _| open.iter().any(|(.., url)| url == u));
-    for (task, dir, n, url) in open {
+    lock().retain(|u, _| open.iter().any(|(.., url, _)| url == u));
+    ends.retain(|u, _| open.iter().any(|(.., url, _)| url == u));
+    for (task, dir, n, url, drafting) in open {
         if lock().get(&url).is_some_and(|(at, ..)| at.elapsed() < keep) {
             continue;
         }
@@ -537,6 +620,8 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(false), _) => Pr::Stuck,
             (_, "DIRTY" | "BEHIND") => Pr::Behind,
             _ if seen.mergeable == "CONFLICTING" => Pr::Behind,
+            // ワークフローが、下書きのまま CI を待っている。通ったあとの、実機チェックや質問の答えを待つあいだは入れない
+            _ if seen.draft && drafting.is_some_and(|waits| waits || passed.is_none()) => Pr::Ci,
             _ if seen.draft => Pr::Stuck,
             (None, _) => Pr::Ci,
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
@@ -545,8 +630,13 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(true), "BLOCKED") => Pr::Blocked,
             _ => Pr::Checking,
         };
+        if seen.state != PrState::Open
+            && let Some(end) = End::over(&seen)
+        {
+            last.insert(url.clone(), (seen.head.clone(), end, crate::gate::ran(&seen)));
+        }
         let end = match seen.state {
-            PrState::Open => Ok((seen.head.clone(), End::of(&seen))),
+            PrState::Open => Ok((seen.head.clone(), End::of(&seen, drafting.is_some()), crate::gate::ran(&seen))),
             over => Err(over),
         };
         ends.insert(url.clone(), end);
@@ -607,12 +697,64 @@ async fn keep(core: &Arc<Core>, kept: &mut Kept, id: &str, on: BTreeSet<On>, nex
 async fn save(core: &Arc<Core>, ev: Event) -> bool {
     let dir = core.data_dir.clone();
     let done = tokio::task::spawn_blocking(move || crate::waits::record(&dir, now(), ev)).await;
-    done.map_err(Into::into).flatten().inspect_err(|e| eprintln!("garenne: リードの待ちを記録できない: {e:#}")).is_ok()
+    done.map_err(Into::into)
+        .flatten()
+        .inspect_err(|e| eprintln!("garenne: タスクリードの待ちを記録できない: {e:#}"))
+        .is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rerun_that_passes_again_is_a_new_end() {
+        use crate::waits::CiEnd::*;
+        let mark = |head: &str, end, ran: &[(&str, &str)]| {
+            let ran: Vec<_> = ran.iter().map(|(n, at)| (n.to_string(), Some(at.to_string()))).collect();
+            serde_json::to_string(&(head, end, ran)).unwrap()
+        };
+        let first = mark("a", Passed, &[("linux", "1")]);
+        assert!(same_end(&first, &first));
+        // 流し直して通った・下書きを外して検査が増えた・別の commit は、別の終わり
+        assert!(!same_end(&first, &mark("a", Passed, &[("linux", "2")])));
+        assert!(!same_end(&first, &mark("a", Passed, &[("linux", "1"), ("mac", "2")])));
+        assert!(!same_end(&first, &mark("b", Passed, &[("linux", "1")])));
+        // 承認が付いただけなら、同じ終わり
+        assert!(same_end(&mark("a", Blocked, &[("linux", "1")]), &first));
+        // 落ちたものは、残りの検査が付いただけなら同じ
+        let bad = mark("a", Failed, &[("linux", "1")]);
+        assert!(same_end(&bad, &mark("a", Failed, &[("linux", "1"), ("mac", "2")])));
+        assert!(!same_end(&bad, &mark("a", Failed, &[("linux", "3")])));
+    }
+
+    /// 下書きの CI が通ったことは、人やリードが手で進めている PR なら知らせ、ワークフローが続きを進めるものなら知らせない
+    #[test]
+    fn a_passed_draft_is_told_unless_the_workflow_goes_on() {
+        let check = |ok| crate::github::Check {
+            name: "linux".into(),
+            required: true,
+            ok: Some(ok),
+            skipped: false,
+            cancelled: false,
+            started: None,
+        };
+        let seen = |draft, ok| crate::github::Seen {
+            state: PrState::Open,
+            head: "h".into(),
+            base: "main".into(),
+            draft,
+            mergeable: "MERGEABLE".into(),
+            merge_state: if draft { "DRAFT" } else { "CLEAN" }.into(),
+            checks: vec![check(ok)],
+            queue: false,
+            running: 0,
+        };
+        assert!(matches!(End::of(&seen(true, true), false), Some(End::Passed)));
+        assert!(End::of(&seen(true, true), true).is_none());
+        assert!(matches!(End::of(&seen(false, true), true), Some(End::Passed)));
+        assert!(matches!(End::of(&seen(true, false), true), Some(End::Failed(_))));
+    }
 
     /// 知らせかけて落ちたあと、同じことなら同じ回の印を使い、開き直されていれば使わない
     #[test]

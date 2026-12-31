@@ -1199,6 +1199,10 @@ enum SelfTest {
             PaletteTest.run()
             return
         }
+        if mode == "shortcuts" {
+            SheetTest.run()
+            return
+        }
         if mode == "views" {
             PaletteTest.views()
             return
@@ -1245,6 +1249,10 @@ enum SelfTest {
         }
         if mode == "phone-operate" {
             Task { await phoneOperate() }
+            return
+        }
+        if mode == "answer-list" {
+            Task { await answerList() }
             return
         }
         if mode == "answer-out" {
@@ -1447,7 +1455,7 @@ extension SelfTest {
             type("ls -la /usr/share | head -30\n")
             key("o", 31, .command)
         }
-        step(4) { ws.newSpace(); ws.rename(ws.current, "リードの作業") }
+        step(4) { ws.newSpace(); ws.rename(ws.current, "タスクリードの作業") }
         step(5) { ws.open(.session("claude-work")) }
         step(6) { ws.newSpace(); ws.open(.session("claude-ask")) }
         step(7) { ws.newSpace(); ws.split(.vertical) }

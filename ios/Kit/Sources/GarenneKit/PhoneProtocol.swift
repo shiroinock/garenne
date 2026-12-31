@@ -17,13 +17,17 @@ struct AnswerReq: Codable, Equatable, Sendable {
 }
 
 struct AskShown: Codable, Equatable, Sendable {
-    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、リード)
+    /// ひとことを受け取るのが、聞いたエージェントか(でなければ、タスクリード)
     var agent: Bool
     var background: String?
+    /// 選ぶ所の上に出す、短い本文(あれば `background` の代わりに出す。`background` には全部が入っている)
+    var brief: String?
     var choices: [Choice]
+    /// 閉じておき、開けば読めるようにする、くわしいこと
+    var detail: String?
     var id: String
     var images: [ImageShown]
-    /// 人の番(でなければ、リードが対応中)
+    /// 人の番(でなければ、タスクリードが対応中)
     var mine: Bool
     var question: String
     /// 何についての、誰からのものか
@@ -46,6 +50,8 @@ struct BoardShown: Codable, Equatable, Sendable {
 
 /// 選べること
 struct Choice: Codable, Equatable, Sendable {
+    /// 選ぶと何が起きるか(困ることも)。選ぶ所のすぐ横に出す
+    var effect: String?
     var key: String
     var label: String
     /// 選ぶときに添える文が要るなら、その名前
@@ -67,11 +73,14 @@ enum FlowState: String, Codable, Equatable, Sendable, CaseIterable {
 
 /// 背景に書かれた画像
 struct ImageShown: Codable, Equatable, Sendable {
+    var height: UInt32?
     /// `/api/image/` に続ける名前
     var key: String
     var name: String
     /// 書いてあったとおりの場所
     var text: String
+    /// 縦横の画素の数(PNG だけ)。読み込む前から場所を取り、読み込んだときに選ぶところがずれて、押し間違えないように
+    var width: UInt32?
 }
 
 struct LeadShown: Codable, Equatable, Sendable {
@@ -307,7 +316,7 @@ struct Shown: Codable, Equatable, Sendable {
     var asks: [AskShown]
     /// 人が選ぶのを待っている候補の数(分からなければ無し)
     var candidates: UInt32?
-    /// 窓口の様子(いなければ無し)
+    /// メインエージェントの様子(いなければ無し)
     var desk: AgentShown?
     var leads: [LeadShown]
 }
@@ -372,7 +381,7 @@ struct TicketShown: Codable, Equatable, Sendable {
 enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
     /// 人が着手してよいと言っていない。人が選ぶまで渡せない
     case candidate
-    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)
+    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・メインエージェントが人の言葉を添えた・人がオンにした routine が書いた)
     case todo
     /// 渡した
     case assigned

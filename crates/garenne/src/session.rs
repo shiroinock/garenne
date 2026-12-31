@@ -31,9 +31,10 @@ impl Agent {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    /// 窓口。人がやり取りするセッション。本体に1つだけ
+    /// メインエージェント。人がやり取りするセッション。本体に1つだけ
+    #[value(alias = "main")]
     Desk,
-    /// リード
+    /// タスクリード
     Lead,
     /// 実装
     Implement,
@@ -214,6 +215,32 @@ pub(crate) fn check_line(raw: &[u8]) -> Result<(), String> {
 /// 1行の形([`crate::records`])
 pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
+}
+
+/// メインエージェントの役を持ったことのあるセッションと、持っていたあいだ(始まりから、終わりの前まで)。止まっただけでは終わりと
+/// しない(止まったあとに届いた知らせも、人に向けたものなので)。ほかのセッションに移すか、役を付け替えたら終わる
+pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<String, Vec<(u64, u64)>> {
+    let mut out: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    let mut now: Option<(String, u64)> = None;
+    for (_, l) in crate::since::rows::<Line>("sessions", raw, LINE_VERSION, lost) {
+        let (id, role) = match l.ev {
+            // 立て直しの行には役が無いことがあり、あとで付け直す。役が無いだけでは終わりとしない
+            Event::Started(r) if r.role.is_some() => (r.id, r.role),
+            Event::Role { id, role } => (id, role),
+            _ => continue,
+        };
+        let (desk, mine) = (role == Some(Role::Desk), now.as_ref().is_some_and(|(n, _)| *n == id));
+        if desk != mine {
+            if let Some((was, from)) = now.take() {
+                out.entry(was).or_default().push((from, l.at_ms));
+            }
+            now = desk.then_some((id, l.at_ms));
+        }
+    }
+    if let Some((id, from)) = now {
+        out.entry(id).or_default().push((from, u64::MAX));
+    }
+    out
 }
 
 /// 記録の中身から、セッションの一覧を組み立てる。飛ばした行は `skipped` に渡す
@@ -1000,6 +1027,37 @@ mod tests {
             pick: None,
             stage: None,
         }
+    }
+
+    /// 前のバージョンが書いた行(役の名前を画面で替えても、記録の中の値は desk・lead のまま)
+    #[test]
+    fn records_written_with_the_old_role_values_are_read() {
+        let dir = tmp("old-roles");
+        let started = |id: &str, more: &str| {
+            format!(
+                r#"{{"v":1,"t":"started","id":"{id}","agent":"claude","pty":"p","pty_sock":"/s","cwd":"/","started_ms":0{more}}}"#
+            )
+        };
+        let lines = [
+            started("a", ""),
+            started("b", r#","role":"lead""#),
+            started("c", ""),
+            r#"{"v":1,"t":"role","id":"a","role":"desk"}"#.into(),
+            r#"{"v":1,"t":"role","id":"c","role":"lead"}"#.into(),
+            r#"{"v":1,"t":"lapsed","id":"c"}"#.into(),
+        ];
+        let log = lines.join("\n") + "\n";
+        std::fs::write(dir.join("sessions.jsonl"), &log).unwrap();
+        for l in &lines {
+            check_line(l.as_bytes()).unwrap();
+        }
+        let s = Sessions::load(&dir).unwrap();
+        let role = |id: &str| s.get(id).unwrap().role;
+        assert_eq!((role("a"), role("b"), role("c")), (Some(Role::Desk), Some(Role::Lead), None));
+        assert_eq!(s.get("c").unwrap().last_role, Some(Role::Lead));
+        // 新しく書く行も、同じ値で書く(前のバージョンに戻しても読める)
+        assert_eq!(serde_json::to_value([Role::Desk, Role::Lead]).unwrap(), serde_json::json!(["desk", "lead"]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

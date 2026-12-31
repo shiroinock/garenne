@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
+use garenne::cloud::Where;
 use garenne::proto::{Op, Response};
 use garenne::ticket::{Edit, Leads, Priority, State, Ticket, TicketAct};
 use garenne::{client, visible, visible_line};
@@ -13,13 +14,13 @@ const SHOW_FILES: usize = 30;
 #[derive(Subcommand)]
 pub enum TicketCmd {
     /// 書いて、ID を出す。人が書いたものは未着手(着手してよいもの。すぐ渡せる)、ほかは候補(人が選ぶまで渡せない)から
-    /// 始まる。窓口は、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
+    /// 始まる。メインエージェントは、人が着手してよいと言ったものだけ、その言葉を --human に添えて未着手にする
     Add {
         title: String,
-        /// 短い名前(12字まで。一覧やリードの呼び名に使う)。書かなければ、本体が付ける
+        /// 短い名前(12字まで。一覧やタスクリードの呼び名に使う)。書かなければ、本体が付ける
         #[arg(long, value_name = "名前")]
         short: Option<String>,
-        /// 説明(渡すときにリードへ届く)。`-` なら標準入力から読む
+        /// 説明(渡すときにタスクリードへ届く)。`-` なら標準入力から読む
         #[arg(long)]
         body: Option<String>,
         /// 済むと、人にとって何が変わるか(1文。例:「看板のカードを引っ張って並べ替えられる」)。作業のことを人に聞くときに、
@@ -34,11 +35,15 @@ pub enum TicketCmd {
         /// リポジトリの中のフォルダ(既定は今のフォルダ)
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// 着手してよいと人が言った言葉(窓口が添える)。人が実際に言った言葉を写す。言われていないのに添えない
+        /// 着手してよいと人が言った言葉(メインエージェントが添える)。人が実際に言った言葉を写す。言われていないのに添えない
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
+        /// どこでできるか。mac:この Mac が要る(画面・Xcode・人のファイルなど)、anywhere:どこでもできる(Linux で試せる。付け
+        /// られるのは人とメインエージェントだけ)。anywhere で、公開のリポジトリの未着手のものは、本体が「クラウドに未依頼」にし、メインエージェントに知らせる
+        #[arg(long, value_enum, default_value = "undecided", hide_default_value = true, value_name = "どこ")]
+        place: Where,
     },
-    /// 一覧(状態・優先度・リポジトリ・題と担当・ID)
+    /// 一覧(状態・優先度・リポジトリ・題とタスクリード・ID)
     List {
         /// 済み・取りやめも出す
         #[arg(long)]
@@ -74,33 +79,64 @@ pub enum TicketCmd {
         /// 先に済ませるチケットを無くす
         #[arg(long)]
         no_after: bool,
+        /// どこでできるか(`add` と同じ)。決まっていないに戻すなら undecided
+        #[arg(long, value_enum, value_name = "どこ")]
+        place: Option<Where>,
     },
-    /// 未着手にする:候補を選ぶ、担当を外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
+    /// クラウドに未依頼のチケットを、クラウドのセッションに頼む文にして出す(セッションは立てない)
+    ///
+    /// 頼むかどうかは本体が決め、「クラウドに未依頼」にしてメインエージェントに知らせる。メインエージェントは、この文でセッションを立て、--sent で番号と
+    /// ブランチを書く(「クラウドに依頼済み」になる)。どちらのときも、公開のリポジトリか・上限・任せる範囲の表を、その場で
+    /// 確かめ直す(文を渡したあとの --sent は、確かめられなくても書く)。頼まないなら --back で手元に戻す(どこでできるかを付け直すまで、また未依頼にはならない)。使えるのは人とメインエージェント
+    #[command(verbatim_doc_comment)]
+    Cloud {
+        id: String,
+        /// 立てたセッションの番号を書く
+        #[arg(long, value_name = "番号", requires = "branch")]
+        sent: Option<String>,
+        /// そのセッションが使うブランチの名前
+        #[arg(long, value_name = "名前", requires = "sent")]
+        branch: Option<String>,
+        /// 始めてよいと人が言った言葉(任せる範囲の表で、始める前に人に聞くことにしてあるときに、頼む文を取るときと --sent のときに
+        /// 要る)
+        #[arg(long, value_name = "言われたこと", conflicts_with = "back")]
+        human: Option<String>,
+        /// 前に渡した頼む文を、もう一度出す(前の文でセッションを立てていないと分かっているときだけ)
+        #[arg(long, conflicts_with_all = ["sent", "back"])]
+        again: bool,
+        /// 取りやめて、手元に戻す(もう立てたセッションは止まらないので、別に止める)
+        #[arg(long, conflicts_with = "sent", requires = "why")]
+        back: bool,
+        /// 手元に戻すわけ(1行。記録に残る)
+        #[arg(long, requires = "back")]
+        why: Option<String>,
+    },
+    /// 未着手にする:候補を選ぶ、タスクリードを外す、済み・取りやめから戻す(`done --by-pr` で済みにしたものは、その前の状態に戻る)。
     /// 人が決める
     Pick {
         id: String,
-        /// 人に言われたこと(窓口が代わりに頼むときに要る)。人が実際に言った言葉を写す。言われていないのに添えない
+        /// 人に言われたこと(メインエージェントが代わりに頼むときに要る)。人が実際に言った言葉を写す。言われていないのに添えない
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
     /// 未着手のものを候補に戻す(着手してよいと言ったのを、取り消す)。人が決める
     Unpick {
         id: String,
-        /// 人に言われたこと(窓口が代わりに頼むときに要る)
+        /// 人に言われたこと(メインエージェントが代わりに頼むときに要る)
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 渡す先を決める材料を出す:開いているタスクごとの、リードの様子・抱えているチケット・変えているファイル・開いている PR と、
+    /// 渡す先を決める材料を出す:開いているタスクごとの、タスクリードの様子・抱えているチケット・変えているファイル・開いている PR と、
     /// いま渡せるチケット
     ///
-    /// 渡し方の目安:同じファイルを触っているリードがいれば、そのリードに続けて頼む(give)。近いが、そのリードの仕事が
-    /// 溜まっていれば、急ぎなら新しいリード(start)、急がなければ順番を待つ。どれとも重ならなければ新しいリード(start)。
+    /// 渡し方の目安:同じファイルを触っているタスクリードがいれば、そのタスクリードに続けて頼む(give)。近いが、そのタスクリードの仕事が
+    /// 溜まっていれば、急ぎなら新しいタスクリード(start)、急がなければ順番を待つ。どれとも重ならなければ新しいタスクリード(start)。
     #[command(verbatim_doc_comment)]
     Leads {
         #[arg(long)]
         json: bool,
     },
-    /// 開いているタスクのリードに、続けて頼む(知らせで届く)。担当の付け替えにも使う(窓口が付け替えるとき・始める前に人に聞く
+    /// 開いているタスクのタスクリードに、続けて頼む(知らせで届く)。タスクリードの付け替えにも使う(メインエージェントが付け替えるとき・始める前に人に聞く
     /// ことにしてあるときは、--human が要る)
     Give {
         id: String,
@@ -113,7 +149,7 @@ pub enum TicketCmd {
         #[arg(long, value_name = "言われたこと")]
         human: Option<String>,
     },
-    /// 待っているリードが、もう1つのタスクとして自分で始める(リードのセッションから)。タスクの ID を出す
+    /// 待っているタスクリードが、もう1つのタスクとして自分で始める(タスクリードのセッションから)。タスクの ID を出す
     ///
     /// 同じリポジトリの未着手のものを、元のタスクのほかに1つまで。別の worktree を用意するので、元のタスクのフォルダとブランチには
     /// 触らない。余裕の見方は start と同じ。始めたら、そのタスクのコマンドは、その worktree で打つ
@@ -131,12 +167,12 @@ pub enum TicketCmd {
         #[arg(long)]
         name: Option<String>,
     },
-    /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のリードが上限(既定は 8 人)に
-    /// 達していれば断る(人の言葉を --human に添えれば通す。担当を変える・始める前に人に聞くことに
+    /// 新しいタスクを立てて渡す。タスクの ID を出す。この Mac と枠に余裕が無いか、作業中のタスクリードが上限(既定は 8 人)に
+    /// 達していれば断る(人の言葉を --human に添えれば通す。タスクリードを変える・始める前に人に聞くことに
     /// してあるときは、その許しとしてだけ扱い、余裕が無ければ断る)。しきい値は設定の tickets.toml
     Start {
         id: String,
-        /// 新しいリードにする理由(1行。チケットに残る)
+        /// 新しいタスクリードにする理由(1行。チケットに残る)
         #[arg(long)]
         why: String,
         #[arg(long, value_name = "言われたこと")]
@@ -155,9 +191,9 @@ pub enum TicketCmd {
         #[arg(long)]
         effort: Option<String>,
     },
-    /// PR の無い仕事(調べもの・見本など)を、済ませたと伝える(担当のタスクのリード・窓口・人)。PR を出した仕事は、最後の PR が
+    /// PR の無い仕事(調べもの・見本など)を、済ませたと伝える(担当するタスクリード・メインエージェント・人)。PR を出した仕事は、最後の PR が
     /// マージされたら本体が済みにするので、伝えなくてよい。片付いていない PR があれば断る。
-    /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(窓口・リード・人)
+    /// まだ渡していないもの(候補・未着手)が、ほかの仕事で片付いていたら、`--by-pr` で根拠の PR を添える(メインエージェント・タスクリード・人)
     Done {
         id: String,
         /// 片付けた PR の URL。チケットのリポジトリの、マージ済みのもの
@@ -188,25 +224,27 @@ fn first(res: Response) -> Result<Ticket> {
 
 pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
     match cmd {
-        TicketCmd::Add { title, short, body, change, priority, after, cwd, human } => {
+        TicketCmd::Add { title, short, body, change, priority, after, cwd, human, place } => {
             let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
             let cwd = cwd.into_os_string().into_string().map_err(|_| anyhow::anyhow!("作業フォルダが UTF-8 でない"))?;
-            let t = first(
-                ask(
-                    sock,
-                    TicketAct::Add {
-                        title,
-                        short,
-                        body: crate::description(body)?,
-                        change,
-                        cwd,
-                        priority,
-                        after,
-                        said: human,
-                    },
-                )
-                .await?,
-            )?;
+            let res = ask(
+                sock,
+                TicketAct::Add {
+                    title,
+                    short,
+                    body: crate::description(body)?,
+                    change,
+                    cwd,
+                    priority,
+                    after,
+                    said: human,
+                    place,
+                },
+            )
+            .await?;
+            // 付けなければ、前の版でも「決まっていない」になる
+            check_place(&res, Some(place).filter(|p| !p.undecided()));
+            let t = first(res)?;
             if t.state == State::Todo && t.by.is_some() && t.said.is_none() {
                 eprintln!(
                     "garenne: 本体が前の版なので、着手してよいという人の言葉を記録していない。新しい版の本体に替えると、\
@@ -215,7 +253,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             }
             if t.state == State::Candidate {
                 eprintln!(
-                    "garenne: 候補として書いた(人が選ぶまで渡せない)。窓口は、人が着手してよいと言ったら、その言葉を写して `garenne ticket pick {} --human \"<人の言葉>\"` を頼む",
+                    "garenne: 候補として書いた(人が選ぶまで渡せない)。メインエージェントは、人が着手してよいと言ったら、その言葉を写して `garenne ticket pick {} --human \"<人の言葉>\"` を頼む",
                     t.id
                 );
             }
@@ -242,13 +280,42 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 print_ticket(t, &waiting(t, &list), &Names::load(sock, Some(&list)).await?);
             }
         }
-        TicketCmd::Edit { id, title, short, body, change, priority, after, no_after } => {
+        TicketCmd::Edit { id, title, short, body, change, priority, after, no_after, place } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit { title, short, body: crate::description(body)?, change, priority, after };
+            let edit = Edit {
+                title,
+                short,
+                body: crate::description(body)?,
+                change,
+                priority,
+                after,
+                place,
+                ..Default::default()
+            };
             if edit == Edit::default() {
-                bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after)");
+                bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after・--place)");
             }
-            ask(sock, TicketAct::Edit { id, edit }).await?;
+            check_place(&ask(sock, TicketAct::Edit { id, edit }).await?, place);
+        }
+        TicketCmd::Cloud { id, sent, branch, human, again, back, why } => {
+            match (sent.zip(branch), why.filter(|_| back)) {
+                (Some((session, branch)), _) => {
+                    ask(sock, TicketAct::CloudSent { id, session, branch, said: human }).await?;
+                }
+                (None, Some(why)) => {
+                    let res = ask(sock, TicketAct::CloudBack { id, why }).await?;
+                    tell_running(res.let_go);
+                    if let Some(h) = res.hint {
+                        eprintln!("garenne: {}", visible_line(&h));
+                    }
+                }
+                (None, None) => {
+                    let text = ask(sock, TicketAct::CloudPrompt { id, said: human, again }).await?.text;
+                    let text = text.context("本体が、頼む文を返さなかった")?;
+                    warn_local_paths(&text);
+                    print!("{}", visible(&text));
+                }
+            }
         }
         TicketCmd::Pick { id, human } => {
             let t = first(ask(sock, TicketAct::Pick { id, said: human, seen: None }).await?)?;
@@ -269,7 +336,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Give { id, to, why, human } => {
             ask(sock, TicketAct::Give { id, task: to.clone(), why, said: human }).await?;
-            eprintln!("garenne: {}のリードに頼んだ", Names::load(sock, None).await?.task(&to));
+            eprintln!("garenne: {}のタスクリードに頼んだ", Names::load(sock, None).await?.task(&to));
         }
         TicketCmd::Take { id, why, human, base, name } => {
             let res = ask(sock, TicketAct::Take { id, why, said: human, base, name }).await?;
@@ -321,7 +388,14 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 Some(s) => format!("。{}。始まったら知らせを置く(`garenne inbox` で読める)", s.text()),
                 None => String::new(),
             };
-            eprintln!("garenne: 「{}」のリードを立てた(ブランチ {}){at}", visible_line(&t.title), visible(&t.branch));
+            eprintln!(
+                "garenne: 「{}」のタスクリードを立てた(ブランチ {}){at}",
+                visible_line(&t.title),
+                visible(&t.branch)
+            );
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", visible_line(h));
+            }
             println!("{}", t.id);
         }
         TicketCmd::Done { id, by_pr, why, anyway } => {
@@ -332,10 +406,46 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
             ask(sock, act).await?;
         }
         TicketCmd::Cancel { id, human } => {
-            ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?;
+            let t = first(ask(sock, TicketAct::Cancel { id, said: human, seen: None }).await?)?;
+            tell_running(t.cloud.and_then(|o| o.ran.sent));
         }
     }
     Ok(())
+}
+
+/// どこでできるかを `want` にと頼んだのに、そう記録したと答えていなければ、言う(前の版の本体は、読み飛ばして成功を返す)
+fn check_place(res: &Response, want: Option<Where>) {
+    if want.is_some() && res.placed != want {
+        eprintln!("garenne: 本体が前の版なので、どこでできるかを記録していない。新しい版の本体に替えてから付け直す");
+    }
+}
+
+/// 立てたセッションは、本体からは止められない
+fn tell_running(session: Option<String>) {
+    if let Some(s) = session {
+        eprintln!("garenne: クラウドのセッション {} は止めていない。動いていれば、別に止める", visible_line(&s));
+    }
+}
+
+/// 頼む文に、クラウドには無い手元のパスがあれば、そう言う
+fn warn_local_paths(text: &str) {
+    let paths: Vec<_> = garenne::cloud::local_paths(text).into_iter().map(visible_line).collect();
+    if !paths.is_empty() {
+        eprintln!(
+            "garenne: 手元のパスが入っている。クラウドには無いので、要る中身を説明に書くか、手元に戻す: {}",
+            paths.join("・")
+        );
+    }
+}
+
+/// クラウドに未依頼か、依頼済みかの一言
+fn cloud_note(t: &Ticket) -> Option<String> {
+    let o = t.cloud.as_ref()?;
+    Some(match &o.ran.sent {
+        None if o.handed_ms.is_some() => "クラウドに未依頼(頼む文は渡した)".into(),
+        None => "クラウドに未依頼".into(),
+        Some(s) => format!("クラウドに依頼済み:{}", visible_line(s)),
+    })
 }
 
 /// 先に済ませるもののうち、残っているもの
@@ -389,10 +499,10 @@ impl Names {
             return "本体".into();
         }
         if self.desk.as_deref() == Some(id) {
-            return "窓口".into();
+            return "メインエージェント".into();
         }
         match self.tasks.iter().rev().find(|t| t.sessions.iter().any(|s| s == id)) {
-            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のリード", self.name(t)),
+            Some(t) if t.lead.as_deref() == Some(id) => format!("「{}」のタスクリード", self.name(t)),
             Some(t) => format!("「{}」の中のセッション", self.name(t)),
             None => "ほかのセッション".into(),
         }
@@ -406,13 +516,20 @@ fn on_screen(screen: bool) -> &'static str {
 fn print_line(t: &Ticket, waiting: &[String], names: &Names) {
     let mut notes = Vec::new();
     if let Some(a) = t.assignee() {
-        notes.push(format!("{}のリードが担当", names.task(&a.task)));
+        notes.push(format!("{}のタスクリードに渡してある", names.task(&a.task)));
     }
     if !waiting.is_empty() {
         notes.push(format!("先に {}", waiting.join("・")));
     }
     if let Some(a) = t.spare {
         notes.push(format!("{} の余った枠で", a.name()));
+    }
+    if !t.state.closed() {
+        notes.push(match t.place {
+            Where::Undecided => "どこでできるかは決まっていない".into(),
+            p => p.label().into(),
+        });
+        notes.extend(cloud_note(t));
     }
     let notes = if notes.is_empty() { String::new() } else { format!("({})", notes.join("、")) };
     println!(
@@ -441,7 +558,17 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
         println!("人の言葉: {}", visible_line(s));
     }
     if let Some(a) = t.spare {
-        println!("枠: {} の週の枠が余りそうなので書いた(新しいリードは {} で立てる)", a.name(), a.name());
+        println!("枠: {} の週の枠が余りそうなので書いた(新しいタスクリードは {} で立てる)", a.name(), a.name());
+    }
+    println!("どこでできるか: {}", t.place.label());
+    if let Some(o) = &t.cloud {
+        println!("クラウド: {}", cloud_note(t).unwrap_or_default());
+        if let Some(b) = &o.branch {
+            println!("  ブランチ: {}", visible_line(b));
+        }
+        println!("  理由: {}", visible_line(&o.ran.why));
+    } else if let Some(s) = t.stay.as_ref().filter(|_| t.state == State::Todo) {
+        println!("クラウド: 出さない({})", visible_line(&s.why));
     }
     if !t.after.is_empty() {
         let left =
@@ -449,7 +576,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
         println!("先に済ませるもの: {}({left})", t.after.join("・"));
     }
     if let Some(a) = t.assignee() {
-        println!("担当: {}のリード(タスク {})", names.task(&a.task), a.task);
+        println!("渡した先: {}のタスクリード(タスク {})", names.task(&a.task), a.task);
     }
     if let Some(c) = &t.change {
         println!("人にとって変わること: {}", visible(c));
@@ -462,7 +589,7 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
         println!("これまで:");
     }
     for m in &t.moves {
-        let to = m.assignee.as_ref().map(|a| format!("({}のリード)", names.task(&a.task))).unwrap_or_default();
+        let to = m.assignee.as_ref().map(|a| format!("({}のタスクリード)", names.task(&a.task))).unwrap_or_default();
         println!("  {}{to}\t{}{}", m.to.label(), names.who(m.by.as_deref()), on_screen(m.screen));
         if let Some(w) = &m.why {
             println!("    理由: {}", visible_line(w));
@@ -474,13 +601,13 @@ fn print_ticket(t: &Ticket, waiting: &[String], names: &Names) {
 }
 
 fn print_leads(l: &Leads, names: &Names) {
-    println!("動いているリード: {} 人(作業中のものの上限 {} 人)", l.running, l.max);
+    println!("動いているタスクリード: {} 人(作業中のものの上限 {} 人)", l.running, l.max);
     if let Some(r) = &l.room {
         let can = if r.open() { "始めてよい".into() } else { format!("始めない:{}", visible_line(&r.why())) };
-        println!("新しいリード: {can}\n  {}", visible_line(&r.text()));
+        println!("新しいタスクリード: {can}\n  {}", visible_line(&r.text()));
         let kinds = r.kinds();
         if !kinds.is_empty() && kinds.into_iter().all(garenne::room::fine_for_second) {
-            println!("  待っているリードが自分で始めるもう1つ(`garenne ticket take`)は、列と負荷では断らない");
+            println!("  待っているタスクリードが自分で始めるもう1つ(`garenne ticket take`)は、列と負荷では断らない");
         }
     }
     for t in &l.tasks {
@@ -491,7 +618,7 @@ fn print_leads(l: &Leads, names: &Names) {
             _ => "作業中",
         };
         // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
-        println!("\n{}のリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
+        println!("\n{}のタスクリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
         println!("  タスク: {}(リポジトリ {}、ブランチ {})", t.task, repo_name(&t.repo), visible_line(&t.branch));
         for h in &t.tickets {
             println!("  チケット: {}(優先度 {})\t{}", visible_line(&h.title), h.priority.label(), h.id);
@@ -516,7 +643,14 @@ fn print_leads(l: &Leads, names: &Names) {
         print_line(t, &[], names);
         for o in l.overlaps.iter().filter(|o| o.ticket == t.id) {
             let files: Vec<_> = o.files.iter().map(|f| visible_line(f)).collect();
-            println!("  重なりそう: {}のリードが {} を変えている", names.task(&o.task), files.join("・"));
+            println!("  重なりそう: {}のタスクリードが {} を変えている", names.task(&o.task), files.join("・"));
         }
+    }
+    if !l.cloud.is_empty() {
+        println!(
+            "\nクラウドに未依頼のチケット: {} 件(手元のタスクリードには渡さない。`garenne ticket cloud <ID>`)",
+            l.cloud.len()
+        );
+        l.cloud.iter().for_each(|t| print_line(t, &[], names));
     }
 }
