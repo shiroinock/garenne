@@ -1116,7 +1116,7 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**([リリースの一覧](https://github.com/shiroinock/garenne/releases)。入れ方は、それぞれの版に書いてある。新しい版に入れ替える仕組みは、まだ無い):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。画面は、`Info.plist` に本体の場所が書いていなければ、隣の `core` の本体を使う(版が同じときだけ)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
+- **GitHub で組み立てるリリース**([リリースの一覧](https://github.com/shiroinock/garenne/releases)。入れ方は、それぞれの版に書いてある。この Mac の使うアプリに入れるのは `scripts/app-release.sh`):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのは窓口だけで、のちに本体が条件で決める。リードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。画面は、`Info.plist` に本体の場所が書いていなければ、隣の `core` か、版のフォルダ(`<データの置き場>/apps/<版>/core`)の本体を使う(版が同じときだけ)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
   - 変更点は、前に公開した版からの PR の題で書く(`scripts/release-notes.sh`)。配るものを変えた PR を先に並べ、ほかは畳む。人が公開する前に、画面で書き直してよい。
   - 下書きは、書ける人にしか見えない。できた印に、その回の成果物 `ready-<版>`(中は `release.json`)を30日置く。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
@@ -1134,6 +1134,8 @@ open app/build/Garenne.app
   - `~/Applications` か `/Applications` に置くと、それまでのアプリが `<データの置き場>/apps/<版>/` に、使ったのが新しいものから3つまで残る(本体も、Nix の GC root で一緒に残る。そのときの画面の並びの写しも)。`back --list` で一覧、`back <版>` でその版に。
   - 戻すと、画面を閉じて開き直し、本体をその版で立て直す。動いているエージェントは、持ち手の中で動き続ける(持ち手は替えない)。アプリが閉じなければ(送れていない答えを見せているときなど)、何も替えずに終わる。そのときは、画面で片付けてから自分でアプリを終えて、もう一度流す。固まっているだけなら `--kill` を付ける。
   - 置く前と戻す前に、下の「前の版に戻せるか」を出す。失うものがあるか、分からなければ、置くほうは `GARENNE_NO_WAY_BACK=1`、戻すほうは答えるか `--yes` を付けるまで、替えない(新しい版に進むときも、向きに合わせて同じことを見る)。
+  - **公開したリリースを入れる:** `scripts/app-release.sh [版]`(既定は、いちばん新しい公開のもの)。落とし、main に入っている commit から `release.yml` で作られたことを確かめてから、本体ごと版のフォルダに入れ、`~/Applications/Garenne.app` を置き換える。どれかに落ちれば、何も替えない。アプリを終えて(cmd+Q)開き直すと、その版になり、サーバーも立て直す。前の版に戻せるか分からないときは、置かずに終わる(分かったうえで替えるなら `GARENNE_NO_WAY_BACK=1`)。
+  - **いまの `garenne` の場所:** `<データの置き場>/current-garenne` の2行目(`sed -n 2p ~/.local/share/garenne/current-garenne`)。アプリが開くたびに書く。`Info.plist` の `GarenneGARENNE_BIN` は、配布版には無いので頼らない。
   - 試しは `scripts/app-swap-test.sh`(偽のアプリと、一時の置き場で流す。画面は出ない)。
 - **前の版に戻せるか:** `garenne records --compare <前の版の garenne>` が、いまの版の書く記録を前の版が読めるかを言う(戻せる・見えなくなるものがある・失うものがある・分からない)。比べるのは記録の形だけで、記録そのものは読まない。形が同じで意味だけが変わったものは、分からない。形はコードから作り、`schema/records.json` にも書き出す(形を変えたら `GARENNE_WRITE_SCHEMA=1 cargo test -p garenne schema` で書き出し直す。PR の差分に出る)。
 - 持ち手は、`GARENNE_PTY` で指した場所、無ければ `PATH`、無ければこのリポジトリの `result/bin/garenne-pty` から探す。見つからなければ、ターミナルに案内を出す。

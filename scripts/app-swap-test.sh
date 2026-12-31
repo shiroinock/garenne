@@ -263,17 +263,62 @@ has terminal-zshrc "$(ps -E -o command= -p "$(core_pid)")" "FROM_ZSHRC=1"
 [ -z "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'garenne-env.*' -newer "$g/home/.zshrc" 2>/dev/null)" ] && ok env-gone || bad env-gone
 "$back" 20260101.100000 --yes --no-open < /dev/null > /dev/null 2>&1
 
-# 本体を版のフォルダに持つアプリ(リリースで配る形。Info.plist に本体の場所が無い)を、広げた所から置く・戻す
+# GitHub のリリース(Info.plist に本体の場所が無く、隣に core がある形)を、入れるコマンドで入れる。gh は偽物で、落とすものと答えを
+# フォルダから出す
 make g 20260107.80000
 /usr/libexec/PlistBuddy -c "Delete :GarenneGARENNE_BIN" "$g/g/Garenne.app/Contents/Info.plist"
 codesign --force --sign - --timestamp=none "$g/g/Garenne.app" 2>/dev/null
 key="20260107.80000-$(cat "$g/g/Garenne.app/Contents/Info.plist" "$g/g/Garenne.app/Contents/MacOS/Garenne" | shasum -a 256 | cut -c1-6)"
 ours="$g/data/apps/$key"
-mkdir -p "$ours/core/share/mods"
-cp -R "$g/g/bin" "$ours/core/bin"
-cp -R "$g/g/Garenne.app" "$ours/Garenne.app"
-has release-check "$("$swap" check "$ours/core/bin/garenne" "$app")" "前の版に戻せる"
-"$swap" install "$ours/Garenne.app" "$app"
+rel="$g/rel/garenne-20260107.80000"
+mkdir -p "$rel/core/share/garenne" "$rel/core/share/mods" "$g/gh" "$g/fake"
+cp -R "$g/g/bin" "$rel/core/bin"
+cp "$root/target/debug/garenne-vt" "$rel/core/bin/"
+echo 20260107.80000 > "$rel/core/share/garenne/build"
+cp -R "$g/g/Garenne.app" "$rel/Garenne.app"
+sha=0123456789abcdef0123456789abcdef01234567
+pack() { tar -C "$g/rel" -czf "$g/fake/garenne-20260107.80000-01234567-arm64.tar.gz" garenne-20260107.80000; }
+pack
+echo behind > "$g/fake/state"
+echo 0 > "$g/fake/attested"
+cat > "$g/gh/gh" <<GH
+#!/bin/bash
+f="$g/fake"
+case "\$1 \$2" in
+"api repos/shiroinock/garenne/releases/latest") echo build-20260107.80000 ;;
+"api repos/shiroinock/garenne/commits/build-20260107.80000") echo $sha ;;
+"api repos/shiroinock/garenne/compare/main...$sha") cat "\$f/state" ;;
+"release download") while [ "\$1" != --dir ]; do shift; done; cp "\$f"/*.tar.gz "\$2/" ;;
+"attestation verify") case "\$*" in *"--source-digest $sha"*) exit "\$(cat "\$f/attested")" ;; *) exit 1 ;; esac ;;
+*) echo "知らない頼み: \$*" >&2; exit 1 ;;
+esac
+GH
+chmod 755 "$g/gh/gh"
+release() { PATH="$g/gh:$PATH" "$root/scripts/app-release.sh" "${1:-}" "$app"; }
+refuses() { # <名前> <わけ>
+  if release > "$g/out" 2>&1; then bad "$1"; fi
+  has "$1" "$(cat "$g/out")" "$2"
+  is "$1-stays" "$(now)" "見本 b"
+  [ ! -e "$ours/Garenne.app" ] && ok "$1-nothing" || bad "$1-nothing"
+}
+echo 1 > "$g/fake/attested"; refuses unattested "作られたと確かめられない"; echo 0 > "$g/fake/attested"
+echo diverged > "$g/fake/state"; refuses not-on-main "main に入っていない"; echo behind > "$g/fake/state"
+echo 20260106.1 > "$rel/core/share/garenne/build"; pack; refuses other-core "版が違う"
+echo 20260107.80000 > "$rel/core/share/garenne/build"
+echo x > "$rel/Garenne.app/Contents/余分"; pack; refuses broken-app "署名が合わない"
+rm "$rel/Garenne.app/Contents/余分"; pack
+release > "$g/out" 2>&1 || bad release-install "$(cat "$g/out")"
+has release-check "$(cat "$g/out")" "前の版に戻せる"
+is release-kept "$(cat "$ours/core/share/garenne/build")" 20260107.80000
+[ -z "$(find "$g/home/Applications" -mindepth 1 -maxdepth 1 ! -name Garenne.app)" ] && ok release-alone || bad release-alone
+# もう一度入れても、同じ版のフォルダをそのまま使う
+release 20260107.80000 > "$g/out" 2>&1 || bad release-again "$(cat "$g/out")"
+# アプリが開いたときにすること(本体を決めて、立て直す)で、サーバーと、打つ garenne が、入れた版になる
+"$ours/core/bin/garenne" shell-setup --current > /dev/null
+"$ours/core/bin/garenne" restart-stale-core > /dev/null
+is release-server "$(runs)" "$ours/core/bin/garenne"
+is release-cli "$(sed -n 2p "$g/data/current-garenne")" "$ours/core/bin/garenne"
+is release-agent "$(ps -o ppid= -p "$agent" | tr -d ' ')" "$holder"
 is release "$(now)" "見本 g"
 "$back" --no-open < /dev/null > /dev/null 2>&1
 is release-back "$(now)" "見本 b"

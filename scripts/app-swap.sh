@@ -11,6 +11,8 @@
 #     --no-open          アプリを開かない
 #   app-swap.sh check <新しい版の garenne> <アプリ>     入れ替える前に、いまの版に戻せるかを言う(0 戻せる、3 分からない、4 失うものがある)
 #   app-swap.sh install <新しいアプリ> <置く場所>       いまのアプリを残してから、置く(新しいアプリは、もう版のフォルダにあるものでもよい)
+#   app-swap.sh install-release <展開したフォルダ> <置く場所>   GitHub のリリース(Garenne.app と core)を、版のフォルダに入れてから、置く
+#                        (出所は確かめない。確かめてから呼ぶのは scripts/app-release.sh)
 #
 # 動いているエージェントは、持ち手の中で動き続ける(持ち手は替えない)。画面は閉じて開き直し、本体は立て直す。
 set -euo pipefail
@@ -368,9 +370,38 @@ place_for_app() {
   if [ -e "$1" ] && [ ! -d "$1/Contents" ]; then die "そこにあるのは、アプリでない: $1"; fi
 }
 
-install_app() {
+# 展開したリリース $1 を、版のフォルダに入れる。できた写しの場所を released に置く。同じものがもうあれば、触らない(動いている本体が
+# 使っているかもしれない)
+released=""
+keep_release() {
+  local from="$1/Garenne.app" key dir tmp="$apps/.new.$$" f
+  if [ ! -d "$from/Contents" ] || [ ! -d "$1/core" ]; then die "リリースを展開したフォルダでない(Garenne.app と core が要る): $1"; fi
+  ! plist "$from" GarenneGARENNE_BIN > /dev/null || die "リリースのアプリでない(本体の場所が書いてある): $from"
+  key="$(key_of "$from")" || die "アプリの版が読めない: $from"
+  [ "$(cat "$1/core/share/garenne/build" 2>/dev/null)" = "$(plist "$from" CFBundleVersion)" ] || die "アプリと本体の版が違う: $1"
+  codesign --verify "$from" 2>/dev/null || die "アプリの署名が合わない: $from"
+  for f in garenne garenne-pty garenne-vt; do
+    codesign --verify "$1/core/bin/$f" 2>/dev/null || die "本体の署名が合わない: $1/core/bin/$f"
+  done
+  dir="$apps/$key"
+  rm -rf "$tmp"
+  (umask 077; mkdir -p "$tmp" "$dir")
+  for f in core Garenne.app; do
+    if [ -e "$dir/$f" ]; then
+      diff -r "$1/$f" "$dir/$f" > /dev/null 2>&1 || die "同じ版の、中身の違うものが、もう入っている: $dir/$f"
+      continue
+    fi
+    cp -Rc "$1/$f" "$tmp/$f" 2>/dev/null || { rm -rf "${tmp:?}/$f"; cp -R "$1/$f" "$tmp/$f"; } || { rm -rf "$tmp"; die "写せない: $dir"; }
+    mv "$tmp/$f" "$dir/$f" || { rm -rf "$tmp"; die "置けない: $dir/$f"; }
+  done
+  rm -rf "$tmp"
+  # この版の本体が、ほんとうに動くか(替える前に見る)
+  "$dir/core/bin/garenne" --version > /dev/null || die "この Mac で、その版の本体が動かない。まだ何も替えていない"
+  released="$dir/Garenne.app"
+}
+
+install_app() { # <新しいアプリ> <置く場所>。先に lock を取る
   local from="" unsaved=""
-  lock
   if [ -e "$2" ]; then
     # 組み立てているあいだに、ほかの入れ替えで、置いてあるものが替わっていることがあるので、実際に替えるもので見る
     if [ -z "${GARENNE_NO_WAY_BACK:-}" ]; then
@@ -541,7 +572,18 @@ case "${1:-}" in
     no_open=1
     app="$(absolute "$3")"
     place_for_app "$app"
+    lock
     install_app "$(absolute "$2")" "$app"
+    exit
+    ;;
+  install-release)
+    [ $# = 3 ] || die "使い方: install-release <展開したフォルダ> <置く場所>"
+    no_open=1
+    app="$(absolute "$3")"
+    place_for_app "$app"
+    lock
+    keep_release "$(absolute "$2")"
+    install_app "$released" "$app"
     exit
     ;;
 esac
