@@ -276,6 +276,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         model: sent.as_deref().or(model.as_deref()),
         effort: effort.as_deref(),
         prompt: prompt.as_deref(),
+        resume: None,
         exe: &exe,
         claude_mod: claude_mod.as_deref(),
         skills: &handed.args,
@@ -331,7 +332,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
     let hint = super::tickets::both(super::tickets::both(hint, by_default), trust);
-    let hint = super::tickets::both(hint, handed.trouble.clone());
+    let hint = super::tickets::both(hint, handed.note());
     let rec = SessionRec {
         id: id.clone(),
         agent,
@@ -351,6 +352,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         relaunchable: false,
         read_only,
         model: None,
+        skills: handed.version,
         pick: Some(pick),
         // つながらないものは、始まったことが届かないので、付けない
         stage: connected.then_some(session::Stage::Spawned),
@@ -495,7 +497,7 @@ async fn by_room(
 
 /// 立てる前に、認証がサブスクリプションかを確かめる。違えば窓口に理由を知らせて断る。ID を決める前・タスクに入れる前に
 /// する(CLI の答えを待つあいだ、枠の鍵を持たないように)
-async fn check_auth(
+pub(super) async fn check_auth(
     core: &Arc<Core>,
     agent: crate::session::Agent,
     env: &std::collections::BTreeMap<String, String>,

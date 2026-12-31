@@ -35,6 +35,7 @@ mod phone;
 mod pty;
 mod questions;
 mod queue;
+mod relaunch;
 mod remind;
 mod requests;
 mod reverts;
@@ -118,6 +119,10 @@ struct Core {
     summarized: Mutex<std::collections::HashMap<String, u64>>,
     /// 人が頼んだ立て直し(セッションごと。ラッパーが本物を止めて Relaunch で取りに来るまで、本体の中だけに持つ)
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
+    /// 起動し直している途中のセッション
+    again: Mutex<std::collections::BTreeSet<String>>,
+    /// ラッパーが、起動し直す引数を取りに来たセッション(頼むときに外す)
+    renewed: Mutex<std::collections::BTreeSet<String>>,
     /// タスクの記録
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
@@ -319,6 +324,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),
         relaunch: Default::default(),
+        again: Default::default(),
+        renewed: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
         reading: Default::default(),
@@ -744,6 +751,7 @@ async fn handle_op(
         | Op::Adopt { .. }
         | Op::Release
         | Op::Relaunch
+        | Op::RelaunchSession { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
         | Op::Model { .. }

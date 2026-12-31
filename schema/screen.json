@@ -1388,6 +1388,13 @@
             "null"
           ]
         },
+        "hint": {
+          "description": "できたが、人に伝えること(API の 37 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "format": "uint64",
           "minimum": 0,
@@ -2061,6 +2068,44 @@
           "type": "object"
         },
         {
+          "description": "動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "op": {
+              "const": "relaunch",
+              "type": "string"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "session": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "session",
+            "env",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
           "description": "役を付ける(`role` が無ければ外す)",
           "properties": {
             "op": {
@@ -2711,6 +2756,10 @@
           ],
           "description": "エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる"
         },
+        "old_skills": {
+          "description": "いま使うものより前の skill のバージョンで動いている(画面の API の 37 から)",
+          "type": "boolean"
+        },
         "pane": {
           "description": "人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、\nエージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)",
           "type": "boolean"
@@ -2735,6 +2784,10 @@
         },
         "relaunchable": {
           "description": "シェルのペインのラッパーが、本体の頼みで本物を立て直せる(SIGUSR1 を受ける)。前の版のラッパーは受けないので、\n送ると終わってしまう。立て直しは、これがあるものにだけ頼む",
+          "type": "boolean"
+        },
+        "relaunching": {
+          "description": "起動し直している途中(画面の API の 37 から)",
           "type": "boolean"
         },
         "role": {
