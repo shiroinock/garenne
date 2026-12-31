@@ -141,7 +141,7 @@ fn what_a_session_asked_for_ends_with_it() {
     wait_queue(&l, &[cmd], &[]);
     let waiting = queue_run(&l, Some(&id), &["--", "echo", "x"]);
     wait_queue(&l, &[cmd], &["echo x"]);
-    assert!(ok(&l.cli(&["queue"])).contains("窓口"));
+    assert!(ok(&l.cli(&["queue"])).contains("メインエージェント"));
     ok(&l.cli(&["stop", &id]));
     assert!(!running.wait().unwrap().success());
     let o = waiting.wait_with_output().unwrap();

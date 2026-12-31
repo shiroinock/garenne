@@ -96,7 +96,7 @@ pub struct LoadTop {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
 pub struct QueueItem {
     pub id: u64,
-    /// 仕事の題か、頼んだもの(「窓口」など)
+    /// 仕事の題か、頼んだもの(「メインエージェント」など)
     pub name: String,
     pub cmd: String,
     pub heavy: bool,
@@ -195,7 +195,7 @@ pub fn spikes(all: &[Sample]) -> Vec<&Sample> {
 fn item(j: &JobView, now: u64) -> QueueItem {
     let name = match (&j.title, j.role, &j.job.by) {
         (Some(t), ..) => crate::visible_line(t),
-        (None, Some(Role::Desk), _) => "窓口".into(),
+        (None, Some(Role::Desk), _) => "メインエージェント".into(),
         (None, _, Some(_)) => "タスクの外のエージェント".into(),
         (None, _, None) => "人".into(),
     };

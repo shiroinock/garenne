@@ -373,7 +373,7 @@ async fn change(
                 core,
                 &old,
                 &from,
-                &format!("チケット {id} の担当から外れた。手を付けていれば、止めて様子を伝える。"),
+                &format!("チケット {id} は、このタスクリードから外れた。手を付けていれば、止めて様子を伝える。"),
             )
             .await;
             Ok(one(t))
@@ -482,7 +482,7 @@ async fn change(
                 bail!("タスク {task} はもう完了と決めてあり、PR を足せないので、続けて頼めない");
             }
             let Some(lead) = contact_lead(core, &t).await else {
-                bail!("タスク {task} のリードが動いていないので、続けて頼めない");
+                bail!("タスク {task} のタスクリードが動いていないので、続けて頼めない");
             };
             if let Some(a) = old.spare.filter(|_| said.is_none() || asked) {
                 let of = |r: &crate::session::SessionRec| r.agent;
@@ -490,13 +490,13 @@ async fn change(
                 if lead_agent != Some(a) {
                     // 着手の許しとして使った言葉を、もう一度添えても通らないので、案内を分ける
                     let how = match asked {
-                        true => "添えた言葉は、着手や担当を変えてよいという許しとしてだけ扱う(任せる範囲の表)。それでもこのリードに\
+                        true => "添えた言葉は、着手やタスクリードの変更をしてよいという許しとしてだけ扱う(任せる範囲の表)。それでもこのタスクリードに\
                                  渡すなら、人がセッションの外のターミナルで、`--human` に一言を添えて流す"
                             .to_string(),
                         false => "人がそれでよいと言ったら、その言葉を --human に添える".to_string(),
                     };
                     bail!(
-                        "チケット {id} は {0} の余った枠で始めるもので、タスク {task} のリードは {0} でない。新しいリードを立てる\
+                        "チケット {id} は {0} の余った枠で始めるもので、タスク {task} のタスクリードは {0} でない。新しいタスクリードを立てる\
                          (`garenne ticket start`)。{how}",
                         a.name()
                     );
@@ -513,7 +513,7 @@ async fn change(
                 brief(&t, &why)
             );
             if let Err(e) = send_as(core, &from, &lead, body).await {
-                let why = Some("リードに知らせられなかった".into());
+                let why = Some("タスクリードに知らせられなかった".into());
                 let mut m = moved(old.state, &Some(crate::TASK_SENDER.into()), why, None);
                 m.assignee = old.assignee().cloned();
                 shift(core, &id, m).await?;
@@ -530,7 +530,7 @@ async fn change(
         }
         TicketAct::Take { id, why, said, base, name } => {
             let (why, said) = (reason(why)?, crate::ask::check_note(said)?);
-            let me = from.clone().context("もう1つのタスクとして始められるのは、タスクのリードだけ")?;
+            let me = from.clone().context("もう1つのタスクとして始められるのは、タスクリードだけ")?;
             let (old, waiting) = {
                 let i = id.clone();
                 with_tickets(core, move |ts| ts.get(&i).map(|t| (t.clone(), ts.waiting(t)))).await?
@@ -556,7 +556,7 @@ async fn change(
             }
             if scope_of(core, Kind::StartTodo, &old.repo).await? == Level::Ask {
                 bail!(
-                    "任せる範囲の表で、未着手のものを始める前に人に聞くことにしてあるので、リードが自分では始められない。窓口に上げる"
+                    "任せる範囲の表で、未着手のものを始める前に人に聞くことにしてあるので、タスクリードが自分では始められない。メインエージェントに上げる"
                 );
             }
             // 新しいリードと同じ見方で、余裕を見る
@@ -574,7 +574,7 @@ async fn change(
             let rec = match with_tasks(core, move |t| t.take(&t2, &me2)).await {
                 Ok(r) => r,
                 Err(e) => {
-                    let why = format!("リードに持たせられなかった: {e:#}");
+                    let why = format!("タスクリードに持たせられなかった: {e:#}");
                     let _ = with_tasks(core, move |t| t.close(&task, &why)).await;
                     return Err(e);
                 }
@@ -588,7 +588,7 @@ async fn change(
             m.assignee = Some(Assignee { task: rec.id.clone(), lead: Some(me), added: false });
             let t = shift(core, &id, m)
                 .await
-                .with_context(|| format!("タスク {} は始めたが、チケット {id} の担当を記録できない", rec.id))?;
+                .with_context(|| format!("タスク {} は始めたが、チケット {id} のタスクリードを記録できない", rec.id))?;
             Ok(Response { tasks: Some(vec![rec]), ..one(t) })
         }
         TicketAct::Start { id, why, said, base, name, agent, named, model, effort, env, cols, rows } => {
@@ -598,19 +598,19 @@ async fn change(
             let assigned = old.state == State::Assigned;
             let spent = if asked {
                 let pick = if assigned {
-                    format!("`garenne ticket pick {id}` で担当を外してから、")
+                    format!("`garenne ticket pick {id}` でタスクリードを外してから、")
                 } else {
                     String::new()
                 };
                 Some(format!(
-                    "添えた言葉は、着手や担当を変えてよいという許しとしてだけ扱う(任せる範囲の表)。空くのを待つか、余裕が無い\
+                    "添えた言葉は、着手やタスクリードの変更をしてよいという許しとしてだけ扱う(任せる範囲の表)。空くのを待つか、余裕が無い\
                      ことを人に伝え、人がそれでも始めるなら、セッションの外のターミナルで、{pick}`garenne ticket start {id} --why \
                      <理由> --human <一言>` を流してもらう"
                 ))
             } else {
                 assigned.then(|| {
                     format!(
-                        "人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` で担当を外し、その言葉を --human に\
+                        "人がそれでも始めてよいと言ったら、先に `garenne ticket pick {id}` でタスクリードを外し、その言葉を --human に\
                          添えて、もう一度頼む"
                     )
                 })
@@ -642,7 +642,7 @@ async fn change(
             m.assignee = Some(Assignee { task: task.clone(), lead: res.session.clone(), added: false });
             let t = shift(core, &id, m)
                 .await
-                .with_context(|| format!("タスク {task} は立てたが、チケット {id} の担当を記録できない"))?;
+                .with_context(|| format!("タスク {task} は立てたが、チケット {id} のタスクリードを記録できない"))?;
             tell_holder(
                 core,
                 &old,
@@ -686,9 +686,9 @@ pub(super) async fn tell_begun(core: &Arc<Core>, lead: &str) {
         if by == lead || by == crate::TASK_SENDER {
             continue;
         }
-        let body = format!("「{title}」のリードが、最初の頼みを受け取って始まった。");
+        let body = format!("「{title}」のタスクリードが、最初の頼みを受け取って始まった。");
         if let Err(e) = super::deliver::core_notify_once(core, &by, body, format!("begun:{lead}:{ticket}")).await {
-            eprintln!("garenne: リードが始まったことを {by} に知らせられない: {e:#}");
+            eprintln!("garenne: タスクリードが始まったことを {by} に知らせられない: {e:#}");
         }
     }
 }
@@ -793,7 +793,7 @@ async fn givable(core: &Arc<Core>, who: &access::Caller, id: &str, said: Option<
             access::ticket_by_human(who, said, "未着手のものを始める(任せる範囲の表で、必ず人に聞くことにしてある)")?
         }
         State::Todo => {}
-        State::Assigned => access::ticket_by_human(who, said, "担当を変える")?,
+        State::Assigned => access::ticket_by_human(who, said, "タスクリードを変える")?,
         State::Candidate => bail!("チケット {id} は候補。人が選ぶ(`garenne ticket pick`)まで渡せない"),
         State::Done | State::Cancelled => unreachable!(),
     }
@@ -812,7 +812,7 @@ fn not_in_cloud(t: &Ticket) -> Result<()> {
         None => "クラウドに頼む文を渡した(セッションの番号は、まだ書かれていない)",
     };
     bail!(
-        "チケット {0} は、{now}ので、手元のリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
+        "チケット {0} は、{now}ので、手元のタスクリードには渡せない。手元でするなら、先に `garenne ticket cloud {0} --back --why <わけ>` で戻す",
         t.id
     );
 }
@@ -1205,7 +1205,7 @@ pub(super) async fn tell_swept(core: Arc<Core>) {
         match told.await {
             Ok(true) => return,
             Ok(false) => {}
-            Err(e) => eprintln!("garenne: 候補に移したチケットを窓口に知らせられない: {e:#}"),
+            Err(e) => eprintln!("garenne: 候補に移したチケットをメインエージェントに知らせられない: {e:#}"),
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }

@@ -21,7 +21,7 @@ const DAY: u64 = 24 * 3_600_000;
 const LOAD: &str = "5分の負荷";
 const FREE: &str = "空きメモリ(%)";
 const SWAP: &str = "スワップ(GB)";
-const LEADS: &str = "作業中のリード";
+const LEADS: &str = "作業中のタスクリード";
 const WAITING: &str = "待っている重い処理";
 
 /// かかった長さの並び
@@ -903,7 +903,7 @@ const NOTES: [&str; 9] = [
     "余った枠で始めたものの使った分は、開いていたあいだに枠が増えた割合。同じときに動いたほかの仕事の分も混ざる",
     "動かして確かめる段の内訳は、Claude が動かしたものだけ。コマンドは頭のプログラムの名前で分け、中で何を流したかは見ない(cd app && swift build は cd)",
     "モデルごとの数字には、だれが進めたかの記録が無い段は入っていない",
-    "リードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
+    "タスクリードの待ちは、1分ごとに見たもの。CI の様子は3分ごと、マージされたかは5分ごとに GitHub に聞くので、その分ずれる。作業中のまま(表で流した検査の終わりを待つなど)の分と、CI が通ってすぐに本体がマージしたものの、マージまでの長さは入っていない。人が許したコマンドが動いているあいだは、人を待っている分にも入る",
     "空き具合は10分ごとと、余裕の無いものが変わったときに見たもの。変わり目が多いほど、その前後が多めに入る",
 ];
 
@@ -1088,11 +1088,11 @@ pub fn print(r: &Report) {
         n.reviews_refused,
         b.reviews_refused
     );
-    println!("  窓口を起こした数\t{}({})", n.woke, b.woke);
+    println!("  メインエージェントを起こした数\t{}({})", n.woke, b.woke);
     let did = |n: &Numbers, k: &[&str]| k.iter().filter_map(|k| n.ask_stops.get(*k)).sum::<usize>();
     let both = |k: &[&str]| format!("{}({})", did(n, k), did(b, k));
     println!(
-        "  窓口の返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t読めずに通した {}\t本体に聞けずに通した(窓口でないものも入る) {}",
+        "  メインエージェントの返事を見た数\t{}\t決まった形で許しを聞いた {}\t形を通さずに聞いて\t止めた {}\t直って通った {}\t直らずに通した {}\t読めずに通した {}\t本体に聞けずに通した(メインエージェントでないものも入る) {}",
         both(&["plain", "fine", "stopped", "fixed", "let_go"]),
         both(&["fine"]),
         both(&["stopped"]),
@@ -1104,7 +1104,7 @@ pub fn print(r: &Report) {
     let (w, old) = (&n.waits, &b.waits);
     // 測っていない期間を、待ちが無かったように見せない
     let time = |w: &Waits, ms: u64| if w.lines == 0 { "-".into() } else { length(ms) };
-    println!("\nリードの待ち(タスクごとの合計。重なった待ちは、どれにも入る)");
+    println!("\nタスクリードの待ち(タスクごとの合計。重なった待ちは、どれにも入る)");
     println!("  手を止めていた\t{}({})", time(w, w.total_ms), time(old, old.total_ms));
     let on: std::collections::BTreeSet<_> = w.on.keys().chain(old.on.keys()).collect();
     for o in on {
@@ -1147,7 +1147,7 @@ pub fn print(r: &Report) {
     }
     let (s, old) = (&n.starts, &b.starts);
     println!(
-        "\n新しいリード\t始めた {}({})\t(人が始めた {}({}))\t見送った {}({})\t余裕のあった回数 {}/{}({}/{})",
+        "\n新しいタスクリード\t始めた {}({})\t(人が始めた {}({}))\t見送った {}({})\t余裕のあった回数 {}/{}({}/{})",
         s.started, old.started, s.by_human, old.by_human, s.passed, old.passed, s.open, s.looked, old.open, old.looked
     );
     println!(
