@@ -681,7 +681,7 @@ garenne doctor --json
 セッションを動かせる所(この Mac・Codex のクラウド)の一覧を、`$XDG_CONFIG_HOME/garenne/environments.toml` に書く。名前を指して始めると、クラウドのセッションも、この Mac のものと同じように、ペインで様子を見て話しかけられる。設定が無ければ、この Mac(`here`)だけで、始め方は前と同じ。
 
 ```toml
-[environment.garenne-cloud]     # 名前は自由。here は、書かなくてもこの Mac
+[environment.garenne-cloud]     # 名前(小文字の英字で始め、英小文字・数字・- で 32 文字まで)。here は、書かなくてもこの Mac
 kind = "codex-cloud"            # local(この Mac)か codex-cloud(Codex のクラウド)
 repo = "shiroinock/garenne"
 id = "<環境の ID>"              # Codex の環境の設定画面の URL にある。リポジトリには書かない
@@ -698,6 +698,7 @@ garenne start claude --in here                 # この Mac。--in を付けな�
 - **クラウドのセッションは、まだ garenne とつながらない。** garenne の hook も MCP も渡さないので、通知は届かず(`notify` はエラーになる)、状態も出ず、ロールも付けられない。頼みの続きは、人がペインで話す。
 - **ペインを閉じても、クラウドの作業は続く。** `garenne stop` やアプリで閉じて止まるのは、この Mac の対話の画面だけ。続きは、シェルで `codex resume --cloud` を打ち、選んで開き直す(garenne の一覧には出ない。2027-01-01 に、codex-cli 0.180.0 で確かめた)。作業そのものを止めるなら、閉じる前に、ペインで Esc を押す。タスクの片付けでも、画面を閉じるだけで、クラウドの作業は止まらない(作業中かは garenne に分からないので、片付けは待たない)。
 - **環境の設定の「起動用スキル」は、クラウドのセッションに渡らない。** 対話の画面で始めても、`codex exec --cloud` で始めても、スキルの一覧に無かった(2027-01-01)。始め方の手順は、頼む文か、リポジトリの `AGENTS.md` に書く。コミットの作者は、環境の設定の環境変数 `GIT_AUTHOR_*`・`GIT_COMMITTER_*` のとおりになる。
+- **前のバージョンの garenne に戻す前に、クラウドのセッションのペインを閉じる。** 前のバージョンは作業環境の記録を読まないので、通知やロールを、エラーにせずに受け付けてしまう(クラウドの作業は、閉じても続く)。
 - 始めた環境の名前は、`garenne sessions` の最後のカラム(指さなければ `here`)と、アプリの cmd+P のエージェントの行にポインタを置いたときの説明に出る。
 - 始め方の違いは `crates/garenne/src/environment.rs` だけが知っている。種類を足すときも、そこを直す。
 - 重い処理をどの機械で動かすかの `places.toml`(「[実行先](#実行先重い処理をどこで流すか)」)とは別の一覧。`places.toml` は、知らない書き方が1つでもあると重い処理を全部待たせるので、分けてある。
