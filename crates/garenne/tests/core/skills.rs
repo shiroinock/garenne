@@ -183,7 +183,7 @@ fn a_missing_recorded_version_is_told_not_replaced() {
     let one = whole[0].join("skills").join(&written_for(Role::Lead)[0]).join("SKILL.md");
     std::fs::remove_file(&one).unwrap();
     let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("欠けている"), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("入れたときと違う"), "{o:?}");
     assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
     install(&l);
     assert_eq!(given(&start(&l, "claude", "lead").1), written_for(Role::Lead));
@@ -196,6 +196,11 @@ fn a_missing_recorded_version_is_told_not_replaced() {
     std::fs::write(now.join(".claude-plugin/plugin.json"), "{\"name\"").unwrap();
     assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
     install(&l);
+    // ほかのロールの手順が混ざっても、渡さない
+    let now = handed(&start(&l, "claude", "lead").1).remove(0);
+    write(&now.join("skills"), "mixed", "roles: [desk]\n");
+    assert!(ok(&l.cli(&["skill"])).contains("渡せない"));
+    assert!(handed(&start(&l, "claude", "lead").1).is_empty());
     // 壊れた記録も、入れていないことにしない
     std::fs::write(l.core.data().join("skills.json"), r#"{"v":1,"version":"x","dir":"../../x","at_ms":1}"#).unwrap();
     let o = l.cli(&["start", "claude", "--role", "lead", "hi"]);

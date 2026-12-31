@@ -208,11 +208,14 @@ fn sums(dir: &Path) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// 作ったときのまま、全部そろっているか。あとから増えたもの(Finder の .DS_Store など)は見ない
+/// 作ったときのままか。欠けたもの・変わったもの・増えたものがあれば、失敗する(`.` で始まる名前の、Finder の .DS_Store などは見ない)
 fn whole(dir: &Path, p: &Preset) -> Result<()> {
     let now = sums(dir)?;
-    match p.files.iter().find(|(f, h)| now.get(*f) != Some(h)) {
-        Some((f, _)) => anyhow::bail!("入れたはずの skill が欠けているか、変わっている: {}", dir.join(f).display()),
+    let same = |f: &String| now.get(f) == p.files.get(f);
+    let more =
+        now.keys().filter(|f| *f != LIST && !Path::new(f).file_name().is_some_and(|n| n.as_encoded_bytes()[0] == b'.'));
+    match p.files.keys().chain(more).find(|f| !same(f)) {
+        Some(f) => anyhow::bail!("入れたはずの skill が、入れたときと違う: {}", dir.join(f).display()),
         None => Ok(()),
     }
 }
@@ -238,6 +241,8 @@ pub fn install(data: &Path, exe: &Path) -> Result<Preset> {
     let tmp = Made::new(&presets, ".new")?;
     let fresh = tmp.path().join("preset");
     let p = put(exe, &fresh).context("skill を入れられない")?;
+    // アプリの中のものが欠けていたら、いま使っているバージョンから切り替えない
+    whole(&fresh, &p).context("アプリに入っている skill が壊れているので、入れない")?;
     // 書きかけを見せないように、できてから名前を付ける。同じバージョンがもうあれば使い、壊れていれば、動いているセッションが読んでいる
     // かもしれないので触らずに、別の名前で置く
     let names = std::iter::once(p.version.clone()).chain((2..100).map(|n| format!("{}-{n}", p.version)));
@@ -256,12 +261,11 @@ pub fn install(data: &Path, exe: &Path) -> Result<Preset> {
 
 /// これから始めるセッションに、渡さないようにする。入れたものは、動いているセッションが読むので残す
 pub fn remove(data: &Path) -> Result<bool> {
-    let p = data.join(RECORD);
-    let had = p.exists();
-    if had {
-        discard::file(&p).context("記録を消せない")?;
+    match discard::file(&data.join(RECORD)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e).context("記録を消せない"),
     }
-    Ok(had)
 }
 
 /// いまの様子
