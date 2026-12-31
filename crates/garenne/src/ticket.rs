@@ -697,6 +697,52 @@ pub(crate) fn shape() -> crate::records::Form {
     crate::records::of::<Line>(LINE_VERSION)
 }
 
+/// 記録から、チケットの出来事を読み出す([`crate::since`])
+pub(crate) fn facts(raw: &[u8]) -> Vec<crate::since::Fact> {
+    use crate::since::{Did, Fact, Thing};
+    let mut titles: BTreeMap<String, String> = BTreeMap::new();
+    let mut out = Vec::new();
+    for (line, l) in crate::since::rows::<Line>("tickets", raw, LINE_VERSION, &mut out) {
+        let (id, did, note) = match l.ev {
+            Event::Created { ticket: t } => {
+                titles.insert(t.id.clone(), t.title);
+                (t.id, Did::TicketWritten, Some(t.state.label().to_string()))
+            }
+            Event::Edited { id, cloud: Some(did), .. } => {
+                use crate::cloud::Did as Cloud;
+                let with = |head: &str, why: Option<String>| {
+                    let why = why.map(|w| format!("({w})")).unwrap_or_default();
+                    format!("{head}{why}")
+                };
+                let note = match did {
+                    Cloud::Turn { .. } => "クラウドに出すと決めた".to_string(),
+                    Cloud::Handed { said, .. } => with("クラウドに頼む文を渡した", said),
+                    Cloud::Sent { said, .. } => with("クラウドで始めた", said),
+                    Cloud::Back { why, .. } => with("クラウドに出すのを取りやめた", Some(why)),
+                    // いまは出さないという判定は、上限の空きなどで何度も書き直される。仕事は未着手のまま変わらない
+                    Cloud::Stay { .. } => continue,
+                };
+                (id, Did::TicketMoved, Some(note))
+            }
+            Event::Edited { id, edit, cloud: None } => {
+                if let Some(title) = edit.title {
+                    titles.insert(id.clone(), title);
+                }
+                (id, Did::TicketEdited, None)
+            }
+            Event::Moved { id, moved } => {
+                let why = moved.said.or(moved.why).map(|w| format!("({w})")).unwrap_or_default();
+                (id, Did::TicketMoved, Some(format!("{}{why}", moved.to.label())))
+            }
+            // 並べ替え・短い名前・起こした数は、仕事の様子を変えない。候補への1回だけの移し替えは、そのときに知らせてある
+            Event::Named { .. } | Event::Ordered { .. } | Event::Swept { .. } | Event::Woke { .. } => continue,
+        };
+        let title = titles.get(&id).cloned().unwrap_or_default();
+        out.push(Fact { line, at_ms: l.at_ms, thing: Thing::Ticket(id), did, title, note });
+    }
+    out
+}
+
 /// タスクの、短い呼び名(そのために立てたチケットの呼び名。チケットの無いタスクは入れない)
 pub fn task_names<'a>(tickets: impl IntoIterator<Item = &'a Ticket>) -> BTreeMap<String, String> {
     let tickets: Vec<&Ticket> = tickets.into_iter().collect();
@@ -1489,6 +1535,36 @@ mod tests {
         assert_eq!((&again.list, ready(&again)), (&t.list, ready(&t)));
         assert_eq!(again.get(&a).unwrap().moves[0].assignee, Some(who));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// クラウドのことは「書き直した」でなく、何が起きたかで出す。いまは出さないという判定は、出さない
+    #[test]
+    fn what_happened_in_the_cloud_is_told_in_words() {
+        let line = |did: serde_json::Value| {
+            serde_json::json!({ "v": 1, "at_ms": 1, "t": "edited", "id": "tk-a", "edit": {}, "cloud": did }).to_string()
+        };
+        let ran = serde_json::json!({ "at": "cloud", "by": "auto", "why": "空きがある" });
+        let raw = [
+            line(serde_json::json!({ "did": "turn", "ran": ran })),
+            line(serde_json::json!({ "did": "stay", "stay": { "kind": "full", "why": "上限" } })),
+            line(serde_json::json!({ "did": "handed" })),
+            line(serde_json::json!({ "did": "sent", "session": "s", "branch": "b", "said": "いいよ" })),
+            line(serde_json::json!({ "did": "back", "why": "手元でする" })),
+            serde_json::json!({ "v": 1, "at_ms": 1, "t": "edited", "id": "tk-a", "edit": {} }).to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        let told: Vec<_> = facts(raw.as_bytes()).into_iter().map(|f| (f.did, f.note)).collect();
+        use crate::since::Did::{TicketEdited, TicketMoved};
+        let moved = |s: &str| (TicketMoved, Some(s.to_string()));
+        let want = [
+            moved("クラウドに出すと決めた"),
+            moved("クラウドに頼む文を渡した"),
+            moved("クラウドで始めた(いいよ)"),
+            moved("クラウドに出すのを取りやめた(手元でする)"),
+            (TicketEdited, None),
+        ];
+        assert_eq!(told, want);
     }
 
     #[test]
