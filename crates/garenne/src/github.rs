@@ -222,6 +222,16 @@ pub fn reverts(dir: &Path) -> Result<Vec<Revert>> {
     Ok(all.into_iter().filter_map(made).filter(|r| !r.undone.is_empty()).collect())
 }
 
+/// `.github/workflows/` の `file` が、決まった時刻に動いた近ごろの回と、そのリポジトリ
+pub fn scheduled_runs(dir: &Path, file: &str) -> Result<(Slug, Vec<crate::runs::Run>)> {
+    let at = origin(dir)?;
+    let (repo, file) = (at.to_string(), format!("--workflow={file}"));
+    let args = ["run", "list", &file, "-R", &repo, "--event", "schedule", "--limit", "50"];
+    let args = [&args[..], &["--json", "number,databaseId,status,conclusion"]].concat();
+    let runs = serde_json::from_str(&gh(dir, &args)?).context("gh の実行の一覧が読めない")?;
+    Ok((at, runs))
+}
+
 /// 取り消しの PR のブランチの名前(`revert-<番号>-…`)と、本文(`Reverts owner/repo#<番号>`)から、元の PR の番号を読む
 fn undone(at: &Slug, branch: &str, body: &str) -> Vec<u64> {
     let digits = |s: &str| s[..s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len())].parse().ok();

@@ -178,6 +178,7 @@ pub fn shapes() -> Shapes {
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
+        one("runs-seen.json", "決まった時刻に動くワークフローの、最後に見た回", Halt, of::<crate::runs::Seen>(0)),
     ];
     for r in &mut records {
         r.rewritten = r.name.ends_with(".json");
