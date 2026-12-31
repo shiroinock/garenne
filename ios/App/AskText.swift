@@ -68,7 +68,20 @@ private struct Spoken: View {
     }
 }
 
-/// 画像。読み込む前から同じ高さを取り、下の答えの位置を動かさない
+/// 中の1枚を、`PictureSize.fit` の大きさで置く
+private struct Fitted: Layout {
+    let pixels: CGSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        PictureSize.fit(pixels, width: proposal.width ?? pixels.width)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for s in subviews { s.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size)) }
+    }
+}
+
+/// 画像。読み込む前から、出す大きさの場所を取り、下の答えの位置を動かさない。大きさの分からない画像は、決まった高さに収める
 private struct AskImage: View {
     let image: ImageShown
     let mac: Mac
@@ -82,17 +95,13 @@ private struct AskImage: View {
         Button {
             if shown != nil { large = opens } else if failed != nil { turn += 1 }
         } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(.quaternary)
-                if let shown {
-                    Image(uiImage: shown).resizable().scaledToFit().padding(4)
-                } else if let failed {
-                    Label("\(failed)。押すと読み直す", systemImage: "photo.badge.exclamationmark").font(.footnote).padding()
-                } else {
-                    ProgressView()
-                }
+            if let w = image.width, let h = image.height, w > 0, h > 0 {
+                Fitted(pixels: CGSize(width: Double(w), height: Double(h))) { content }
+                    .clipShape(.rect(cornerRadius: 12))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                content.frame(height: 220)
             }
-            .frame(height: 220)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(image.name)
@@ -109,6 +118,19 @@ private struct AskImage: View {
         }
         .fullScreenCover(isPresented: $large) {
             if let shown { Large(image: shown, name: image.name).veiled() }
+        }
+    }
+
+    private var content: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12).fill(.quaternary)
+            if let shown {
+                Image(uiImage: shown).resizable().scaledToFit()
+            } else if let failed {
+                Label("\(failed)。押すと読み直す", systemImage: "photo.badge.exclamationmark").font(.footnote).padding()
+            } else {
+                ProgressView()
+            }
         }
     }
 

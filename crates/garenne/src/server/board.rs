@@ -47,11 +47,6 @@ impl Names {
         Ok(Names { tasks, roles, given, shorts, stuck })
     }
 
-    /// `who` の返した呼び名 `text` が、タスク `task` の名前を言っているか
-    pub(super) fn says(&self, text: &str, task: &str) -> bool {
-        self.tasks.get(task).is_some_and(|t| text.contains(&format!("「{}」", self.name(t))))
-    }
-
     /// タスクの呼び名(短い名前。無ければ題)
     fn name<'a>(&'a self, t: &'a TaskRec) -> &'a str {
         self.shorts.get(&t.id).unwrap_or(&t.title)

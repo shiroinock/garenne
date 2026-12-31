@@ -213,6 +213,14 @@
     "ImageShown": {
       "description": "背景に書かれた画像",
       "properties": {
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "key": {
           "description": "`/api/image/` に続ける名前",
           "type": "string"
@@ -223,6 +231,15 @@
         "text": {
           "description": "書いてあったとおりの場所",
           "type": "string"
+        },
+        "width": {
+          "description": "縦横の画素の数(PNG だけ)。読み込む前から場所を取り、読み込んだときに選ぶところがずれて、押し間違えないように",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [

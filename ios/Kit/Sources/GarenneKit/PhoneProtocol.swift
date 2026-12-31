@@ -73,11 +73,14 @@ enum FlowState: String, Codable, Equatable, Sendable, CaseIterable {
 
 /// 背景に書かれた画像
 struct ImageShown: Codable, Equatable, Sendable {
+    var height: UInt32?
     /// `/api/image/` に続ける名前
     var key: String
     var name: String
     /// 書いてあったとおりの場所
     var text: String
+    /// 縦横の画素の数(PNG だけ)。読み込む前から場所を取り、読み込んだときに選ぶところがずれて、押し間違えないように
+    var width: UInt32?
 }
 
 struct LeadShown: Codable, Equatable, Sendable {
