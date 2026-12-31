@@ -444,6 +444,22 @@ fn reports_wake_the_desk_without_their_text() {
         ok(&l.cli_as(Some(&desk), &["inbox", "--given", &seq]));
     };
 
+    // 続けて送っても、間が空けば、通知は分かれることがある。次の通知が出てよいのは、前の通知のあとに届いたものがあるときだけ
+    let settle = || {
+        until(&l, "起こさない", || !wakes().is_empty());
+        loop {
+            let woke = wakes()[0]["seq"].as_u64().unwrap();
+            let after = |n: &Value| n["from"] == imp.as_str() && n["seq"].as_u64().unwrap() > woke;
+            let newer = unread(&l, &desk).iter().any(after);
+            hand_over();
+            quiet();
+            if wakes().is_empty() {
+                break;
+            }
+            assert!(newer, "同じもので繰り返した: {:?}", wakes());
+        }
+    };
+
     // 人が自分で置いたもの・窓口が自分に置いたものでは起こさない
     ok(&l.cli(&["notify", "--to", &desk, "人のメモ"]));
     ok(&l.cli_as(Some(&desk), &["notify", "--to", &desk, "自分のメモ"]));
@@ -459,9 +475,7 @@ fn reports_wake_the_desk_without_their_text() {
     // 起こすための知らせは、一覧に出さない
     let seen = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "recent", "session": desk, "limit": 9}));
     assert!(!seen.to_string().contains("知らせが届いた"), "{seen}");
-    hand_over();
-    quiet();
-    assert!(wakes().is_empty(), "{:?}", wakes());
+    settle();
     // 続けて届いた報告と質問は、まとめて1度だけ知らせる。送り手の文は入れない
     send("report", "秘密の報告");
     send("question", "秘密の質問");
@@ -479,10 +493,7 @@ fn reports_wake_the_desk_without_their_text() {
     send("report", "1つ目");
     std::thread::sleep(Duration::from_millis(100));
     send("report", "2つ目");
-    until(&l, "起こさない", || !wakes().is_empty());
-    hand_over();
-    quiet();
-    assert!(wakes().is_empty(), "{:?}", wakes());
+    settle();
     // 読んだあとに届けば、また起こす。知らせる前に読まれていれば、起こさない
     ok(&l.cli_as(Some(&desk), &["inbox"]));
     send("report", "次");

@@ -59,7 +59,24 @@ pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     c
 }
 
+/// 遅い機械の代わりに、garenne を呼ぶたびに、前と後で待つ長さ(`GARENNE_TEST_SLOW_MS`。ふだんは待たない)。速さに頼ったテストを
+/// 見つけるのに使う
+fn slow() -> impl Drop {
+    static MS: std::sync::LazyLock<u64> =
+        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(0, |v| v.parse().unwrap()));
+    struct After;
+    impl Drop for After {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(*MS));
+        }
+    }
+    let after = After;
+    std::thread::sleep(Duration::from_millis(*MS));
+    after
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
+    let _slow = slow();
     let mut c = garenne();
     c.args(args)
         .envs(LOCAL_GIT)
@@ -384,6 +401,7 @@ impl Launcher {
     }
 
     fn call(&self, session: Option<&str>, args: &[&str], env: &[(&str, &str)], input: Stdio, cwd: &Path) -> Output {
+        let _slow = slow();
         let dir = &self.core.dir;
         let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
         let mut c = garenne();
