@@ -20,23 +20,25 @@ build() {
   [ -d "$share/ghostty/themes" ] || die "Ghostty のテーマなどが無い: $share"
   mkdir -p "$out"
   [ -z "$(ls -A "$out")" ] || die "空のフォルダを渡す: $out"
-  work="$(mktemp -d)/garenne"
-  mkdir "$work"
   store="$(cd "$root" && nix build .#garenne-portable --no-link --print-build-logs --print-out-paths)"
-  cp -R "$store" "$work/core"
-  chmod -R u+w "$work/core"
   version="$(cat "$store/share/garenne/version")"
   id="$(cat "$store/share/garenne/build")"
+  # 版ごとに別のフォルダになるようにする。同じ場所に広げると、動いている前の本体と見分けられない
+  work="$(mktemp -d)/garenne-$id"
+  mkdir "$work"
+  cp -R "$store" "$work/core"
+  chmod -R u+w "$work/core"
   commit="$(git -C "$root" rev-parse HEAD)"
   case "$version" in *"(${commit:0:7}"*) ;; *) die "版が commit と合わない: $version $commit" ;; esac
   (cd "$root/app" && swift build -c release)
   bin="$(cd "$root/app" && swift build -c release --show-bin-path)/Garenne"
   "$root/scripts/app-bundle.sh" "$bin" "$work/Garenne.app" "$version" "$id" \
     --licenses "$store/share/garenne/third-party-licenses.txt" --links --ghostty "$share"
+  own_core "$work"
   inspect "$work"
   name="garenne-$id-${commit:0:8}-arm64.tar.gz"
   # 人の名前と、拡張属性を入れない
-  COPYFILE_DISABLE=1 tar -C "$(dirname "$work")" --uid 0 --gid 0 --uname '' --gname '' --no-xattrs -czf "$out/$name" garenne
+  COPYFILE_DISABLE=1 tar -C "$(dirname "$work")" --uid 0 --gid 0 --uname '' --gname '' --no-xattrs -czf "$out/$name" "garenne-$id"
   python3 -I - "$out" "$name" "$commit" "$version" "$id" <<'PY'
 import hashlib, json, os, sys
 out, name, commit, version, build = sys.argv[1:]
@@ -46,6 +48,18 @@ info = {"v": 1, "commit": commit, "version": version, "build": build, "file": na
 open(os.path.join(out, "release.json"), "w").write(json.dumps(info, ensure_ascii=False, indent=2) + "\n")
 print(json.dumps(info, ensure_ascii=False))
 PY
+}
+
+# 配った形のアプリが、PATH に garenne が無くても、隣の本体を選ぶか。画面は出さない
+own_core() {
+  local app="$1/Garenne.app/Contents/MacOS/Garenne" name got
+  # この口の無い版を動かすと、ふつうに画面が立つ
+  grep -aqF -- '--print-program-path' "$app" || die "アプリに --print-program-path が無い"
+  for name in garenne garenne-pty; do
+    got="$(env -i HOME="$(mktemp -d)" PATH=/usr/bin:/bin "$app" --print-program-path "$name")"
+    [ -n "$got" ] && [ "$got" -ef "$1/core/bin/$name" ] || die "アプリが隣の $name を選ばない: ${got:-見つからない}"
+  done
+  echo "アプリは、隣の core の本体を選ぶ"
 }
 
 inspect() {
@@ -62,6 +76,12 @@ BAD = {
     "1Password のトークン": rb"ops_eyJ[A-Za-z0-9_-]{40}",
     "秘密鍵": rb"-----BEGIN [A-Z ]*PRIVATE KEY-----\s+[A-Za-z0-9+/=]{40}",
 }
+# 配らないと決めたもの。ライセンスの一覧には、選べる条件の1つとして GPL の文が出てよい
+KEEP_OUT = {
+    "GPL のファイル": rb"GNU (?:Lesser )?General Public License",
+    "libintl(LGPL)": rb"libintl|bindtextdomain|d?c?gettext\x00",
+}
+LISTS = {"third-party-licenses.txt"}
 bad = files = 0
 for d, dirs, names in os.walk(sys.argv[1]):
     # フォルダを指すリンクは、フォルダのほうに入る
@@ -74,7 +94,9 @@ for d, dirs, names in os.walk(sys.argv[1]):
             continue
         files += 1
         data = open(p, "rb").read()
-        for what, pattern in BAD.items():
+        if "shell-integration" in os.path.relpath(p, sys.argv[1]).split(os.sep):
+            print(f"BAD {os.path.relpath(p, sys.argv[1])}: Ghostty のシェルの統合は配らない"); bad += 1
+        for what, pattern in (BAD if n in LISTS else BAD | KEEP_OUT).items():
             hits = [m.start() for m in re.finditer(pattern, data)]
             if hits:
                 print(f"BAD {os.path.relpath(p, sys.argv[1])}: {what} {len(hits)} か所(はじめは {hits[0]} バイト目)"); bad += 1
