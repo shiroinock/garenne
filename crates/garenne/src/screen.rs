@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 35;
+pub const REVISION: u32 = 36;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -146,6 +146,12 @@ pub enum ScreenOp {
     PhoneRemove { device: String },
     /// 端末で操作もできるようにする(`operate` が false なら、答えるだけに戻し、操作しているつなぎをその場で切る)
     PhoneStage { device: String, operate: bool },
+    /// エージェントに入れるもの(版 35 から。下の頼みも、変えたあとの様子を返す)
+    Skills,
+    /// skill をインストールする。更新も同じ
+    SkillsInstall,
+    /// これから始めるセッションに、skill を渡さないようにする
+    SkillsRemove,
 }
 
 /// 本体から流すもの
@@ -200,6 +206,9 @@ pub struct Reply {
     /// phone と、スマホの口を変える頼みの答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<Box<crate::phone::PhoneView>>,
+    /// skills と、入れる・外す頼みの答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Box<crate::skills_view::SkillsView>>,
 }
 
 /// チケットと routine の一覧

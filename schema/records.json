@@ -8238,6 +8238,10 @@
         "$defs": {
           "Listed": {
             "properties": {
+              "about": {
+                "default": "",
+                "type": "string"
+              },
               "description": {
                 "type": "string"
               },
@@ -8249,6 +8253,10 @@
                   "$ref": "#/$defs/Role"
                 },
                 "type": "array"
+              },
+              "title": {
+                "default": "",
+                "type": "string"
               }
             },
             "required": [
@@ -8595,7 +8603,9 @@
     },
     {
       "label": "決まった時刻に動くワークフローの、最後に見た回",
-      "light": [],
+      "light": [
+        "*"
+      ],
       "line": 0,
       "name": "runs-seen.json",
       "on_unknown": "halt",
