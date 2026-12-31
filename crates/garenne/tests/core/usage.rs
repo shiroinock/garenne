@@ -92,8 +92,8 @@ fn a_tier_goes_to_the_agent_with_more_room() {
     let l = Launcher::with_env(&[("GARENNE_USAGE_POLL_MS", "300")]);
     let text = r#"default = "p"
 [profile.p]
-light = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
-review.light = [{ agent = "claude", model = "r" }, { agent = "codex", model = "x" }]
+light = [{ agent = "claude", model = "c" }, { agent = "codex", model = "gpt-6-x" }]
+review.light = [{ agent = "claude", model = "r" }, { agent = "codex", model = "gpt-6-x" }]
 standard = { agent = "claude", model = "c" }
 heavy = { agent = "claude", model = "c" }
 "#;
@@ -139,7 +139,7 @@ heavy = { agent = "claude", model = "c" }
     let mut s = Screen::subscribed(&l.core.dir);
     usage_until(&mut s, "数字", |c, x| c["windows"][0]["used"] == 90 && x["windows"][0]["used"] == 10);
     let got = started(&["--tier", "light"]);
-    assert_eq!((&got["agent"], &got["pick"]["model"]), (&"codex".into(), &"x".into()), "{got}");
+    assert_eq!((&got["agent"], &got["pick"]["model"]), (&"codex".into(), &"gpt-6-x".into()), "{got}");
     assert_eq!(got["pick"]["why"]["by"], "room", "{got}");
     assert!(got["pick"]["rooms"][0]["behind"].as_i64().unwrap() < 0, "{got}");
     assert!(got["pick"]["rooms"][1]["per_day"].as_u64().unwrap() > 20, "{got}");

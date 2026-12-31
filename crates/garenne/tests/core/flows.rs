@@ -437,9 +437,24 @@ fn children_left_after_both_the_core_and_the_supervisor_die_are_reported() {
     for pid in [&f["proc"]["pid"], &f["proc"]["cmd"][0]] {
         wait_dead_within(pid.as_i64().unwrap(), Duration::from_secs(30));
     }
+    // 終わったものを回収する親がいない所(コンテナなど)では、頭の番号が残る。ふつうは、すぐに回収されて消える。
+    // 時間で決めるわけ:回収されるかを、親(PID 1 など)に聞く方法が無い
+    let head = f["proc"]["cmd"][0].as_i64().unwrap() as i32;
+    let until = Instant::now() + Duration::from_secs(10);
+    while unsafe { libc::kill(head, 0) } == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let held = unsafe { libc::kill(head, 0) } == 0;
     // 確かめられない子は、いつまで待ってもいなくならないので、待つのを短くする。短すぎると、混んだ機械で、印のある子が止まり切る前に終わる
     l.restart_with(&[("GARENNE_STEP_LEFT_MS", "5000")]);
-    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking");
+    let again = |f: &serde_json::Value| f["status"]["state"] == "running" && f["status"]["run"] == 3;
+    let g = wait_flow(&l, &id, |f| f["status"]["state"] == "asking" || again(f));
+    if again(&g) {
+        // 番号が残っているあいだは使い回されないので、同じグループの子も、流したものだと確かめられる。止めて、聞かずにやり直す
+        assert!(held && !alive(child) && !alive(marked), "{g}");
+        ok(&l.cli(&["task", "flow", "stop", "--task", &id]));
+        return;
+    }
     let reason = g["status"]["reason"].as_str().unwrap();
     assert!(reason.contains(&format!("プロセスグループ {}", f["proc"]["cmd"][0])), "{g}");
     wait_dead(marked);
@@ -760,7 +775,7 @@ fn the_last_review_goes_to_the_other_agent_when_it_has_not_seen_the_fix() {
     let step = "id = \"eye\"\nkind = \"review\"\ntier = \"light\"\nother_agent = true\non_fail = \"impl\"\nmax_rounds = 1\n\
                 on_limit = \"pass\"\n[[step]]\nid = \"rev\"\nkind = \"review\"\ntier = \"light\"\non_fail = \"impl\"\nmax_rounds = 3\n";
     let (id, lead, slot) = task_with(&l, step);
-    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]"#;
+    let both = r#"[{ agent = "claude", model = "c" }, { agent = "codex", model = "gpt-6-x" }]"#;
     let text = format!("default = \"p\"\n[profile.p]\nlight = {both}\nstandard = {both}\nheavy = {both}\n");
     std::fs::write(l.core.dir.join("config/garenne/profiles.toml"), text).unwrap();
     let flow = |args: &[&str]| ok(&l.cli_as(Some(&lead), &[&["task", "flow"], args, &["--task", &id]].concat()));
@@ -828,6 +843,7 @@ fn answer_verify(l: &Launcher, before: &str, checks: &[(u32, &str, &[&str])]) {
         .collect();
     let out = serde_json::json!({
         "type": "result", "subtype": "success", "is_error": false, "structured_output": { "checks": checks },
+        "modelUsage": { "claude-opus-5-6": { "outputTokens": 5 } },
     });
     let sh = format!(
         "ev=; for a in \"$@\"; do [ \"$ev\" = next ] && ev=$a; [ \"$a\" = --add-dir ] && ev=next; done\n{before}\ncat <<'EOF'\n{out}\nEOF\n"
@@ -873,6 +889,8 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let f = asked(4);
     assert_eq!((&f["status"]["limit"], &f["runs"][3]["result"]), (&false.into(), &"void".into()), "{f}");
     assert_eq!(f["runs"][3]["made"]["pick"]["tier"], "light", "{f}");
+    // 使えない答えでも、実際のモデルは残す
+    assert_eq!(f["runs"][3]["made"]["pick"]["ran"], "claude-opus-5-6", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("a.log を受け取れない: ファイルが無い"), "{f}");
     let got = inbox();
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");
@@ -911,6 +929,9 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
+    // 答えを読んで分かった実際のモデルも、段の行に出る
+    let shown = ok(&l.cli(&["task", "show", &id]));
+    assert!(shown.lines().any(|l| l.contains("\tver\t") && l.contains("claude-opus-5-6")), "{shown}");
     let head = git_in(&slot, &["rev-parse", "HEAD"]);
     assert_eq!((&f["runs"][5]["result"], &f["runs"][5]["head"]), (&"waived".into(), &head.as_str().into()), "{f}");
 
@@ -1344,9 +1365,7 @@ fn ci(status: &str, conclusion: &str) -> String {
 
 /// CI の結果とマージできるかを、1度に替える。動いている途中の `gh` は、替える前か後のどちらかだけを読む
 fn swap_ci(dir: impl AsRef<Path>, text: impl AsRef<str>) {
-    let dir = dir.as_ref();
-    std::fs::write(dir.join("ci.new"), text.as_ref()).unwrap();
-    std::fs::rename(dir.join("ci.new"), dir.join("ci")).unwrap();
+    swap(&dir, dir.as_ref().join("ci"), text);
 }
 
 const PR_STEPS: &str = "id = \"checks\"\nkind = \"script\"\nbuiltin = \"checks\"\non_fail = \"impl\"\n\
@@ -2195,7 +2214,7 @@ fn words_alone_allow_nothing_and_move_nothing() {
     let raise = |note: &str| {
         ok(&l.cli_as(
             Some(&lead),
-            &["task", "word", &ask, "起動が速くなる直しを、続けてよいですか?", "起動を速くしました。"],
+            &["task", "word", &ask, "起動が速くなる変更を、続けてよいですか?", "起動を速くしました。"],
         ));
         ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, note]));
     };
@@ -2501,15 +2520,23 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
     ] {
         assert!(!word(q, b).status.success(), "{q}");
     }
-    ok(&word(
-        "起動が速くなる直しを、このまま仕上げてよいですか?",
+    // 言葉の検査ができなくても、文は書ける。できなかったことは、書いた側にも、人にも見える
+    std::fs::create_dir_all(l.core.dir.join("config/garenne")).unwrap();
+    let set = "command = \"/no/such/command\"\nlist = \"/no/such/list\"\n";
+    std::fs::write(l.core.dir.join("config/garenne/terms.toml"), set).unwrap();
+    let o = word(
+        "起動が速くなる変更を、このまま仕上げてよいですか?",
         "起動を速くしました。自動の検査がまだ通っていません。",
-    ));
+    );
+    ok(&o);
+    let unchecked = "言葉の検査ができなかった(コマンドが無い";
+    assert!(String::from_utf8_lossy(&o.stderr).contains(unchecked), "{o:?}");
     ok(&raise());
     let a = shown(&l)[0].take();
-    assert_eq!(a["question"], "起動が速くなる直しを、このまま仕上げてよいですか?");
+    assert_eq!(a["question"], "起動が速くなる変更を、このまま仕上げてよいですか?");
     let body = a["background"].as_str().unwrap();
-    assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n止まったわけ:"), "{body}");
+    assert!(body.starts_with(unchecked) && body.contains("\n\n起動を速くしました。"), "{body}");
+    assert!(body.contains("\n\n止まったわけ:"), "{body}");
     assert_eq!(a["choices"][1]["label"], "このまま進める(自動の検査は通っていないまま)");
 
     // だれも書かず、動きもしなければ、本体の文で出す。画面にも、そのときに流す

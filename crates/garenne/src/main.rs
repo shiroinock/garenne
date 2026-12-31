@@ -113,6 +113,9 @@ enum Cmd {
     /// いまの会話の ID を本体に知らせる(Claude Code の mod が、会話が始まるたびに使う。resume で同じ ID を引き直すため)
     #[command(hide = true)]
     Conversation { id: String },
+    /// ターンで実際に使ったモデルを本体に知らせる(Claude Code の Stop の hook。始まったときのものは、使う前に替わりうるので送らない。標準入力の JSON の `model` を読む)
+    #[command(hide = true)]
+    Model,
     /// 会話が圧縮されたか、続きから始まったら、いまの役・仕事・決まりを出す(Claude Code の SessionStart の hook。標準入力の JSON を読む)
     #[command(hide = true)]
     Remind,
@@ -142,6 +145,10 @@ enum Cmd {
         /// 使うプロファイル(既定は profiles.toml の default)
         #[arg(long, requires = "tier")]
         profile: Option<String>,
+        /// 動かす作業環境(名前は `garenne env list`)。エージェントが環境で決まるなら、エージェントは書かず、`--` のあとに頼みだけを
+        /// 書いてよい
+        #[arg(long = "in", value_name = "作業環境", conflicts_with = "tier")]
+        environment: Option<String>,
         /// 作業フォルダ(既定は今のフォルダ)
         #[arg(long)]
         cwd: Option<std::path::PathBuf>,
@@ -157,6 +164,11 @@ enum Cmd {
     Profile {
         #[command(subcommand)]
         cmd: ProfileCmd,
+    },
+    /// 作業環境(セッションを動かす所。この Mac・Codex のクラウド)の一覧を見る・確かめる
+    Env {
+        #[command(subcommand)]
+        cmd: EnvCmd,
     },
     /// エージェントの認証の種類を確かめる(立てる前に本体がするのと同じ)
     Auth {
@@ -332,7 +344,7 @@ enum Cmd {
         /// 前の版の書き方(効果が無いので、断る)
         #[arg(long = "choice", hide = true)]
         choices: Vec<String>,
-        /// 決めるのに要る背景(課題・自分の見立て。案ごとの効果は `--option` に)。`-` なら標準入力から読む
+        /// 決めるのに要る背景(課題・自分の意見。案ごとの効果は `--option` に)。`-` なら標準入力から読む
         #[arg(long)]
         background: Option<String>,
         /// くわしいこと(閉じて出て、開けば読める)。決めるのに、初めから要らないものを書く
@@ -422,6 +434,9 @@ enum Cmd {
     },
     /// 本体が立てたセッションを止める(止まっているものは、持ち手の一覧から外す)
     Stop { id: String },
+    /// 動いているセッションを止め、同じ会話・同じロールのまま起動し直す(更新した skill を渡すときなど)。手が空いているときだけ。
+    /// 人だけができる。Claude Code だけ
+    Relaunch { id: String },
     /// 画面用の口のソケットの場所を出す(画面が使う。本体が動いていなければ立てる)
     ScreenSocket,
     /// 本体が立てたセッションにつなぐ
@@ -1182,6 +1197,30 @@ enum ProfileCmd {
     Check { file: Option<std::path::PathBuf> },
 }
 
+#[derive(Subcommand)]
+enum EnvCmd {
+    /// 名前・種類・リポジトリを、1行に1つずつ出す(本体が読む設定から)。始めるのは `garenne start --in <名前>`
+    List,
+    /// 設定のファイルを確かめる。指さなければ、自分の environments.toml。間違いがあれば 1 で終わる
+    Check { file: Option<std::path::PathBuf> },
+}
+
+fn check_environments(file: Option<&std::path::Path>) -> Result<()> {
+    use garenne::environment::{read_file, user_file};
+    let p = file.map(Into::into).or_else(user_file).context("設定のフォルダが分からない(HOME が無い)")?;
+    let at = visible_line(&p.display().to_string());
+    match read_file(&p)? {
+        Some(all) => {
+            let names: Vec<_> = all.all().iter().map(|e| e.name.as_str()).collect();
+            println!("ok\t{at}({})", names.join("・"));
+        }
+        // 指さなかったものは、無くてもよい
+        None if file.is_none() => println!("無い\t{at}"),
+        None => bail!("ファイルが無い: {}", p.display()),
+    }
+    Ok(())
+}
+
 fn profile(cmd: &ProfileCmd) -> Result<()> {
     use clap::ValueEnum;
     use garenne::profile::{load, read_file, user_file};
@@ -1192,16 +1231,26 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
             let all = load()?.with_context(no_profiles)?;
             let (name, p) = all.pick(profile.as_deref())?;
             println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
+            // 系列の名前を garenne が解決するもの(Codex)には、いま始めるとどれになるかを添える
+            let now = |a: &garenne::profile::Assignment| match garenne::models::resolve(
+                a.agent,
+                &a.model,
+                &garenne::models::own_env,
+            ) {
+                Ok(Some(id)) => format!("{a}[いまは {}]", visible_line(&id)),
+                Ok(None) => a.to_string(),
+                Err(e) => format!("{a}[いまは始められない: {}]", visible_line(&format!("{e:#}"))),
+            };
             let line = |t: Tier, r: Option<Role>| {
                 // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
                 let first = p.to_start(r, t);
-                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(|a| a.to_string()).collect();
+                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(now).collect();
                 let others = if others.is_empty() {
                     String::new()
                 } else {
                     format!("、ほかの候補 {}", others.join("・"))
                 };
-                println!("{}\t{first}{others}", t.name());
+                println!("{}\t{}{others}", t.name(), now(first));
             };
             for &t in Tier::value_variants() {
                 line(t, *role);
@@ -1211,6 +1260,12 @@ fn profile(cmd: &ProfileCmd) -> Result<()> {
                 for &t in Tier::value_variants().iter().filter(|&&t| p.overridden(r, t)) {
                     print!("役 {} の ", r.name());
                     line(t, Some(r));
+                }
+            }
+            for r in garenne::profile::STARTS.into_iter().filter(|r| role.is_none_or(|x| x == *r)) {
+                let set: Vec<_> = p.starts(r).iter().map(now).collect();
+                if !set.is_empty() {
+                    println!("役 {} を、モデルを指さずに始めるとき\t{}", r.name(), set.join("・"));
                 }
             }
             let others: Vec<_> = all.names().filter(|n| *n != name).collect();
@@ -1263,7 +1318,7 @@ fn no_profiles() -> String {
 
 /// 立てるもの
 struct Starting {
-    agent: garenne::session::Agent,
+    agent: Option<garenne::session::Agent>,
     model: Option<String>,
     effort: Option<String>,
     /// 重さで選んだなら、その重さと、選んだわけ
@@ -1285,7 +1340,7 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
     let agent = garenne::session::Agent::from_str(name, false)
         .map_err(|_| anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。段階で選ぶなら --tier)"))?;
     Ok(Starting {
-        agent,
+        agent: Some(agent),
         model,
         effort,
         tier: None,
@@ -1293,6 +1348,21 @@ fn start_by_name(words: &[String], model: Option<String>, effort: Option<String>
         choices: Vec::new(),
         prompt: joined(prompt),
     })
+}
+
+/// 作業環境を指して立てる。エージェントは、書いてあれば読む(書かなくてよいかは、環境を読む本体が決める)
+fn start_in(words: &[String], model: Option<String>, effort: Option<String>) -> Result<Starting> {
+    use clap::ValueEnum;
+    // `--` のあとの語は、エージェントの名前と同じでもプロンプト
+    let after = std::env::args_os().skip_while(|a| a != "--").skip(1).count();
+    let first = words.first().filter(|_| words.len() > after);
+    // 名前の書き間違いを、頼みの一部にして始めない
+    let agent = first.map(|w| garenne::session::Agent::from_str(w, false)).transpose().map_err(|_| {
+        let name = first.map_or("", |w| w);
+        anyhow::anyhow!("知らないエージェント {name:?}(claude・codex。書かずに頼むなら、頼みは `--` のあとに書く)")
+    })?;
+    let prompt = joined(&words[usize::from(agent.is_some())..]);
+    Ok(Starting { agent, model, effort, tier: None, why: None, choices: Vec::new(), prompt })
 }
 
 /// 重さの段階と役から、プロファイルで引いて立てる。引くのは、頼んだ人の設定から
@@ -1315,7 +1385,7 @@ fn start_by_tier(
     eprintln!("garenne: プロファイル {name} の {} は {a}", tier.name());
     let why = Some(p.why(role, tier, &a));
     Ok(Starting {
-        agent: a.agent,
+        agent: Some(a.agent),
         model: Some(a.model),
         effort: a.effort,
         tier: Some(tier),
@@ -1644,6 +1714,7 @@ async fn run() -> Result<()> {
         Cmd::Workflow { cmd } => return workflow(cmd),
         Cmd::Policy { cmd } => return policy(cmd),
         Cmd::Profile { cmd } => return profile(cmd),
+        Cmd::Env { cmd: EnvCmd::Check { file } } => return check_environments(file.as_deref()),
         Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
             let done = client::restart_stale_server(&sock, &data, *newer_too).await;
@@ -1742,6 +1813,11 @@ async fn run() -> Result<()> {
             let begun =
                 matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
             if begun && client::caller_session().is_some() {
+                // ターンの終わりに、実際に使ったモデルを届ける(書いてなければ、届けない)
+                if let (CodexHookEvent::Stop, Some(model)) = (&event, input["model"].as_str()) {
+                    let tell = client::request(&sock, Op::Model { model: model.into() });
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), tell).await;
+                }
                 let begun = client::request(&sock, Op::Begun);
                 // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;
@@ -1775,6 +1851,17 @@ async fn run() -> Result<()> {
             remind(&sock, &serde_json::from_str(&raw).unwrap_or_default()).await;
             return Ok(());
         }
+        Cmd::Model => {
+            let mut raw = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut raw);
+            let input: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+            // 届かなくても、次のターンの終わりに届く。Claude Code を待たせず、本体も立てない
+            if let (Some(_), Some(model)) = (client::caller_session(), input["model"].as_str()) {
+                let tell = client::request(&sock, Op::Model { model: model.into() });
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tell).await;
+            }
+            return Ok(());
+        }
         Cmd::AskStop => {
             // うまくいかなければ、止めずに通す(人への返事が出なくなるのを防ぐ)。本体も立てない
             if let Some(me) = client::caller_session()
@@ -1795,6 +1882,9 @@ async fn run() -> Result<()> {
     }
     // 書き間違いは、本体を立てる前に断る
     let starting = match &cli.cmd {
+        Cmd::Start { words, model, effort, environment: Some(_), .. } => {
+            Some(start_in(words, model.clone(), effort.clone())?)
+        }
         Cmd::Start { words, model, effort, tier: None, .. } => {
             Some(start_by_name(words, model.clone(), effort.clone())?)
         }
@@ -1808,6 +1898,7 @@ async fn run() -> Result<()> {
         Cmd::Serve
         | Cmd::Mcp
         | Cmd::Auth { .. }
+        | Cmd::Model
         | Cmd::Remind
         | Cmd::AskStop
         | Cmd::Codex { .. }
@@ -1818,6 +1909,7 @@ async fn run() -> Result<()> {
         | Cmd::Workflow { .. }
         | Cmd::Policy { .. }
         | Cmd::Profile { .. }
+        | Cmd::Env { cmd: EnvCmd::Check { .. } }
         | Cmd::StepRun { .. }
         | Cmd::Stats { .. }
         | Cmd::Load { .. }
@@ -1964,7 +2056,7 @@ async fn run() -> Result<()> {
             client::request(&sock, op).await?;
             Ok(())
         }
-        Cmd::Start { cwd, attach, role, .. } => {
+        Cmd::Start { cwd, attach, role, environment, .. } => {
             let Starting { agent, model, effort, tier, why, choices, prompt } =
                 starting.context("立てるものを読んでいない")?;
             let cwd = match cwd {
@@ -1978,21 +2070,41 @@ async fn run() -> Result<()> {
             let (cols, rows) = garenne_pty::client::terminal_size();
             let no_role = matches!(role, Some(RoleArg::None));
             let role = role.and_then(role_of);
-            let op = Op::Start {
-                agent,
-                model,
-                effort,
-                tier,
-                why,
-                choices,
-                prompt,
-                cwd,
-                env,
-                cols,
-                rows,
-                role,
-                no_role,
-                for_task: None,
+            let op = match environment {
+                Some(environment) => {
+                    let env_partial = false;
+                    Op::StartIn {
+                        environment,
+                        env_partial,
+                        agent,
+                        model,
+                        effort,
+                        prompt,
+                        cwd,
+                        env,
+                        cols,
+                        rows,
+                        role,
+                        no_role,
+                    }
+                }
+                None => Op::Start {
+                    agent: agent.context("エージェント(claude・codex)か、--tier を書く")?,
+                    model,
+                    effort,
+                    tier,
+                    why,
+                    choices,
+                    prompt,
+                    cwd,
+                    env,
+                    cols,
+                    rows,
+                    role,
+                    no_role,
+                    for_task: None,
+                    environment: None,
+                },
             };
             let (res, _) = client::request(&sock, op).await?;
             let id = res.session.context("本体が ID を返さなかった")?;
@@ -2209,6 +2321,13 @@ async fn run() -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Env { cmd: EnvCmd::List } => {
+            let (res, _) = client::request(&sock, Op::Environments).await?;
+            for e in res.environments.context("本体が一覧を返さなかった")? {
+                println!("{}\t{}\t{}", e.name, e.kind, e.repo.as_deref().unwrap_or("-"));
+            }
+            Ok(())
+        }
         Cmd::Sessions { json } => {
             let (res, _) = client::request(&sock, Op::Sessions).await?;
             let list = res.sessions.unwrap_or_default();
@@ -2223,7 +2342,9 @@ async fn run() -> Result<()> {
                         (_, st, _) => st.into(),
                     };
                     let role = s.rec.role.map_or("-", |r| r.name());
-                    println!("{}\t{}\t{}\t{}\t{}", s.rec.id, s.rec.agent.name(), role, state, visible(&s.rec.cwd));
+                    let at = s.rec.environment.as_ref().map_or(garenne::environment::HERE, |e| &e.name);
+                    let cwd = visible(&s.rec.cwd);
+                    println!("{}\t{}\t{role}\t{state}\t{cwd}\t{at}", s.rec.id, s.rec.agent.name());
                 }
             }
             Ok(())
@@ -2243,24 +2364,49 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Stop { id }).await?;
             Ok(())
         }
+        Cmd::Relaunch { id } => {
+            let env =
+                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+            let (cols, rows) = garenne_pty::client::terminal_size();
+            let (res, _) = client::request(&sock, Op::RelaunchSession { id: id.clone(), env, cols, rows }).await?;
+            match res.relaunching {
+                true => eprintln!("garenne: {id} の起動し直しを、ペインのラッパーに頼んだ"),
+                false => eprintln!("garenne: {id} を起動し直した"),
+            }
+            if let Some(h) = res.hint {
+                eprintln!("garenne: {h}");
+            }
+            Ok(())
+        }
         Cmd::Attach { id } => attach_to(&sock, &id).await,
     }
 }
 
 /// 本体が立てたセッションの持ち手につなぎ、離れるか終わるまで待つ。終わったら、その終了コードで終わる
 async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
-    let (res, _) = client::request(sock, Op::Sessions).await?;
-    let s = res
-        .sessions
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s.rec.id == id)
-        .with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
+    use std::os::unix::process::CommandExt;
+    let look = async || {
+        let (res, _) = client::request(sock, Op::Sessions).await?;
+        anyhow::Ok(res.sessions.unwrap_or_default().into_iter().find(|s| s.rec.id == id))
+    };
+    let s = look().await?.with_context(|| format!("本体が立てたセッションに無い: {id}"))?;
     if s.rec.pane {
         bail!("{id} はシェルのペインで立てたエージェント。そのペインで使う(シェルの持ち手に二重につながないように)");
     }
     if let Some(code) = garenne_pty::client::attach(std::path::Path::new(&s.rec.pty_sock), &s.rec.pty).await? {
-        std::process::exit(code as i32);
+        // 起動し直したのなら、新しいほうにつなぎ直す
+        loop {
+            match look().await.ok().flatten() {
+                Some(n) if n.rec.pty != s.rec.pty => break,
+                Some(n) if n.relaunching => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
+                _ => std::process::exit(code as i32),
+            }
+        }
+        // 自分を起動し直す(前のつなぎの、入力を読むスレッドが残っていて、次に打ったものを取ってしまうので)
+        print!("\x1bc");
+        std::io::Write::flush(&mut std::io::stdout())?;
+        let e = std::process::Command::new(std::env::current_exe()?).args(["attach", id]).exec();
+        return Err(e).context("つなぎ直せない");
     }
     Ok(())
 }
@@ -2367,7 +2513,7 @@ fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
         println!("場所: {}", visible(&p.to_string_lossy()));
     }
     for k in &s.installed.as_ref().unwrap_or(&s.bundled).skills {
-        let roles = if k.roles.len() == <garenne::session::Role as clap::ValueEnum>::value_variants().len() {
+        let roles = if k.for_all() {
             "全部のロール".to_string()
         } else {
             k.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join("・")
@@ -2598,7 +2744,7 @@ async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
         TaskCmd::Word { ask, question, body } => {
             let id = ask.split_once('/').map(|(t, _)| t.to_string());
             let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
-            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body }).await?;
+            task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body, unchecked: None }).await?;
             eprintln!("garenne: 質問の文を書いた。人には、これが題と説明として出る");
             Ok(())
         }
@@ -2912,7 +3058,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);
-        let made = r.made.as_ref().map(|m| format!("\t{}", visible(&m.text()))).unwrap_or_default();
+        let made = r.made_text().map(|m| format!("\t{}", visible(&m))).unwrap_or_default();
         println!("  {}\t{}\t{what}{why}\t{head}{made}{note}", r.n, visible(&r.step));
     }
 }

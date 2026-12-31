@@ -161,6 +161,13 @@ extension SelfTest {
         key("\u{1b}", 53); key("1", 18)
         await rest(0.3)
         check("keys-go-to-terminal", st.isOpen && model.drafts[asks[0].id]?.choice == asks[0].choices[1].key)
+        // ターミナルの中の検索の欄にいるあいだも、質問のほうへキーを取り戻さない
+        _ = (home as? TerminalNSView)?.search(.find)
+        await rest(0.5)
+        check("search-keeps-keys", st.typing && SearchBarHost.holding(window()?.firstResponder)?.superview === home?.superview)
+        key("\u{1b}", 53)
+        await rest(0.3)
+        check("search-closed", st.isOpen && st.typing && window()?.firstResponder === home)
         key("[", 33, .command)
         await rest(0.4)
         check("back", at(.question, .choice(1)) && responder() == "KeyView")
