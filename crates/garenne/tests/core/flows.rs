@@ -2407,8 +2407,12 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
     let l = Launcher::with_env(&[FAST, &[("GARENNE_IDLE_ASK_MS", "4000"), ("GARENNE_TASK_POLL_MS", "300")]].concat());
     let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let mut screen = Screen::subscribed(&l.core.dir);
+    // 人に出た時刻。ほかを見ているあいだに遅れないように、別のスレッドで受ける
+    let raised = std::thread::spawn(move || {
+        screen.asks_until("人への質問", |a| a.len() == 1);
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64
+    });
     let (ask, ..) = stop_at_limit(&l);
-    assert!(shown(&l).is_empty());
     let want = format!("garenne task raise {ask}");
     let until = Instant::now() + Duration::from_secs(30);
     let nudge = || -> Vec<serde_json::Value> {
@@ -2422,9 +2426,11 @@ fn a_stop_nobody_moves_wakes_the_desk_and_then_the_human() {
         std::thread::sleep(Duration::from_millis(100));
     }
     // ふつうの知らせでは起きない
-    assert_eq!(nudge()[0]["kind"], "question");
-    assert!(shown(&l).is_empty(), "メインエージェントより先に人に出した");
-    screen.asks_until("人への質問", |a| a.len() == 1);
+    let n = nudge().remove(0);
+    assert_eq!(n["kind"], "question");
+    // 起こしてから、間を空けて人に出す(4 秒。サーバーの見回りが遅れた分だけ縮むので、短めに見る)
+    let (woke, raised) = (n["at_ms"].as_u64().unwrap(), raised.join().unwrap());
+    assert!(raised >= woke + 1000, "メインエージェントより先か、間を空けずに人に出した: {woke} {raised}");
 }
 
 /// 同じ仕事でまた止まったら、何回目で、前のものがどうなったかを言う
