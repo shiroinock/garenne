@@ -108,11 +108,11 @@ enum PaletteTest {
         let every = PaletteOverlay.sections("", recent: st.recent)
         await type("ぺいん")
         let left = PaletteOverlay.sections(st.query, recent: st.recent)
-        let kept = Set(left.flatMap(\.commands).map(\.id))
-        check("filter-keeps-order", left.count > 1 && kept.count < every.flatMap(\.commands).count
-            && left.map(\.title) == every.filter { $0.commands.contains { kept.contains($0.id) } }.map(\.title)
-            && left.flatMap(\.commands).map(\.id) == every.flatMap(\.commands).map(\.id).filter { kept.contains($0) })
-        check("filter-best", st.selected == "close-pane" && left.first?.commands.first?.id != "close-pane")
+        let kept = Set(left.flatMap(\.items).map(\.id))
+        check("filter-keeps-order", left.count > 1 && kept.count < every.flatMap(\.items).count
+            && left.map(\.title) == every.filter { $0.items.contains { kept.contains($0.id) } }.map(\.title)
+            && left.flatMap(\.items).map(\.id) == every.flatMap(\.items).map(\.id).filter { kept.contains($0) })
+        check("filter-best", st.selected == "close-pane" && left.first?.items.first?.id != "close-pane")
         shot("4-recent-filter")
         field()?.selectAll(nil)
         field()?.deleteBackward(nil)

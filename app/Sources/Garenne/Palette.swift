@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
 // コマンドパレット(⌘⇧P):メニューの操作を、打って探して使う。キーのあるものは、右にそのキーを出す。
@@ -118,31 +119,6 @@ enum PaletteLog {
     }
 }
 
-/// 絞り込み:大文字と小文字・全角と半角・カタカナとひらがなを区別せず、ローマ字は読みにも当てる
-enum PaletteSearch {
-    static func fold(_ s: String) -> String {
-        let half = s.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
-        return half.applyingTransform(.hiraganaToKatakana, reverse: true) ?? half
-    }
-
-    /// ローマ字の書き方の違い(shi と si、tsu と tu、長音の - と母音の重ね、n と nn と n' など)を、1つに揃える
-    static func romaji(_ s: String) -> String {
-        [("-", ""), ("'", ""), ("tch", "tty"), ("cch", "tty"), ("ch", "ty"), ("sh", "sy"), ("ts", "t"), ("j", "zy"), ("yi", "i"), ("fu", "hu"),
-         ("nn", "n"), ("aa", "a"), ("ii", "i"), ("uu", "u"), ("ee", "e"), ("oo", "o"), ("ou", "o")]
-            .reduce(s) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
-    }
-
-    /// `text` に、空白で区切った語が全部あるか。`text` は題・別名・様子をつないだもの
-    static func hits(_ text: String, _ query: String) -> Bool {
-        let hay = fold(text)
-        let latin = romaji(hay.applyingTransform(.latinToHiragana, reverse: true) ?? "")
-        return fold(query).split(whereSeparator: \.isWhitespace).map(String.init).allSatisfy {
-            let r = romaji($0)
-            return hay.contains($0) || (!r.isEmpty && latin.contains(r))
-        }
-    }
-}
-
 struct PaletteOverlay: View {
     @ObservedObject private var state = PaletteState.shared
     // 使えるか・ワークスペースの名前・入り切りの印が変わったら、描き直す
@@ -151,53 +127,33 @@ struct PaletteOverlay: View {
     @ObservedObject private var answer = AnswerState.shared
     @Environment(\.openWindow) private var openWindow
 
-    struct Section: Identifiable {
-        let title: String
-        let commands: [AppCommand]
-        /// いろいろな分け方のものが並ぶので、行に分け方の名前を添える
-        var mixed = false
-        var id: String { title }
+    /// いま出せる操作。並べ方と絞り込みは `PaletteList` が決める
+    private static var items: [PaletteItem] {
+        Commands.now.filter { $0.id != "palette" && !$0.isMissing() }.map { c in
+            PaletteItem(id: c.id, title: c.title, words: [c.words, c.detail() ?? ""].joined(separator: " "), group: c.group.rawValue, ready: c.isReady())
+        }
     }
 
-    /// 最近使ったものが上で、残りは分け方ごと。絞り込んでも、並びと見出しは変えずに、合わない行と、空になった見出しだけを消す
-    static func sections(_ query: String, recent: [String]) -> [Section] {
-        let all = Commands.now.filter { $0.id != "palette" && !$0.isMissing() }
-        let used = recent.compactMap { id in all.first { $0.id == id } }.prefix(PaletteState.recentCount)
-        let ids = Set(used.map(\.id))
-        let every = [Section(title: "最近使ったもの", commands: Array(used), mixed: true)]
-            + AppCommand.Group.allCases.map { g in Section(title: g.rawValue, commands: all.filter { $0.group == g && !ids.contains($0.id) }) }
-        return every.map { s in Section(title: s.title, commands: s.commands.filter { hits($0, query) }, mixed: s.mixed) }
-            .filter { !$0.commands.isEmpty }
-    }
-
-    private static func hits(_ c: AppCommand, _ query: String) -> Bool {
-        PaletteSearch.hits([c.title, c.words, c.detail() ?? "", c.group.rawValue].joined(separator: " "), query)
-    }
-
-    /// 絞り込んだときに選んでおく行:使えるもののうち、題の頭に当たるもの。無ければ、メニューの順で初めに当たるもの
-    /// (並べ替えないので、上にあるとは限らない)
-    static func best(_ query: String) -> String? {
-        let q = PaletteSearch.fold(query).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return nil }
-        let ready = Commands.now.filter { $0.id != "palette" && !$0.isMissing() && $0.isReady() && hits($0, query) }
-        return (ready.first { PaletteSearch.fold($0.title).hasPrefix(q) } ?? ready.first)?.id
+    static func sections(_ query: String, recent: [String]) -> [PaletteList.Section] {
+        PaletteList.sections(items, groups: AppCommand.Group.allCases.map(\.rawValue), recent: recent, atMost: PaletteState.recentCount, query)
     }
 
     var body: some View {
         if state.isOpen {
             let sections = Self.sections(state.query, recent: state.recent)
+            let commands = Dictionary(Commands.now.map { ($0.id, $0) }) { first, _ in first }
             PickerOverlay(query: $state.query, selected: $state.selected,
-                          ids: sections.flatMap(\.commands).filter { $0.isReady() }.map(\.id),
+                          ids: sections.flatMap(\.items).filter(\.ready).map(\.id),
                           isEmpty: sections.isEmpty, placeholder: "操作を探す(名前・読み・英語)",
                           hint: "↑↓ で選ぶ · ⏎ で使う · esc で閉じる",
-                          best: { Self.best(state.query) },
+                          best: { PaletteList.best(Self.items, state.query) },
                           onSubmit: { id in Commands.now.first { $0.id == id }.map { state.run($0, openWindow) } },
                           onCancel: { state.close() }, header: { EmptyView() }, footer: { EmptyView() }) { pointer in
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(sections) { s in
                         Text(s.title).font(.caption.bold()).foregroundStyle(.secondary)
                             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
-                        ForEach(s.commands) { row($0, pointer, group: s.mixed ? $0.group.rawValue : nil) }
+                        ForEach(s.items) { i in if let c = commands[i.id] { row(c, pointer, group: s.mixed ? i.group : nil) } }
                     }
                 }
                 .padding(8)
