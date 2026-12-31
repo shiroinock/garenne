@@ -55,6 +55,7 @@ pub mod review_cmd;
 pub mod room;
 pub mod routine;
 pub mod runner;
+pub mod runs;
 pub mod scope;
 pub mod screen;
 pub mod server;

@@ -21,7 +21,7 @@ pub fn unread(l: &Launcher, who: &str) -> Vec<Value> {
     serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", who, "--json"]))).unwrap()
 }
 
-fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
+pub fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "{what}: {}", l.log());

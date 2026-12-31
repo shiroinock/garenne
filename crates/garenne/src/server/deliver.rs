@@ -39,7 +39,7 @@ pub(super) async fn tell_once(
     body: String,
     once: String,
 ) -> bool {
-    match core_notify_once(core, to, body, once).await {
+    match core_notify_once(core, to, crate::proto::Kind::Info, body, once).await {
         Ok(()) => true,
         Err(e) => {
             eprintln!("garenne: タスク {} のことを {to} に知らせられない: {e:#}", t.id);
@@ -49,8 +49,13 @@ pub(super) async fn tell_once(
 }
 
 /// 本体から、印 `once` を付けて知らせを置く(同じ印のものがもう届いていれば、重ねない)
-pub(super) async fn core_notify_once(core: &Arc<Core>, to: &str, body: String, once: String) -> Result<()> {
-    let kind = crate::proto::Kind::Info;
+pub(super) async fn core_notify_once(
+    core: &Arc<Core>,
+    to: &str,
+    kind: crate::proto::Kind,
+    body: String,
+    once: String,
+) -> Result<()> {
     let op = Op::Notify { to: to.into(), kind, body, answer: None, ticket: None, about: None, once: Some(once) };
     let req = Request {
         v: proto::VERSION,

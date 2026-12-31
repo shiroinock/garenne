@@ -27,6 +27,7 @@ mod remind;
 mod requests;
 mod roles;
 mod routines;
+mod runs;
 mod scope;
 mod sessions;
 mod setup;
