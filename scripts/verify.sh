@@ -332,11 +332,11 @@ many() {
   # 説明の長さは、人のもの(130〜1900 字。真ん中は 600 字)に合わせ、1行を 70 字ほどにして、行の数で変える
   text() { local i; for ((i = 0; i < 2 + ($1 * 7) % 15 + ($1 % 18 == 0 ? 12 : 0); i++)); do echo "- $((i + 1)). $line"; done; }
   desk="$("$GARENNE_BIN" start claude --role desk --cwd "$G/work" hi)"
-  k="$("$GARENNE_BIN" ticket add '担当 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
+  k="$("$GARENNE_BIN" ticket add 'タスクリード 0:一覧の動きを軽くする' --cwd "$G/show" --body="$(text 5)")"
   t="$(GARENNE_SESSION_ID=$desk "$GARENNE_BIN" ticket start "$k" --human それをやって --why 手が空いた)"
   lead="$(task_field "$t" lead)"
   for n in $(seq 1 25); do
-    k="$("$GARENNE_BIN" ticket add "担当 $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
+    k="$("$GARENNE_BIN" ticket add "タスクリード $n:立ち上げ直したあとも、並べ方と幅を元どおりに戻す" --cwd "$G/show" --body="$(text "$n")")"
     "$GARENNE_BIN" ticket give "$k" --to "$t" --why 続き > /dev/null
     [ "$n" -le 13 ] || "$GARENNE_BIN" ticket done "$k" > /dev/null
   done
@@ -370,7 +370,7 @@ $G/window.png" > /dev/null
 
 $G/絵 の 1.png
 $G/window.png" > /dev/null
-  echo "人への質問を用意した(リード $lead)"
+  echo "人への質問を用意した(タスクリード $lead)"
 }
 
 handed() {
@@ -436,7 +436,7 @@ stop_app() {
   rm -f "$G/began"
   if [ -n "$fell" ]; then
     (unwatch) || true
-    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、窓口に上げる: $fell"
+    die "試しのものが落ちて、人の画面に知らせが出た。流し直さず、メインエージェントに上げる: $fell"
   fi
   unwatch
 }
@@ -472,7 +472,7 @@ unwatch() {
   rm -f "$G/watch.pid"
   sed 's/^/見張り: /' "$G/watch.log"
   grep -q 'WATCH end' "$G/watch.log" || die "見張りが途中で終わったので、出ていなかったとは言えない(記録: $G/watch.log)"
-  ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、窓口に上げる(記録: $G/watch.log)"
+  ! grep -q 'WATCH BAD' "$G/watch.log" || die "見張りが落とした。人の画面に出たのなら、流し直さず、メインエージェントに上げる(記録: $G/watch.log)"
 }
 
 stop() {

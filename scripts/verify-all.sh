@@ -112,7 +112,7 @@ judge() {
   1) end='SELFTEST space2-gone' ;;
   # 質問が1つだけの置き場では、答え終えたところで止まる
   asks) end='SELFTEST answered' want='SELFTEST answered .*asks=\[\]' ;;
-  switcher) want='SELFTEST desk .*focused=窓口' ;;
+  switcher) want='SELFTEST desk .*focused=メインエージェント' ;;
   # 2回目に立てたとき、デタッチしたシェルが、変数を持ったまま戻る
   detach) want='SELFTEST kept mark=still-here' ;;
   esac

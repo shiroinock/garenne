@@ -37,7 +37,9 @@ fn a_removed_setting_is_shown_until_everything_is_cleaned_up() {
     let before = inbox().matches("使っていないまま残っている").count();
 
     std::fs::rename(config.join("push.toml"), config.join("push.toml.off")).unwrap();
-    wait("窓口に知らせない", &|| inbox().matches("使っていないまま残っている").count() > before);
+    wait("メインエージェントに知らせない", &|| {
+        inbox().matches("使っていないまま残っている").count() > before
+    });
     wait("知らせ終えたと書かない", &|| kept().contains("\"told\": true"));
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(inbox().matches("使っていないまま残っている").count(), before + 1);

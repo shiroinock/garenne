@@ -188,7 +188,7 @@ fn screen_socket_pushes_the_list_and_takes_requests() {
     // 役を付け替える
     let r = s.ask(serde_json::json!({"op": "set_role", "session": id, "role": "lead"}));
     assert_eq!(r["ok"], true, "{r}");
-    s.snapshot_until("リードの役", |l| l[0]["role"] == "lead");
+    s.snapshot_until("タスクリードの役", |l| l[0]["role"] == "lead");
     // 購読を送り直すと、変わっていなくても今の一覧がもう一度届く
     assert_eq!(s.ask(serde_json::json!({"op": "subscribe"}))["ok"], true);
     s.snaps.clear();

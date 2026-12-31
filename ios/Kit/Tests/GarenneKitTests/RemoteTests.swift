@@ -68,7 +68,7 @@ private struct FakeHand: Hand {
         line.give(#"{"t":"prove","nonce":"00ff"}"#)
         await until { line.asks.count == 1 }
         line.give(#"{"t":"ready"}"#)
-        line.give(#"{"t":"sessions","sessions":[{"id":"s1","name":"窓口"}]}"#)
+        line.give(#"{"t":"sessions","sessions":[{"id":"s1","name":"メインエージェント"}]}"#)
         await until { m.sessions != nil }
         return (m, line)
     }
@@ -77,7 +77,7 @@ private struct FakeHand: Hand {
         let (m, line) = await ready()
         let text = Data("garenne-operate-v1\n100.64.0.1:47826\nph-1\n00ff".utf8)
         #expect(line.asks == [.proof(.init(signature: text.base64EncodedString())), .list])
-        #expect(m.phase == .on && m.sessions?.map(\.name) == ["窓口"])
+        #expect(m.phase == .on && m.sessions?.map(\.name) == ["メインエージェント"])
     }
 
     @Test func nothingStartsWithoutTheHand() async {

@@ -6436,7 +6436,7 @@
       "rewritten": false
     },
     {
-      "label": "リードの待ち",
+      "label": "タスクリードの待ち",
       "light": [
         "*"
       ],
@@ -6575,7 +6575,7 @@
       "rewritten": false
     },
     {
-      "label": "窓口の返事を見た結果",
+      "label": "メインエージェントの返事を見た結果",
       "light": [
         "*"
       ],
@@ -6662,7 +6662,7 @@
       "rewritten": false
     },
     {
-      "label": "リードを始めた記録",
+      "label": "タスクリードを始めた記録",
       "light": [
         "*"
       ],
@@ -7995,7 +7995,7 @@
       "rewritten": true
     },
     {
-      "label": "窓口に知らせかけている回",
+      "label": "メインエージェントに知らせかけている回",
       "light": [],
       "line": 0,
       "name": "wake-telling.json",

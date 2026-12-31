@@ -24,9 +24,12 @@ let package = Package(
         // Hush の試験が動かす、警告音の鳴ることだけをするもの
         .executableTarget(name: "hushcheck", dependencies: ["Backstage"]),
         .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage", "hushcheck"]),
+        // 画面と組になっている本体を探す部品。ウィンドウには触らない
+        .target(name: "Packaging"),
+        .testTarget(name: "PackagingTests", dependencies: ["Packaging"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit", "GarenneLogic", "WindowShot", "Backstage"],
+            dependencies: ["GhosttyKit", "GarenneLogic", "WindowShot", "Backstage", "Packaging"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [

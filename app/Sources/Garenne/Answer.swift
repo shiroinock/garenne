@@ -9,7 +9,7 @@ import SwiftUI
 enum AnswerText {
     static let title = "答える"
     static func rest(_ n: Int) -> String { n > 0 ? "答える(残り \(n) 件)" : "答える" }
-    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "リードが対応中", later = "あとで", answered = "答えたもの"
+    static let mine = "あなたの答えを待っている", panes = "ターミナルで待っている", others = "タスクリードが対応中", later = "あとで", answered = "答えたもの"
     static let close = "閉じる(⌘⇧A)", talk = "タスクリードに聞く", talkHelp = "質問を書いたセッションのターミナルを出して、そこに移る(⌘])"
     static let notMoved = "ほかへ移ったか、質問が無くなったので、質問をペインに出さなかった"
     static let out = "ほかに出す", toPane = "ペインに出す(⌘D)", toSpace = "新しいワークスペースに出す(⌘N)"
@@ -20,7 +20,7 @@ enum AnswerText {
     static func sent(_ label: String) -> String { "「\(label)」と答えた" }
     static let empty = "待っているものは無い", finished = "全部済んだ"
     static func left(_ n: Int) -> String { "あとに回したものが \(n) 件ある" }
-    static let gone = "もう答えを待っていない。話の中でリードが受け取ったか、ほかで答えたか、取り下げられた"
+    static let gone = "もう答えを待っていない。話の中でタスクリードが受け取ったか、ほかで答えたか、取り下げられた"
     static let offline = "本体につながっていない。つながり直すのを待っている"
     static let unsent = "本体につながっていないので、答えを送れなかった。書いたものは残してある"
     static func late(_ label: String) -> String { "「\(label)」は送らなかった。その質問は、もう答えを待っていない" }
@@ -28,7 +28,7 @@ enum AnswerText {
     static func again(_ why: String) -> String { "通っていない答えがある(\(why))。⌘⇧A で開いて、答え直す" }
     static let through = "もう待っていない"
     static let inPane = "ターミナルで、承認か答えを待っている"
-    static let nobody = "話せる相手がいない。リードも窓口も動いていない"
+    static let nobody = "話せる相手がいない。タスクリードもメインエージェントも動いていない"
     static let away = "いま開いていないシェルの中で動いている", bringBack = "シェルをペインに戻す"
     /// いまいる列で効くキー
     static func keys(_ c: AnswerState.Column, list: Bool) -> String {
