@@ -141,12 +141,12 @@ take_turn() {
 give_turn() { [ -z "$have_turn" ] || rmdir "$turn" 2>/dev/null || true; have_turn=; }
 
 app() {
-  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="${app_built:-$root/app/.build/debug/Garenne}" watcher="$root/app/.build/debug/trialwatch" bin pid
+  local mode="${2:-}" wait="${3:-40}" keep="${4:-}" built="${app_built:-$root/app/.build/debug/Garenne}" watcher="$root/app/.build/debug/trialwatch" hush="$root/app/.build/debug/libhush.dylib" bin pid
   enter "${1:-}"
   [ -n "$mode" ] || die "GARENNE_SELFTEST の値を渡す"
   # 置き場の中のフォルダとファイルの名前に使う
   case "$mode" in *[!a-z0-9-]*) die "試しの名前が違う: $mode" ;; esac
-  { [ -x "$built" ] && [ -x "$watcher" ]; } || die "$built か $watcher が無い。先に swift build --package-path app を流す"
+  { [ -x "$built" ] && [ -x "$watcher" ] && [ -f "$hush" ]; } || die "$built か $watcher か $hush が無い。先に swift build --package-path app を流す"
   # 試しの入っていないふつうの版は、窓を人の画面に出してしまう
   grep -aq GARENNE_SELFTEST_SHOTS "$built" || die "$built には試しが入っていない(-Xswiftc -DDEBUG を付けてビルドする)"
   case "$keep" in '' | keep) ;; *) die "4つ目に渡せるのは keep だけ: $keep" ;; esac
@@ -175,7 +175,9 @@ app() {
     grep -q 'WATCH ready' "$G/watch.log" || die "見張りが立たない(記録: $G/watch.log)"
   fi
   touch "$G/began"
-  env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup "$bin" > "$G/$mode.log" 2>&1 &
+  # 警告音を鳴らさずに、鳴らそうとしたことを記録に残す部品を読み込ませる。env や nohup は DYLD_ で始まる変数を次に渡さない
+  # ことがあるので、アプリのすぐ手前で付ける
+  env SHELL=/bin/sh GARENNE_SELFTEST="$mode" GARENNE_SELFTEST_SHOTS="$G/shots/$mode" GARENNE_SELFTEST_FILES="$(cd "$G/files" && pwd -P)" ${front:+GARENNE_SELFTEST_FRONT="$front"} nohup env DYLD_INSERT_LIBRARIES="$hush" "$bin" > "$G/$mode.log" 2>&1 &
   pid=$!
   echo "$pid" > "$G/app.pid"
   echo "$pid" > "$G/app.last"
@@ -192,6 +194,9 @@ app() {
   grep SELFTEST "$G/$mode.log" || die "試しの手順が動いていない(記録: $G/$mode.log)"
   if grep -q 'SELFTEST BAD 知らない試し' "$G/$mode.log"; then die "試しの名前が違う: $mode"; fi
   echo "記録: $G/$mode.log  撮ったもの: $G/shots/$mode"
+  grep -q 'BACKSTAGE 音を止める用意ができた' "$G/$mode.log" || { stop_app; die "音を止める部品が読み込まれていない(記録: $G/$mode.log)"; }
+  # 受け手のいないキーを送っているなど、試しの側の間違いの手がかりになる
+  grep 'BACKSTAGE 止めた 音' "$G/$mode.log" | cut -c1-200 || echo "鳴らそうとした音: 無い"
   # 残すときは、止めるまで見張り続ける
   if [ -z "$keep" ]; then
     stop_app
