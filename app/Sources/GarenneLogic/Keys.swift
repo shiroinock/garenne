@@ -135,8 +135,8 @@ public enum KanbanKey: CaseIterable, Hashable, Sendable {
 
     public var line: KeyLine {
         switch self {
-        case .up, .down: KeyLine("詳細で、前後のチケットに移る", "↑ ↓")
-        case .close: KeyLine("詳細から戻る・看板を閉じる", "esc")
+        case .up, .down: KeyLine("詳細の経過・定期の作業を選ぶ", "↑ ↓")
+        case .close: KeyLine("前に戻る・看板を閉じる", "esc")
         }
     }
 }

@@ -115,17 +115,31 @@ struct SheetOverlay: View {
     }
 }
 
-/// 開いているあいだの、キーの受け手。esc で閉じ、ほかのキーは、後ろのターミナルなどに渡さない
+/// 開いているあいだの、キーの受け手。esc で閉じ、メニューのキーは効かせ、ほかのキーは、後ろの画面に渡さない
 private struct SheetKeys: NSViewRepresentable {
     func makeNSView(context: Context) -> KeyView { KeyView() }
     func updateNSView(_ v: KeyView, context: Context) {}
 
     final class KeyView: NSView {
+        private var watch: Any?
         override var acceptsFirstResponder: Bool { true }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if SheetState.shared.isOpen { window?.makeFirstResponder(self) }
+            watch.map(NSEvent.removeMonitor)
+            watch = nil
+            guard let window, SheetState.shared.isOpen else { return }
+            window.makeFirstResponder(self)
+            // 後ろの画面のボタンに付いたキー(「答える」の ⌘↩ など)は、受け手に関わらず効くので、窓に届く前に受ける
+            watch = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                MainActor.assumeIsolated { self?.takes(e) ?? false } ? nil : e
+            }
+        }
+
+        private func takes(_ e: NSEvent) -> Bool {
+            guard SheetState.shared.isOpen, let window, e.window === window, window.attachedSheet == nil else { return false }
+            if NSApp.mainMenu?.performKeyEquivalent(with: e) != true { keyDown(with: e) }
+            return true
         }
 
         override func keyDown(with event: NSEvent) { if event.keyCode == 53 { SheetState.shared.close() } }

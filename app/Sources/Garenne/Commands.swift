@@ -97,7 +97,7 @@ enum Commands {
             AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) }
         },
         AppCommand(id: "quote", title: "選んだ文や画像を引用", about: "選んだ文や画像を、エージェントの入力欄に引用として入れる(送らない)", group: .pane, place: .edit, key: CommandKey("c", [.command, .shift]),
-                   spots: [.terminal, .viewer, .answer, .kanban], words: "えらんだぶんやがぞうをいんよう quote selection image") { _ in
+                   spots: [.terminal, .viewer, .ask, .answer, .kanban], words: "えらんだぶんやがぞうをいんよう quote selection image") { _ in
             SheetState.shared.close()
             Quote.shared.run()
         },

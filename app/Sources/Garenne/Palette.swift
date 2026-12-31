@@ -58,12 +58,16 @@ final class PaletteState: ObservableObject {
 @MainActor
 final class KeyReturn {
     private weak var before: NSResponder?
+    /// 書く欄で選んでいたところ(カーソルの位置)
+    private var selection: NSRange?
     static var window: NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) } }
 
     func hold() {
         let r = Self.window?.firstResponder
         // 書く欄は、打つあいだだけ窓の共用の欄を借りているので、欄そのものを覚える
-        before = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate as? NSResponder : nil } ?? r
+        let editor = (r as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil }
+        before = editor?.delegate as? NSResponder ?? r
+        selection = editor?.selectedRange()
         Quote.shared.hold()
     }
 
@@ -72,12 +76,14 @@ final class KeyReturn {
         let window = Self.window
         // 元のところにキーを戻す。もう無ければ、手前のペインに戻す(重ねた画面が出ていれば、その画面が受け直す)
         if let v = before as? NSView, let w = v.window, w === window, !v.isHiddenOrHasHiddenAncestor, w.makeFirstResponder(v) {
+            // 欄に戻しただけだと、書いた文の全部が選ばれ、続けて打つと消える
+            if let at = selection, let t = w.firstResponder as? NSTextView, t.isFieldEditor, NSMaxRange(at) <= (t.string as NSString).length { t.setSelectedRange(at) }
         } else if SwitcherState.takesKeys {
             window?.makeFirstResponder(nil)
         } else {
             Workspace.shared.refocus()
         }
-        before = nil
+        (before, selection) = (nil, nil)
         // 選んであった文は、この回に使う分だけ(選んだ操作は、このあとすぐに動く)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             MainActor.assumeIsolated { if !PaletteState.shared.isOpen, !SheetState.shared.isOpen { Quote.shared.release() } }

@@ -30,6 +30,15 @@ enum SheetTest {
         }
         func toggle() async { await key("/", 44, .command) }
 
+        /// アプリの入り口から送る(窓に届く前に受けるところも通る)
+        func post(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) async {
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window()?.windowNumber ?? 0, context: nil,
+                                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code).map { NSApp.postEvent($0, atStart: false) }
+            }
+            await wait(600)
+        }
+
         SelfTest.front(window())
         ws.focus(space: ws.current, pane: ws.panes.first { if case .shell = $0.content { true } else { false } }?.id ?? ws.focused)
         await wait(500)
@@ -78,6 +87,9 @@ enum SheetTest {
         ] as [(AppSpot, @MainActor () -> Void, @MainActor () -> Bool, @MainActor () -> Void)] {
             show()
             await wait(1200)
+            // 答えられるところまで選んでおく(後ろに ⌘↩ が届けば、送られる)
+            if spot == .answer { AnswerState.shared.choose(1) }
+            await wait(300)
             let had = window()?.firstResponder, picked = AnswerState.shared.picked, asks = SessionsModel.shared.asks.count
             await toggle()
             check("on-\(spot)", st.isOpen && st.here == spot && shown())
@@ -85,12 +97,30 @@ enum SheetTest {
             // 後ろの画面には、キーが届かない
             await key("1", 18)
             await key("\r", 36)
+            await post("\r", 36, .command)
             check("behind-\(spot)", st.isOpen && shown() && AnswerState.shared.picked == picked && AnswerState.shared.pending == nil && SessionsModel.shared.asks.count == asks)
-            await key("\u{1b}", 53)
+            await post("\u{1b}", 53)
             check("back-to-\(spot)", !st.isOpen && shown() && had != nil && window()?.firstResponder === had)
             hide()
             await wait(900)
         }
+
+        // 書いている途中で開いて閉じても、カーソルは元のところで、続きを書ける
+        KanbanState.shared.openWriting()
+        await wait(1500)
+        func editor() -> NSTextView? { (window()?.firstResponder as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
+        editor()?.insertText("あいう", replacementRange: NSRange(location: NSNotFound, length: 0))
+        editor()?.setSelectedRange(NSRange(location: 2, length: 0))
+        await wait(300)
+        check("writing", editor()?.string == "あいう")
+        await toggle()
+        check("over-writing", st.isOpen && editor() == nil)
+        await toggle()
+        check("cursor-back", editor()?.string == "あいう" && editor()?.selectedRange() == NSRange(location: 2, length: 0))
+        editor()?.selectAll(nil)
+        editor()?.insertText("", replacementRange: NSRange(location: NSNotFound, length: 0))
+        KanbanState.shared.close()
+        await wait(900)
 
         ws.openViewer()
         await wait(1500)
