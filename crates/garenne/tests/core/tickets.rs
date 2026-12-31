@@ -72,11 +72,11 @@ fn tickets_are_written_picked_given_and_finished() {
     refused(l.cli_as(imp_, &["ticket", "edit", &c, "--title", "書き換え"]), "直せるのは");
     // 先に済ませるものが残っていれば渡せない。渡せるのは人と窓口だけで、理由が要る
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "x"]), "前に済ませるものが残っている");
-    refused(l.cli_as(imp_, &["ticket", "start", &a, "--why", "x"]), "人と窓口だけ");
+    refused(l.cli_as(imp_, &["ticket", "start", &a, "--why", "x"]), "人とメインエージェントだけ");
     refused(l.cli_as(desk_, &["ticket", "start", &a, "--why", " "]), "理由");
 
     // 新しいリードに渡す
-    let task = run(&l, desk_, &["start", &a, "--why", "どのリードとも重ならない"]);
+    let task = run(&l, desk_, &["start", &a, "--why", "どのタスクリードとも重ならない"]);
     let t = task_json(&l, &task);
     let lead = t["lead"].as_str().unwrap().to_string();
     let lead_ = Some(lead.as_str());
@@ -84,7 +84,7 @@ fn tickets_are_written_picked_given_and_finished() {
     assert!(prompt.contains("アルファの説明") && prompt.contains(&format!("garenne ticket done {a}")), "{prompt}");
     let got = ticket(&l, &a);
     assert_eq!(got["state"], "assigned");
-    assert_eq!(got["moves"][0]["why"], "どのリードとも重ならない");
+    assert_eq!(got["moves"][0]["why"], "どのタスクリードとも重ならない");
     assert_eq!(got["moves"][0]["assignee"], serde_json::json!({ "task": task, "lead": lead }));
 
     // 材料:変えているファイル(コミット済みと未コミット)と、抱えているチケット、渡せるもの
@@ -107,7 +107,7 @@ fn tickets_are_written_picked_given_and_finished() {
     // 人向けの出力は、セッションの ID でなく、仕事と役で呼ぶ
     for args in [&["ticket", "leads"][..], &["ticket", "list"], &["ticket", "show", &a]] {
         let out = ok(&l.cli(args));
-        assert!(out.contains("「Alpha」のリード") && !out.contains(&lead), "{out}");
+        assert!(out.contains("「Alpha」のタスクリード") && !out.contains(&lead), "{out}");
     }
 
     // 続けて頼む:知らせで届き、理由が残る
@@ -125,7 +125,7 @@ fn tickets_are_written_picked_given_and_finished() {
     assert!(titles == ["Alpha", "Gamma"] && r["task"]["body"].is_null(), "{r}");
 
     // 済んだと伝えられるのは、担当のリード。先のものが済めば渡せる
-    refused(l.cli_as(imp_, &["ticket", "done", &a]), "担当のタスクのリードだけ");
+    refused(l.cli_as(imp_, &["ticket", "done", &a]), "担当するタスクリードだけ");
     refused(l.cli_as(lead_, &["ticket", "done", &a]), "--why");
     run(&l, lead_, &["done", &a, "--why", "調べて伝えた"]);
     assert_eq!(leads(&l)["ready"][0]["id"], b.as_str());
@@ -136,8 +136,8 @@ fn tickets_are_written_picked_given_and_finished() {
     refused(l.cli_as(desk_, &["ticket", "start", &b, "--why", "急ぎ"]), "上限(1 人)");
     let task2 = run(&l, desk_, &["start", &b, "--why", "急ぎ", "--human", "増やしてよい"]);
     // 担当を変えてよいという言葉だけでは、上限を超えられない
-    let o = l.cli_as(desk_, &["ticket", "start", &c, "--why", "x", "--human", "別のリードに移して"]);
-    refused(o, "担当を外し");
+    let o = l.cli_as(desk_, &["ticket", "start", &c, "--why", "x", "--human", "別のタスクリードに移して"]);
+    refused(o, "タスクリードを外し");
 
     // 担当を変えるのは人が決める。外れたリードにも伝える
     refused(l.cli_as(desk_, &["ticket", "give", &c, "--to", &task2, "--why", "x"]), "--human");
@@ -329,8 +329,8 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"), "{o:?}");
     refused(o, "URL で指す");
     // リードの役だけで、どのタスクのリードでもないセッションは通さない
-    refused(done(&start("lead"), &a, &url(&mine, 1)), "リードだけ");
-    refused(done(&imp, &a, &url(&mine, 1)), "リードだけ");
+    refused(done(&start("lead"), &a, &url(&mine, 1)), "タスクリードだけ");
+    refused(done(&imp, &a, &url(&mine, 1)), "タスクリードだけ");
     assert_eq!(ticket(&l, &a)["state"], "candidate");
 
     ok(&done(&desk, &a, &url(&mine, 1)));
@@ -340,7 +340,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
     assert_eq!((&got["state"], &got["moves"][0]["by"]), (&"done".into(), &desk.as_str().into()));
     assert_eq!(got["moves"][0]["by_pr"], serde_json::json!({ "url": url(&mine, 1), "was": "candidate" }));
     let shown = ok(&l.cli(&["ticket", "show", &a]));
-    assert!(shown.contains(&url(&mine, 1)) && shown.contains("窓口が付けた"), "{shown}");
+    assert!(shown.contains(&url(&mine, 1)) && shown.contains("メインエージェントが付けた"), "{shown}");
 
     // 戻すのは人だけ。その前の状態に戻る(もう一度選べば、未着手になる)
     refused(l.cli_as(Some(&desk), &["ticket", "pick", &a]), "--human");
@@ -354,7 +354,7 @@ fn a_ticket_finished_by_another_pr_is_closed_with_it() {
 
     // 担当がいるものは、担当のリードが伝える
     ok(&l.cli(&["ticket", "give", &b, "--to", &task, "--why", "x"]));
-    refused(done(&desk, &b, &url(&mine, 1)), "担当がいる");
+    refused(done(&desk, &b, &url(&mine, 1)), "もうタスクリードに渡してある");
     // 担当を外してから、ほかの PR で済みにしたら、前の担当の仕事とは見ず、その仕事の札も消さない
     ok(&l.cli(&["ticket", "pick", &b]));
     ok(&done(&desk, &b, &url(&mine, 1)));
@@ -1033,9 +1033,12 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     };
 
     // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
-    refused(l.cli_as(imp_, &["ticket", "add", "X", "--cwd", repo, "--place", "anywhere"]), "人と窓口だけ");
+    refused(
+        l.cli_as(imp_, &["ticket", "add", "X", "--cwd", repo, "--place", "anywhere"]),
+        "人とメインエージェントだけ",
+    );
     let own = add(&l, imp_, repo, &["Own", "--place", "mac"]);
-    refused(l.cli_as(imp_, &["ticket", "edit", &own, "--place", "undecided"]), "人と窓口だけ");
+    refused(l.cli_as(imp_, &["ticket", "edit", &own, "--place", "undecided"]), "人とメインエージェントだけ");
     ok(&l.cli_as(imp_, &["ticket", "cancel", &own]));
 
     let body = "/Users/me/x.md を読む";
@@ -1087,7 +1090,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
 
     // 書いたら、未依頼でなくなるが、手元には渡さず、上限にも数える。書けるのは人と窓口だけ
     let sent = ["ticket", "cloud", &a, "--sent", "session_1", "--branch", "o/x"];
-    refused(l.cli_as(imp_, &sent), "人と窓口だけ");
+    refused(l.cli_as(imp_, &sent), "人とメインエージェントだけ");
     ok(&l.cli_as(desk_, &sent));
     let got = ticket(&l, &a);
     assert_eq!((&got["cloud"]["ref"], &got["cloud"]["branch"]), (&"session_1".into(), &"o/x".into()));
@@ -1135,6 +1138,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせを置く"), "{said}");
     // どの一覧でも、始まったとは言わない
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    assert!(ok(&l.cli(&["sessions"])).lines().any(|l| l.split_whitespace().any(|w| w == lead)), "{lead}");
     let v = &leads(&l)["tasks"][0];
     assert_eq!((&v["stage"], &v["free"]), (&"spawned".into(), &false.into()), "{v}");
     assert!(ok(&l.cli(&["ticket", "leads"])).contains("まだ始まっていない"));
@@ -1154,11 +1158,13 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let got = unread(&l, &desk);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(
-        got[0]["body"].as_str().unwrap().contains("「Alpha」のリードが、最初の頼みを受け取って始まった"),
+        got[0]["body"].as_str().unwrap().contains("「Alpha」のタスクリードが、最初の頼みを受け取って始まった"),
         "{got:?}"
     );
     let lead_of = |t: &str| leads(&l)["tasks"].as_array().unwrap().iter().find(|v| v["task"] == t).unwrap().clone();
     assert!(lead_of(&task)["stage"].is_null());
     assert!(task_json(&l, &task)["lead_stage"].is_null());
+    // scripts/verify.sh は、ここから担当の ID を読む。始まる前も後も、ID だけが入っている
+    assert_eq!(task_json(&l, &task)["lead"], lead);
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }

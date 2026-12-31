@@ -166,7 +166,7 @@ fn a_question_goes_away_with_its_agent_and_holds_back_the_cleanup() {
 
     // 窓口には、答えの届き方が違うことを伝える
     let o = l.cli_as(Some(&desk), &ask);
-    assert!(String::from_utf8_lossy(&o.stderr).contains("Claude Code の窓口には答えが届く"), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Claude Code のメインエージェントには答えが届く"), "{o:?}");
 
     // 切り捨てた背景では聞かない(上限のすぐあとに改行があっても)
     let long = format!("{}\n大事な行", "a".repeat(256 * 1024));

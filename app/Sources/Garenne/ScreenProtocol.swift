@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 31
+let screenRevision: UInt32 = 32
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -43,20 +43,20 @@ struct AgentUsage: Codable, Equatable, Sendable {
 struct Ask: Codable, Equatable, Sendable {
     var background: String?
     var choices: [Choice]
-    /// 人の言葉を伝えて許せるのは、窓口だけ
+    /// 人の言葉を伝えて許せるのは、メインエージェントだけ
     var desk: Bool?
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     var direct: Bool?
     /// 聞いたセッション(本体が聞いたものには無い)
     var from: String?
-    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、リードと窓口が決めてよい)
+    /// 人が決める。CLI からは、人に言われたことを添えたときだけ答えられる(無ければ、タスクリードとメインエージェントが決めてよい)
     var human: Bool?
     /// エージェントが聞いたものは `q-<英数字>`、ほかは `<タスクの ID>/<種類>-<印>`。聞き直すたびに変わる(遅れて届いた答えが、次に聞いたことに当たらないように。
     /// 閉じた PR は、何度聞いても同じことなので変わらない)
     var id: String
     var question: String
-    /// リードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
-    /// リードも答えられる
+    /// タスクリードだけでは片付かないので、人にも出した(人の番だと見せ、件数と通知にも入れる)。`human` と違い、直せたら
+    /// タスクリードも答えられる
     var stuck: Bool?
     /// 何についてのものか(タスクの外のエージェントが聞いたものには無い)と、その題
     var task: String?
@@ -352,7 +352,7 @@ struct Notice: Codable, Equatable, Sendable {
     /// 届いた時刻(UNIX のミリ秒)
     var atMs: UInt64
     var body: String
-    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// ほかが聞いたことに人が答えたのを、メインエージェントにも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
     /// 小さく出すことと件数から外す
     var echo: Bool?
     /// 送り手のセッションの ID。人なら "human"
@@ -384,7 +384,7 @@ struct OperatingView: Codable, Equatable, Sendable {
     /// 開いているターミナルのセッション(まだ開いていなければ無し)
     var session: String?
     var sinceMs: UInt64
-    /// そのセッションの呼び名(例:「看板の速さ」のリード)
+    /// そのセッションの呼び名(例:「看板の速さ」のタスクリード)
     var who: String?
 
     enum CodingKeys: String, CodingKey {
@@ -527,7 +527,7 @@ struct QueueItem: Codable, Equatable, Sendable {
     var id: UInt64
     /// 動いていて、いつもより長引いている
     var late: Bool?
-    /// 仕事の題か、頼んだもの(「窓口」など)
+    /// 仕事の題か、頼んだもの(「メインエージェント」など)
     var name: String
     var queuedMs: UInt64
     var startedMs: UInt64?
@@ -557,7 +557,7 @@ struct RecentNotice: Codable, Equatable, Sendable {
     var body: String
     /// 送り手の作業フォルダ
     var cwd: String?
-    /// ほかが聞いたことに人が答えたのを、窓口にも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
+    /// ほかが聞いたことに人が答えたのを、メインエージェントにも伝えるもの。付けるのは本体だけ。答えた本人には新しくないので、画面は、
     /// 小さく出すことと件数から外す
     var echo: Bool?
     /// 送り手のセッションの ID。人なら "human"
@@ -616,7 +616,7 @@ struct Reply: Codable, Equatable, Sendable {
     var session: String?
     /// task の答え
     var task: TaskPage?
-    /// start と set_role の答え:窓口を付けたときに、窓口から外れたセッション
+    /// start と set_role の答え:メインエージェントを付けたときに、メインエージェントから外れたセッション
     var unassigned: String?
 }
 
@@ -640,9 +640,9 @@ struct ReportView: Codable, Equatable, Sendable {
 
 /// セッションに人が付ける役(設計の文書の「5. 画面」の「エージェントを見つけて、役を付ける」)
 enum Role: String, Codable, Equatable, Sendable, CaseIterable {
-    /// 窓口。人がやり取りするセッション。本体に1つだけ
+    /// メインエージェント。人がやり取りするセッション。本体に1つだけ
     case desk
-    /// リード
+    /// タスクリード
     case lead
     /// 実装
     case implement
@@ -754,6 +754,8 @@ struct RunView: Codable, Equatable, Sendable {
     var picked: String?
     /// まだ終わっていなければ無し
     var result: RunResult?
+    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)
+    var resultText: String?
     var startedMs: UInt64
     /// どのチケットのものか(分からなければ無し。版 17 から)
     var ticket: String?
@@ -770,6 +772,7 @@ struct RunView: Codable, Equatable, Sendable {
         case output
         case picked
         case result
+        case resultText = "result_text"
         case startedMs = "started_ms"
         case ticket
         case verified
@@ -850,7 +853,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     /// `session` 宛ての最近の知らせを、済んだものも含めて、新しいものから `limit` 件まで返す(本文が長ければ、それより
     /// 少ないことがある)。済んだことにはしない
     case recent(ScreenRequestRecent)
-    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
+    /// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクリード(いなければメインエージェント)か、聞いたセッションに知らせる
     case answer(ScreenRequestAnswer)
     /// チケットと routine の一覧を返す(版 10 から。下の頼みも)。一覧の `board` の印が変わったら読み直す
     case board
@@ -1034,7 +1037,7 @@ struct ScreenRequestStart: Codable, Equatable, Sendable {
     var model: String?
     var noRole: Bool?
     var prompt: String?
-    /// 付ける役。無ければ、動いている窓口がまだ無いときに窓口にする(`no_role` で付けない)
+    /// 付ける役。無ければ、動いているメインエージェントがまだ無いときにメインエージェントにする(`no_role` で付けない)
     var role: Role?
     var rows: UInt16
 
@@ -1075,12 +1078,12 @@ struct ScreenRequestRecent: Codable, Equatable, Sendable {
     var session: String
 }
 
-/// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクのリード(いなければ窓口)か、聞いたセッションに知らせる
+/// 聞いていること(一覧の `asks`)に、人が答える。答えとひとことは、タスクリード(いなければメインエージェント)か、聞いたセッションに知らせる
 struct ScreenRequestAnswer: Codable, Equatable, Sendable {
     var ask: String
     /// 選んだものの `key`
     var choice: String
-    /// リードへのひとこと
+    /// タスクリードへのひとこと
     var note: String?
     /// 選ぶものに `text` があるときに添える文
     var text: String?
@@ -1313,7 +1316,7 @@ enum Stage: String, Codable, Equatable, Sendable, CaseIterable {
     case ready
 }
 
-/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数
+/// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身をメインエージェントに渡し終えた数
 /// (済んでいないのは `arrived - read - given`)。`held` は割り込みのあとの待ち
 struct Status: Codable, Equatable, Sendable {
     var arrived: UInt64
@@ -1429,7 +1432,7 @@ struct TaskView: Codable, Equatable, Sendable {
     var parent: String?
     /// 出す予定の PR(予定が無ければ無し)
     var prs: PrsView?
-    /// リードも含めた、タスクのセッション
+    /// タスクリードも含めた、タスクのセッション
     var sessions: [String]
     /// 記録が変わると変わる印(版 13 から)
     var stamp: UInt32?
@@ -1445,7 +1448,7 @@ enum TicketPriority: String, Codable, Equatable, Sendable, CaseIterable {
 enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
     /// 人が着手してよいと言っていない。人が選ぶまで渡せない
     case candidate
-    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・窓口が人の言葉を添えた・人がオンにした routine が書いた)
+    /// 未着手。人が着手してよいと言ったもの(人が書いた・選んだ・メインエージェントが人の言葉を添えた・人がオンにした routine が書いた)
     case todo
     /// 渡した
     case assigned
@@ -1455,7 +1458,7 @@ enum TicketState: String, Codable, Equatable, Sendable, CaseIterable {
     case cancelled
 }
 
-/// 人に見せるチケット。書いた人と担当は、セッションの ID でなく、役と仕事の題で示す
+/// 人に見せるチケット。書いた人とタスクリードは、セッションの ID でなく、役と仕事の題で示す
 struct TicketView: Codable, Equatable, Sendable {
     var body: String?
     /// 書いたのは誰か
@@ -1469,19 +1472,19 @@ struct TicketView: Codable, Equatable, Sendable {
     /// 状態を変えた記録(古いものから。版 17 から)
     var moves: [MoveView]?
     var priority: TicketPriority
-    /// 担当がいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
+    /// タスクリードがいるあいだの、このチケットの PR と工程の並び(分からなければ空。版 17 から)
     var prs: [PrView]?
     var repo: String
     /// 書いたときに添えた、着手してよいという人の言葉(版 19 から)
     var said: String?
     /// 短い名前(まだ付いていなければ無し。版 26 から)
     var short: String?
-    /// 担当のタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
+    /// 担当するタスクが受けたチケットは、これだけ(版 17 から)。タスクの PR・工程・質問・報告のうち、どのチケットのものか
     /// 書いてないものも、このチケットのものと言える
     var sole: Bool?
     var state: TicketState
     var steps: [StepView]?
-    /// 担当のタスクと、その題
+    /// 担当するタスクと、その題
     var task: String?
     var taskTitle: String?
     var title: String

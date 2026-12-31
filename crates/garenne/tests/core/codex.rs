@@ -131,7 +131,7 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
     ok(&hook(&["codex", "session-start"], r#"{"session_id":"t-d","source":"startup"}"#));
     ok(&l.cli_as(Some("lead"), &["notify", "--to", &desk, "--kind", "question", "どうする"]));
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!dir.join("codex.log").exists(), "窓口に積んだ");
+    assert!(!dir.join("codex.log").exists(), "メインエージェントに積んだ");
     // 人の送信の hook で、要約を添える。本文は入れない
     let out = submit();
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
