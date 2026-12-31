@@ -91,11 +91,6 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// 数えるときに使うモデルの名前(実際のもの。分からなければ、頼んだ名前)
-    pub fn real(&self) -> Option<&String> {
-        self.ran.as_ref().or(self.model.as_ref())
-    }
-
     /// 人に見せる文(例:codex、モデル gpt、effort high、重さ standard(プロファイル pace の先頭))
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();

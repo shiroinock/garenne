@@ -456,11 +456,10 @@ impl Reviewer {
         self.ran.as_ref().or(self.model.as_ref())
     }
 
-    /// 標準出力 `out` と標準エラー `log` から、実際に使ったモデルを読む
+    /// 標準出力 `out` と標準エラー `log` から、実際に使ったモデルを読む。途中で替わったかもしれなければ、分からないとする
     pub fn used(&self, out: &[u8], log: &[u8]) -> Option<String> {
         let told = claude_result(out).and_then(|v| crate::models::used(self.agent, &v, self.model.as_deref()));
-        let rerouted = || crate::models::rerouted(self.agent, log, self.model_arg()?);
-        told.or_else(rerouted).or_else(|| self.ran.clone())
+        told.or_else(|| self.ran.clone().filter(|_| !crate::models::maybe_switched(self.agent, log)))
     }
 
     /// 記録に残す形。`tier` は頼んだ重さ
@@ -681,6 +680,18 @@ impl Finding {
 mod tests {
     use super::*;
     use crate::policy::{Layer, parse};
+
+    #[test]
+    fn a_model_that_may_have_been_switched_is_unknown() {
+        let codex = |ran: Option<&str>| Reviewer { ran: ran.map(String::from), ..Reviewer::plain(Agent::Codex) };
+        let line = b"model rerouted: gpt-a -> gpt-b\n";
+        assert_eq!(codex(Some("gpt-a")).used(b"", b"").as_deref(), Some("gpt-a"));
+        assert_eq!(codex(Some("gpt-a")).used(b"", line), None);
+        assert_eq!(codex(None).used(b"", line), None);
+        // Claude Code は、答えに書いてあるものを使う
+        let out = br#"{"type":"result","modelUsage":{"claude-opus-5-6":{}}}"#;
+        assert_eq!(Reviewer::plain(Agent::Claude).used(out, line).as_deref(), Some("claude-opus-5-6"));
+    }
 
     #[test]
     fn the_tokens_used_are_read_when_they_are_there() {

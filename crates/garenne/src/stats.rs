@@ -491,9 +491,7 @@ impl Records {
                 };
                 return Some((agent.name(), model.clone(), false, true));
             };
-            // 実際のモデルが段の記録にあれば、そちら。実装の段には無いことがあり、書いてあった名前のまま数える
-            let model = r.ran().or_else(|| m.pick.as_ref().and_then(|p| p.real())).cloned();
-            Some((m.agent.name(), model, m.pick.is_none(), m.session.is_none()))
+            Some((m.agent.name(), m.pick.as_ref().and_then(|p| p.model.clone()), m.pick.is_none(), m.session.is_none()))
         }
         let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
         for (_, task) in &self.tasks {

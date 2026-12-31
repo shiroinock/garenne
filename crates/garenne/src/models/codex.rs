@@ -43,23 +43,14 @@ impl Maker for Codex {
         Some(read(env))
     }
 
-    /// 答えには書かれない(始めるときに決めたものと、`rerouted` を使う)
+    /// 答えには書かれない(始めるときに決めたものを使う)
     fn used(&self, _: &serde_json::Value, _: Option<&str>) -> Option<String> {
         None
     }
 
-    /// 途中で別のモデルに替えると、標準エラーに `model rerouted: 前 -> 後` の行が出る。標準エラーには、読んだファイルの中身も
-    /// 混ざるので、頼んだものから順にたどれる行だけを使う
-    fn rerouted(&self, log: &str, sent: &str) -> Option<String> {
-        let mut now = sent;
-        for l in log.lines() {
-            let Some((from, to)) = l.strip_prefix("model rerouted: ").and_then(|l| l.split_once(" -> ")) else {
-                continue;
-            };
-            if from == now {
-                now = to.trim_end();
-            }
-        }
-        (now != sent).then(|| now.to_string())
+    /// 途中で別のモデルに替えると、標準エラーに `model rerouted: 前 -> 後` の行が出る。標準エラーには、流したコマンドの出力
+    /// (読んだファイルの中身など)も、見分けの付かない形で出るので、替えた先は読まない
+    fn maybe_switched(&self, log: &str) -> bool {
+        log.lines().any(|l| l.starts_with("model rerouted: "))
     }
 }

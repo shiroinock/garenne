@@ -34,9 +34,9 @@ trait Maker: Sync {
     fn list(&self, env: Env) -> Option<Result<Vec<String>>>;
     /// 答えに書いてある、実際に使ったモデル
     fn used(&self, answer: &serde_json::Value, asked: Option<&str>) -> Option<String>;
-    /// `sent` を渡して始めたあとに CLI が別のモデルに替えたと、標準エラー `log` に書いてあれば、替えた先
-    fn rerouted(&self, _log: &str, _sent: &str) -> Option<String> {
-        None
+    /// 標準エラー `log` から見て、CLI が途中で別のモデルに替えたかもしれないか
+    fn maybe_switched(&self, _log: &str) -> bool {
+        false
     }
 }
 
@@ -110,9 +110,9 @@ pub fn used(agent: Agent, answer: &serde_json::Value, asked: Option<&str>) -> Op
     maker(agent).used(answer, asked).filter(|id| crate::adapter::usable_value(id))
 }
 
-/// `sent` を渡して始めたあとに、CLI が別のモデルに替えたなら、替えた先
-pub fn rerouted(agent: Agent, log: &[u8], sent: &str) -> Option<String> {
-    maker(agent).rerouted(&String::from_utf8_lossy(log), sent).filter(|id| crate::adapter::usable_value(id))
+/// CLI が、途中で別のモデルに替えたかもしれないか(そうなら、始めるときに決めたものを、実際のモデルと言わない)
+pub fn maybe_switched(agent: Agent, log: &[u8]) -> bool {
+    maker(agent).maybe_switched(&String::from_utf8_lossy(log))
 }
 
 #[cfg(test)]
@@ -171,17 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn a_model_codex_switched_to_is_read() {
-        let line = |from: &str, to: &str| format!("model rerouted: {from} -> {to}\n");
-        let got = |log: String| rerouted(Agent::Codex, log.as_bytes(), "gpt-a");
-        assert_eq!(got("考えている\n".into()), None);
-        assert_eq!(got(format!("x\n{}y\n", line("gpt-a", "gpt-b"))).as_deref(), Some("gpt-b"));
-        assert_eq!(got(line("gpt-a", "gpt-b") + &line("gpt-b", "gpt-c")).as_deref(), Some("gpt-c"));
-        // 頼んだものから替わっていない行と、行の途中のもの(読んだファイルの中身)、名前に使えないものは使わない
-        assert_eq!(got(line("gpt-z", "gpt-b")), None);
-        assert_eq!(got(format!("+{}", line("gpt-a", "gpt-b"))), None);
-        assert_eq!(got(line("gpt-a", "--x y")), None);
-        assert_eq!(rerouted(Agent::Claude, line("opus", "x").as_bytes(), "opus"), None);
+    fn a_switch_to_another_model_is_noticed() {
+        let line = "model rerouted: gpt-a -> gpt-b\n";
+        let got = |agent, log: String| maybe_switched(agent, log.as_bytes());
+        assert!(got(Agent::Codex, format!("x\n{line}y\n")));
+        assert!(!got(Agent::Codex, format!("x\n+{line}")));
+        assert!(!got(Agent::Codex, String::new()));
+        assert!(!got(Agent::Claude, line.into()));
     }
 
     #[test]
