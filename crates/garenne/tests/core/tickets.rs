@@ -1071,8 +1071,10 @@ fn the_mark_survives_a_restart_of_the_server() {
     ok(&l.cli(&["since", "--read", &since_row(&l, "いつ")]));
     let left = since(&l);
     assert_eq!(dids(&left), ["asked", "noticed"]);
+    let old = since_row(&l, "どちら");
     l.crash_and_restart();
-    assert_eq!(since(&l), left);
+    assert_eq!(since(&l)["unread"], left["unread"]);
+    refused(l.cli(&["since", "--read", &old]), "出し直して");
     ok(&l.cli(&["since", "--unread-from", &key(&all, 3)]));
     assert_eq!(dids(&since(&l)), ["asked", "asked", "noticed"]);
 }

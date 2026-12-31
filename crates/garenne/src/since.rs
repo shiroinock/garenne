@@ -196,6 +196,12 @@ pub struct Since {
     /// `unread` に出るタスクの題
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tasks: BTreeMap<String, String>,
+    /// この一覧の番号(行の名前の終わりに付ける。人に返したものだけ)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<u64>,
+    /// 今の頼みで読んだとしたうちの、いちばん古い出来事(間違えたときに、ここから戻せる)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
     /// 読めなかった記録(ここの出来事は、数に入っていない)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
@@ -226,7 +232,11 @@ impl Stand {
 
     /// いちばん新しい出来事から決める。届いた知らせと書き直しは、様子を変えないので見ない(済んだものに報告が届いても、済んだまま)
     fn of(dids: &[Did]) -> Stand {
-        let changes = |d: &&Did| !matches!(d, Did::Noticed | Did::TicketEdited);
+        // 閉じた PR の CI の終わりは、あとから書かれることがある。開き直すまで、閉じた様子のまま
+        let ended = |d: &&Did| matches!(d, Did::PrOpened | Did::PrMerged | Did::PrDropped | Did::PrClosed);
+        let ended = dids.iter().rev().find(ended).is_some_and(|d| *d != Did::PrOpened);
+        let ci = |d: &Did| matches!(d, Did::CiPassed | Did::CiBlocked | Did::CiFailed);
+        let changes = |d: &&Did| !matches!(d, Did::Noticed | Did::TicketEdited) && !(ended && ci(d));
         let Some(last) = dids.iter().rev().find(changes) else { return Stand::Going };
         match last {
             Did::Asked => Stand::Waiting,
@@ -365,50 +375,76 @@ fn keys<'a>(events: impl IntoIterator<Item = &'a Event>) -> Vec<String> {
 }
 
 impl Since {
-    /// 時刻 `ms` までの出来事だけ
-    fn until(&self, ms: u64) -> Since {
-        Since { unread: self.unread.iter().filter(|e| e.at_ms <= ms).cloned().collect(), ..self.clone() }
-    }
-
-    /// 人に見せる行の名前の終わりに付ける、一覧を出したときのしるし(いちばん新しい出来事の時刻)
-    fn shown(&self) -> u64 {
-        self.unread.iter().map(|e| e.at_ms).max().unwrap_or(0)
-    }
-}
-
-/// 一覧に出した名前 `<行の名前>@<しるし>` を分ける。しるしの無いものは断る(見せたあとに起きたことまで、読んだとしないように)
-fn split(name: &str) -> Result<(&str, u64)> {
-    name.rsplit_once('@')
-        .and_then(|(n, at)| Some((n, at.parse().ok()?)))
-        .with_context(|| format!("一覧の行の終わりに出た名前を、@ の後ろまで、そのまま書く: {name}"))
-}
-
-/// 指した行(まとめた行か、中の行)を読んだとする頼み。名前を出した一覧に無かった出来事は入れない
-pub fn read(s: &Since, task: Option<&str>, names: &[String]) -> Result<MarkAct> {
-    let mut out = Vec::new();
-    for name in names {
-        let (name, at) = split(name)?;
-        let groups = digest(&s.until(at), task);
-        if let Some(g) = groups.iter().find(|g| g.name() == name) {
-            out.extend(keys(g.events()));
-            continue;
+    /// `task` のものだけにする(無しなら、全部のまま)
+    pub fn only(&mut self, task: Option<&str>) {
+        if let Some(t) = task {
+            self.unread.retain(|e| e.task.as_deref() == Some(t));
+            self.tasks.retain(|id, _| id == t);
         }
-        let row = groups.iter().flat_map(|g| &g.rows).find(|r| r.name() == name);
-        out.extend(keys(&row.with_context(|| format!("その行は、もう無い: {name}"))?.events));
     }
-    Ok(MarkAct::Read { keys: out })
+
+    /// 質問の様子を、いま人に出しているもの `asks` に合わせる。引っ込めた・聞いたセッションが終わった・だれも動かないので人に出した、は
+    /// 記録に無いので、画面の質問の一覧と同じものを見る
+    pub fn asked(&mut self, asks: &BTreeSet<String>) {
+        for e in &mut self.unread {
+            let Thing::Ask(id) = &e.thing else { continue };
+            if asks.contains(id) {
+                e.stand = Stand::Waiting;
+            } else if e.stand == Stand::Waiting {
+                e.stand = Stand::Going;
+            }
+        }
+    }
 }
 
-/// 指した行までを、出した順に、全部読んだとする頼み。名前を出した一覧に無かった出来事は入れない
-pub fn read_to(s: &Since, task: Option<&str>, name: &str) -> Result<MarkAct> {
-    let (name, at) = split(name)?;
-    let groups = digest(&s.until(at), task);
-    if let Some(at) = groups.iter().position(|g| g.name() == name) {
-        return Ok(MarkAct::Read { keys: keys(groups[..=at].iter().flat_map(Group::events)) });
+/// 覚えておく一覧の数
+const LISTS: usize = 20;
+
+/// 人に見せた一覧。行の名前で読んだとするときに、見せたとおりの中身と順番を使う(あとから作り直すと、そのあいだに変わった行まで
+/// 読んだとしてしまう)。いつ見せたかが残らないように、メモリにだけ持つ
+#[derive(Default)]
+pub struct Shown {
+    lists: std::collections::VecDeque<(u64, Vec<Group>)>,
+}
+
+impl Shown {
+    /// 見せる一覧を覚えて、番号を返す。番号は、本体を立て直しても前のものと重ならない
+    pub fn add(&mut self, groups: Vec<Group>) -> u64 {
+        let n = self.lists.back().map_or(0, |(n, _)| n + 1).max(crate::store::now_ms());
+        self.lists.push_back((n, groups));
+        if self.lists.len() > LISTS {
+            self.lists.pop_front();
+        }
+        n
     }
-    let rows: Vec<&Row> = groups.iter().flat_map(|g| &g.rows).collect();
-    let at = rows.iter().position(|r| r.name() == name).with_context(|| format!("その行は、もう無い: {name}"))?;
-    Ok(MarkAct::Read { keys: keys(rows[..=at].iter().flat_map(|r| &r.events)) })
+
+    /// 一覧に出した名前 `<行の名前>@<一覧の番号>` の出来事。`upto` なら、見せた順に、その行までの全部
+    fn keys(&self, names: &[String], upto: bool) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for full in names {
+            let at = full.rsplit_once('@').and_then(|(n, at)| Some((n, at.parse::<u64>().ok()?)));
+            let (name, at) =
+                at.with_context(|| format!("一覧の行の終わりに出た名前を、@ の後ろまで、そのまま書く: {full}"))?;
+            let list = self.lists.iter().find(|(n, _)| *n == at);
+            let (_, groups) = list.context("その一覧は古い。`garenne since` で出し直して、新しい名前を書く")?;
+            if let Some(i) = groups.iter().position(|g| g.name() == name) {
+                out.extend(keys(groups[if upto { 0 } else { i }..=i].iter().flat_map(Group::events)));
+                continue;
+            }
+            let rows: Vec<&Row> = groups.iter().flat_map(|g| &g.rows).collect();
+            let i = rows.iter().position(|r| r.name() == name).with_context(|| format!("その行は無い: {name}"))?;
+            out.extend(keys(rows[if upto { 0 } else { i }..=i].iter().flat_map(|r| &r.events)));
+        }
+        Ok(out)
+    }
+
+    /// 行で指した頼みを、出来事で指した頼みに直す
+    pub fn resolve(&self, act: MarkAct) -> Result<MarkAct> {
+        Ok(match act {
+            MarkAct::Rows { names, upto } => MarkAct::Read { keys: self.keys(&names, upto)? },
+            act => act,
+        })
+    }
 }
 
 /// 記録に無いので、まだ出せないもの
@@ -420,6 +456,8 @@ pub const MISSING: &str = "リリースと、クラウドに出した仕事は�
 pub enum MarkAct {
     /// 指した出来事を読んだ
     Read { keys: Vec<String> },
+    /// 人に見せた一覧の行を読んだ(名前は `<行の名前>@<一覧の番号>`)。`upto` なら、見せた順に、その行までの全部
+    Rows { names: Vec<String>, upto: bool },
     /// 指した出来事までを(起きた順)、全部読んだ
     ReadTo { key: String },
     /// 指した出来事から後(起きた順)を、読んでいないことにする
@@ -516,6 +554,8 @@ impl Marks {
                 let more: BTreeSet<Key> = keys.iter().map(|k| known(k)).collect::<Result<_>>()?;
                 Marks::of(all, |k| self.has(k) || more.contains(k))
             }
+            // 先に [`Shown::resolve`] で直す
+            MarkAct::Rows { .. } => anyhow::bail!("行の名前を、出来事に直していない"),
             MarkAct::UnreadFrom { key } => {
                 let after: BTreeSet<&Key> = all[place(key)?..].iter().collect();
                 Marks::of(all, |k| self.has(k) && !after.contains(k))
@@ -620,7 +660,13 @@ impl All {
         let unread: Vec<Event> = unread.collect();
         let of = |e: &Event| Some((e.task.clone()?, self.names.get(e.task.as_ref()?)?.clone()));
         let tasks = unread.iter().filter_map(of).collect();
-        Since { unread, tasks, unknown: self.unknown.iter().map(|(f, e)| format!("{f}: {e}")).collect() }
+        Since {
+            unread,
+            tasks,
+            list: None,
+            undo: None,
+            unknown: self.unknown.iter().map(|(f, e)| format!("{f}: {e}")).collect(),
+        }
     }
 }
 
@@ -729,7 +775,8 @@ pub fn mark(data: &Path, act: &MarkAct) -> Result<Since> {
     let all = All::load(data);
     let old = marks(data, &all)?;
     let now = old.act(&all.keys(), act)?;
-    keep(data, &all, old, now)
+    let undo = all.list.iter().find(|(k, _)| !old.has(k) && now.has(k)).map(|(k, _)| k.to_string());
+    Ok(Since { undo, ..keep(data, &all, old, now)? })
 }
 
 /// 人が `thing` に直に手を付けた(答えた・選んだ・取りやめた)。そこまでの、そのものの出来事を読んだとする。質問は、答えたところまで
@@ -756,11 +803,11 @@ fn keep(data: &Path, all: &All, old: Marks, now: Marks) -> Result<Since> {
 /// 人に見せる。`task` があれば、そのタスクのものだけを出す。`open` なら、まとめた行の中と、もとの出来事の全部も出す
 pub fn print(s: &Since, task: Option<&str>, open: bool) {
     use crate::visible_line;
-    let (groups, at) = (digest(s, task), s.shown());
+    let groups = digest(s, task);
     let all: usize = groups.iter().map(|g| g.events().count()).sum();
     println!("読んでいない出来事: {all} 件({} 行にまとめた)", groups.len());
     let quoted = |t: &str| if t.is_empty() { String::new() } else { format!("「{}」", visible_line(t)) };
-    let named = |n: String| format!("{n}@{at}");
+    let named = |n: String| s.list.map_or(n.clone(), |at| format!("{n}@{at}"));
     let line = |e: &Event| {
         let note = e.note.as_ref().map(|n| format!(" — {}", visible_line(n))).unwrap_or_default();
         // 出来事の名前は、--unread-from で戻すときに使う
@@ -883,7 +930,7 @@ mod tests {
         // 飛び飛びに読んだら、間のものは残る
         let left = mark(&d, &MarkAct::Read { keys: vec![key(0), key(2)] }).unwrap();
         assert_eq!(left.unread, [first.unread[1].clone()]);
-        assert_eq!(look(&d).unwrap(), left);
+        assert_eq!((look(&d).unwrap().unread, left.undo), (left.unread, Some(key(0))));
         // ここから読んでいないことに戻す
         assert_eq!(mark(&d, &MarkAct::UnreadFrom { key: key(1) }).unwrap().unread, first.unread[1..]);
         assert_eq!(mark(&d, &MarkAct::ReadTo { key: key(1) }).unwrap().unread, first.unread[2..]);
@@ -1044,9 +1091,14 @@ mod tests {
         add(&d, "sessions.jsonl", &[role(1, "a", json!("desk"))]);
         look(&d).unwrap();
         let mut report = notice(0, 5, "claude-b", "データが消えるおそれがある");
+        // チケットの無い報告は、送ったタスクのものとする
+        let mut other = notice(1, 5, "claude-b", "済んだ");
+        other["about"] = json!("t-1");
         report["ticket"] = json!("tk-1");
-        add(&d, "inbox/a.jsonl", &[report]);
-        assert_eq!(seen(&touched(&d, &Thing::Ticket("tk-1".into())).unwrap()), [(5, Did::Noticed)]);
+        add(&d, "inbox/a.jsonl", &[report, other]);
+        let left = touched(&d, &Thing::Ticket("tk-1".into())).unwrap();
+        assert_eq!(seen(&left), [(5, Did::Noticed), (5, Did::Noticed)]);
+        assert_eq!(left.unread[1].task.as_deref(), Some("t-1"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -1160,33 +1212,64 @@ mod tests {
     fn a_folded_row_opens_to_every_original_event() {
         let all = mixed();
         let s = since(all.clone());
-        let at = |name: String| format!("{name}@{}", s.shown());
+        let mut shown = Shown::default();
+        let n = shown.add(digest(&s, None));
+        let at = |name: String| format!("{name}@{n}");
         for r in &fold(&all) {
             let mine: Vec<Event> = all.iter().filter(|e| e.thing == r.thing).cloned().collect();
             assert_eq!(r.events, mine);
-            assert_eq!(read(&s, None, &[at(r.name())]).unwrap(), MarkAct::Read { keys: keys(&mine) });
+            assert_eq!(shown.keys(&[at(r.name())], false).unwrap(), keys(&mine));
         }
         // 「ここまで」は、出した順
         let groups = digest(&s, None);
         let upto = keys(groups[..3].iter().flat_map(Group::events));
-        assert_eq!(read_to(&s, None, &at(groups[2].name())).unwrap(), MarkAct::Read { keys: upto });
-        assert!(read(&s, None, &[at("pr:無い".into())]).is_err());
+        assert_eq!(shown.keys(&[at(groups[2].name())], true).unwrap(), upto);
+        assert!(shown.keys(&[at("pr:無い".into())], false).is_err());
     }
 
     #[test]
     fn what_happened_after_the_list_was_shown_stays_unread() {
         use Did::*;
         let (x, y) = (Thing::Pr("x".into()), Thing::Pr("y".into()));
-        let mut all = vec![ev(1, x.clone(), PrOpened), ev(2, x.clone(), PrMerged), ev(3, y.clone(), PrOpened)];
-        let name = format!("pr:y@{}", since(all.clone()).shown());
-        // 一覧を見せたあとに、上に出る質問と、指した行の失敗が起きた
-        all.extend([ev(4, Thing::Ask("q".into()), Asked), ev(5, y, CiFailed)]);
-        let s = since(all);
-        assert_eq!(read(&s, None, &[name.clone()]).unwrap(), MarkAct::Read { keys: vec!["f:3.0".into()] });
-        let MarkAct::Read { keys } = read_to(&s, None, &name).unwrap() else { panic!() };
-        assert!(!keys.contains(&"f:4.0".to_string()) && !keys.contains(&"f:5.0".to_string()), "{keys:?}");
-        // しるしの無い名前は、いつの一覧のことか分からないので断る
-        assert!(read(&s, None, &["pr:y".into()]).is_err());
+        let mut all = vec![ev(1, y.clone(), PrOpened), ev(2, x.clone(), PrOpened), ev(3, x, PrMerged)];
+        let mut shown = Shown::default();
+        // 終わった x、進んでいる y の順に見せた
+        let first = shown.add(digest(&since(all.clone()), None));
+        // そのあと y もマージされ、上に出る質問が来た。いま並べ直すと y が先になっても、見せた順のまま
+        all.extend([ev(4, y, PrMerged), ev(5, Thing::Ask("q".into()), Asked)]);
+        let second = shown.add(digest(&since(all), None));
+        let name = |n: &str, at: u64| [format!("{n}@{at}")];
+        assert_eq!(shown.keys(&name("pr:x", first), true).unwrap(), ["f:2.0", "f:3.0"]);
+        assert_eq!(shown.keys(&name("pr:y", first), false).unwrap(), ["f:1.0"]);
+        assert_eq!(shown.keys(&name("pr:y", second), false).unwrap(), ["f:1.0", "f:4.0"]);
+        // いつの一覧か分からない名前と、もう覚えていない一覧の名前は断る
+        assert!(shown.keys(&["pr:y".into()], false).is_err());
+        for _ in 0..LISTS {
+            shown.add(Vec::new());
+        }
+        assert!(shown.keys(&name("pr:x", first), false).is_err());
+    }
+
+    #[test]
+    fn a_question_no_longer_shown_to_the_human_is_not_waiting() {
+        let mut s = two_tasks();
+        s.asked(&["q".to_string()].into());
+        assert_eq!(digest(&s, None)[0].stand, Stand::Waiting);
+        // 引っ込めた・聞いたセッションが終わった
+        s.asked(&BTreeSet::new());
+        assert!(digest(&s, None).iter().all(|g| g.stand != Stand::Waiting));
+        // 記録では人の番でなくても、画面で人に出していれば、待っている
+        s.asked(&["q".to_string()].into());
+        assert_eq!(digest(&s, None)[0].name(), "ask:q");
+    }
+
+    #[test]
+    fn a_ci_end_written_after_the_merge_does_not_reopen_the_pr() {
+        use Did::*;
+        assert_eq!(Stand::of(&[PrOpened, PrMerged, CiFailed]), Stand::Done);
+        assert_eq!(Stand::of(&[PrOpened, PrClosed, CiPassed]), Stand::Failed);
+        assert_eq!(Stand::of(&[PrOpened, PrClosed, PrOpened, CiPassed]), Stand::Going);
+        assert_eq!(Stand::of(&[CiFailed]), Stand::Failed);
     }
 
     #[test]
@@ -1248,7 +1331,7 @@ mod tests {
     fn since(unread: Vec<Event>) -> Since {
         let unread = stood(unread);
         let tasks = [("t-1".to_string(), "検索".to_string()), ("t-2".into(), "片付け".into())];
-        Since { unread, tasks: tasks.into(), unknown: Vec::new() }
+        Since { unread, tasks: tasks.into(), list: None, undo: None, unknown: Vec::new() }
     }
 
     /// 2つのタスクと、どのタスクのものでもない知らせ
@@ -1304,18 +1387,21 @@ mod tests {
 
     #[test]
     fn marking_a_folded_row_marks_its_events() {
-        let s = two_tasks();
-        let MarkAct::Read { mut keys } = read(&s, None, &["task:t-1@9".into()]).unwrap() else { panic!() };
+        let mut shown = Shown::default();
+        let n = shown.add(digest(&two_tasks(), None));
+        let mut keys = shown.keys(&[format!("task:t-1@{n}")], false).unwrap();
         keys.sort();
         assert_eq!(keys, ["f:1.0", "f:2.0", "f:6.0", "f:9.0"]);
         // 中の1行だけを指すこともできる
-        assert_eq!(read(&s, None, &["step:t-1/impl@9".into()]).unwrap(), MarkAct::Read { keys: vec!["f:2.0".into()] });
+        assert_eq!(shown.keys(&[format!("step:t-1/impl@{n}")], false).unwrap(), ["f:2.0"]);
     }
 
     #[test]
     fn marking_a_task_row_leaves_its_waiting_events_unread() {
         let mut s = two_tasks();
-        let MarkAct::Read { keys } = read(&s, None, &["task:t-1@9".into()]).unwrap() else { panic!() };
+        let mut shown = Shown::default();
+        let n = shown.add(digest(&s, None));
+        let keys = shown.keys(&[format!("task:t-1@{n}")], false).unwrap();
         s.unread.retain(|e| !keys.contains(&e.key));
         let left: Vec<String> = digest(&s, None).iter().map(Group::name).collect();
         assert_eq!(left, ["ask:q", "pr:bad", "task:t-2", "notice:n"]);

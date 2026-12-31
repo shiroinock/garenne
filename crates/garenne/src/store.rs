@@ -60,21 +60,17 @@ pub(crate) fn facts(to: &str, raw: &[u8], copies: &crate::since::Copies) -> Vec<
         if copies.contains(&n.body) || n.echo || n.wake {
             continue;
         }
+        let within = match (&n.ticket, &n.about) {
+            (None, Some(t)) => crate::since::Within::Task(t.clone()),
+            _ => Default::default(),
+        };
         let thing = match n.ticket {
             Some(t) => Thing::Ticket(t),
             None => Thing::Notice(format!("{to}/{}", n.seq)),
         };
         // 1行めだけを見せる(全文は、知らせの一覧で読める)
         let note = Some(format!("{}: {}", n.from, n.body.lines().next().unwrap_or_default()));
-        out.push(Fact {
-            line,
-            at_ms: n.at_ms,
-            thing,
-            did: Did::Noticed,
-            title: String::new(),
-            note,
-            within: Default::default(),
-        });
+        out.push(Fact { line, at_ms: n.at_ms, thing, did: Did::Noticed, title: String::new(), note, within });
     }
     out
 }

@@ -2122,38 +2122,27 @@ async fn run() -> Result<()> {
         Cmd::Since { task, open, read, read_to, unread_from, count, json } => {
             use garenne::since::{self, MarkAct, Since};
             let ask = async |act| -> Result<Since> {
-                let (res, _) = client::request(&sock, Op::Since { act }).await?;
+                let (res, _) = client::request(&sock, Op::Since { act, task: task.clone() }).await?;
                 res.since.context("本体が、読んでいない出来事を返さなかった")
             };
-            let mut s = ask(None).await?;
-            // いま出ているものから、指したものを選ぶ(頼むあいだに起きたものは、残る)
-            let rows = since::digest(&s, task.as_deref());
             let act = match (read_to, unread_from, read) {
                 (_, Some(key), _) => Some(MarkAct::UnreadFrom { key }),
-                (Some(to), ..) => Some(since::read_to(&s, task.as_deref(), &to)?),
+                (Some(to), ..) => Some(MarkAct::Rows { names: vec![to], upto: true }),
+                // いま出ているものの全部(頼むあいだに起きたものは、残る)
                 (.., Some(names)) if names.is_empty() => {
-                    Some(MarkAct::Read { keys: rows.iter().flat_map(|g| g.events()).map(|e| e.key.clone()).collect() })
+                    Some(MarkAct::Read { keys: ask(None).await?.unread.into_iter().map(|e| e.key).collect() })
                 }
-                (.., Some(names)) => Some(since::read(&s, task.as_deref(), &names)?),
+                (.., Some(names)) => Some(MarkAct::Rows { names, upto: false }),
                 _ => None,
             };
-            if act.is_some() {
-                // 間違えたときに戻せるように、読んだとしたうちの、いちばん古いものを言う
-                let first = match &act {
-                    Some(MarkAct::Read { keys }) => {
-                        s.unread.iter().find(|e| keys.contains(&e.key)).map(|e| e.key.clone())
-                    }
-                    _ => None,
-                };
-                s = ask(act).await?;
-                if let Some(k) = first {
-                    eprintln!(
-                        "garenne: 読んだとした。戻すなら `garenne since --unread-from {k}`(その出来事から後の全部が、読んでいないことに戻る)"
-                    );
-                }
+            let s = ask(act).await?;
+            if let Some(k) = &s.undo {
+                eprintln!(
+                    "garenne: 読んだとした。戻すなら `garenne since --unread-from {k}`(その出来事から後の全部が、読んでいないことに戻る)"
+                );
             }
             if count {
-                println!("{}", since::digest(&s, task.as_deref()).iter().map(|g| g.events().count()).sum::<usize>());
+                println!("{}", s.unread.len());
             } else if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             } else {

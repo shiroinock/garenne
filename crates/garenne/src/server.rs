@@ -119,8 +119,8 @@ struct Core {
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
     questions: Mutex<crate::question::Questions>,
-    /// 人が読んだ印のファイルを、1つずつ読み書きする鍵
-    reading: Arc<Mutex<()>>,
+    /// 人に見せた、読んでいない出来事の一覧。人が読んだ印のファイルを、1つずつ読み書きする鍵も兼ねる
+    reading: Arc<Mutex<crate::since::Shown>>,
     /// 重い処理の列
     heavy_queue: Mutex<crate::queue::Queue>,
     /// 実行先に聞いたこと
@@ -689,9 +689,9 @@ async fn handle_op(
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
         }
-        Op::Since { act } => {
+        Op::Since { act, task } => {
             let from = req.from.clone();
-            let res = since_op(&core, act, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            let res = since_op(&core, act, task, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
         }
         Op::Ticket { act } => {
