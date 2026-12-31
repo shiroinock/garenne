@@ -153,7 +153,7 @@ private struct UsageMeter: View {
 
     private var row: some View {
         let live = usage.live(now), names = UsageBar.names(usage.slots(now))
-        return HStack(spacing: 12) {
+        return HStack(spacing: narrow ? 6 : 12) {
             Text(usage.name).fontWeight(.medium)
             ForEach(kept, id: \.self) { i in
                 let w = live[i]
@@ -596,7 +596,13 @@ extension SelfTest {
             model.usage = [usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1), usage(.codex, [("5時間", 50, 80), ("週", 18, 4000)], at: -1)]
         }
         step(15) { stays("detail-open", true); size(520) }
-        step(16) { stays("detail-stays-open-when-narrowed", true); shot("16-detail-narrow", main()); size(700) }
+        // いちばん狭い幅で、三角のアイコンと重い処理の数が両方出ても、名前が欠けない
+        step(15.5) {
+            size(420)
+            model.paces = [week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])]
+            model.queue = QueueCount(running: 1, waiting: 3)
+        }
+        step(16) { stays("detail-stays-open-when-narrowed", true); shot("16-detail-narrow", main()); size(700); model.queue = QueueCount(running: 0, waiting: 0) }
         step(17) { stays("detail-stays-open-when-widened", true); model.queue = QueueCount(running: 1, waiting: 3) }
         step(18) { stays("detail-stays-open-with-queue", true); click() }
         step(19) { stays("detail-closes-on-second-click", false); click() }
