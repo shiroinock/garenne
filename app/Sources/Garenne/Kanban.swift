@@ -233,7 +233,11 @@ final class KanbanState: ObservableObject {
     }
     private var opened = Date()
 
-    func toggle() { isOpen ? close() : open() }
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
+    func toggle() {
+        SwitcherState.closeSearch()
+        isOpen ? close() : open()
+    }
 
     /// `item` があれば、その詳細から見せる(閉じるまでは、戻ると看板になる)
     func open(_ item: String? = nil) {

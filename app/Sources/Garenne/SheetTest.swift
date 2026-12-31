@@ -31,10 +31,10 @@ enum SheetTest {
         func toggle() async { await key("/", 44, .command) }
 
         /// アプリの入り口から送る(窓に届く前に受けるところも通る)
-        func post(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) async {
-            for type in [NSEvent.EventType.keyDown, .keyUp] {
+        func post(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeats: Int = 0) async {
+            for (i, type) in ([.keyDown] + Array(repeating: .keyDown, count: repeats) + [.keyUp] as [NSEvent.EventType]).enumerated() {
                 NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window()?.windowNumber ?? 0, context: nil,
-                                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code).map { NSApp.postEvent($0, atStart: false) }
+                                 characters: chars, charactersIgnoringModifiers: chars, isARepeat: type == .keyDown && i > 0, keyCode: code).map { NSApp.postEvent($0, atStart: false) }
             }
             await wait(600)
         }
@@ -99,10 +99,16 @@ enum SheetTest {
             await key("\r", 36)
             await post("\r", 36, .command)
             check("behind-\(spot)", st.isOpen && shown() && AnswerState.shared.picked == picked && AnswerState.shared.pending == nil && SessionsModel.shared.asks.count == asks)
-            await post("\u{1b}", 53)
+            // 押し続けても、後ろの画面までは閉じない
+            await post("\u{1b}", 53, repeats: 3)
             check("back-to-\(spot)", !st.isOpen && shown() && had != nil && window()?.firstResponder === had)
-            hide()
+            // 後ろの画面のキーで閉じると、一覧も閉じる
+            await toggle()
+            spot == .answer ? AnswerState.shared.toggle() : spot == .kanban ? KanbanState.shared.toggle() : OverviewState.shared.toggle()
             await wait(900)
+            check("with-\(spot)", !st.isOpen && !shown())
+            hide()
+            await wait(300)
         }
 
         // 書いている途中で開いて閉じても、カーソルは元のところで、続きを書ける

@@ -303,7 +303,8 @@ final class Quote {
     /// 選んだ文と、どこで選んだか。キーを受けているところのものを読む
     /// コマンドパレットを開いたときに選んであった文。パレットの検索欄にキーが移ると、ほかの画面の選択は外れるので、先に読んでおく
     private var held: (text: String, kind: String)?
-    func hold() { held = source(window?.firstResponder) }
+    /// 重ねたものから別の重ねたものへ移るときは、選択がもう外れているので、前に読んだものを残す
+    func hold() { held = source(window?.firstResponder) ?? held }
     func release() { held = nil }
     #if DEBUG
     /// 試しが見る、いま引用に使う文

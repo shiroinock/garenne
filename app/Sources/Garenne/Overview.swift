@@ -75,7 +75,11 @@ final class OverviewState: ObservableObject {
     /// タイルの絵の、枠の内側の余白
     static let inset: CGFloat = 3
 
-    func toggle() { isOpen ? close() : open() }
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
+    func toggle() {
+        SwitcherState.closeSearch()
+        isOpen ? close() : open()
+    }
 
     func open() {
         guard !isOpen else { return }

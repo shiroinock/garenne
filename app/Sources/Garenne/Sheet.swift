@@ -142,6 +142,11 @@ private struct SheetKeys: NSViewRepresentable {
             return true
         }
 
-        override func keyDown(with event: NSEvent) { if event.keyCode == 53 { SheetState.shared.close() } }
+        override func keyDown(with event: NSEvent) {
+            guard event.keyCode == 53, !event.isARepeat else { return }
+            // 押したままの続きを、キーを戻した先(動いているエージェントなど)に渡さない
+            HeldKey.hold(event.keyCode)
+            SheetState.shared.close()
+        }
     }
 }

@@ -141,7 +141,9 @@ final class AnswerState: ObservableObject {
 
     // MARK: 開け閉め
 
+    /// 上に重ねたもの(ショートカットの一覧など)だけが残らないように、先に閉じる
     func toggle() {
+        SwitcherState.closeSearch()
         guard !isOpen else { return close() }
         // 質問のペインからは、その質問を選んで開く
         if case .ask(let id) = Workspace.shared.focusedPane?.content { open(id) } else { open() }
@@ -1049,7 +1051,7 @@ private struct AnswerTerminal: View {
 }
 
 /// 質問のほうのキーを受けるところ。何も書いていないあいだは、ここが受ける
-/// 答えるモードで押した return か space の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
+/// 答えるモードで押した return か space と、ショートカットの一覧を閉じた esc の、押したままの続き。離すまで、どこにも渡さない:移った先のターミナルに届くと、承認の画面を、
 /// 読む前に通してしまう。シェルをペインに戻すときは、このモードが閉じたあとも続くので、画面の部品には持たせない
 @MainActor
 enum HeldKey {
