@@ -45,8 +45,8 @@ pub(super) async fn remind(core: &Arc<Core>, source: Source, from: Option<String
 
 fn named(role: Option<Role>) -> &'static str {
     match role {
-        Some(Role::Desk) => "窓口(人とやり取りする、ただ1つのセッション)",
-        Some(Role::Lead) => "タスクのリード",
+        Some(Role::Desk) => "メインエージェント(人とやり取りする、ただ1つのセッション)",
+        Some(Role::Lead) => "タスクリード",
         Some(Role::Implement) => "実装",
         Some(Role::Review) => "レビュー",
         None => "決まっていない",
@@ -55,7 +55,7 @@ fn named(role: Option<Role>) -> &'static str {
 
 /// いまの仕事。大事なものから並べる(長すぎれば、後ろから落ちる)
 async fn facts(core: &Arc<Core>, me: &str, role: Option<Role>, desk: Option<String>) -> Result<Vec<String>> {
-    let mut out: Vec<String> = desk.map(|d| format!("窓口:{d}")).into_iter().collect();
+    let mut out: Vec<String> = desk.map(|d| format!("メインエージェント:{d}")).into_iter().collect();
     let id = me.to_string();
     let tasks: Vec<TaskRec> = with_tasks(core, move |ts| Ok(ts.held(&id).into_iter().cloned().collect())).await?;
     for t in &tasks {

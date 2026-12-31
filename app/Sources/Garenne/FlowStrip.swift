@@ -20,7 +20,7 @@ struct TaskProgress: View {
     /// 待っていること
     private var note: String? {
         if waitsHuman { return "あなたの答え待ち" }
-        if !asks.isEmpty { return leadRuns ? "リードが対応中" : "窓口の答え待ち" }
+        if !asks.isEmpty { return leadRuns ? "タスクリードが対応中" : "メインの答え待ち" }
         return switch task.flow?.state {
         case .judging: "指摘の判定待ち"
         case .asking: task.flow?.waiting.map { "\($0)を待っている" } ?? "止まっている"

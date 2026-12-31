@@ -211,7 +211,7 @@ fn profile(at: &str, v: &Value, errs: &mut Errors) -> Option<Profile> {
         let at = format!("{at}.{k}");
         if let Ok(tier) = Tier::from_str(k, false) {
             base[tier as usize] = assignments(&at, v, errs);
-        } else if let Ok(role) = Role::from_str(k, false) {
+        } else if let Some(role) = Role::from_str(k, false).ok().filter(|r| r.name() == k) {
             let Value::Table(t) = v else {
                 errs.add(&at, "役の上書きは、段階ごとの表で書く");
                 continue;

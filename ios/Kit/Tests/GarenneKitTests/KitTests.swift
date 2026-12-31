@@ -105,8 +105,8 @@ final class MemoryKeep: Keep {
 
 let listJSON = """
     {"stamp":"0000abcd","state":{"asks":[
-    {"id":"q-1","source":"窓口 から","question":"マージしてよいか","images":[],"choices":[{"key":"y","label":"はい"}],"mine":true,"agent":true},
-    {"id":"q-2","source":"","question":"リードの番","images":[],"choices":[],"mine":false,"agent":true}],"leads":[]}}
+    {"id":"q-1","source":"メインエージェント から","question":"マージしてよいか","images":[],"choices":[{"key":"y","label":"はい"}],"mine":true,"agent":true},
+    {"id":"q-2","source":"","question":"タスクリードの番","images":[],"choices":[],"mine":false,"agent":true}],"leads":[]}}
     """
 
 @MainActor @Suite(.serialized) struct MacTests {
