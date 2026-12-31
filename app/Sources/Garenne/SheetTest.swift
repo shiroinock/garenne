@@ -46,6 +46,9 @@ enum SheetTest {
             }
         }
 
+        /// 一覧の左のすき間(窓の幅で、枠の位置が変わる)
+        func clickOutside() { click(st.frame.minX / 2, (window()?.contentView?.bounds.height ?? 0) - st.frame.midY) }
+
         SelfTest.front(window())
         ws.focus(space: ws.current, pane: ws.panes.first { if case .shell = $0.content { true } else { false } }?.id ?? ws.focused)
         await wait(500)
@@ -68,7 +71,7 @@ enum SheetTest {
         click(st.frame.midX, (window()?.contentView?.bounds.height ?? 0) - st.frame.midY)
         await wait(500)
         check("click-inside", st.isOpen)
-        click(40, 300)
+        clickOutside()
         await wait(500)
         check("click-outside", !st.isOpen && window()?.firstResponder === terminal)
         // ⌘W は、後ろのペインでなく一覧を閉じる。ペインの操作は、閉じてから動く
@@ -109,6 +112,9 @@ enum SheetTest {
             await toggle()
             check("on-\(spot)", st.isOpen && st.here == spot && shown())
             shot("2-\(spot)")
+            // 答えるモードで別のことをするキーは、そのときの名前で出る
+            let names = Set(st.sections.flatMap(\.rows).map(\.title)), other: Set = [AnswerText.moveToPane, AnswerText.moveToSpace, AnswerText.talkKey, AnswerText.backKey]
+            check("names-\(spot)", spot == .answer ? other.isSubset(of: names) && !names.contains("右に分ける") : other.isDisjoint(with: names) && names.contains("右に分ける"))
             // 後ろの画面には、キーが届かない
             await key("1", 18)
             await key("\r", 36)
@@ -142,7 +148,7 @@ enum SheetTest {
         check("cursor-back", editor()?.string == "あいう" && editor()?.selectedRange() == NSRange(location: 2, length: 0) && form?.alphaValue == 1)
         // 外を押して閉じても同じ
         await toggle()
-        click(40, 300)
+        clickOutside()
         await wait(1200)
         check("cursor-back-by-click", !st.isOpen && KanbanState.shared.writing && editor()?.selectedRange() == NSRange(location: 2, length: 0))
         editor()?.selectAll(nil)

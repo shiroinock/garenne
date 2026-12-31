@@ -31,6 +31,8 @@ struct AppCommand: Identifiable {
     var isOn: (() -> Bool)?
     /// ショートカットの一覧で、同じ名前のものを1行にまとめる
     var series: String?
+    /// 答えるモードでは別のことをするキーの、そのときの名前。ショートカットの一覧に出す
+    var inAnswer: (() -> String?) = { nil }
     /// いま使えるか。パレットでは薄く出し、選べなくする(どのキーかは見えるように)。メニューはいつも押せる
     /// (止めると、そのキーがターミナルに入るので)
     var isReady: () -> Bool = { true }
@@ -78,7 +80,7 @@ enum Commands {
 
     private static let panes: [AppCommand] = [
         AppCommand(id: "split-right", title: "右に分ける", about: "手前のペインを左右に分け、右にシェルを開く", group: .pane, place: .new, key: CommandKey("d"),
-                   words: "みぎにわける ぶんかつ split right vertical pane") { _ in
+                   words: "みぎにわける ぶんかつ split right vertical pane", inAnswer: { AnswerState.shared.canMove ? AnswerText.moveToPane : nil }) { _ in
             // 答えるモードでは、見ている質問を出す
             AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: false) : SwitcherState.command { Workspace.shared.split(.horizontal) }
         },
@@ -87,12 +89,12 @@ enum Commands {
         AppCommand(id: "viewer", title: "ファイルを見る", about: "手前のペインのフォルダを、右のビューワーで開く", group: .pane, place: .new, key: CommandKey("o"),
                    words: "ふぁいるをみる びゅーわー open file viewer") { _ in SwitcherState.command { Workspace.shared.openViewer() } },
         AppCommand(id: "next-pane", title: "次のペイン", about: "次のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("]"),
-                   words: "つぎのぺいん next pane focus", isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "つぎのぺいん next pane focus", inAnswer: { AnswerText.talkKey }, isReady: { AnswerState.shared.isOpen ? AnswerState.shared.partner != nil : Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.toTerminal() : SwitcherState.command { Workspace.shared.moveFocus(1) }
         },
         AppCommand(id: "previous-pane", title: "前のペイン", about: "前のペインにキーを移す", group: .pane, place: .panes, key: CommandKey("["),
-                   words: "まえのぺいん previous pane focus", isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
+                   words: "まえのぺいん previous pane focus", inAnswer: { AnswerText.backKey }, isReady: { AnswerState.shared.isOpen || Workspace.shared.panes.count > 1 }) { _ in
             // 答えるモードでは、質問とターミナルを行き来する
             AnswerState.shared.isOpen ? AnswerState.shared.back() : SwitcherState.command { Workspace.shared.moveFocus(-1) }
         },
@@ -112,7 +114,7 @@ enum Commands {
         AppCommand(id: "overview", title: "ワークスペースの一覧", about: "開いているワークスペースを、縮小した絵で並べる", group: .workspace, place: .workspaces, key: CommandKey("e", [.command, .shift]),
                    words: "わーくすぺーすのいちらん overview expose workspaces") { _ in OverviewState.shared.toggle() },
         AppCommand(id: "new-workspace", title: "新しいワークスペース", about: "シェルが1枚のワークスペースを足す", group: .workspace, place: .newSpace, key: CommandKey("n"),
-                   words: "あたらしいわーくすぺーす new workspace") { _ in
+                   words: "あたらしいわーくすぺーす new workspace", inAnswer: { AnswerState.shared.canMove ? AnswerText.moveToSpace : nil }) { _ in
             AnswerState.shared.canMove ? AnswerState.shared.moveOut(newSpace: true) : SwitcherState.command { Workspace.shared.newSpace() }
         },
         AppCommand(id: "rename-workspace", title: "ワークスペースの名前を変える…", about: "いまのワークスペースの名前を変える", group: .workspace,
