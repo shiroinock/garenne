@@ -1748,6 +1748,11 @@ async fn run() -> Result<()> {
             let begun =
                 matches!(event, CodexHookEvent::UserPromptSubmit | CodexHookEvent::PostToolUse | CodexHookEvent::Stop);
             if begun && client::caller_session().is_some() {
+                // ターンの終わりに、実際に使ったモデルを届ける(書いてなければ、届けない)
+                if let (CodexHookEvent::Stop, Some(model)) = (&event, input["model"].as_str()) {
+                    let tell = client::request(&sock, Op::Model { model: model.into() });
+                    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), tell).await;
+                }
                 let begun = client::request(&sock, Op::Begun);
                 // 本体が遅いあいだ、道具のたびに Codex を待たせないように短く切る(届かなければ、次の hook で届く)
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(500), begun).await;

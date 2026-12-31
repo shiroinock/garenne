@@ -251,6 +251,23 @@ fn the_resolved_model_is_recorded() {
     assert!(e.contains("もっと新しい claude-opus-5-7"), "{e}");
 }
 
+/// Codex も、ターンの終わりの hook に書いてある、実際のモデルを残す
+#[test]
+fn the_model_codex_reports_is_recorded() {
+    let l = Launcher::new();
+    let id = ok(&l.cli(&["start", "codex", "--role", "none"])).trim().to_string();
+    let input = l.core.dir.join("hook.json");
+    for (text, want) in [("{}", 0), (r#"{"model": "gpt-6.3-astra"}"#, 1), (r#"{"model": "gpt-6.3-astra"}"#, 1)] {
+        std::fs::write(&input, text).unwrap();
+        let mut c = clean(env!("CARGO_BIN_EXE_garenne"));
+        c.args(["codex", "hook", "stop"]).env("GARENNE_SESSION_ID", &id);
+        c.env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
+        ok(&c.stdin(std::fs::File::open(&input).unwrap()).output().unwrap());
+        let log = std::fs::read_to_string(l.core.data().join("sessions.jsonl")).unwrap();
+        assert_eq!(log.lines().filter(|l| l.contains(r#""t":"model""#)).count(), want, "{log}");
+    }
+}
+
 /// アプリから始めると、どの既定のモデルになったかの文は届かない。実際のモデルは、セッションの説明に出る
 #[test]
 fn a_session_started_from_the_app_shows_its_model() {

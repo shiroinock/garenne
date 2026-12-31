@@ -542,6 +542,10 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     let (dir, branch) = (PathBuf::from(&s.t.worktree), ["branch", "--show-current"]);
     let branch = tokio::task::spawn_blocking(move || crate::worktree::git(&dir, &branch)).await?;
     let (ended, (report, raised, kept, usage, ran)) = s.command(n, &head, p.run, None, read).await?;
+    // 答えを使えなくても、実際のモデルは残す
+    if ran.is_some() && ran != p.reviewer.ran {
+        s.keep_picked(n, &crate::review::Reviewer { ran: ran.clone(), ..p.reviewer.clone() }, p.tier).await;
+    }
     // 人に聞いたほうがよいわけは、この答えを使わなくても残す(AI は足せるだけで、消せない)
     let (id, branch) = (s.t.id.clone(), branch.ok().filter(|b| !b.is_empty()));
     with_tasks(s.core, move |t| t.raise_from_review(&id, raised, branch)).await?;
@@ -796,6 +800,10 @@ pub(super) async fn verify_step(s: &StepCtx<'_>, tier: crate::workflow::Tier) ->
         Some(what) => e.context(what.clone()),
         None => e,
     })?;
+    // 答えを使えなくても、実際のモデルは残す
+    if ran.is_some() && ran != who.ran {
+        s.keep_picked(n, &crate::review::Reviewer { ran: ran.clone(), ..who.clone() }, tier).await;
+    }
     if let Some(spent) = spent {
         // 書けなくても、確かめた結果は使う
         if let Err(e) = s.end(n, move |_| FlowEvent::Spent { n, spent }).await {

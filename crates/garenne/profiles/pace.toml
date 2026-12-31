@@ -31,7 +31,7 @@ heavy = [
 
 # メインエージェント(desk)とタスクリード(lead)を、モデルを指さずに始めるとき。エージェントごとに1つ書ける
 [profile.pace.start]
-desk = { agent = "claude", model = "opus" }
+desk = { agent = "claude", model = "fable" }
 lead = [
   { agent = "claude", model = "opus" },
   { agent = "codex", model = "sol", effort = "medium" },

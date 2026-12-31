@@ -298,6 +298,8 @@ pub struct Records {
     starts: Vec<crate::room::Line>,
     waits: Vec<crate::waits::Line>,
     ask_stops: Vec<Value>,
+    /// セッションごとの、実際に使ったモデル
+    models: crate::session::Models,
     /// タスクごと(ID と記録)
     tasks: Vec<(String, Vec<Value>)>,
 }
@@ -342,8 +344,15 @@ impl Records {
             routines: read("routines.jsonl")?,
             starts: read("starts.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
             waits: read("waits.jsonl")?.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
+            models: crate::session::models(&std::fs::read(data.join("sessions.jsonl")).unwrap_or_default()),
             tasks,
         })
+    }
+
+    /// セッション `id` が `at` に使っていたモデル。最初のターンの途中なら、そのターンの終わりに届いたもの
+    fn ran(&self, id: &str, at: u64) -> Option<String> {
+        let (_, l) = self.models.get(id)?;
+        l.iter().rev().find(|(t, _)| *t <= at).or(l.first()).map(|(_, m)| m.clone())
     }
 
     /// 期間の数字。長さのあるものは、終わった時刻で期間に入れる
@@ -481,7 +490,7 @@ impl Records {
             ran: Vec<u64>,
             m: Model,
         }
-        fn key(r: &crate::flow::StepRun) -> Option<Key> {
+        let key = |r: &crate::flow::StepRun| -> Option<Key> {
             let Some(m) = r.made.as_ref() else {
                 // 進めたものを残す前の版でも、見る段の結果には、エージェントとモデルが入っている
                 let (agent, model) = match (&r.review, &r.verify) {
@@ -493,9 +502,12 @@ impl Records {
             };
             // 見る段では、どのモデルになったかが、結果のほうにだけ入っていることがある
             let seen = r.ran().cloned();
+            // エージェントの段は、進めたセッションの記録にある(段の記録は、最初のターンが終わる前に書かれることがある)
+            let of = |id: &String| self.ran(id, r.ended_ms.unwrap_or(u64::MAX));
+            let seen = seen.or_else(|| m.session.as_ref().and_then(of));
             let model = seen.or_else(|| m.pick.as_ref().and_then(|p| p.real().cloned()));
             Some((m.agent.name(), model, m.pick.is_none(), m.session.is_none()))
-        }
+        };
         let mut all: BTreeMap<Key, Sum> = BTreeMap::new();
         for (_, task) in &self.tasks {
             let mut flow: Option<Flow> = None;
@@ -1253,6 +1265,7 @@ mod tests {
                 json!({ "t": "answered", "at_ms": T + 100, "id": "q-b", "answer": { "choice": "fix" } }),
                 json!({ "t": "refused", "at_ms": T + 2, "by": "a", "why": ["x"] }),
             ],
+            models: Default::default(),
             tasks: vec![(
                 "t-a".into(),
                 vec![
@@ -1320,6 +1333,7 @@ mod tests {
         let finding = json!({ "severity": "important", "file": "a", "line": 1, "summary": "s", "scenario": "c" });
         let review = json!({ "agent": "codex", "tier": "light", "findings": [finding] });
         let late = Records {
+            models: Default::default(),
             tasks: vec![(
                 "t-b".into(),
                 vec![
@@ -1540,6 +1554,33 @@ mod tests {
         assert_eq!((m.model.as_deref(), m.unknown, m.ran.total_ms, m.tokens), (Some("o"), false, 4, 7));
     }
 
+    /// 段の記録は、最初のターンが終わる前に、系列の名前だけで書かれることがある。実際のモデルは、進めたセッションの記録から取る
+    #[test]
+    fn a_step_is_counted_under_the_model_its_session_used() {
+        let flow = |at: u64, ev: Value| json!({ "t": "flow", "at_ms": at, "flow": ev });
+        let step = |at: u64, n: u32, id: &str| {
+            let made =
+                json!({ "session": id, "agent": "claude", "pick": { "model": "opus", "why": { "by": "named" } } });
+            [
+                flow(at, json!({ "k": "run", "n": n, "head": "h" })),
+                flow(at + 2, json!({ "k": "made", "n": n, "made": made })),
+                flow(
+                    at + 3,
+                    json!({ "k": "ended", "n": n, "result": "passed", "next": { "to": "step", "step": "impl" } }),
+                ),
+            ]
+        };
+        let mut events = vec![flow(T, json!({ "k": "started", "name": "w", "def": "", "first": "impl" }))];
+        events.extend([step(T, 1, "a"), step(T + 20, 2, "a"), step(T + 40, 3, "b")].into_iter().flatten());
+        // a は、最初の段が済んだあとに届き、あとで替わった。b の記録は無い
+        let used = vec![(T + 5, "claude-opus-5-6".to_string()), (T + 15, "claude-opus-5-7".to_string())];
+        let sessions = crate::session::Models::from([("a".into(), (crate::session::Agent::Claude, used))]);
+        let r = Records { tasks: vec![("t-a".into(), events)], models: sessions, ..records() };
+        let mut got: Vec<_> = r.period(T, T + 100).numbers.models.into_iter().filter_map(|m| m.model).collect();
+        got.sort();
+        assert_eq!(got, ["claude-opus-5-6", "claude-opus-5-7", "opus"]);
+    }
+
     #[test]
     fn what_ran_beside_a_heavy_one_is_counted() {
         let long = crate::queue::SHORT_MS + 1;
@@ -1568,6 +1609,7 @@ mod tests {
         };
         let give = |at: u64, id: &str, task: &str| json!({ "t": "moved", "at_ms": at, "id": id, "moved": { "to": "assigned", "assignee": { "task": task } } });
         let r = Records {
+            models: Default::default(),
             routines: vec![
                 json!({ "t": "skipped", "at_ms": T, "why": "x", "looks": [{ "agent": "codex", "keep": 40 }] }),
                 json!({ "t": "skipped", "at_ms": T, "why": "前の回" }),

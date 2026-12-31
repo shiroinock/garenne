@@ -873,6 +873,8 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let f = asked(4);
     assert_eq!((&f["status"]["limit"], &f["runs"][3]["result"]), (&false.into(), &"void".into()), "{f}");
     assert_eq!(f["runs"][3]["made"]["pick"]["tier"], "light", "{f}");
+    // 使えない答えでも、実際のモデルは残す
+    assert_eq!(f["runs"][3]["made"]["pick"]["ran"], "claude-opus-5-6", "{f}");
     assert!(f["status"]["reason"].as_str().unwrap().contains("a.log を受け取れない: ファイルが無い"), "{f}");
     let got = inbox();
     assert!(got.contains("proceed --human") && !got.contains("retry --human"), "{got}");

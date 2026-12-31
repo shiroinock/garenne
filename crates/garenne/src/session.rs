@@ -104,7 +104,7 @@ pub struct SessionRec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-record-only" = true))]
     pub pick: Option<crate::pick::Pick>,
-    /// いま実際に使っているモデルの ID(Claude Code の hook が届ける。届いていなければ無し)
+    /// いま実際に使っているモデルの ID(CLI の hook が届ける。届いていなければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("x-record-only" = true))]
     pub model: Option<String>,
@@ -252,18 +252,24 @@ pub(crate) fn desks(raw: &[u8], lost: &mut Vec<crate::since::Fact>) -> BTreeMap<
     out
 }
 
+/// セッションごとの、エージェントと、実際に使ったモデル(届いた時刻と。古いものから)
+pub(crate) type Models = BTreeMap<String, (Agent, Vec<(u64, String)>)>;
+
 /// 記録の中身から、実際に使われたモデルを、替わる前のものも含めて全部集める
-pub(crate) fn models(buf: &[u8]) -> Vec<(Agent, String)> {
-    let (mut agents, mut out) = (BTreeMap::new(), Vec::new());
+pub(crate) fn models(buf: &[u8]) -> Models {
+    let mut out = Models::new();
     for raw in buf.split(|&c| c == b'\n') {
         let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
         match line.ev {
             _ if line.v != LINE_VERSION => {}
             Event::Started(r) => {
-                out.extend(r.model.map(|m| (r.agent, m)));
-                agents.insert(r.id, r.agent);
+                out.insert(r.id, (r.agent, r.model.into_iter().map(|m| (line.at_ms, m)).collect()));
             }
-            Event::Model { id, model } => out.extend(agents.get(&id).map(|a| (*a, model))),
+            Event::Model { id, model } => {
+                if let Some((_, l)) = out.get_mut(&id) {
+                    l.push((line.at_ms, model));
+                }
+            }
             _ => {}
         }
     }

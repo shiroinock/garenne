@@ -119,7 +119,11 @@ pub fn default_model(agent: Agent, env: Env, cwd: &Path) -> Option<(String, Stri
 /// `default_model` を、人に見せる文にする
 pub fn default_text(agent: Agent, found: Option<&(String, String)>) -> String {
     match found {
-        Some((m, at)) => format!("{} の既定のモデル {}({at} に書いてある)", agent.name(), crate::visible_line(m)),
+        Some((m, at)) => format!(
+            "{} の既定のモデル {}({at} に書いてある。ほかの設定が優先されることがある)",
+            agent.name(),
+            crate::visible_line(m)
+        ),
         None => format!("{} の既定のモデル(設定に書いていないので、どれかは分からない)", agent.name()),
     }
 }
@@ -174,11 +178,24 @@ pub fn outdated(all: &Profiles, env: Env, seen: &[(Agent, String)]) -> Outdated 
     out
 }
 
-/// garenne の記録(データの置き場 `data`)にある、実際に使われたモデル
+/// garenne の記録(データの置き場 `data`)にある、実際に使われたモデル(セッションと、レビュー・動かして確かめる段)
 pub fn seen(data: &Path) -> Vec<(Agent, String)> {
-    let path = data.join("sessions.jsonl");
-    let Ok(buf) = std::fs::read(&path) else { return Vec::new() };
-    let mut all = crate::session::models(&buf);
+    let sessions = std::fs::read(data.join("sessions.jsonl")).unwrap_or_default();
+    let mut all: Vec<_> = crate::session::models(&sessions)
+        .into_values()
+        .flat_map(|(a, l)| l.into_iter().map(move |(_, m)| (a, m)))
+        .collect();
+    let tasks = std::fs::read_dir(data.join("tasks")).into_iter().flatten().flatten();
+    for text in tasks.filter_map(|d| std::fs::read(d.path().join("events.jsonl")).ok()) {
+        // モデルを書いた行だけを読む
+        for l in text.split(|&c| c == b'\n').filter(|l| l.windows(6).any(|w| w == b"\"ran\":")) {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(l) else { continue };
+            for of in ["review", "verify", "made"].map(|k| &v["flow"][k]) {
+                let agent = serde_json::from_value::<Agent>(of["agent"].clone());
+                all.extend(agent.ok().zip(of["pick"]["ran"].as_str().map(String::from)));
+            }
+        }
+    }
     all.sort_by(|a, b| a.1.cmp(&b.1));
     all.dedup();
     all
@@ -329,6 +346,27 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         }
     }
 
+    /// レビューや動かして確かめる段だけで使ったモデルも、使ったものに数える
+    #[test]
+    fn models_used_only_in_steps_are_seen() {
+        let h = home("seen", None);
+        std::fs::create_dir_all(h.join("tasks/t-a")).unwrap();
+        let of = |k: &str, agent: &str, ran: &str| {
+            let pick = serde_json::json!({"model": "opus", "ran": ran});
+            serde_json::json!({"t": "flow", "flow": {"k": "x", k: {"agent": agent, "pick": pick}}}).to_string()
+        };
+        let lines = [
+            of("review", "claude", "claude-opus-5-6"),
+            "{".into(),
+            of("verify", "claude", "claude-opus-5-7"),
+            of("made", "codex", "gpt-6.2-sol"),
+        ];
+        std::fs::write(h.join("tasks/t-a/events.jsonl"), lines.join("\n")).unwrap();
+        let want =
+            [(Agent::Claude, "claude-opus-5-6"), (Agent::Claude, "claude-opus-5-7"), (Agent::Codex, "gpt-6.2-sol")];
+        assert_eq!(seen(&h), want.map(|(a, m)| (a, m.to_string())));
+    }
+
     #[test]
     fn names_are_read_by_their_parts() {
         let c = |id: &str| parts(maker(Agent::Claude), id);
@@ -375,6 +413,10 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         std::fs::write(main.join(".claude/settings.local.json"), r#"{"model": "haiku"}"#).unwrap();
         std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/tree").display())).unwrap();
         assert!(default_text(Agent::Claude, &env, &tree).contains("haiku"));
+        // リポジトリの中のフォルダから始めても、根の設定が効く
+        std::fs::create_dir_all(main.join(".git")).unwrap();
+        std::fs::create_dir_all(main.join("sub")).unwrap();
+        assert!(default_text(Agent::Claude, &env, &main.join("sub")).contains("haiku"));
         // Codex のプロファイル
         let conf = "model = \"gpt-6.3-astra\"\nprofile = \"x\"\n[profiles.x]\nmodel = \"gpt-6.2-sol\"\n";
         std::fs::write(h.join(".codex/config.toml"), conf).unwrap();
