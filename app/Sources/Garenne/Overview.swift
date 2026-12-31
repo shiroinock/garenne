@@ -820,10 +820,11 @@ extension SelfTest {
                 top = max(top, min(f.light, end))
                 if f.ms > 200 { dip = max(dip, top - f.light) }
             }
-            // 重なったら、もう変わらないか(流れ続ける出力の分は残る)。遅い Mac でも、0.8 秒までには重なる
-            let look = Settling.look(got.filter { $0.ms >= 0 }.map { ($0.ms, $0.diff) })
-            let settled = look.map { $0.left < 1 && $0.landed <= 800 } == true
-            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (settled || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) landed=\(look.map { "\($0.landed)ms" } ?? "-") left=\(look?.left ?? 99) area=\(area)")
+            // 重なったら、もう変わらないか(流れ続ける出力の分は残る)と、ずれた所で止まってから替わっていないか。遅い Mac でも、0.8 秒
+            // までには重なる
+            let look = Settling(got.filter { $0.ms >= 0 }.map { ($0.ms, $0.diff) })
+            let settled = look.map { $0.isClean && $0.landed <= 800 } == true
+            log("SELFTEST \(got.count > 9 && !st.mounted && dip < 2 && (settled || !settles) ? "ok" : "BAD") \(name) frames=\(got.count) dip=\(dip) landed=\(look.map { "\($0.landed)ms" } ?? "-") left=\(look?.left ?? 99) stuck=\(look?.stuck ?? 0)ms area=\(area)")
         }
         log("SELFTEST start")
         await rest(1.5)
