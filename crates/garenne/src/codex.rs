@@ -56,6 +56,25 @@ pub fn find_codex() -> Option<std::path::PathBuf> {
         .find(|p| runnable(p))
 }
 
+/// Codex が立ち上がりに「このフォルダを信用しますか」と聞いて止まるなら、聞かれるフォルダ。設定(`config.toml` の `projects`)を
+/// 読むだけで、書かない(信用するのは人)。`dirs` は、作業フォルダ・ワークツリーの頭・元のリポジトリの順で、Codex と同じく、
+/// 初めに見つかったもので決める(0.180.0 の `tui/src/config_update.rs` の `read_remote_project_trust`。`untrusted` と
+/// 書いてあっても、手元では聞く)。設定が無いか読めなければ、分からないので None
+pub fn untrusted<'a>(home: &Path, dirs: &[&'a Path]) -> Option<&'a Path> {
+    let config: toml::Table = toml::from_str(&std::fs::read_to_string(home.join("config.toml")).ok()?).ok()?;
+    let projects = config.get("projects").and_then(|p| p.as_table());
+    let level = |p: &Path| projects?.get(p.to_str()?)?.get("trust_level")?.as_str();
+    let known = dirs.iter().find_map(|d| {
+        let real = std::fs::canonicalize(d).ok();
+        Some((*d, real.as_deref().and_then(level).or_else(|| level(d))?))
+    });
+    match known {
+        Some((_, "trusted")) => None,
+        Some((d, _)) => Some(d),
+        None => dirs.last().copied(),
+    }
+}
+
 /// Codex への声かけの文面。本体が決めたセッションの ID と、この本体のソケットとデータの置き場を入れる
 /// (Codex がシェルの環境を `include_only` などで絞って、これらの変数が落ちても、声かけを出した本体の知らせを
 /// 読めるように)。garenne も絶対パスで書く(Codex のシェルはログインシェルで PATH を作り直すので、
@@ -304,6 +323,31 @@ mod tests {
         assert_eq!(reviewer(&input), p);
         assert_eq!(reviewer(&serde_json::Value::Null), p);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_folder_codex_would_ask_about() {
+        let d = std::env::temp_dir().join(format!("garenne-trust-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (cwd, top, root) = (Path::new("/w/slot-1/sub"), Path::new("/w/slot-1"), Path::new("/w/repo"));
+        let ask = |config: &str| {
+            std::fs::write(d.join("config.toml"), config).unwrap();
+            untrusted(&d, &[cwd, top, root])
+        };
+        let table = |p: &str, level: &str| format!("[projects.\"{p}\"]\ntrust_level = \"{level}\"\n");
+        assert_eq!(ask("model = \"x\"\n"), Some(root));
+        for p in ["/w/repo", "/w/slot-1", "/w/slot-1/sub"] {
+            assert_eq!(ask(&table(p, "trusted")), None, "{p}");
+        }
+        assert_eq!(ask(&table("/w/repo", "untrusted")), Some(root));
+        // 上のフォルダを信用していても、下までは広がらない
+        assert_eq!(ask(&table("/w", "trusted")), Some(root));
+        // 近いほうで決まり、聞かれるのも、そのフォルダ
+        assert_eq!(ask(&(table("/w/slot-1", "untrusted") + &table("/w/repo", "trusted"))), Some(top));
+        // 読めない・無いなら、分からない
+        assert_eq!(ask("[["), None);
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(untrusted(&d, &[cwd, top, root]), None);
     }
 
     #[test]

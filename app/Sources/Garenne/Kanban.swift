@@ -712,15 +712,23 @@ private struct KanbanCard: View {
     }
 }
 
-/// 工程の丸。工程が無ければ PR の印、PR もまだなら「動いている」
+/// 工程の丸。工程が無ければ PR の印、PR もまだなら「動いている」。担当が最初の頼みを受け取っていなければ、それだけを出す
 private struct KanbanMarks: View {
     let item: KanbanItem
+    @ObservedObject private var model = SessionsModel.shared
+
+    private var notBegun: Bool {
+        guard let lead = model.tasks.first(where: { $0.id == item.task })?.lead else { return false }
+        return model.sessions.first { $0.id == lead }?.notBegun ?? false
+    }
 
     static func shows(_ i: KanbanItem) -> Bool { !i.steps.isEmpty || i.ticket?.state == .assigned || { if case .loose = i.source { true } else { false } }() }
 
     var body: some View {
         let prs = item.prs
-        if !item.steps.isEmpty {
+        if notBegun {
+            Label(SessionView.notBegunText, systemImage: "hourglass").font(.callout).foregroundStyle(.orange).lineLimit(1).help(SessionView.notBegunHelp)
+        } else if !item.steps.isEmpty {
             // 工程が多くて細い札に入らなければ、いまのところ(済んだあとは、終わりのもの)と数だけにする
             ViewThatFits(in: .horizontal) {
                 StepDots(steps: item.steps)

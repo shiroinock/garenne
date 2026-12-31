@@ -534,7 +534,7 @@ mod tests {
         let s = Slot::new("link");
         let slot = std::fs::canonicalize(&s.0).unwrap();
         let exe = slot.join("target/debug/tool");
-        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        crate::process::tests::copy_exe(&std::env::current_exe().unwrap(), &exe);
         let link = std::env::temp_dir().join(format!("garenne-link-tool-{}", std::process::id()));
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&exe, &link).unwrap();
