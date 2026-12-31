@@ -265,22 +265,22 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             (st, None)
         }
         Op::SummaryShown { upto } => {
-            let me = need_from(&req.from, "要約を渡した知らせ")?;
+            let me = need_from(&req.from, "要約を渡した通知")?;
             let st = store.status(&me)?;
             let mut marks = core.summarized.lock().unwrap_or_else(|e| e.into_inner());
             let m = marks.entry(me).or_default();
             *m = (*m).max(upto.min(st.arrived));
             (st, None)
         }
-        Op::Ack { upto } => store.ack(&need_from(&req.from, "知らせを済ませるの")?, upto).map(|s| (s, None))?,
+        Op::Ack { upto } => store.ack(&need_from(&req.from, "通知を済ませるの")?, upto).map(|s| (s, None))?,
         Op::Shown { seqs } => {
-            store.shown(&need_from(&req.from, "知らせを渡したと伝えるの")?, &seqs).map(|s| (s, None))?
+            store.shown(&need_from(&req.from, "通知を渡したと伝えるの")?, &seqs).map(|s| (s, None))?
         }
         Op::Given { seqs } => {
-            store.given(&need_from(&req.from, "知らせを渡したと伝えるの")?, &seqs).map(|s| (s, None))?
+            store.given(&need_from(&req.from, "通知を渡したと伝えるの")?, &seqs).map(|s| (s, None))?
         }
-        Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの知らせ")?, true).map(|s| (s, None))?,
-        Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の知らせ")?, false).map(|s| (s, None))?,
+        Op::Interrupted => store.set_held(&need_from(&req.from, "割り込みの通知")?, true).map(|s| (s, None))?,
+        Op::HumanLine => store.set_held(&need_from(&req.from, "人の送信の通知")?, false).map(|s| (s, None))?,
         Op::Follow { .. }
         | Op::NotifyRole { .. }
         | Op::NotifyUp { .. }

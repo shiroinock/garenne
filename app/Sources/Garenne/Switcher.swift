@@ -440,7 +440,7 @@ struct SubagentRow: View {
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 .multilineTextAlignment(.trailing).fixedSize()
         }
-        .help(agent.waiting ?? false ? "副エージェント。裏の仕事か知らせを待っている" : "動いている副エージェント")
+        .help(agent.waiting ?? false ? "副エージェント。裏の仕事か通知を待っている" : "動いている副エージェント")
     }
 }
 

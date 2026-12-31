@@ -217,7 +217,7 @@ fn a_low_disk_tells_the_desk_once_and_empties_nothing() {
     let log = l.core.data().join("tight.jsonl");
     let lines = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
     let inbox = || ok(&l.cli(&["inbox", "--peek", "--session", &desk]));
-    wait_until(&l, "知らせが来ない", || inbox().contains("ディスクの空きが足りない"));
+    wait_until(&l, "通知が来ない", || inbox().contains("ディスクの空きが足りない"));
     let seen = lines();
     wait_until(&l, "次の回が来ない", || lines() > seen + 1);
     let text = inbox();

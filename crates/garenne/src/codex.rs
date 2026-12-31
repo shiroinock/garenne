@@ -82,7 +82,7 @@ pub fn untrusted<'a>(home: &Path, dirs: &[&'a Path]) -> Option<&'a Path> {
 pub fn nudge(session: &str, sock: &str, data: &str, exe: &str) -> String {
     let q = |v: &str| format!("'{}'", v.replace('\'', r"'\''"));
     format!(
-        "本体から知らせが届いた。`{}={session} GARENNE_CORE_SOCK={} GARENNE_DATA_DIR={} {} inbox` で読む。",
+        "本体から通知が届いた。`{}={session} GARENNE_CORE_SOCK={} GARENNE_DATA_DIR={} {} inbox` で読む。",
         crate::SESSION_ENV,
         q(sock),
         q(data),

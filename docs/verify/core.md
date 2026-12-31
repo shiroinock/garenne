@@ -19,7 +19,7 @@ scripts/verify.sh new        # 置き場を作り、場所を出す(garenne の�
 
 1. `$GARENNE_BIN sessions` で本体が立ち、一覧が空で終わる。人のセッションが出たら、`env.sh` を読んでいない。何も頼まずにやり直す。
 2. `$GARENNE_BIN asks`・`$GARENNE_BIN workflow check`・`$GARENNE_BIN policy check` が、エラー無しで終わる。
-3. 偽物のセッションを立てると一覧に出て、知らせが届く。
+3. 偽物のセッションを立てると一覧に出て、通知が届く。
 
    ```sh
    a=$($GARENNE_BIN start claude --role desk --cwd "$G/work" hi)
@@ -28,7 +28,7 @@ scripts/verify.sh new        # 置き場を作り、場所を出す(garenne の�
    $GARENNE_BIN inbox --peek --session "$a"
    ```
 
-4. 本体だけを止めて立て直しても、同じセッションと知らせが残っている。
+4. 本体だけを止めて立て直しても、同じセッションと通知が残っている。
 
    ```sh
    kill $(lsof -t "$G/core.sock"); sleep 1

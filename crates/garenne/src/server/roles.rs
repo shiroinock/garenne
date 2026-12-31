@@ -98,7 +98,7 @@ pub(super) async fn review_switch(
         bail!("止まったセッションには役を付けられない: {id}");
     }
     if to_review && rec.agent != Agent::Claude {
-        bail!("レビューの役を付けられるのは Claude Code だけ(Codex には、知らせの中身を渡す道が無い): {id}");
+        bail!("レビューの役を付けられるのは Claude Code だけ(Codex には、通知の中身を渡す道が無い): {id}");
     }
     if !rec.pane {
         // 本体が読むだけで立てたものは、外すこともできない(外すと mod がふつうの声かけをするが、`garenne inbox` を
@@ -174,8 +174,8 @@ pub(super) async fn requeue_left_desk(core: &Arc<Core>, ids: Vec<String>) {
         match got {
             Ok(Ok(Some((id, thread)))) => core.queue.push(bin.clone(), id, thread),
             Ok(Ok(None)) => {}
-            Ok(Err(e)) => eprintln!("garenne: メインエージェントから外れたセッションの知らせを確かめられない: {e:#}"),
-            Err(e) => eprintln!("garenne: メインエージェントから外れたセッションの知らせを確かめられない: {e}"),
+            Ok(Err(e)) => eprintln!("garenne: メインエージェントから外れたセッションの通知を確かめられない: {e:#}"),
+            Err(e) => eprintln!("garenne: メインエージェントから外れたセッションの通知を確かめられない: {e}"),
         }
     }
 }

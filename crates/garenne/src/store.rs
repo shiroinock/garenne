@@ -82,7 +82,7 @@ pub const REPORTED: &str =
     "報告か質問が届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
 /// 同じく、ほかのセッションから、ふつうの知らせだけが届いたとき
 pub const NOTIFIED: &str =
-    "ほかのセッションから知らせが届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
+    "ほかのセッションから通知が届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
 
 /// ほかから届いたことだけを、窓口に知らせる文か
 pub fn only_arrived(body: &str) -> bool {
@@ -295,7 +295,7 @@ impl Store {
     pub fn shown(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
         let b = self.inbox(session)?;
         if let Some(n) = seqs.iter().find(|n| **n >= b.notices.len() as u64) {
-            bail!("知らせ {n} は届いていない(届いたのは {} 件)", b.notices.len());
+            bail!("通知 {n} は届いていない(届いたのは {} 件)", b.notices.len());
         }
         let mut all = b.shown.clone();
         all.extend(seqs);
@@ -312,7 +312,7 @@ impl Store {
     pub fn given(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
         let b = self.inbox(session)?;
         if let Some(n) = seqs.iter().find(|n| !b.shown.contains(n)) {
-            bail!("知らせ {n} は、渡し始めたと記録していない");
+            bail!("通知 {n} は、渡し始めたと記録していない");
         }
         let mut all = b.given.clone();
         all.extend(seqs);
@@ -512,7 +512,7 @@ fn stand_in(v: &serde_json::Value, seq: u64, at_ms: u64) -> Result<Notice> {
     if only_arrived(&n.body) {
         return Ok(n);
     }
-    let body = format!("(新しい版の garenne が書いた知らせで、この版には読めない所がある)\n{}", n.body);
+    let body = format!("(新しい版の garenne が書いた通知で、この版には読めない所がある)\n{}", n.body);
     Ok(Notice { body, ..n })
 }
 
@@ -634,7 +634,7 @@ mod tests {
         garenne_pty::create_private_dir(&dir).unwrap();
         let mut s = Store::new(dir.clone()).unwrap();
         s.notify("desk", "claude-a", Kind::Report, "報告".into(), None, None, None).unwrap();
-        s.notify("desk", "claude-a", Kind::Info, "知らせ".into(), None, None, None).unwrap();
+        s.notify("desk", "claude-a", Kind::Info, "通知".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "タスクリードの代わりに受けた答え".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "答え".into(), Some("q-1".into()), None, None).unwrap();
         s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into(), None).unwrap();
