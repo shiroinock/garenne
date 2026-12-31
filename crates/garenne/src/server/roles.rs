@@ -29,6 +29,11 @@ pub(super) async fn set_role(
         move |s, _| s.get(&id).cloned().with_context(|| format!("本体が知らないセッション: {id}"))
     })
     .await?;
+    if role.is_some()
+        && let Some(name) = rec.cut_off()
+    {
+        bail!("{id} は作業環境 {name} で動いていて、garenne とつながっていないので、ロールを付けられない");
+    }
     // レビューの役は、読むだけの道具で立てたものにだけ付く。付ける・外すのに、道具の縛りを変える立て直しが要る
     if let Some(res) = review_switch(core, &rec, role, relaunch, from.as_deref()).await? {
         return Ok(res);

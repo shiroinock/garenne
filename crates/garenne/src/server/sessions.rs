@@ -148,7 +148,10 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             proto::SessionView {
                 relaunching: again.contains(&rec.id),
                 old_skills: state == "running" && skills.is_some() && rec.skills.is_some() && rec.skills != skills,
-                picked: rec.pick.as_ref().map(|p| p.text(rec.agent)),
+                picked: rec.pick.as_ref().map(|p| match &rec.environment {
+                    Some(e) => format!("{}、作業環境 {}", p.text(rec.agent), e.name),
+                    None => p.text(rec.agent),
+                }),
                 rec,
                 state: state.into(),
                 exit,
@@ -186,6 +189,12 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
     let exe = std::env::current_exe()?;
     match op {
         op @ Op::Start { .. } => start(core, op, from, exe).await,
+        op @ Op::StartIn { .. } => start_in(core, op, from, exe).await,
+        Op::Environments => {
+            let all = tokio::task::spawn_blocking(crate::environment::load).await??;
+            let list = all.all().iter().map(|e| e.view()).collect();
+            Ok(Response { ok: true, environments: Some(list), ..Default::default() })
+        }
         Op::Sessions => Ok(Response { ok: true, sessions: Some(views(core).await?), ..Default::default() }),
         Op::Conversation { conversation } => {
             let id = from.context("会話の ID は、セッションからしか届けられない")?;

@@ -208,6 +208,7 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
                     role,
                     no_role,
                     for_task: None,
+                    environment: None,
                 })
             }
             ScreenOp::Stop { session } => Ask::Op(Op::Stop { id: session }),
