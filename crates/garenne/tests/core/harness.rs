@@ -64,7 +64,7 @@ pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
 /// テストを見つけるのに使う
 fn pause() {
     static MS: std::sync::LazyLock<u64> =
-        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(300, |v| v.parse().unwrap()));
+        std::sync::LazyLock::new(|| std::env::var("GARENNE_TEST_SLOW_MS").map_or(0, |v| v.parse().unwrap()));
     std::thread::sleep(Duration::from_millis(*MS));
 }
 
