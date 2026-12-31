@@ -83,9 +83,12 @@ pub(super) async fn watch_waits(core: Arc<Core>, every: Duration) {
 
 impl End {
     /// まだ終わっていなければ無し
-    fn of(seen: &crate::github::Seen) -> Option<End> {
+    ///
+    /// `drafting` は、ワークフローが下書きのまま進めている PR か。下書きを外すまでは、本体が続きを進めるので、通ったと知らせない
+    fn of(seen: &crate::github::Seen, drafting: bool) -> Option<End> {
         // 必須の検査がまだ付いていないうちは、終わったとみなさない
-        let sure = seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE");
+        let sure = !(seen.draft && drafting)
+            && (seen.running == 0 || matches!(seen.merge_state.as_str(), "CLEAN" | "HAS_HOOKS" | "UNSTABLE"));
         match crate::gate::ci_passed(seen) {
             // マージできるかを調べている途中なら、決まってから知らせる
             Some(true) if seen.merge_state == "UNKNOWN" => None,
@@ -233,7 +236,11 @@ async fn tell_ends(core: &Arc<Core>, ends: &Ends, told: &mut PrTold) -> Result<(
 }
 
 async fn save_told(core: &Core, told: &HashMap<String, String>) -> Result<()> {
-    let (file, text) = (told_file(core), serde_json::to_vec(told)?);
+    keep_file(told_file(core), serde_json::to_vec(told)?).await
+}
+
+/// `file` の中身を、`text` に置き換える(途中で落ちても、書きかけにならない)
+pub(super) async fn keep_file(file: PathBuf, text: Vec<u8>) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, text).and_then(|()| crate::discard::swap(&tmp, &file))
@@ -514,16 +521,18 @@ fn flow_wait(t: &TaskRec) -> Option<On> {
 /// 開いている PR の様子を聞く。聞いてから `keep` までのものは聞き直さず、聞けなかったものは、前の様子のままにする
 async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut Ends) -> Result<()> {
     let lock = || prs.lock().unwrap_or_else(|e| e.into_inner());
-    // タスク・worktree・予定の番号・URL
-    let mut open: Vec<(String, PathBuf, u32, String)> = Vec::new();
+    // タスク・worktree・予定の番号・URL・ワークフローが下書きで進めているなら、いま GitHub を見る段か
+    let mut open: Vec<(String, PathBuf, u32, String, Option<bool>)> = Vec::new();
     for t in open_tasks(core).await? {
+        let flow = t.flow.as_ref().filter(|f| f.drafting());
         for p in t.prs.iter().filter(|p| p.state == PrState::Open) {
-            open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u)));
+            let drafting = flow.filter(|f| f.pr == p.url).map(crate::flow::Flow::gating);
+            open.extend(p.url.clone().map(|u| (t.id.clone(), PathBuf::from(&t.worktree), p.n, u, drafting)));
         }
     }
-    lock().retain(|u, _| open.iter().any(|(.., url)| url == u));
-    ends.retain(|u, _| open.iter().any(|(.., url)| url == u));
-    for (task, dir, n, url) in open {
+    lock().retain(|u, _| open.iter().any(|(.., url, _)| url == u));
+    ends.retain(|u, _| open.iter().any(|(.., url, _)| url == u));
+    for (task, dir, n, url, drafting) in open {
         if lock().get(&url).is_some_and(|(at, ..)| at.elapsed() < keep) {
             continue;
         }
@@ -537,6 +546,8 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             (Some(false), _) => Pr::Stuck,
             (_, "DIRTY" | "BEHIND") => Pr::Behind,
             _ if seen.mergeable == "CONFLICTING" => Pr::Behind,
+            // ワークフローが、下書きのまま CI を待っている。通ったあとの、実機チェックや質問の答えを待つあいだは入れない
+            _ if seen.draft && drafting.is_some_and(|waits| waits || passed.is_none()) => Pr::Ci,
             _ if seen.draft => Pr::Stuck,
             (None, _) => Pr::Ci,
             (Some(true), "CLEAN" | "HAS_HOOKS" | "UNSTABLE") => Pr::Ready,
@@ -546,7 +557,7 @@ async fn look_prs(core: &Arc<Core>, keep: Duration, prs: &Mutex<Prs>, ends: &mut
             _ => Pr::Checking,
         };
         let end = match seen.state {
-            PrState::Open => Ok((seen.head.clone(), End::of(&seen))),
+            PrState::Open => Ok((seen.head.clone(), End::of(&seen, drafting.is_some()))),
             over => Err(over),
         };
         ends.insert(url.clone(), end);
@@ -613,6 +624,34 @@ async fn save(core: &Arc<Core>, ev: Event) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 下書きの CI が通ったことは、人やリードが手で進めている PR なら知らせ、ワークフローが続きを進めるものなら知らせない
+    #[test]
+    fn a_passed_draft_is_told_unless_the_workflow_goes_on() {
+        let check = |ok| crate::github::Check {
+            name: "linux".into(),
+            required: true,
+            ok: Some(ok),
+            skipped: false,
+            cancelled: false,
+            started: None,
+        };
+        let seen = |draft, ok| crate::github::Seen {
+            state: PrState::Open,
+            head: "h".into(),
+            base: "main".into(),
+            draft,
+            mergeable: "MERGEABLE".into(),
+            merge_state: if draft { "DRAFT" } else { "CLEAN" }.into(),
+            checks: vec![check(ok)],
+            queue: false,
+            running: 0,
+        };
+        assert!(matches!(End::of(&seen(true, true), false), Some(End::Passed)));
+        assert!(End::of(&seen(true, true), true).is_none());
+        assert!(matches!(End::of(&seen(false, true), true), Some(End::Passed)));
+        assert!(matches!(End::of(&seen(true, false), true), Some(End::Failed(_))));
+    }
 
     /// 知らせかけて落ちたあと、同じことなら同じ回の印を使い、開き直されていれば使わない
     #[test]

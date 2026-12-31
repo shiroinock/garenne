@@ -57,6 +57,8 @@ fn name(s: &Step) -> String {
         StepKind::Script { script: Script::Builtin(Builtin::OpenPr), .. } => "PR を出すところ".into(),
         StepKind::Script { script: Script::Builtin(Builtin::Merge), .. } => "マージ".into(),
         StepKind::Script { script: Script::Builtin(Builtin::Nits), .. } => "小さい指摘の書き込み".into(),
+        StepKind::Script { script: Script::Builtin(Builtin::DraftCi), .. } => "下書きの PR の CI".into(),
+        StepKind::Script { script: Script::Builtin(Builtin::Ready), .. } => "PR の下書きを外すところ".into(),
         StepKind::Gate { .. } => "マージ前の最後の確認".into(),
         StepKind::Approval { .. } => own("人の承認"),
     }

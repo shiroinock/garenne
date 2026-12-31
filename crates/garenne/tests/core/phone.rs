@@ -129,6 +129,7 @@ pub fn launch_with(more: impl FnOnce(&std::path::Path, &mut std::process::Comman
         .env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
     more(&l.core.dir, &mut cmd);
     l.core.child = Launcher::serve(cmd, &l.core.dir);
@@ -685,6 +686,7 @@ fn a_stuck_key_reader_is_called_only_once() {
     cmd.env("GARENNE_USAGE_POLL_MS", "0")
         .env("GARENNE_LOAD_POLL_MS", "0")
         .env("GARENNE_NAMES_POLL_MS", "0")
+        .env("GARENNE_CLOUD_POLL_MS", "0")
         .env("GARENNE_ROOM_POLL_MS", "0");
     // このあと呼ぶ op は返るので、待ちきれるように長くする
     more(LONG, &dir, &mut cmd);

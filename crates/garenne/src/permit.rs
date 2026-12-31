@@ -139,6 +139,7 @@ const CALLED: &[&str] = &[
     "scripts/ios-sim.py",
     "scripts/ios.sh",
     "scripts/mutants.sh",
+    "scripts/release-notes.sh",
     "scripts/release.sh",
     "scripts/swiftterm.sh",
 ];
@@ -265,6 +266,7 @@ mod tests {
         ("crates", "コードとテスト(Cargo.toml でテストを止める設定も)。レビューで見る"),
         ("Cargo.toml", "コード"),
         ("Cargo.lock", "コードの依存"),
+        ("LICENSE", "配る物にそのまま入れる文書。CI の動きは変わらない"),
         ("schema", "コードから書き出したもの"),
         ("docs/setup", "コードから書き出したもの"),
         ("app", "コード"),
@@ -378,7 +380,14 @@ mod tests {
     /// CI・検査・実機・レビュー・ファイル・人のほかの答えの、全部の組み合わせで、1つでも欠けたら人に見せ、どれでも、人が言うまで許しにならない
     #[test]
     fn only_the_human_gives_the_permit() {
-        let check = |name: &str, required, ok| Check { name: name.into(), required, ok, skipped: false, started: None };
+        let check = |name: &str, required, ok| Check {
+            name: name.into(),
+            required,
+            ok,
+            skipped: false,
+            cancelled: false,
+            started: None,
+        };
         let (yes, no) = (Some(true), Some(false));
         let skipped = |required| Check { skipped: true, ..check("b", required, yes) };
         let ci: [Case<(Vec<Check>, usize)>; 10] = [

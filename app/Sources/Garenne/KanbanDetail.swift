@@ -126,7 +126,11 @@ struct KanbanEntry: Identifiable {
 }
 
 extension RunView {
-    var look: (label: String, symbol: String, color: Color) { result?.look ?? (KanbanText.notEnded, "record.circle", .accentColor) }
+    var look: (label: String, symbol: String, color: Color) {
+        // GitHub で見る分が残っているものは、手元の結果だけで済んだように見せない
+        if let resultText { return (resultText, "arrow.up.right.circle", .secondary) }
+        return result?.look ?? (KanbanText.notEnded, "record.circle", .accentColor)
+    }
 }
 
 struct KanbanDetail: View {

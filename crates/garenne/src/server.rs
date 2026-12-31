@@ -18,6 +18,7 @@ mod adopt;
 mod board;
 mod calls;
 mod cleanup;
+mod cloud;
 mod codex_queue;
 mod deliver;
 mod disk;
@@ -57,6 +58,7 @@ mod windows;
 use adopt::*;
 use board::*;
 use cleanup::*;
+use cloud::*;
 use codex_queue::*;
 use deliver::*;
 use flows::*;
@@ -141,6 +143,8 @@ struct Core {
     subagents: Mutex<crate::subagents::Subagents>,
     /// 渡せるチケットで窓口を起こすきっかけ
     wake: Wake,
+    /// 公開のリポジトリかを、GitHub に聞いた答え
+    public: Mutex<Asked>,
     /// 始める余裕が無いと、断ったか知らせたエージェント(どれかに余裕ができたら、窓口を起こす)
     room_short: Mutex<Vec<crate::session::Agent>>,
     /// worktree の枠を選んで用意するあいだ持つ(同時に立てるタスクが、同じ枠を選ばないように)
@@ -326,6 +330,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         paces: Default::default(),
         subagents: Mutex::new(subagents),
         wake: Default::default(),
+        public: Default::default(),
         room_short: Default::default(),
         slots: tokio::sync::Mutex::new(()),
         refreshing: tokio::sync::Mutex::new(()),
@@ -389,6 +394,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = room_poll_interval() {
         tokio::spawn(watch_room(core.clone(), every));
+    }
+    if let Some(every) = cloud_poll_interval() {
+        tokio::spawn(watch_cloud(core.clone(), every));
     }
     if let Some(every) = waits_poll_interval() {
         tokio::spawn(watch_waits(core.clone(), every));
