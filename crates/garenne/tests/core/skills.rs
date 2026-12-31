@@ -49,7 +49,7 @@ fn temp(name: &str) -> PathBuf {
 /// `dir` に、`roles` の行を持つ skill を1つ書く
 fn write(dir: &Path, name: &str, roles: &str) {
     std::fs::create_dir_all(dir.join(name)).unwrap();
-    let text = format!("---\nname: {name}\ndescription: d\n{roles}---\n本文\n");
+    let text = format!("---\nname: {name}\ndescription: d\ntitle: t\nabout: a\n{roles}---\n本文\n");
     std::fs::write(dir.join(name).join("SKILL.md"), text).unwrap();
 }
 
@@ -409,4 +409,46 @@ fn role_text_and_skills_do_not_repeat_a_sentence() {
             assert!(seen.insert(t.clone()), "{} とほかの skill:{t}", s.name);
         }
     }
+}
+
+/// 画面に、何がどこに入っているかと、することの有無(未インストール・更新あり・渡せない)が届き、画面から入れて外せる
+#[test]
+fn the_screen_is_told_what_is_installed_and_what_to_do() {
+    let l = Launcher::new();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let mut ask = |op: &str| {
+        let r = s.ask(serde_json::json!({ "op": op }));
+        assert_eq!(r["ok"], true, "{r}");
+        r["skills"].clone()
+    };
+    let v = ask("skills");
+    assert_eq!((v["state"].as_str(), v["path"].as_str()), (Some("absent"), None));
+    assert_eq!(v["skills"].as_array().unwrap().len(), all().len());
+    // ロールごとに並び、全部のロールのものは最後
+    let roles: Vec<&str> = v["skills"].as_array().unwrap().iter().map(|s| s["roles"].as_str().unwrap()).collect();
+    let mut once = roles.clone();
+    once.dedup();
+    assert!(once == ["メインエージェント", "タスクリード", "全部のロール"], "{roles:?}");
+    // いつも入っているものは、どれも場所がある
+    let always = v["always"].as_array().unwrap();
+    assert!(always.len() == 3 && always.iter().all(|p| p["path"].as_str().unwrap().starts_with('/')), "{v}");
+    let v = ask("skills_install");
+    assert_eq!((v["state"].as_str(), &v["version"]), (Some("latest"), &v["bundled"]));
+    assert!(v["installed_ms"].as_u64().unwrap() > 0);
+    assert!(!handed(&start(&l, "claude", "lead").1).is_empty());
+    // 入っているものと、アプリにあるものが違えば、更新がある
+    let list = Path::new(v["path"].as_str().unwrap()).join("preset.json");
+    let text = std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, text.replace(v["version"].as_str().unwrap(), "000000000000")).unwrap();
+    let old = ask("skills");
+    assert_eq!((old["state"].as_str(), old["version"].as_str()), (Some("outdated"), Some("000000000000")), "{old}");
+    assert_eq!((&old["bundled"], &old["path"]), (&v["bundled"], &v["path"]));
+    let v = ask("skills_install");
+    assert_eq!((v["state"].as_str(), &v["version"]), (Some("latest"), &v["bundled"]));
+    std::fs::remove_dir_all(v["path"].as_str().unwrap()).unwrap();
+    let v = ask("skills");
+    assert!(v["state"] == "broken" && v["trouble"].as_str().unwrap().contains("無い"), "{v}");
+    assert_eq!(ask("skills_install")["state"], "latest");
+    assert_eq!(ask("skills_remove")["state"], "absent");
+    assert!(handed(&start(&l, "claude", "lead").1).is_empty());
 }

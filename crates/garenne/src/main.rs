@@ -2403,7 +2403,7 @@ fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
         println!("場所: {}", visible(&p.to_string_lossy()));
     }
     for k in &s.installed.as_ref().unwrap_or(&s.bundled).skills {
-        let roles = if k.roles.len() == <garenne::session::Role as clap::ValueEnum>::value_variants().len() {
+        let roles = if k.for_all() {
             "全部のロール".to_string()
         } else {
             k.roles.iter().map(|r| r.name()).collect::<Vec<_>>().join("・")

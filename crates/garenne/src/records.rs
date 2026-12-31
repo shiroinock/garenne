@@ -155,6 +155,8 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 前の版は skill を渡さないだけで、書き換えない。新しい版に戻れば、また渡る
     ("skills.json", &["*"]),
     ("preset.json", &["*"]),
+    // 前の版は見に行かないだけで、書き換えない。新しい版に戻れば、見ていなかった回をさかのぼって見る
+    ("runs-seen.json", &["*"]),
     // 読めなければ、窓口の同じ返事を、もう1度書き足させることがあるだけ
     ("ask-stops.jsonl", &["*"]),
 ];
@@ -742,6 +744,14 @@ mod tests {
     fn a_version_can_go_back_to_itself() {
         let s = shapes();
         assert_eq!(compare(&s, &s), Answer { verdict: Verdict::Clean, notes: vec![] });
+    }
+
+    #[test]
+    fn a_version_without_runs_seen_can_go_back() {
+        let new = shapes();
+        let mut old = new.clone();
+        old.records.retain(|r| r.name != "runs-seen.json");
+        assert_eq!(compare(&old, &new).verdict, Verdict::Hides);
     }
 
     /// 本物の形でも、種類・欄・値が増えたことに気付くか
