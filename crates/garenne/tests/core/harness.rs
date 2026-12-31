@@ -630,6 +630,14 @@ pub fn repo_with_origin(dir: &Path) -> PathBuf {
     repo
 }
 
+/// ファイル `to` の中身を、1度に替える(作るときも)。直に書くと、動いている途中のサーバーや、偽の `gh` が、空の中身を読むことがある。
+/// 途中のファイルは `dir` に置く(`to` が worktree の中なら、その外を渡す)
+pub fn swap(dir: impl AsRef<Path>, to: impl AsRef<Path>, text: impl AsRef<str>) {
+    let new = dir.as_ref().join("swap.new");
+    std::fs::write(&new, text.as_ref()).unwrap();
+    std::fs::rename(&new, to).unwrap();
+}
+
 pub fn alive(pid: i64) -> bool {
     // 回収を待つだけのもの(試験の場によっては回収されない)は、動いていないとみなす
     let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
