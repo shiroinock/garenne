@@ -2870,7 +2870,7 @@ fn print_flow(t: &garenne::task::TaskRec) {
         let why = r.exit.filter(|c| *c != 0).map(|c| format!("(終了コード {c})")).unwrap_or_default();
         let note = r.note.as_deref().map(|n| format!("\t{}", visible(n))).unwrap_or_default();
         let head = r.head.get(..7).unwrap_or(&r.head);
-        let made = r.made.as_ref().map(|m| format!("\t{}", visible(&m.text()))).unwrap_or_default();
+        let made = r.made_text().map(|m| format!("\t{}", visible(&m))).unwrap_or_default();
         println!("  {}\t{}\t{what}{why}\t{head}{made}{note}", r.n, visible(&r.step));
     }
 }

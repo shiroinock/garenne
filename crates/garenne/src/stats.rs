@@ -492,8 +492,7 @@ impl Records {
                 return Some((agent.name(), model.clone(), false, true));
             };
             // 見る段では、どのモデルになったかが、結果のほうにだけ入っていることがある
-            let seen = r.review.as_ref().and_then(|v| v.pick.as_ref());
-            let seen = seen.or(r.verify.as_ref().and_then(|v| v.pick.as_ref())).and_then(|p| p.ran.clone());
+            let seen = r.ran().cloned();
             let model = seen.or_else(|| m.pick.as_ref().and_then(|p| p.real().cloned()));
             Some((m.agent.name(), model, m.pick.is_none(), m.session.is_none()))
         }
