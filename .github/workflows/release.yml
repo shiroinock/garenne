@@ -92,7 +92,6 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
-      pull-requests: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     outputs:
@@ -127,14 +126,6 @@ jobs:
           git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      # Made of what each merged PR says about itself. Read before the long build, so that a failed request does not
-      # throw the build away.
-      - name: What changed
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SINCE: ${{ steps.last.outputs.commit }}
-        run: scripts/release-notes.sh changes "$SINCE" "$GITHUB_SHA" > "$RUNNER_TEMP/changes.md"
-
       - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
 
       - name: Metal toolchain
@@ -145,15 +136,12 @@ jobs:
 
       - name: Build
         id: build
-        run: |
-          scripts/release.sh build "$RUNNER_TEMP/release"
-          jq -r '"file=\(.file)", "sha256=\(.sha256)", "build=\(.build)"' "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"
-
-      - name: Release notes
         env:
           SINCE: ${{ steps.last.outputs.commit }}
-          FILE: ${{ steps.build.outputs.file }}
-        run: scripts/release-notes.sh page "$RUNNER_TEMP/changes.md" "$SINCE" "$GITHUB_SHA" "$FILE" > "$RUNNER_TEMP/release/notes.md"
+        run: |
+          scripts/release.sh build "$RUNNER_TEMP/release"
+          scripts/release-notes.sh "$SINCE" "$GITHUB_SHA" "$(jq -r .file "$RUNNER_TEMP/release/release.json")" > "$RUNNER_TEMP/release/notes.md"
+          jq -r '"file=\(.file)", "sha256=\(.sha256)", "build=\(.build)"' "$RUNNER_TEMP/release/release.json" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
