@@ -281,6 +281,8 @@ fn tools() -> Vec<Tool> {
                     priority: a.priority,
                     after: a.after,
                     said: None,
+                    // どこでできるかは、このツールでは聞かない(書かれるまで、クラウドには出ない)
+                    place: Default::default(),
                 },
             }))
         }),

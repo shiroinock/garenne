@@ -179,8 +179,8 @@ async fn pick_spare(
         let (open, todo) = with_tickets(core, |ts| {
             let all = ts.all();
             let open = all.iter().find(|t| t.spare.is_some() && !t.state.closed()).map(|t| t.id.clone());
-            // 先に済ませるものを待っていて、まだ渡せないものも数える
-            Ok((open, all.iter().filter(|t| t.state == State::Todo).count()))
+            // 先に済ませるものを待っていて、まだ渡せないものも数える。クラウドに頼んだもの・これから頼むものは、手元の枠を待たない
+            Ok((open, all.iter().filter(|t| t.state == State::Todo && t.cloud.is_none()).count()))
         })
         .await?;
         if let Some(id) = open {
@@ -289,6 +289,12 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         short: None,
         short_auto: false,
         spare: spare.map(|l| l.agent),
+        place: Default::default(),
+        github: None,
+        github_id: None,
+        cloud: None,
+        stay: None,
+        returned: false,
         // 人が中身を見てオンにした(か、今すぐ流すと言った)ものなので、着手してよい
         state: State::Todo,
         created_ms: 0,
