@@ -12,12 +12,14 @@ let package = Package(
         .target(name: "WindowShot"),
         // 試しのアプリを、人の画面の裏だけで動かす部品。中身はデバッグのビルドにだけ入る
         .target(name: "Backstage"),
+        // 質問などの画像を出す大きさの決め方。テストから呼べるように、アプリと分ける
+        .target(name: "PictureFit"),
         // 裏にいるかを、外から見張る道具(scripts/verify.sh app が使う)
         .executableTarget(name: "trialwatch"),
-        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage"]),
+        .testTarget(name: "WindowShotTests", dependencies: ["WindowShot", "Backstage", "PictureFit"]),
         .executableTarget(
             name: "Garenne",
-            dependencies: ["GhosttyKit", "WindowShot", "Backstage"],
+            dependencies: ["GhosttyKit", "WindowShot", "Backstage", "PictureFit"],
             // libghostty の C の呼び返しを多く扱うので、試作では Swift 5 の言語モードにする
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
