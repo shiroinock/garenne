@@ -1636,6 +1636,12 @@
                 },
                 "type": "array"
               },
+              "set": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "tier": {
                 "anyOf": [
                   {
@@ -4900,6 +4906,12 @@
                   "$ref": "#/$defs/Room"
                 },
                 "type": "array"
+              },
+              "set": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "tier": {
                 "anyOf": [

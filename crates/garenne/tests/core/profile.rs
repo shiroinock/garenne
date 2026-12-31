@@ -251,6 +251,22 @@ fn the_resolved_model_is_recorded() {
     assert!(e.contains("もっと新しい claude-opus-5-7"), "{e}");
 }
 
+/// 設定は、サーバーでなく、呼んだ人の環境で探す(`profile show` で見たものと同じになるように)
+#[test]
+fn the_start_model_comes_from_the_callers_profile() {
+    let l = Launcher::new();
+    let mine = l.core.dir.join("mine");
+    std::fs::create_dir_all(mine.join("garenne")).unwrap();
+    std::fs::write(
+        mine.join("garenne/profiles.toml"),
+        format!("{PROFILES}[profile.both.start]\ndesk = {{ agent = \"claude\", model = \"fable\" }}\n"),
+    )
+    .unwrap();
+    let id =
+        ok(&l.cli_with(None, &["start", "claude", "--role", "desk"], &[("XDG_CONFIG_HOME", mine.to_str().unwrap())]));
+    assert!(has(&l.out_of("claude", id.trim()), &["--model", "fable"]));
+}
+
 /// Codex も、ターンの終わりの hook に書いてある、実際のモデルを残す
 #[test]
 fn the_model_codex_reports_is_recorded() {
@@ -280,7 +296,7 @@ fn a_session_started_from_the_app_shows_its_model() {
     }));
     assert_eq!(r["ok"], true, "{r}");
     screen.snapshot_until("説明に出る既定のモデル", |s| {
-        s.iter().any(|s| s["picked"].as_str().is_some_and(|p| p.contains("モデル fable")))
+        s.iter().any(|s| s["picked"].as_str().is_some_and(|p| p.contains("既定のモデル(設定には fable)")))
     });
     // 説明に出すだけで、指したことにはしない
     let id = r["session"].as_str().unwrap().to_string();

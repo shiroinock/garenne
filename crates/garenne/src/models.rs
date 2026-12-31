@@ -421,5 +421,9 @@ lead = { agent = "claude", model = "claude-sonnet-5-20260101" }
         let conf = "model = \"gpt-6.3-astra\"\nprofile = \"x\"\n[profiles.x]\nmodel = \"gpt-6.2-sol\"\n";
         std::fs::write(h.join(".codex/config.toml"), conf).unwrap();
         assert!(default_text(Agent::Codex, &env, &cwd).contains("gpt-6.2-sol"));
+        // 作業フォルダの設定があれば、そちら
+        std::fs::create_dir_all(tree.join(".codex")).unwrap();
+        std::fs::write(tree.join(".codex/config.toml"), "model = \"gpt-6-luna\"\n").unwrap();
+        assert!(default_text(Agent::Codex, &env, &tree).contains("gpt-6-luna"));
     }
 }

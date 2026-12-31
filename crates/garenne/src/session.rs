@@ -263,7 +263,10 @@ pub(crate) fn models(buf: &[u8]) -> Models {
         match line.ev {
             _ if line.v != LINE_VERSION => {}
             Event::Started(r) => {
-                out.insert(r.id, (r.agent, r.model.into_iter().map(|m| (line.at_ms, m)).collect()));
+                // 同じ ID で始め直しても、前に使ったものは残す
+                let (agent, l) = out.entry(r.id).or_insert((r.agent, Vec::new()));
+                *agent = r.agent;
+                l.extend(r.model.map(|m| (line.at_ms, m)));
             }
             Event::Model { id, model } => {
                 if let Some((_, l)) = out.get_mut(&id) {
@@ -1033,6 +1036,20 @@ mod tests {
             status: Some(("/s.sock", "tok")),
             read_only: false,
         }
+    }
+
+    #[test]
+    fn models_used_before_a_restart_are_kept() {
+        let rec = |id: &str| serde_json::json!({"id": id, "agent": "claude", "pty": "p", "pty_sock": "/s", "cwd": "/", "started_ms": 1});
+        let line = |at: u64, mut ev: serde_json::Value| {
+            (ev["v"], ev["at_ms"]) = (LINE_VERSION.into(), at.into());
+            ev.to_string()
+        };
+        let mut start = rec("a");
+        start["t"] = "started".into();
+        let used = |m: &str| serde_json::json!({"t": "model", "id": "a", "model": m});
+        let all = [line(1, start.clone()), line(2, used("x-7")), line(3, start), line(4, used("x-6"))].join("\n");
+        assert_eq!(models(all.as_bytes())["a"].1, [(2, "x-7".into()), (4, "x-6".into())]);
     }
 
     #[test]

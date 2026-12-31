@@ -38,12 +38,16 @@ impl Maker for Codex {
         Some(read(env))
     }
 
-    fn default_model(&self, env: Env, _: &std::path::Path) -> Option<(String, String)> {
-        let p = home(env)?.join("config.toml");
-        let t: toml::Table = toml::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
-        // 選んだプロファイルに書いてあれば、そちら
-        let chosen = t.get("profile").and_then(|n| t.get("profiles")?.get(n.as_str()?)?.get("model"));
-        Some((chosen.or_else(|| t.get("model"))?.as_str()?.to_string(), p.display().to_string()))
+    /// 作業フォルダの設定と、ユーザーの設定だけを見る(信用していないフォルダの設定は使われないなど、違うことがあると、
+    /// 知らせる文に書く。実際のものは hook で届く)
+    fn default_model(&self, env: Env, cwd: &std::path::Path) -> Option<(String, String)> {
+        let read = |p: PathBuf| {
+            let t: toml::Table = toml::from_str(&std::fs::read_to_string(&p).ok()?).ok()?;
+            // 選んだプロファイルに書いてあれば、そちら
+            let chosen = t.get("profile").and_then(|n| t.get("profiles")?.get(n.as_str()?)?.get("model"));
+            Some((chosen.or_else(|| t.get("model"))?.as_str()?.to_string(), p.display().to_string()))
+        };
+        read(cwd.join(".codex/config.toml")).or_else(|| read(home(env)?.join("config.toml")))
     }
 
     /// 答えには書かれない(始めるときに決めたものを使う)

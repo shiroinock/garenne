@@ -47,7 +47,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // ロール(自動でメインエージェントになるときも)が決まってから、モデルを指していなければ設定のものにし、枠を見て選び直す
     let first = (agent, model, effort, why.unwrap_or(crate::pick::Why::Other));
-    let first = by_role(first, role)?;
+    let first = by_role(first, role, &env)?;
     let ((agent, model, effort, why), rooms) = by_room(core, first.clone(), role, &choices).await?;
     let mut trust = None;
     if agent == session::Agent::Codex {
@@ -261,8 +261,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // 既定で始めたことを知らせる文は、アプリには届かないので、セッションの説明に出す(Claude Code なら、hook が届くと
     // 実際の ID に替わる)
-    let ran = ran.or(default.flatten());
-    let pick = crate::pick::Pick { model, ran, effort, tier, why, rooms };
+    let pick = crate::pick::Pick { model, ran, set: default.flatten(), effort, tier, why, rooms };
     // 頼んだほうが見せた先頭と違うものになったときだけ、知らせる
     let hint =
         matches!(pick.why, crate::pick::Why::Room { .. }).then(|| format!("枠を見て、{} にした", pick.text(agent)));
@@ -360,12 +359,16 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
 type First = (crate::session::Agent, Option<String>, Option<String>, crate::pick::Why);
 
 /// メインエージェントかタスクリードを、モデルを指さずに始めるなら、既定のプロファイルの `start` に書いたものにする。設定が壊れて
-/// いれば断る(違うモデルで黙って始めない)
-fn by_role(first: First, role: Option<crate::session::Role>) -> Result<First> {
+/// いれば断る(違うモデルで黙って始めない)。設定は、呼んだ人の環境 `env` で探す(`--tier` と `profile show` と同じものを見るように)
+fn by_role(
+    first: First,
+    role: Option<crate::session::Role>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<First> {
     let (agent, None, effort, _) = &first else { return Ok(first) };
     let Some(role) = role.filter(|r| crate::profile::STARTS.contains(r)) else { return Ok(first) };
     let what = || format!("{} を始めるときのモデルを、設定から決められない(--model で指せば始められる)", role.name());
-    let Some(all) = crate::profile::load().with_context(what)? else { return Ok(first) };
+    let Some(all) = crate::profile::load_as(env).with_context(what)? else { return Ok(first) };
     let (name, p) = all.pick(None)?;
     let Some(a) = p.starting(role, *agent) else { return Ok(first) };
     let why = crate::pick::Why::Start { profile: name.into() };
@@ -389,7 +392,7 @@ pub(super) fn check_lead_model(
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<()> {
     let first = (agent, model.clone(), None, crate::pick::Why::Other);
-    let (_, model, ..) = by_role(first, Some(crate::session::Role::Lead))?;
+    let (_, model, ..) = by_role(first, Some(crate::session::Role::Lead), env)?;
     real_model(agent, model.as_deref(), env).map(drop)
 }
 

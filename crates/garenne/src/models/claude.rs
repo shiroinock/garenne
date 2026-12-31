@@ -31,18 +31,16 @@ impl Maker for Claude {
             let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?;
             Some((v["model"].as_str()?.to_string(), p.display().to_string()))
         };
-        // リポジトリの中のフォルダから始めたときは、根の設定も効く
+        // ローカルの設定は、リポジトリの根のもの
         let root = cwd.ancestors().find(|d| d.join(".git").exists()).unwrap_or(cwd);
         let user = var(env, "CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .or_else(|| var(env, "HOME").map(|h| PathBuf::from(h).join(".claude")));
         var(env, "ANTHROPIC_MODEL")
             .map(|m| (m, "環境変数 ANTHROPIC_MODEL".into()))
-            .or_else(|| json(cwd.join(".claude/settings.local.json")))
             .or_else(|| json(root.join(".claude/settings.local.json")))
             .or_else(|| json(main_checkout(root)?.join(".claude/settings.local.json")))
             .or_else(|| json(cwd.join(".claude/settings.json")))
-            .or_else(|| json(root.join(".claude/settings.json")))
             .or_else(|| json(user?.join("settings.json")))
     }
 

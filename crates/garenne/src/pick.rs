@@ -62,6 +62,10 @@ pub struct Pick {
     /// 実際のモデルの ID(前の版の記録と、まだ分からないものには無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ran: Option<String>,
+    /// モデルを指さずに始めたときに、CLI の設定ファイルに書いてあった既定のモデル。ほかの設定が優先されることがあるので、
+    /// 実際に使ったものとはしない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// 頼んだ重さ(名指しなら無し)
@@ -82,14 +86,13 @@ impl Pick {
     /// 人に見せる文(例:codex、モデル gpt、effort high、重さ standard(プロファイル pace の先頭))
     pub fn text(&self, agent: Agent) -> String {
         let of = |name: &str, v: Option<&str>| v.map(|v| format!("、{name} {v}")).unwrap_or_default();
-        let (model, effort) = (
-            // 指していなければ、CLI の既定(わけの「名指し」は、エージェントのこと)
-            of(
-                if self.model.is_none() { "既定のモデル" } else { "モデル" },
-                model_text(self.model.as_deref(), self.ran.as_deref()).as_deref(),
-            ),
-            of("effort", self.effort.as_deref()),
-        );
+        // 指していなければ、CLI の既定(わけの「名指し」は、エージェントのこと)
+        let model = match (&self.model, &self.ran, &self.set) {
+            (None, None, Some(s)) => format!("、既定のモデル(設定には {s})"),
+            (None, ran, _) => of("既定のモデル", ran.as_deref()),
+            (asked, ran, _) => of("モデル", model_text(asked.as_deref(), ran.as_deref()).as_deref()),
+        };
+        let effort = of("effort", self.effort.as_deref());
         let rooms = crate::split::text(&self.rooms);
         let rooms = if rooms.is_empty() { rooms } else { format!("。{rooms}") };
         format!("{}{model}{effort}{}({}{rooms})", agent.name(), of("重さ", self.tier.map(Tier::name)), self.why.text())
@@ -139,6 +142,7 @@ mod tests {
         let p = Pick {
             model: None,
             ran: None,
+            set: None,
             effort: None,
             tier: None,
             why: Why::First { profile: "pace".into() },

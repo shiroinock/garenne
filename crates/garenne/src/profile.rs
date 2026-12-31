@@ -163,6 +163,16 @@ pub fn load() -> Result<Option<Profiles>> {
     user_file().map_or(Ok(None), |p| read_file(&p))
 }
 
+/// 呼んだ人の環境 `env` で探したもの。`XDG_CONFIG_HOME` も違う `HOME` も書いてなければ、自分の環境と同じ
+pub fn load_as(env: &std::collections::BTreeMap<String, String>) -> Result<Option<Profiles>> {
+    let dir = |k: &str| env.get(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let home = dir("HOME").filter(|h| std::env::var_os("HOME").is_none_or(|own| own != h.as_os_str()));
+    match dir("XDG_CONFIG_HOME").or_else(|| home.map(|h| h.join(".config"))) {
+        Some(d) => read_file(&d.join("garenne/profiles.toml")),
+        None => load(),
+    }
+}
+
 /// ファイルを読んで確かめる。無ければ None
 pub fn read_file(p: &Path) -> Result<Option<Profiles>> {
     let what = || format!("プロファイル {} が使えない", p.display());
