@@ -526,7 +526,8 @@ implement.light = { agent = "codex", model = "gpt-x" }
     ok(&l.cli_as(Some(&lead), &["task", "flow", "done", &n, "--task", &id]));
     let shown = ok(&l.cli(&["task", "show", &id]));
     assert!(shown.contains("codex、モデル gpt-x、重さ light(プロファイル p の先頭)"), "{shown}");
-    ok(&l.cli_as(Some(&lead), &["task", "flow", "stop", "--task", &id]));
+    // 次の段はすぐ通るので、自分で終わる
+    wait_flow(&l, &id, |f| f["status"]["state"] == "done");
     let _ = ok(&l.cli_as(Some(&lead), &["inbox"]));
     // 壊れていても、段は進める。中身は出さない
     std::fs::write(&file, text.replace("model = \"haiku\"", "model = \"-sk-secret\"")).unwrap();
@@ -1299,6 +1300,7 @@ fn checks_come_from_the_policy() {
 }
 
 /// GitHub の振り:PR を1つ持ち、頼まれたことを `gh.calls` に残す。`ci` と `head` のファイルで、CI と PR の head を決める。
+/// `ci.ready` があれば、下書きを外したときに `ci` になる。
 /// `ci` の終わりに `#UNKNOWN` を付けると、マージできるかを GitHub がまだ調べている(1つのファイルなので、[`swap_ci`] で同時に替わる)
 fn fake_github(l: &Launcher, slot: &Path) -> PathBuf {
     let dir = std::fs::canonicalize(&l.core.dir).unwrap();
@@ -1318,7 +1320,7 @@ case "$1 $2" in
 'api user') cat owner;;
 'pr list') [ -e made ] && echo "[{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isCrossRepository\":false,\"isDraft\":$([ -e draft ] && echo true || echo false)}]" || echo '[]';;
 'pr create') while [ -e making ]; do sleep 0.02; done; case "$*" in *--draft*) [ -e nodraft ] && { touch refused; echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; };; esac; for a in "$@"; do last=$a; echo "$a" >> made; done; cat "$last" >> made; case "$*" in *--draft*) touch draft;; esac; echo https://github.com/me/proj/pull/$(cat no);;
-'pr ready') case "$*" in *--undo*) touch undo-asked; while [ -e undoing ]; do sleep 0.02; done; [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) rm -f draft; echo "$*" >> readied;; esac;;
+'pr ready') case "$*" in *--undo*) touch undo-asked; while [ -e undoing ]; do sleep 0.02; done; [ -e nodraft ] && { echo 'Draft pull requests are not supported in this repository.' >&2; exit 1; }; touch draft;; *) [ -e ci.ready ] && mv ci.ready ci; rm -f draft; echo "$*" >> readied;; esac;;
 'pr view') echo "{\"url\":\"https://github.com/me/proj/pull/$(cat no)\",\"state\":\"$state\",\"headRefOid\":\"$head\"}";;
 'api graphql') [ -p look ] && cat look > /dev/null; ci=$(cat ci); can=CLEAN; case "$ci" in *'#UNKNOWN') can=UNKNOWN; ci=${ci%'#UNKNOWN'};; esac; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"$state\",\"headRefOid\":\"$head\",\"baseRefName\":\"main\",\"isDraft\":$([ -e draft ] && echo true || echo false),\"mergeable\":\"MERGEABLE\",\"mergeStateStatus\":\"$([ -e blocked ] && echo BLOCKED || echo $can)\",\"isMergeQueueEnabled\":$([ -e queue ] && echo true || echo false),\"commits\":{\"nodes\":[{\"commit\":{\"oid\":\"$head\",\"checkSuites\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[]},\"statusCheckRollup\":{\"contexts\":{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[$ci]}}}}]}}}}}";;
 'pr merge') echo "$*" >> merges; while [ -e hold ]; do sleep 0.02; done; [ -e refuse ] && { echo 'no' >&2; exit 1; }; echo MERGED > state;;
@@ -1558,6 +1560,8 @@ fn stopping_while_going_back_to_a_draft_does_not_push() {
     std::fs::write(&body, "本文\n").unwrap();
     ok(&run(&["task", "pr", "plan", "題", "--body-file", body.to_str().unwrap(), "--task", &id]));
     std::fs::write(dir.join("ci"), ci("COMPLETED", "SUCCESS")).unwrap();
+    // 下書きを外すと、CI が始まり直す。通ったままだと、落とす前に関門を過ぎて、終わってしまう
+    std::fs::write(dir.join("ci.ready"), ci("IN_PROGRESS", "")).unwrap();
     commit(&slot, "a.txt");
     ok(&run(&["task", "flow", "start", "mini", "--task", &id]));
     let f = wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["state"] == "running");
