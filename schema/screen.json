@@ -3032,7 +3032,7 @@
         },
         {
           "const": "going",
-          "description": "進んでいる(知らせも)",
+          "description": "進んでいる(通知も)",
           "type": "string"
         }
       ]

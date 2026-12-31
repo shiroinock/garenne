@@ -1405,7 +1405,7 @@ enum Stand: String, Codable, Equatable, Sendable, CaseIterable {
     case waiting
     /// 失敗して止まっている
     case failed
-    /// 進んでいる(知らせも)
+    /// 進んでいる(通知も)
     case going
 }
 

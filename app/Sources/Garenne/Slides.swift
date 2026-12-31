@@ -208,7 +208,7 @@ enum SlidesError: LocalizedError {
     }
 }
 
-/// ツールバーの印。数を小さく出すだけで、知らせも音も出さない
+/// ツールバーの印。数を小さく出すだけで、通知も音も出さない
 struct SlidesBadge: View {
     @ObservedObject private var state = SlidesState.shared
 
@@ -406,7 +406,7 @@ private struct SlideItemView: View {
                 }
             } else {
                 Text(SlideWords.trail(item.events.map(\.text))).foregroundStyle(.secondary).padding(.leading, 16)
-                // 知らせと答えは、中身が無いと何のことか分からない
+                // 通知と答えは、中身が無いと何のことか分からない
                 if let n = item.events.last?.note { Text(n).lineLimit(3).textSelection(.enabled).padding(.leading, 16) }
             }
         }

@@ -1,6 +1,6 @@
 //! 人が最後に読んだ所から後の出来事(`garenne since`)。
 //!
-//! 出来事は、本体の記録(タスク・チケット・質問・知らせ・PR の CI)から、そのたびに読み出す。同じものを別に書き写さない。
+//! 出来事は、本体の記録(タスク・チケット・質問・通知・PR の CI)から、そのたびに読み出す。同じものを別に書き写さない。
 //! 読んだ印は `read.json` に、いまの様子だけを持つ(上書きする)。**いつ読んだかは書かない**(人がいつ席にいたかの記録にしない)。
 //! 印を動かせるのは人だけ:一覧で行を指したときと、そのものに直に手を付けたとき(質問に答えた・チケットを選んだ)。画面に出ていた・
 //! スクロールした・文字を打った、は、読んだ証拠にしない(目がどこで止まったかは分からない)。受け取るのも残すのも、出来事の名前だけで、
@@ -23,7 +23,7 @@ pub enum Thing {
     /// ワークフローの段(`<タスク>/<段>`。何度流しても同じもの)
     Step(String),
     Task(String),
-    /// どれのことか分からない知らせ(宛て先の箱と通し番号)
+    /// どれのことか分からない通知(宛て先の箱と通し番号)
     Notice(String),
     /// 記録の、この版では読めない行
     Row(String),
@@ -49,9 +49,9 @@ pub enum Did {
     TicketPicked,
     /// 候補に戻した
     TicketBack,
-    /// 担当か済みから、未着手に戻った(人が新しく決めたのではない)
+    /// タスクリードに渡したものか済みのものが、未着手に戻った(人が新しく決めたのではない)
     TicketReturned,
-    /// 担当に渡した
+    /// タスクリードに渡した
     TicketGiven,
     TicketDone,
     TicketCancelled,
@@ -94,7 +94,7 @@ impl Thing {
             Thing::Ask(_) => "質問",
             Thing::Step(_) => "ステップ",
             Thing::Task(_) => "仕事",
-            Thing::Notice(_) => "知らせ",
+            Thing::Notice(_) => "通知",
             Thing::Row(_) => "記録",
         }
     }
@@ -134,7 +134,7 @@ impl Did {
             Did::TaskStarted => "始めた",
             Did::TaskDone => "済んだ",
             Did::TaskClosed => "片付けた",
-            Did::Noticed => "知らせが届いた",
+            Did::Noticed => "通知が届いた",
             Did::Unreadable => "この版では読めない行がある",
         }
     }
@@ -270,7 +270,7 @@ pub enum Stand {
     /// 失敗して止まっている
     Failed,
     Done,
-    /// 進んでいる(知らせも)
+    /// 進んでいる(通知も)
     Going,
 }
 
@@ -284,7 +284,7 @@ impl Stand {
         }
     }
 
-    /// いちばん新しい出来事から決める。届いた知らせと書き直しは、様子を変えないので見ない(済んだものに報告が届いても、済んだまま)
+    /// いちばん新しい出来事から決める。届いた通知と書き直しは、様子を変えないので見ない(済んだものに報告が届いても、済んだまま)
     fn of(dids: &[Did]) -> Stand {
         // 閉じた PR の CI の終わりは、あとから書かれることがある。開き直すまで、閉じた様子のまま
         let ended = |d: &&Did| matches!(d, Did::PrOpened | Did::PrMerged | Did::PrDropped | Did::PrClosed);
@@ -843,7 +843,7 @@ impl All {
         let questions = read("questions.jsonl").map(|raw| crate::question::facts(&raw, &mut copies));
         add("questions".into(), questions);
         add("waits".into(), read("waits.jsonl").map(|raw| crate::waits::facts(&raw)));
-        // 知らせは、メインエージェントに、その役のあいだに届いたものだけ(ほかは、人に向けたものでない)
+        // 通知は、メインエージェントに、その役のあいだに届いたものだけ(ほかは、人に向けたものでない)
         let mut lost = Vec::new();
         let desks = read("sessions.jsonl").map(|raw| crate::session::desks(&raw, &mut lost));
         add("sessions".into(), desks.as_ref().map(|_| lost).map_err(|e| anyhow::anyhow!("{e:#}")));
@@ -855,7 +855,7 @@ impl All {
                 |f: &Fact| f.did == Did::Unreadable || times.iter().any(|(from, to)| (*from..*to).contains(&f.at_ms));
             add(format!("inbox/{id}"), got.map(|v| v.into_iter().filter(mine).collect()));
         }
-        // CI と知らせの行には題が無いので、ほかの記録から足す
+        // CI と通知の行には題が無いので、ほかの記録から足す
         for (_, f) in list.iter_mut().filter(|(_, f)| f.title.is_empty()) {
             f.title = titles.0.get(&f.thing).cloned().unwrap_or_default();
         }
@@ -931,7 +931,7 @@ impl Titles {
     }
 }
 
-/// 人の答えを知らせる文(答えた出来事と同じことなので、知らせとしては数えない)
+/// 人の答えを知らせる文(答えた出来事と同じことなので、通知としては数えない)
 pub(crate) type Copies = BTreeSet<String>;
 
 /// ものごとの、どのタスクの、どのチケットのものか。`made` は、タスクごとの、そのために立てたチケット
@@ -1039,7 +1039,7 @@ pub fn mark(data: &Path, act: &MarkAct) -> Result<Since> {
 }
 
 /// 人が `thing` に直に手を付けた(答えた・選んだ・取りやめた)。そこまでの、そのものの出来事を読んだとする。質問は、答えたところまで
-/// (そのあとに聞き直したものは残す)。同じチケットのことで届いた知らせは、見たとは限らないので残す
+/// (そのあとに聞き直したものは残す)。同じチケットのことで届いた通知は、見たとは限らないので残す
 pub fn touched(data: &Path, thing: &Thing) -> Result<Since> {
     let all = All::load(data);
     let old = marks(data, &all)?;
@@ -1555,7 +1555,7 @@ mod tests {
         ];
         add(&d, "tickets.jsonl", &rows);
         let all = All::load(&d).since(&Marks::default());
-        // 担当から戻ったものを、人が決めたことにしない
+        // タスクリードから戻ったものを、人が決めたことにしない
         assert_eq!(seen(&all)[1..], [(3, Did::TicketGiven), (4, Did::TicketReturned), (5, Did::TicketDone)]);
         look(&d).unwrap();
         let mut report = notice(0, 6, "claude-b", "済んだ");
@@ -1603,7 +1603,7 @@ mod tests {
         Since { unread, tasks: tasks.into(), tickets: BTreeMap::new(), list: None, undo: None, unknown: Vec::new() }
     }
 
-    /// 2つのタスクと、どのタスクのものでもない知らせ
+    /// 2つのタスクと、どのタスクのものでもない通知
     fn two_tasks() -> Since {
         use Did::*;
         let of = |i, thing, did, t: &str| Event { task: Some(t.into()), ..ev(i, thing, did) };
