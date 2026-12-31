@@ -124,7 +124,10 @@ struct AskCard: View {
             .id(Self.choicesID)
             .onScrollVisibilityChange(threshold: 0.98) { memory?.sees = $0 }
             .onScrollVisibilityChange(threshold: 0.01) { memory?.glimpses = $0 }
-            .onDisappear { (memory?.sees, memory?.glimpses) = (false, false) }
+            .onDisappear {
+                memory?.sees = false
+                memory?.glimpses = false
+            }
             // 「どれでもない」の文は、下の欄に書く。ほかの文(置き換え先の PR の題など)は、ひとことと取り違えないよう、欄を分ける
             if let picked, let what = picked.text, picked.key != AskDraft.other {
                 AskField(what, text: draft.text, locked: d.sending).focused($field, equals: .text)
