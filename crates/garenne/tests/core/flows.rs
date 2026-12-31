@@ -1436,8 +1436,8 @@ fn a_pr_is_opened_and_waits_at_the_gate_for_its_head() {
     // もうある PR に push し、作り直さない。待つあいだに PR の head が動いたら、数えずに直しに戻る
     waiting("CI(nix)");
     assert_eq!(calls().matches("pr create").count(), 1);
-    swap_ci(&dir, ci("COMPLETED", "SUCCESS"));
     std::fs::write(dir.join("head"), "0123456789").unwrap();
+    swap_ci(&dir, ci("COMPLETED", "SUCCESS"));
     let f = wait_flow(&l, &id, |f| {
         f["at"] == "impl" && f["status"]["state"] == "running" || f["status"]["state"] == "done"
     });
@@ -1479,7 +1479,8 @@ fn a_draft_is_lifted_only_after_its_ci() {
     done(&implement());
     waiting("draft-ci");
     assert!(draft() && std::fs::read_to_string(dir.join("made")).unwrap().contains("--draft"));
-    // 下書きの CI が通ったら、下書きを外す
+    // 下書きの CI が通ったら、下書きを外す。CI は始まり直す(通ったままだと、落とす前に関門を過ぎて、終わってしまう)
+    std::fs::write(dir.join("ci.ready"), ci("IN_PROGRESS", "")).unwrap();
     swap_ci(&dir, ci("COMPLETED", "SUCCESS"));
     wait_flow(&l, &id, |f| f["at"] == "gate");
     assert!(!draft() && dir.join("readied").exists());
