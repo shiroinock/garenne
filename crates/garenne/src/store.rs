@@ -84,9 +84,12 @@ pub const REPORTED: &str =
 pub const NOTIFIED: &str =
     "ほかのセッションから通知が届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
 
-/// ほかから届いたことだけを、窓口に知らせる文か
+/// 前のバージョンが記録に書いた `NOTIFIED`(読まれないまま残っているものを、更新したあとも同じに扱う)
+const NOTIFIED_BEFORE: &str = "ほかのセッションから\u{77e5}らせが届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
+
+/// ほかから届いたことだけを、メインエージェントに知らせる文か
 pub fn only_arrived(body: &str) -> bool {
-    body == REPORTED || body == NOTIFIED
+    [REPORTED, NOTIFIED, NOTIFIED_BEFORE].contains(&body)
 }
 
 /// 窓口 `desk` に `from` から届いた `kind` の知らせで、起こすか。ふつうの知らせは、ほかのセッションからのものだけ(本体からのものと、
@@ -579,6 +582,13 @@ fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_written_before_the_rename_is_still_recognized() {
+        assert!(
+            only_arrived(NOTIFIED) && only_arrived(&NOTIFIED.replace("通知", "\u{77e5}らせ")) && !only_arrived("x")
+        );
+    }
 
     #[test]
     fn lines_of_a_newer_version_are_skipped() {

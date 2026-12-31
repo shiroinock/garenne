@@ -436,7 +436,7 @@ stop_app() {
   rm -f "$G/began"
   if [ -n "$fell" ]; then
     (unwatch) || true
-    die "試しのものが落ちて、人の画面に通知が出た。流し直さず、メインエージェントに上げる: $fell"
+    die "試しのものが落ちて、人の画面にダイアログが出た。流し直さず、メインエージェントに上げる: $fell"
   fi
   unwatch
 }
