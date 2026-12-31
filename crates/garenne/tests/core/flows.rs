@@ -2922,6 +2922,27 @@ fn a_waiting_lead_takes_one_more_ticket() {
     }
     // もう1つ、また始められる
     ok(&run(&slot, &["ticket", "take", &second, "--why", "x"]));
+
+    // CI の終わりは、落ちたことも、同じ回は1度だけ残る
+    let ends = |l: &Launcher| -> Vec<String> {
+        let text = std::fs::read_to_string(l.core.data().join("waits.jsonl")).unwrap();
+        let rows = text.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        rows.filter(|v| v["t"] == "ci_ended").map(|v| v["end"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(ends(&l), ["passed", "failed", "failed", "passed"]);
+    // 動いているのを見たあと、次に見る前に CI が通ってマージされても、終わりが残る
+    std::fs::write(dir.join("ci"), ci("IN_PROGRESS", "")).unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let at = |t: &str| ci("COMPLETED", "SUCCESS").replace("\"status\"", &format!("\"startedAt\":\"{t}\",\"status\""));
+    std::fs::write(dir.join("ci"), at("2026-01-03T00:00:00Z")).unwrap();
+    std::fs::write(dir.join("state"), "MERGED").unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while ends(&l).len() < 5 {
+        assert!(Instant::now() < until, "マージされた PR の CI の終わりが残らない\n{}", l.log());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ends(&l)[4..], ["passed"]);
 }
 
 /// 積んだ PR には、下の PR が全部マージされたら、本体が取り込みを GitHub に1度だけ頼み、リードに知らせる
