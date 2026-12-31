@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 32
+let screenRevision: UInt32 = 33
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -45,7 +45,7 @@ struct Ask: Codable, Equatable, Sendable {
     var choices: [Choice]
     /// 人の言葉を伝えて許せるのは、窓口だけ
     var desk: Bool?
-    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。通っていないものは、`background` に出す(版 32 から)
+    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。通っていないものは、`background` に出す(版 33 から)
     var detail: String?
     /// 人が自分で(画面か、人のターミナルから)答える。人の言葉を伝えて許すことはできない
     var direct: Bool?
@@ -756,7 +756,7 @@ struct RunView: Codable, Equatable, Sendable {
     var picked: String?
     /// まだ終わっていなければ無し
     var result: RunResult?
-    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 31 から)
+    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)
     var resultText: String?
     var startedMs: UInt64
     /// どのチケットのものか(分からなければ無し。版 17 から)
@@ -1226,6 +1226,9 @@ struct SessionView: Codable, Equatable, Sendable {
     var relaunchable: Bool?
     /// 人が付けた役
     var role: Role?
+    /// 最初の頼みをまだ受け取っていないなら、立ち上がりのどこまで来たか。無ければ始まっている(前の版が書いたものは、分からない
+    /// ので始まっているとみなす)。時間では決めず、エージェントの hook が届いたことだけで進める
+    var stage: Stage?
     var startedMs: UInt64
     /// 持ち手での様子:running・exited・gone(持ち手が知らない)・unknown(持ち手に聞けない)
     var state: String
@@ -1257,6 +1260,7 @@ struct SessionView: Codable, Equatable, Sendable {
         case readOnly = "read_only"
         case relaunchable
         case role
+        case stage
         case startedMs = "started_ms"
         case state
         case status
@@ -1303,6 +1307,15 @@ struct Snapshot: Codable, Equatable, Sendable {
     var tasks: [TaskView]
     /// Claude と Codex の使用量(版 11 から。まだ聞いていないか、CLI が入っていないものは入れない)
     var usage: [AgentUsage]?
+}
+
+/// 最初の頼みを受け取るまでの段
+enum Stage: String, Codable, Equatable, Sendable, CaseIterable {
+    /// プロセスを立てた(ログインや、フォルダを信用するかの確かめで止まっていることがある。Codex は、最初の頼みを受け取るまで
+    /// 何も届けないので、入力欄が開いて待っていても、これのまま)
+    case spawned
+    /// エージェントが始まり、最初の頼みを待っている
+    case ready
 }
 
 /// 宛て先の状態。`read` より前は済んだ。`arrived` は届いた数。`given` は、`read` より後ろで、もう中身を窓口に渡し終えた数

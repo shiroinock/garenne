@@ -360,6 +360,22 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
             retry = "もう一度、マージしてよい状態かを確かめる".into();
             "マージしてよいかを確かめられませんでした。もう一度確かめますか?".into()
         }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::DraftCi | Builtin::Ready), .. }) if limit => {
+            // 落ちた検査の名前は、記録にだけある
+            body = why(run).unwrap_or(body);
+            retry = "もう一度、GitHub の CI の結果を確かめる".into();
+            proceed = go_on("GitHub の CI に失敗したまま", "");
+            format!("GitHub の CI に{failed}回失敗しました。このまま進めますか?")
+        }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::DraftCi), .. }) if run.is_some() => {
+            retry = "もう一度、GitHub の CI の結果を確かめる".into();
+            proceed = go_on("GitHub の CI が成功したかを確かめないまま", "");
+            "GitHub の CI が成功したかを確かめられませんでした。もう一度確かめますか?".into()
+        }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::Ready), .. }) if run.is_some() => {
+            retry = "もう一度、PR のドラフトを外す".into();
+            "PR のドラフトを外せませんでした。もう一度外しますか?".into()
+        }
         Some(StepKind::Gate { .. }) if run.is_some() => {
             body = why(run).unwrap_or(body);
             retry = "もう一度、マージしてよい状態かを確かめる".into();
@@ -651,6 +667,16 @@ mod tests {
         t.asks_with(&|e| e.name.ends_with(".png").then(|| format!("/data/{}", e.name))).remove(0)
     }
 
+    /// GitHub の CI に上限まで落ちたら、落ちた検査の名前まで出す
+    #[test]
+    fn a_failed_draft_ci_is_named() {
+        let runs =
+            serde_json::json!([{"step": "draft-ci", "result": "failed", "note": "CI が落ちた: nix(x86_64-linux)"}]);
+        let ask = asked("draft-ci", serde_json::json!({"limit": true}), runs);
+        let body = ask.background.unwrap_or_default();
+        assert!(body.contains("nix(x86_64-linux)"), "{body}");
+    }
+
     /// どの場面でも、題と選択肢だけで何を決めるのかが分かる(`--nocapture` で全部の文を見られる)
     #[test]
     fn every_question_says_what_happened_and_what_to_decide() {
@@ -719,6 +745,27 @@ mod tests {
                 limit.clone(),
                 json!([{"step": "checks", "result": "failed", "exit": 1, "output": "b", "checks": ["cargo fmt", "cargo build"], "note": "2つの検査のうち、2つ目が落ちた(終了コード 1)"}]),
                 "テストに3回通りませんでした",
+            ),
+            (
+                "GitHub の CI に上限まで落ちた",
+                "draft-ci",
+                limit.clone(),
+                one("draft-ci", "failed"),
+                "GitHub の CI に3回失敗しました",
+            ),
+            (
+                "GitHub の CI の結果を確かめられなかった",
+                "draft-ci",
+                json!({"reason": "段 draft-ci を通れない: 検査が、PR に無い"}),
+                one("draft-ci", "void"),
+                "成功したかを確かめられませんでした",
+            ),
+            (
+                "PR のドラフトを外せなかった",
+                "ready",
+                json!({"reason": "段 ready で、PR の下書きを外せなかった: 許可が無い"}),
+                one("ready", "void"),
+                "ドラフトを外せませんでした",
             ),
             (
                 "テストを始められなかった",

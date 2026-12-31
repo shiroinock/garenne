@@ -438,6 +438,9 @@ pub enum Op {
     // Scope も足しただけなので、口の版は上げない(前の版の本体は断る)
     /// 任せる範囲の表を見る・人が決めた表にする。答えの `scope` に、いまの表と、設定に書いてある表との違いを返す
     Scope { act: crate::scope::ScopeAct },
+    // AskRules も足しただけなので、口の版は上げない(前の版の本体は断る)
+    /// 呼び手の役を `role` に、窓口なら、答えを待っている自分の許しの質問の全文を `permits` に返す(返事を、書き終えたところで見るため)
+    AskRules,
     /// routine に頼む。答えの `routines` に、頼んだあとの様子を返す(`Run` は、書いたチケットを `tickets` に)
     Routine { act: crate::routine::RoutineAct },
     // TaskAct も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
@@ -493,6 +496,9 @@ pub enum Op {
     // Conversation も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)のいまの会話の ID を記録する(Claude Code の mod が、会話が始まるたびに送る)
     Conversation { conversation: String },
+    // Begun も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
+    /// 呼び手(from)が、最初の頼みを受け取った(Claude Code の mod と Codex の hook が送る。2回めからは何もしない)
+    Begun,
     // Subagents も足しただけなので、口の版は上げない(前の版の本体は、この頼みを読めずに断る)
     /// 呼び手(from)の中で、いま動いている副エージェントの全部(Claude Code の mod が、変わるたびに送る)
     Subagents { report: crate::subagents::Report },
@@ -669,6 +675,9 @@ pub struct Response {
     /// SetRole と Start の答え:窓口を付けたときに、窓口から外れたセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unassigned: Option<String>,
+    /// 立てた・知らせを置いた相手が、まだ最初の頼みを受け取っていないなら、その段(Start・Ticket の Start・Notify の答え)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::session::Stage>,
     /// Adopt の答え:本物に付ける引数(mod や hook)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
@@ -709,6 +718,9 @@ pub struct Response {
     pub routines: Option<Vec<crate::routine::RoutineView>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<crate::scope::ScopeView>,
+    /// AskRules の答え
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub permits: Vec<String>,
     /// Queue・QueueRun の答え
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queue: Option<crate::queue::QueueView>,

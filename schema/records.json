@@ -4592,6 +4592,16 @@
                   }
                 ]
               },
+              "stage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Stage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "started_ms": {
                 "format": "uint64",
                 "minimum": 0,
@@ -4641,6 +4651,18 @@
               "started_ms"
             ],
             "type": "object"
+          },
+          "Stage": {
+            "oneOf": [
+              {
+                "const": "spawned",
+                "type": "string"
+              },
+              {
+                "const": "ready",
+                "type": "string"
+              }
+            ]
           },
           "Tier": {
             "enum": [
@@ -4841,6 +4863,32 @@
               "t",
               "id",
               "conversation"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "stage": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Stage"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "t": {
+                "const": "stage",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t",
+              "id"
             ],
             "type": "object"
           }
@@ -6090,6 +6138,93 @@
         "required": [
           "v",
           "at_ms"
+        ],
+        "type": "object"
+      },
+      "rewritten": false
+    },
+    {
+      "label": "窓口の返事を見た結果",
+      "light": [
+        "*"
+      ],
+      "line": 1,
+      "name": "ask-stops.jsonl",
+      "on_unknown": "skip",
+      "reads": {
+        "$defs": {
+          "Did": {
+            "oneOf": [
+              {
+                "const": "plain",
+                "type": "string"
+              },
+              {
+                "const": "fine",
+                "type": "string"
+              },
+              {
+                "const": "stopped",
+                "type": "string"
+              },
+              {
+                "const": "fixed",
+                "type": "string"
+              },
+              {
+                "const": "let_go",
+                "type": "string"
+              },
+              {
+                "const": "unseen",
+                "type": "string"
+              },
+              {
+                "const": "no_core",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "at_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "did": {
+            "$ref": "#/$defs/Did"
+          },
+          "formed": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "loose": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "more": {
+            "default": false,
+            "type": "boolean"
+          },
+          "session": {
+            "type": "string"
+          },
+          "v": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "at_ms",
+          "session",
+          "did"
         ],
         "type": "object"
       },

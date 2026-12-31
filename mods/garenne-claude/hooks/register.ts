@@ -33,7 +33,7 @@ export const NUDGE = '本体から知らせが届いた。`garenne inbox` で読
 /** 下書きのために待っているあいだ、入力欄を読み直す間隔 */
 export const DRAFT_RECHECK_MS = 3000
 /** `garenne inbox --follow` が切れたときに、立て直すまで待つ時間 */
-const RESTART_MS = 2000
+export const RESTART_MS = 2000
 /** 声かけを渡せなかったときに、次に試すまで待つ時間 */
 const RETRY_MS = 10_000
 
@@ -220,6 +220,9 @@ const s = {
   session: undefined as string | undefined,
   garenne: 'garenne',
   busy: false,
+  // 最初の頼みを受け取ったと、本体に届いた・いま送っている
+  begun: false,
+  begunBusy: false,
   held: false,
   arrived: 0,
   read: 0,
@@ -285,6 +288,8 @@ function reset(): void {
   Object.assign(s, {
     session: undefined,
     busy: false,
+    begun: false,
+    begunBusy: false,
     held: false,
     arrived: 0,
     read: 0,
@@ -756,6 +761,31 @@ async function sendTurn($: Ctx, event: 'interrupted' | 'human-line', session: st
   }
 }
 
+/** 始まったと知らせるのを、続けて試す回数(前の版の本体は、いつまでも断るので) */
+const BEGUN_TRIES = 5
+
+/** 最初の頼みを受け取ったと、本体に知らせる。届かなければ、間を置いて送り直し、それでもだめなら、道具やターンが終わったときに送る(本体は、
+ *  2回めからは何もしない) */
+async function tellBegun($: Ctx): Promise<void> {
+  if (!s.session || s.begun || s.begunBusy) return
+  s.begunBusy = true
+  const [gen, session, garenne] = [s.generation, s.session, s.garenne]
+  for (let n = 0; n < BEGUN_TRIES && gen === s.generation; n++) {
+    if (n > 0) await $.clock.sleep(RESTART_MS)
+    try {
+      const r = await $.process.run([garenne, 'turn', 'begun'], {
+        env: { GARENNE_SESSION_ID: session },
+        timeoutMs: TURN_TIMEOUT_MS,
+      })
+      if (r.exitCode === 0) {
+        if (gen === s.generation) s.begun = true
+        break
+      }
+    } catch {}
+  }
+  if (gen === s.generation) s.begunBusy = false
+}
+
 async function follow($: Ctx, id: string, gen: number): Promise<void> {
   while (gen === s.generation) {
     let rest = ''
@@ -799,10 +829,11 @@ async function follow($: Ctx, id: string, gen: number): Promise<void> {
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const started = await next(e)
-    // 前の session.start の follow と状態は捨てる(/clear や resume のあとも、1つだけ動くように)
+    // 前の session.start の follow と状態は捨てる(/clear や resume のあとも、1つだけ動くように)。ほかの hook を待つあいだに
+    // 最初のターンが始まることがあるので、待つ前に捨てる
     reset()
     const gen = s.generation
+    const started = await next(e)
     const id = await $.env.get('GARENNE_SESSION_ID')
     const bin = await $.env.get('GARENNE_BIN')
     // 待つあいだに、ほかの session.start や session.end が作り直していたら、触らない
@@ -812,7 +843,9 @@ export const register: Register = on => {
     s.session = id
     s.garenne = bin || 'garenne'
     // 立ち上がった直後は、人の入力を待っている(最初のプロンプトがあれば、すぐ turn.start で working になる)
-    if (!s.busy) sendStatus($, { state: 'idle' })
+    // 待つあいだに最初のターンが始まっていれば(もう終わっていても)、そこでは宛て先が無くて送れていないので、ここで送る
+    sendStatus($, { state: s.busy ? 'working' : 'idle' })
+    if (s.turnSeq > 0) void tellBegun($)
     void follow($, id, gen)
     return started
   })
@@ -854,6 +887,7 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       s.busy = true
       sendStatus($, { state: 'working' })
+      void tellBegun($)
       s.turnSeq++
       // 中身を渡した文のターンが始まった:渡した分までを済ませる
       const i = s.pendingAcks.findIndex(p => e.text.includes(p.tag))
@@ -910,6 +944,8 @@ export const register: Register = on => {
   on('classic.PostToolUse', async ($, e, next) => {
     const r = await next(e)
     settleAsk($, e.tool_name)
+    // 最初のターンが長いあいだに、始まったと届いていなければ、ここでも送る
+    if (s.busy) void tellBegun($)
     return r
   })
   on('classic.PostToolUseFailure', async ($, e, next) => {
@@ -922,6 +958,7 @@ export const register: Register = on => {
     const done = await next(e)
     if (e.agentId === undefined) {
       s.busy = false
+      void tellBegun($)
       s.asks.clear()
       sendStatus($, { state: 'idle' })
       // 渡したあとに別のターンが始まって終わったのに、まだ結び付かない配達は、始まらなかった(人が取り戻した、文が

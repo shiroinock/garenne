@@ -57,6 +57,17 @@ pub fn draft_ci(f: &Flow, pr: &Seen, base: &str, head: &str, waited: Waited) -> 
     }
 }
 
+/// 今の段より前に下書きの CI を待つ段があるのに、commit `head` では、まだ通っていないか(止まっているあいだに直した、など)
+pub fn before_draft_ci(f: &Flow, head: &str) -> bool {
+    let Ok(wf) = crate::workflow::parse(&f.def) else { return false };
+    let before = wf
+        .steps
+        .iter()
+        .take_while(|s| s.id != f.at)
+        .any(|s| Some(s.id.as_str()) == wf.builtin(crate::workflow::Builtin::DraftCi));
+    before && wf.builtin(crate::workflow::Builtin::DraftCi).is_some_and(|id| !passed(f, id, head))
+}
+
 /// 確かめた commit の、開いている PR でなければ、そのこと
 fn apart(pr: &Seen, base: &str, head: &str, waited: Waited) -> Option<Verdict> {
     match pr.state {
@@ -253,7 +264,7 @@ pub fn draft_on_ci(names: &[String], pr: &Seen, waited: Waited) -> Verdict {
     match absent {
         _ if !wait.is_empty() => Verdict::Wait(format!("CI({})", wait.join("・"))),
         Some(why) if !ran => Verdict::Stuck(format!(
-            "{why}。下書きの PR で通ったものが、方針の ci に1つも無い。1つは下書きでも流すか、段 draft-ci の無いワークフローを使う"
+            "{why}。下書きの PR で通ったものが、方針の ci に1つも無い。1つは下書きでも流すように CI を変えるか、下書きの CI を待たないワークフローを使う"
         )),
         _ => Verdict::Pass,
     }

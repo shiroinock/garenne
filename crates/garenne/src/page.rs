@@ -99,7 +99,7 @@ pub struct RunView {
     /// だれが(エージェント・モデル・重さ)、どうして選ばれて進めたか。人に見せる文(記録が無ければ無し。版 29 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked: Option<String>,
-    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 31 から)
+    /// `result` の代わりに見せる文(GitHub で見る分がある検査。無ければ `result` のとおり。版 32 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_text: Option<String>,
 }

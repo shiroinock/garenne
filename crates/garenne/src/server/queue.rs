@@ -36,6 +36,13 @@ pub(super) async fn with_queue<T: Send + 'static>(
 /// 実行先の様子を聞き直すまで。使えないものは、早めに聞き直す
 const ASK_AGAIN: Duration = Duration::from_secs(300);
 const ASK_DOWN_AGAIN: Duration = Duration::from_secs(15);
+
+/// 使えない実行先に聞き直すまで(`GARENNE_SITE_DOWN_POLL_MS`)
+fn ask_down_again() -> Duration {
+    let ms = std::env::var("GARENNE_SITE_DOWN_POLL_MS").ok().and_then(|v| v.parse().ok());
+    ms.map_or(ASK_DOWN_AGAIN, Duration::from_millis)
+}
+
 /// 列で流しているものの中から頼んだものと、中身を送れなかったものが、流せる先の無いまま待つ長さ
 const NESTED_WAIT: Duration = Duration::from_secs(60);
 
@@ -76,7 +83,7 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
             s.at.insert(p.name.clone(), p.connect.clone());
             let new = || (None, Err("まだ聞いていない".to_string()));
             let (at, got) = s.known.entry(p.connect.clone()).or_insert_with(new);
-            let stale = at.is_none_or(|t| t.elapsed() > if got.is_ok() { ASK_AGAIN } else { ASK_DOWN_AGAIN });
+            let stale = at.is_none_or(|t| t.elapsed() > if got.is_ok() { ASK_AGAIN } else { ask_down_again() });
             let got = got.clone();
             if stale {
                 // 答えを待つあいだに、重ねて聞かない
@@ -160,6 +167,31 @@ fn ask_site(core: &Arc<Core>, at: crate::places::Connect) {
     });
 }
 
+/// ディスクの空きを待たせ始めたものと、待たせ終わったものを、記録に残す
+fn note_held(q: &mut Queue, data: &Path, why: Option<&str>, started: &[Job], limits: Limits, sites: &[Site]) {
+    use crate::disk::WaitEnd;
+    for (id, since) in q.held.clone() {
+        let end = if started.iter().any(|j| j.id == id) {
+            WaitEnd::Started
+        } else if !q.is_waiting(id) {
+            WaitEnd::Left
+        } else if why.is_none() {
+            WaitEnd::Freed
+        } else {
+            continue;
+        };
+        q.held.remove(&id);
+        crate::disk::wait_ended(data, id, since, end);
+    }
+    let Some(why) = why else { return };
+    for j in q.held_now(limits, sites, crate::room::mac_has_room) {
+        if let std::collections::btree_map::Entry::Vacant(e) = q.held.entry(j.id) {
+            e.insert(crate::store::now_ms());
+            crate::disk::wait_begun(data, &j, why);
+        }
+    }
+}
+
 /// 枠の空いているだけ流し始める
 async fn pump(core: &Arc<Core>) {
     // 終わろうとしているなら始めない(待っているものは、次の本体に並び直す)
@@ -167,8 +199,20 @@ async fn pump(core: &Arc<Core>) {
         return;
     }
     let sites = sites(core).await;
-    let start = move |q: &mut Queue| q.start_ready(Limits::load().0, &sites, crate::room::mac_has_room);
-    let started = with_queue(core, start).await.unwrap_or_default();
+    let data = core.data_dir.clone();
+    let start = move |q: &mut Queue| {
+        let why = crate::disk::short(&data);
+        q.full = why.is_some();
+        let limits = Limits::load().0;
+        let started = q.start_ready(limits, &sites, crate::room::mac_has_room);
+        note_held(q, &data, why.as_deref(), &started, limits, &sites);
+        (started, q.full)
+    };
+    let (started, full) = with_queue(core, start).await.unwrap_or_default();
+    if full {
+        // 待たせているあいだに、作り直せるものを片付ける(続けては、しない)
+        tokio::spawn(disk::tighten(core.clone()));
+    }
     for job in started {
         watch_job(core, job);
     }
@@ -314,10 +358,19 @@ pub(super) async fn monitor(core: &Arc<Core>) -> Result<crate::monitor::Monitor>
 
 pub(super) async fn queue_view(core: &Arc<Core>) -> Result<QueueView> {
     let sites = sites(core).await;
+    let data = core.data_dir.clone();
     let mut v = with_queue(core, move |q| {
         let (limits, warning) = Limits::load();
+        let full = crate::disk::short(&data);
         let no_room = || Some(format!("短いものを並べて流せない: {:#}", crate::room::Settings::load().err()?));
-        q.view(limits, &sites, warning.or_else(|| no_room().filter(|_| limits.short > 0)))
+        let warning = warning.or_else(|| no_room().filter(|_| limits.short > 0));
+        let all: Vec<String> = full.iter().cloned().chain(crate::disk::bad_config()).chain(warning).collect();
+        let mut v = q.view(limits, &sites, (!all.is_empty()).then(|| all.join("\n")));
+        // いつ空くかは分からないので、始まる見込みを出さない
+        for j in v.waiting.iter_mut().filter(|j| full.is_some() && q.needs_disk(&j.job, &sites)) {
+            (j.eta_ms, j.ends_ms, j.disk) = (None, None, true);
+        }
+        v
     })
     .await?;
     let tasks: Vec<Option<String>> = v.running.iter().chain(&v.waiting).map(|j| j.job.task.clone()).collect();
@@ -396,7 +449,14 @@ pub(super) async fn queue_run(
         sent: None,
         host: None,
     };
-    let (id, mut turn) = with_queue(&core, move |q| q.add(job)).await?;
+    let add = move |q: &mut Queue| {
+        let got = q.add(job);
+        if nested {
+            q.note_outer(got.0);
+        }
+        got
+    };
+    let (id, mut turn) = with_queue(&core, add).await?;
     pump(&core).await;
     let first = Response { ok: true, queue: Some(queue_view(&core).await?), queued: Some(id), ..Default::default() };
     let begun = std::time::Instant::now();
@@ -459,7 +519,11 @@ pub(super) async fn queue_run(
     }
     .await;
     // もう流し始めていれば、何もしない
-    with_queue(&core, move |q| q.leave(id)).await?;
+    let left = move |q: &mut Queue| {
+        q.inside.remove(&id);
+        q.leave(id)
+    };
+    with_queue(&core, left).await?;
     // 後ろのものを待たせていたなら、始める
     pump(&core).await;
     waited

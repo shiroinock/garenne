@@ -30,7 +30,7 @@ pub struct Ask {
     pub question: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
-    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。通っていないものは、`background` に出す(版 32 から)
+    /// 開いて読むもの(通ったもの・手順とファイルの名前・コマンド)。通っていないものは、`background` に出す(版 33 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub choices: Vec<Choice>,
