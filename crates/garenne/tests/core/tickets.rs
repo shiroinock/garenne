@@ -21,7 +21,7 @@ pub fn unread(l: &Launcher, who: &str) -> Vec<Value> {
     serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", who, "--json"]))).unwrap()
 }
 
-fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
+pub fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "{what}: {}", l.log());
@@ -540,7 +540,9 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     // 人が選んだものは、間を空けずに起こす
     ok(&l.cli(&["ticket", "pick", &c]));
     until(&l, "起こさない", || !wakes().is_empty());
-    let first = Instant::now();
+    // 通知を出した時刻で比べる(見つけるのが遅れても、間が短く見えないように)
+    let at = || wakes()[0]["at_ms"].as_u64().unwrap();
+    let first = at();
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
     hand_over();
     // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
@@ -548,7 +550,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &a, "--why", "x"]));
     until(&l, "起こさない", || !wakes().is_empty());
-    assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
+    assert!(at() >= first + 2500, "{first} {}", at());
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
     hand_over();
     // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
@@ -1018,9 +1020,8 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
     fake_mac(&dir, 30.0);
     let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
-    let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
+    let imp_ = Some(imp.as_str());
     let add = |l: &Launcher, who, repo: &str, args: &[&str]| {
         ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
     };
@@ -1028,10 +1029,6 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let turn = |l: &Launcher, id: &str| {
         let c = ticket(l, id)["cloud"].clone();
         c.is_object() && c["ref"].is_null()
-    };
-    let wakes = |l: &Launcher| {
-        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
-        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
 
     // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
@@ -1053,6 +1050,14 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
+    // 書くのに時間がかかると、通知が途中で出て、残りは入らない。通知は、メインエージェントがいなければ、できるまで待つので、全部が
+    // 決まってから始めて、1通にまとめる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let wakes = |l: &Launcher| {
+        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
+        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
     // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
     until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
     let all = wakes(&l).join("\n");

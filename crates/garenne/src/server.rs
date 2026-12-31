@@ -41,6 +41,7 @@ mod reverts;
 mod roles;
 mod room;
 mod routines;
+mod runs;
 mod scope;
 mod screen_conn;
 mod sessions;
@@ -415,6 +416,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     }
     if let Some(every) = reverts::interval() {
         tokio::spawn(reverts::watch(core.clone(), every));
+    }
+    if let Some(every) = runs::interval() {
+        tokio::spawn(runs::watch(core.clone(), every));
     }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));

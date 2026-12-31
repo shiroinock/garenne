@@ -56,6 +56,14 @@ pub fn swap(tmp: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(tmp, to)
 }
 
+/// 作り終えたフォルダ `tmp` に、`to` の名前を付ける(読む人に、書きかけを見せない)。`to` があれば、断る
+pub fn place(tmp: &Path, to: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(to).is_ok() {
+        return Err(std::io::Error::other(format!("もうある: {}", to.display())));
+    }
+    std::fs::rename(tmp, to)
+}
+
 /// 自分が作ったフォルダ。手を放すと、中身ごと消える(見られるように残すなら [`Made::keep`])
 #[derive(Debug)]
 pub struct Made(Option<PathBuf>);

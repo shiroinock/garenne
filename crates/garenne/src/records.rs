@@ -140,6 +140,9 @@ const LIGHT: &[(&str, &[&str])] = &[
     // 同じことを重ねて書かないためと、集計だけに使う
     ("waits.jsonl", &["*"]),
     ("starts.jsonl", &["*"]),
+    // 前の版は skill を渡さないだけで、書き換えない。新しい版に戻れば、また渡る
+    ("skills.json", &["*"]),
+    ("preset.json", &["*"]),
     // 読めなければ、窓口の同じ返事を、もう1度書き足させることがあるだけ
     ("ask-stops.jsonl", &["*"]),
 ];
@@ -175,11 +178,14 @@ pub fn shapes() -> Shapes {
         one("phone.jsonl", "スマホの登録", Reset, crate::phone::shape()),
         one("operate.jsonl", "スマホの操作の許し", Reset, crate::operate::shape()),
         one("setup.json", "手で作った設定の台帳", Halt, crate::setup::shape()),
+        one("skills.json", "インストールした skill のバージョン", Careful, crate::skills::shape()),
+        one("preset.json", "インストールした skill の一覧", Careful, crate::skills::preset_shape()),
         one("push.json", "スマホの通知の届け先", Reset, crate::push::shape()),
         one("read.json", "人が読んだ所", Halt, crate::since::shape()),
         one("pr-told.json", "PR のことを知らせた覚え", Reset, of::<PrTold>(0)),
         one("wake-telling.json", "メインエージェントに知らせかけている回", Reset, of::<crate::ticket::Woke>(0)),
         one("reverts-told.json", "取り消しの PR を知らせた覚え", Halt, of::<RevertsTold>(0)),
+        one("runs-seen.json", "決まった時刻に動くワークフローの、最後に見た回", Halt, of::<crate::runs::Seen>(0)),
     ];
     for r in &mut records {
         r.rewritten = r.name.ends_with(".json");
