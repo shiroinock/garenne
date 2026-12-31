@@ -6,6 +6,7 @@
 //! 持ち手の PTY につながる。
 
 pub mod client;
+mod open;
 pub mod proto;
 mod screen;
 pub mod server;

@@ -25,8 +25,10 @@ pub const LEAD: [Duty; 10] = [
         short: "決めたことは `garenne decision add <要約> --body <理由>` で残し、迷ったら `garenne decision list --grep <語>` で引く。",
     },
     Duty {
-        long: "人に決めてもらうことは、メインエージェントに上げずに、自分から人に聞く(ask_human のツールか `garenne ask`。手順は skill の ask-human-to-choose)。\
-         マージ・消すことなどの許しは、`garenne ask permit` で聞く。\n",
+        long: "人に決めてもらうことがあれば、`garenne ask <聞くこと> --option <案> <効果(選ぶと、読む人に何が起きるか)> --option <…> --background <課題(いま、読む人が困っていること)と、自分の見立て>` で\
+         聞く。人の画面に出て、答えは知らせで届く。人が口で答えたら、その言葉を `--human` に添えて `garenne answer` で記録する。\
+         答えなくても進めることや、答えるのに要るもの(確かめの結果・画像・見立て)がそろっていないことは、まだ聞かない。\
+         答えで変わるところが一部だけなら、`--blocks <止まるもの>` を足して、ほかは答えを待たずに進める。許しを聞くなら、項目の決まった `garenne ask permit` を使う。\n",
         short: "人に決めてもらうことは、メインエージェントへの報告に混ぜず、ask_human のツール(`garenne ask`)で自分から人に聞く(許しは ask_permission。`garenne ask permit`)。別の worktree のタスクの分は、そのフォルダからコマンドで聞く。その1通だけで決められるように書く。",
     },
     Duty {
@@ -42,8 +44,7 @@ pub const LEAD: [Duty; 10] = [
     },
     Duty {
         long: "自分の変更をほかのエージェントに見せるときは、コミットしてから `garenne review` を流す(既定は Codex。数分かかるので、裏で流す。\
-         `--purpose` に目的を書くと、目的とのずれも見る。積んだ PR なら `--base <下のブランチ>`)。`codex` を直に呼んでレビューを頼まない。\
-         返った指摘は、skill の fix-review-findings の手順で直す。\n",
+         `--purpose` に目的を書くと、目的とのずれも見る。積んだ PR なら `--base <下のブランチ>`)。`codex` を直に呼んでレビューを頼まない。\n",
         short: "自分の変更をほかのエージェントに見せるときは、コミットしてから `garenne review` を流す(`codex` を直に呼ばない)。",
     },
     Duty {
@@ -55,8 +56,11 @@ pub const LEAD: [Duty; 10] = [
         short: "報告と質問は notify_desk のツール(`garenne notify --up --kind report`)で上に送る。実装を任せるなら `garenne start claude --role implement`。",
     },
     Duty {
-        long: "重い処理(ビルド・試験や検査の全部)は、頭に `garenne queue run --` を付けて流す(重さと急ぎの付け方は、skill の queue-heavy-work)。\
-         実装を任せたセッションにも、そう頼む。\n",
+        long: "重い処理(ビルド・試験や検査の全部)は、頭に `garenne queue run --` を付けて流す(例:\
+         `garenne queue run -- nix flake check`、`garenne queue run -- nix develop -c cargo test`。ほかのタスクと重ならないよう、\
+         順番を待つ。待つことがあるので、裏で流すか、時間切れを長くする)。マージ待ちの検査なら `--priority merge`、試しの\
+         確認なら `--priority trial`、試験を1つ2つだけなら `--weight light` を足す。実装を任せたセッションにも、そう頼む。\
+         様子は `garenne queue` で見る。\n",
         short: "重い処理(ビルド・試験・検査の全部)は、頭に `garenne queue run --` を付けて流す。",
     },
     Duty {
@@ -83,18 +87,15 @@ pub const LEAD: [Duty; 10] = [
 ];
 
 /// 窓口の決まり(始めは、任せる範囲の表と一緒にシステムプロンプトに入る)
-pub const DESK: [Duty; 4] = [
+pub const DESK: [Duty; 3] = [
     Duty {
-        long: "人に許しを聞くときは、ask_permission のツールか `garenne ask permit` で聞く(手順は skill の ask-permission)。",
+        long: "人に許しを聞くときは、`garenne ask permit` で聞く(項目が決まっていて、聞く理由は、上の「必ず人に聞く」の「:」の前の\
+               名前から選ぶ)。出た文を、そのまま返事に貼る。",
         short: "人に許しを聞くときは、ask_permission のツール(`garenne ask permit`)で聞き、出た文をそのまま返事に貼る。",
     },
     Duty {
         long: "人に聞くことは、その1通だけで決められるように書く(前に出した表や説明は、もう流れて見えない)。",
         short: "人に聞くことは、その1通だけで決められるように書く。",
-    },
-    Duty {
-        long: "チケットをリードに渡すのは、`garenne ticket give` か `garenne ticket start`(選び方は skill の hand-out-work。無ければ `garenne ticket leads --help`)。",
-        short: "チケットをリードに渡すのは、`garenne ticket give` か `garenne ticket start`(選び方は skill の hand-out-work。無ければ `garenne ticket leads --help`)。",
     },
     Duty {
         long: "ほかのセッションからの報告と質問は `garenne inbox` で読み、返事は `garenne notify --to <ID>` で送る。",
@@ -235,7 +236,7 @@ mod tests {
                 "garenne task pr plan",
             ],
         ),
-        (&DESK, &["garenne ask permit", "1通だけで決められる", "garenne ticket give", "garenne inbox"]),
+        (&DESK, &["garenne ask permit", "1通だけで決められる", "garenne inbox"]),
     ];
 
     #[test]

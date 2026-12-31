@@ -21,7 +21,7 @@ pub fn unread(l: &Launcher, who: &str) -> Vec<Value> {
     serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", who, "--json"]))).unwrap()
 }
 
-fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
+pub fn until(l: &Launcher, what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !f() {
         assert!(Instant::now() < deadline, "{what}: {}", l.log());
@@ -540,7 +540,9 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     // 人が選んだものは、間を空けずに起こす
     ok(&l.cli(&["ticket", "pick", &c]));
     until(&l, "起こさない", || !wakes().is_empty());
-    let first = Instant::now();
+    // 通知を出した時刻で比べる(見つけるのが遅れても、間が短く見えないように)
+    let at = || wakes()[0]["at_ms"].as_u64().unwrap();
+    let first = at();
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&e));
     hand_over();
     // リードが済ませて、先に済ませるものを待っていたチケットが渡せるようになったら、間を空けて起こす
@@ -548,7 +550,7 @@ fn ready_tickets_wake_the_desk_without_nagging() {
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&lead), &["ticket", "done", &a, "--why", "x"]));
     until(&l, "起こさない", || !wakes().is_empty());
-    assert!(first.elapsed() > Duration::from_millis(2500), "{:?}", first.elapsed());
+    assert!(at() >= first + 2500, "{first} {}", at());
     assert!(wakes()[0]["body"].as_str().unwrap().contains(&b));
     hand_over();
     // 窓口が自分で片付けて、取りやめで戻ったものでは起こさない。ほかが片付けて枠が空いたら起こす
@@ -1018,9 +1020,8 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
     fake_mac(&dir, 30.0);
     let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let imp = ok(&l.cli(&["start", "claude", "--role", "implement"])).trim().to_string();
-    let (desk_, imp_) = (Some(desk.as_str()), Some(imp.as_str()));
+    let imp_ = Some(imp.as_str());
     let add = |l: &Launcher, who, repo: &str, args: &[&str]| {
         ok(&l.cli_as(who, &[&["ticket", "add", "--cwd", repo], args].concat())).trim().to_string()
     };
@@ -1028,10 +1029,6 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let turn = |l: &Launcher, id: &str| {
         let c = ticket(l, id)["cloud"].clone();
         c.is_object() && c["ref"].is_null()
-    };
-    let wakes = |l: &Launcher| {
-        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
-        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
 
     // 付けられるのは人と窓口だけ。この Mac が要ると付けるのは、だれでも
@@ -1053,6 +1050,14 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     let kinds = [&b, &c, &d, &e].map(|t| kind(&l, t).unwrap());
     assert_eq!(kinds, ["full", "undecided", "private", "needs_mac"]);
 
+    // 書くのに時間がかかると、通知が途中で出て、残りは入らない。通知は、メインエージェントがいなければ、できるまで待つので、全部が
+    // 決まってから始めて、1通にまとめる
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let desk_ = Some(desk.as_str());
+    let wakes = |l: &Launcher| {
+        let all = unread(l, &desk).into_iter().filter(|n| n["wake"] == true);
+        all.map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
     // 知らせは、未依頼のものと、どこでできるかが決まっていないものを分ける
     until(&l, "起こさない", || wakes(&l).iter().any(|w| w.contains("クラウドに未依頼のチケットが 1 件")));
     let all = wakes(&l).join("\n");
@@ -1171,6 +1176,13 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     assert!(!ok(&l.cli(&["task", "show", &task])).contains("まだ始まっていない"));
 }
 
+/// `garenne since` の、`what` のある行の終わりに出た名前
+fn since_row(l: &Launcher, what: &str) -> String {
+    let shown = ok(&l.cli(&["since"]));
+    let line = shown.lines().find(|l| l.starts_with("- ") && l.contains(what));
+    line.unwrap_or_else(|| panic!("{what} が無い: {shown}")).rsplit('\t').next().unwrap().to_string()
+}
+
 #[test]
 fn the_mark_survives_a_restart_of_the_server() {
     let mut l = Launcher::new();
@@ -1192,15 +1204,18 @@ fn the_mark_survives_a_restart_of_the_server() {
     assert_eq!(dids(&all), ["ticket_written", "ticket_written", "asked", "asked", "noticed"], "{all:#}");
     // エージェントは、見られるが、印は動かせない
     let key = |v: &Value, i: usize| v["unread"][i]["key"].as_str().unwrap().to_string();
-    refused(l.cli_as(Some(&desk), &["since", "--read-to", &key(&all, 4)]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--read-to", &since_row(&l, "いつ")]), "人だけ");
+    refused(l.cli_as(Some(&desk), &["since", "--unread-from", &key(&all, 0)]), "人だけ");
     refused(l.cli_as(Some(&desk), &["since", "--read"]), "人だけ");
     assert_eq!(ok(&l.cli_as(Some(&desk), &["since", "--count"])).trim(), "5");
-    ok(&l.cli(&["since", "--read-to", &key(&all, 1)]));
-    ok(&l.cli(&["since", "--read", &key(&all, 3)]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "Alpha"), &since_row(&l, "Beta")]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "いつ")]));
     let left = since(&l);
     assert_eq!(dids(&left), ["asked", "noticed"]);
+    let old = since_row(&l, "どちら");
     l.crash_and_restart();
-    assert_eq!(since(&l), left);
+    assert_eq!(since(&l)["unread"], left["unread"]);
+    refused(l.cli(&["since", "--read", &old]), "出し直して");
     ok(&l.cli(&["since", "--unread-from", &key(&all, 3)]));
     assert_eq!(dids(&since(&l)), ["asked", "asked", "noticed"]);
 }
@@ -1216,11 +1231,6 @@ fn answering_a_question_marks_that_question_as_read() {
         let v: Value = serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap();
         let say = |e: &Value| (e["did"].as_str().unwrap().to_string(), e["title"].as_str().unwrap().to_string());
         v["unread"].as_array().unwrap().iter().map(say).collect()
-    };
-    let key = |title: &str, n: usize| -> String {
-        let v: Value = serde_json::from_str(&ok(&l.cli(&["since", "--json"]))).unwrap();
-        let mine = v["unread"].as_array().unwrap().iter().filter(|e| e["title"] == title).nth(n);
-        mine.unwrap()["key"].as_str().unwrap().to_string()
     };
     assert_eq!(left(), []);
     let ask = |q: &str| {
@@ -1240,11 +1250,22 @@ fn answering_a_question_marks_that_question_as_read() {
     ok(&l.cli_as(desk_, &["answer", &third, "1", "--human", "いいよ"]));
     let relayed = [("asked".into(), "だれ".into()), ("answered".into(), "だれ".into())];
     assert_eq!(left()[2..], relayed);
-    ok(&l.cli(&["since", "--read", &key("だれ", 0), &key("だれ", 1)]));
+    ok(&l.cli(&["since", "--read", &since_row(&l, "だれ")]));
     assert_eq!(left(), two);
     // エージェントが変えたことは、また読んでいないものになる
     ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 2"]));
     assert_eq!(left().last().unwrap(), &("ticket_edited".into(), "Alpha 2".into()));
+    // 人には、同じものを1行にまとめて出す。行の名前で、その行の全部を読んだとできる
+    ok(&l.cli_as(desk_, &["ticket", "edit", &a, "--title", "Alpha 3"]));
+    let shown = ok(&l.cli(&["since"]));
+    assert!(shown.contains("4 件(3 行にまとめた)") && shown.contains("書き直した → 書き直した"), "{shown}");
+    let place = |what: &str| shown.find(what).unwrap_or_else(|| panic!("{what} が無い: {shown}"));
+    assert!(
+        place("あなたの答えを待っている") < place("「いつ」") && place("「いつ」") < place("「Alpha 3」"),
+        "{shown}"
+    );
+    ok(&l.cli(&["since", "--read", &since_row(&l, "Alpha 3")]));
+    assert_eq!(left(), two);
     // 1回で、いまの所まで読んだことにできる
     ok(&l.cli(&["since", "--read"]));
     assert_eq!(left(), []);

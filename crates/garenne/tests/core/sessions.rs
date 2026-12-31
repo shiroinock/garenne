@@ -288,6 +288,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
     ok(&l.cli_as(Some("impl-x"), &["notify", "--to", &a, "--kind", "report", "続き"]));
 
     // 同じ会話を resume で立て直すと、同じ ID と役を引き継ぐ
+    ok(&l.cli(&["skill", "install"]));
     let v = adopt(&p1, Some("conv-1"));
     assert_eq!(
         (v["session"].as_str(), v["resumed"].as_bool(), v["role"].as_str()),
@@ -295,7 +296,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
     );
     // 引き継いだ役の手順も渡す
     let args: Vec<String> = serde_json::from_value(v["args"].clone()).unwrap();
-    assert!(["garenne-lead", "garenne-all"].iter().all(|s| args.iter().any(|a| a.ends_with(s))), "{args:?}");
+    assert!(args.iter().any(|a| a.contains("/presets/") && a.ends_with("/lead")), "{args:?}");
     assert_eq!(role(&a), "lead");
     let peek: Vec<serde_json::Value> =
         serde_json::from_str(&ok(&l.cli(&["inbox", "--peek", "--session", &a, "--json"]))).unwrap();

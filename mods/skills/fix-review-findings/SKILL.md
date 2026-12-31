@@ -1,6 +1,7 @@
 ---
 name: fix-review-findings
 description: レビューや CI の指摘を受けたあと、不具合を再現するテストを足してから直す。garenne review の結果が返ったとき、人やメインエージェントから修正を頼まれたときに使う。
+roles: [lead]
 ---
 # レビューの指摘をテストにして直す
 

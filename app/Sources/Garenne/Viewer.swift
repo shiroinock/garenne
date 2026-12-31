@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import os
 import Quartz
 import UniformTypeIdentifiers
@@ -673,20 +674,27 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // メニューに置くとターミナルの ⌘F などを奪うので、このペインが受け手のときだけ、ここで受ける
         guard event.type == .keyDown, hasFocus else { return super.performKeyEquivalent(with: event) }
-        let mods = event.modifierFlags.intersection([.command, .shift, .control, .option])
-        switch (mods, event.charactersIgnoringModifiers?.lowercased()) {
-        case (.command, "f"): display?.find(.showFindInterface)
-        case (.command, "g"): display?.find(.nextMatch)
-        case ([.command, .shift], "g"): display?.find(.previousMatch)
-        case (.command, "r"): refresh(force: true)
-        // 「+」は、US の配列では ⌘=(⇧ を押しても)、JIS では ⌘; に当たる。⌘0 と ⌘9 は、メニューが使っている
-        case (.command, "+"), (.command, "="), (.command, ";"), ([.command, .shift], "+"):
-            guard zoom(.zoomIn) else { return super.performKeyEquivalent(with: event) }
-        case (.command, "-"): guard zoom(.zoomOut) else { return super.performKeyEquivalent(with: event) }
-        case ([.command, .option], "0"): guard zoom(.actual) else { return super.performKeyEquivalent(with: event) }
-        case ([.command, .option], "9"): guard zoom(.fit) else { return super.performKeyEquivalent(with: event) }
-        default: return super.performKeyEquivalent(with: event)
+        let took = switch ViewerKey(chars: event.charactersIgnoringModifiers, modifiers: event.modifierFlags) {
+        case .find: find(.showFindInterface)
+        case .findNext: find(.nextMatch)
+        case .findPrevious: find(.previousMatch)
+        case .reload: reload()
+        case .zoomIn: zoom(.zoomIn)
+        case .zoomOut: zoom(.zoomOut)
+        case .actualSize: zoom(.actual)
+        case .fit: zoom(.fit)
+        case nil: false
         }
+        return took || super.performKeyEquivalent(with: event)
+    }
+
+    private func find(_ a: NSTextFinder.Action) -> Bool {
+        display?.find(a)
+        return true
+    }
+
+    private func reload() -> Bool {
+        refresh(force: true)
         return true
     }
 
@@ -711,17 +719,17 @@ final class ViewerView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate, 
     @objc private func showZoomMenu() {
         guard let d = display as? ZoomDisplay else { return }
         let menu = NSMenu()
-        func add(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags, on: Bool = false) {
-            let i = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
-            i.keyEquivalentModifierMask = mods
+        func add(_ title: String, _ action: Selector, _ key: ViewerKey, on: Bool = false) {
+            let i = menu.addItem(withTitle: title, action: action, keyEquivalent: String(key.key.key.character))
+            i.keyEquivalentModifierMask = key.key.modifiers.contains(.option) ? [.command, .option] : .command
             i.target = self
             i.state = on ? .on : .off
         }
-        add("全体", #selector(zoomFit), "9", [.command, .option], on: d.isFit)
-        add("等倍", #selector(zoomActual), "0", [.command, .option], on: abs(d.zoom - 1) < 0.005)
+        add("全体", #selector(zoomFit), .fit, on: d.isFit)
+        add("等倍", #selector(zoomActual), .actualSize, on: abs(d.zoom - 1) < 0.005)
         menu.addItem(.separator())
-        add("拡大", #selector(zoomIn), "+", .command)
-        add("縮小", #selector(zoomOut), "-", .command)
+        add("拡大", #selector(zoomIn), .zoomIn)
+        add("縮小", #selector(zoomOut), .zoomOut)
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: zoomButton.bounds.maxY + 4), in: zoomButton)
     }
 

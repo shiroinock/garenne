@@ -46,6 +46,12 @@ pub fn work(name: &str) -> String {
     }
 }
 
+/// 定義 `def` のワークフローの段 `step` の、人に見せる名前(定義を読めなければ、段の名前のまま)
+pub fn step_name(def: &str, step: &str) -> String {
+    let wf = crate::workflow::parse(def).ok();
+    wf.and_then(|w| w.steps.iter().find(|s| s.id == step).map(name)).unwrap_or_else(|| step.into())
+}
+
 /// 段の、人に見せる名前
 fn name(s: &Step) -> String {
     let own = |d: &str| s.label.clone().unwrap_or_else(|| d.into());

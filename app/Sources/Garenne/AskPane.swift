@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import GarenneLogic
 import SwiftUI
 
 // 質問のペイン:答えるモードから、質問をペインやワークスペースに移したもの。書きかけは質問の ID ごとにモデルが持つので、そのまま続きを
@@ -153,7 +154,7 @@ final class AskPaneView: NSHostingView<AnyView> {
 
     override func keyDown(with e: NSEvent) {
         // 重ねた画面の後ろで見えないあいだは、答えない
-        guard !SwitcherState.takesKeys, e.modifierFlags.intersection([.command, .control, .option]).isEmpty, let a = current,
+        guard !SwitcherState.takesKeys, AskKey(chars: e.charactersIgnoringModifiers, modifiers: e.modifierFlags) == .choose, let a = current,
               let n = e.charactersIgnoringModifiers.flatMap(Int.init), a.choices.indices.contains(n - 1) else { return super.keyDown(with: e) }
         var d = SessionsModel.shared.drafts[a.id] ?? AskDraft()
         guard !d.sending else { return }
@@ -169,7 +170,7 @@ final class AskPaneView: NSHostingView<AnyView> {
     }
 
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
-        guard e.modifierFlags.intersection([.command, .control, .option, .shift]) == .command, e.charactersIgnoringModifiers == "\r",
+        guard AskKey(chars: e.charactersIgnoringModifiers, modifiers: e.modifierFlags) == .send,
               let r = responder, !SwitcherState.takesKeys else { return super.performKeyEquivalent(with: e) }
         // 変換の途中の文は、まだ書きかけに入っていない。すぐ送るので、欠けたまま送らないように、変換を終えるのを待つ
         if (r as? NSTextView)?.hasMarkedText() == true { return false }

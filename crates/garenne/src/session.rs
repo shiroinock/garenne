@@ -593,8 +593,8 @@ pub struct Launch<'a> {
     pub exe: &'a Path,
     /// Claude Code の mod のフォルダ
     pub claude_mod: Option<&'a Path>,
-    /// 場面ごとの手順([`crate::skills`])を選ぶ役
-    pub role: Option<Role>,
+    /// 場面ごとの手順を渡す引数([`crate::skills::hand`])
+    pub skills: &'a [String],
     /// 状態を送る先(持ち手のソケット)と印。Codex には、シェルの環境を絞られても届くよう、引数でも渡す
     pub status: Option<(&'a str, &'a str)>,
     /// 読むだけの道具で立てる(レビューの役。Claude Code だけ)
@@ -606,9 +606,7 @@ pub fn argv(l: &Launch) -> Result<Vec<String>> {
     let adapter = Adapter::of(l.agent);
     let mut v = adapter.command.clone();
     v.extend(agent_args(l.agent, l.id, l.exe, l.claude_mod, l.status)?);
-    if l.agent == Agent::Claude {
-        v.extend(crate::skills::claude_args(l.exe, l.role));
-    }
+    v.extend(l.skills.iter().cloned());
     match l.agent {
         Agent::Claude if l.read_only => v.extend(read_only_args()),
         Agent::Claude => v.extend(l.rules.into_iter().flat_map(|r| ["--append-system-prompt".into(), r.into()])),
@@ -961,7 +959,7 @@ mod tests {
             rules: None,
             exe,
             claude_mod: Some(m),
-            role: None,
+            skills: &[],
             status: Some(("/s.sock", "tok")),
             read_only: false,
         }

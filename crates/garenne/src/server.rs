@@ -41,6 +41,7 @@ mod reverts;
 mod roles;
 mod room;
 mod routines;
+mod runs;
 mod scope;
 mod screen_conn;
 mod sessions;
@@ -121,8 +122,8 @@ struct Core {
     tasks: Mutex<crate::task::Tasks>,
     /// エージェントが人に聞いたことの記録
     questions: Mutex<crate::question::Questions>,
-    /// 人が読んだ印のファイルを、1つずつ読み書きする鍵
-    reading: Arc<Mutex<()>>,
+    /// 人に見せた、読んでいない出来事の一覧。人が読んだ印のファイルを、1つずつ読み書きする鍵も兼ねる
+    reading: Arc<Mutex<crate::since::Shown>>,
     /// 重い処理の列
     heavy_queue: Mutex<crate::queue::Queue>,
     /// 実行先に聞いたこと
@@ -416,6 +417,9 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     if let Some(every) = reverts::interval() {
         tokio::spawn(reverts::watch(core.clone(), every));
     }
+    if let Some(every) = runs::interval() {
+        tokio::spawn(runs::watch(core.clone(), every));
+    }
     if let Some(every) = crate::windows::poll_interval() {
         tokio::spawn(windows::watch_windows(core.clone(), every));
     }
@@ -706,9 +710,9 @@ async fn handle_op(
             let res = question_op(&core, req.op, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
         }
-        Op::Since { act } => {
+        Op::Since { act, task } => {
             let from = req.from.clone();
-            let res = since_op(&core, act, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
+            let res = since_op(&core, act, task, from).await.unwrap_or_else(|e| Response::err(format!("{e:#}")));
             return reply(&mut wr, res).await;
         }
         Op::Ticket { act } => {
