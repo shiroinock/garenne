@@ -72,6 +72,30 @@ fn each_role_loads_exactly_its_own_skills() {
     }
 }
 
+/// サーバーにつながらず、立てることもできなくても、立てたときの印のロールの手順は渡す
+#[test]
+fn codex_gets_its_skills_even_without_the_server() {
+    let l = Launcher::new();
+    // フォルダでないものの下なので、ソケットを作れない
+    let file = l.core.dir.join("not-a-folder");
+    std::fs::write(&file, "").unwrap();
+    let mut c = garenne();
+    c.args(["codex", "session-start"])
+        .env("GARENNE_CORE_SOCK", file.join("core.sock"))
+        .env("GARENNE_DATA_DIR", file.join("data"))
+        .env("GARENNE_SESSION_ID", "codex-aaaaaa")
+        .env("GARENNE_SKILL_ROLE", "lead")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut c = c.spawn().unwrap();
+    std::io::Write::write_all(&mut c.stdin.take().unwrap(), br#"{"session_id":"t-1","source":"startup"}"#).unwrap();
+    let o = c.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    // 届け出られなかったことは、失敗として伝える
+    assert!(out.contains("ask-human-to-choose") && !o.status.success(), "{o:?}");
+}
+
 #[test]
 fn the_first_five_skills_exist_for_their_roles() {
     let of = |set: &str| read(&mods().join(format!("garenne-{set}")));

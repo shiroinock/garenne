@@ -2236,12 +2236,19 @@ async fn codex_session_start(sock: &std::path::Path, data: &std::path::Path) -> 
     std::io::stdin().take(1 << 20).read_to_string(&mut raw)?;
     let input: serde_json::Value = serde_json::from_str(&raw).context("hook の入力が読めない")?;
     let thread = input.get("session_id").and_then(|v| v.as_str()).context("hook の入力に session_id が無い")?;
-    client::ensure_server(sock, data).await?;
-    let registered = client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await;
+    let registered = async {
+        client::ensure_server(sock, data).await?;
+        client::request(sock, Op::RegisterCodex { thread: thread.to_string() }).await
+    }
+    .await;
     // 続きから始めた会話の役は、本体が知っている。立てたばかりで、まだ役が付いていなければ、立てたときの印を見る。
     // 本体とつながらなくても、手順は渡す
-    let known = tokio::time::timeout(std::time::Duration::from_secs(3), client::request(sock, Op::AskRules)).await;
-    let known = known.ok().and_then(|r| r.ok()).and_then(|(r, _)| r.role);
+    let known = async {
+        registered.as_ref().ok()?;
+        let ask = client::request(sock, Op::AskRules);
+        tokio::time::timeout(std::time::Duration::from_secs(3), ask).await.ok()?.ok()?.0.role
+    }
+    .await;
     let told = || {
         <garenne::session::Role as clap::ValueEnum>::from_str(&std::env::var(garenne::skills::ROLE_ENV).ok()?, false)
             .ok()
