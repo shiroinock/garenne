@@ -470,6 +470,9 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
         old = block_signals();
         let got = rt.block_on(within(ADOPT_WAIT, async {
             let (res, _) = crate::client::request_as(sock, Some(id.clone()), Op::Relaunch).await?;
+            if let Some(h) = &res.hint {
+                eprintln!("garenne: {}", crate::visible(h));
+            }
             res.args.context("本体の答えに引数が無い")
         }));
         if let Some(sig) = pending_signal() {
@@ -547,6 +550,9 @@ async fn adopt(
     {
         let role = res.role.map(|r| format!("、役 {}", r.name())).unwrap_or_default();
         eprintln!("garenne: 前の {id} を引き継いだ{role}");
+    }
+    if let Some(h) = &res.hint {
+        eprintln!("garenne: {}", crate::visible(h));
     }
     match (res.session, res.args) {
         (Some(id), Some(a)) => Ok((id, a)),
