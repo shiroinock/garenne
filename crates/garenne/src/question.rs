@@ -96,10 +96,7 @@ impl Question {
             }
             None => {
                 let short = self.review.as_ref().map(Request::text).or(self.background.clone());
-                let each = self.choices.iter().filter_map(|c| Some(format!("- {}:{}", c.label, c.effect.as_ref()?)));
-                let each: Vec<String> = each.collect();
-                let each = (!each.is_empty()).then(|| format!("効果:\n{}", each.join("\n")));
-                let full = join(vec![short.clone(), each]);
+                let full = join(vec![short.clone(), crate::ask::effects(&self.choices)]);
                 (self.choices.clone(), self.detail.clone(), short, Some(full))
             }
         };

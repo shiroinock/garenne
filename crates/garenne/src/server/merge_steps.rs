@@ -139,9 +139,9 @@ pub(super) fn notes(t: &TaskRec, head: &str, seen: &github::Seen, told: &[String
     let mut out = String::new();
     for (head, items) in [
         ("ふつうのマージと違うところ", permit::unusual(&facts)),
-        ("見送った重い指摘", rejected.collect()),
+        ("対応しないと決めた重い指摘", rejected.collect()),
         ("レビューが、人に聞いたほうがよいとしたところ", raised),
-        ("この仕事で、前に答えたこと", told.to_vec()),
+        (crate::ask_words::TOLD, told.to_vec()),
     ] {
         if !items.is_empty() {
             out.push_str(&format!("\n\n{head}:\n- {}", items.join("\n- ")));

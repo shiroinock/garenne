@@ -1,8 +1,9 @@
 //! 本体が人に聞くことの文。いきなり読んでも、何の作業が・どうなって・何を決めるのかが分かるようにする。
 //!
 //! 題と選択肢には、ワークフローと段の名前・commit・コマンドを出さない(定義の `label` は、人に見せる名前なので使う)。
-//! 本文は、止まったわけ・確かめられたこと・確かめられなかったことの順にし、コマンドとファイルの名前は、終わりの「詳しく」に
-//! まとめる。記録には手を入れず、見せるときに組み立てる。
+//! 本文は、止まったわけ・確かめられたこと・確かめられなかったことの順にし、コマンドとファイルの名前は、終わりの「くわしく」に
+//! まとめる(画面では、開いて読む)。成功していないもの・いつもと違うところは、「くわしく」に入れない(タスクリードの文だけを読んで、知らずに
+//! 許さないように)。記録には手を入れず、見せるときに組み立てる。
 
 use crate::flow::{Consent, Flow, FlowStatus, NOT_CLEAN, RunResult, StepRun};
 use crate::task::TaskRec;
@@ -17,6 +18,8 @@ pub struct Words {
     pub question: String,
     /// 止まったわけから、確かめられなかったことまで
     pub body: String,
+    /// 何が起きたかの1文(リードが文を書いたとき、`body` の代わりに出す)
+    pub fact: String,
     /// コマンドとファイルの名前(無ければ空)
     pub detail: String,
     pub retry: String,
@@ -57,16 +60,50 @@ fn name(s: &Step) -> String {
     let own = |d: &str| s.label.clone().unwrap_or_else(|| d.into());
     match &s.kind {
         StepKind::Agent { .. } => own("実装"),
-        StepKind::Verify { .. } => own("実機チェック"),
+        StepKind::Verify { .. } => own("動作確認"),
         StepKind::Review { .. } => own("レビュー"),
         StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => own("自動の検査"),
         StepKind::Script { script: Script::Builtin(Builtin::OpenPr), .. } => "PR を出すところ".into(),
         StepKind::Script { script: Script::Builtin(Builtin::Merge), .. } => "マージ".into(),
         StepKind::Script { script: Script::Builtin(Builtin::Nits), .. } => "小さい指摘の書き込み".into(),
-        StepKind::Script { script: Script::Builtin(Builtin::DraftCi), .. } => "下書きの PR の CI".into(),
-        StepKind::Script { script: Script::Builtin(Builtin::Ready), .. } => "PR の下書きを外すところ".into(),
+        StepKind::Script { script: Script::Builtin(Builtin::DraftCi), .. } => "ドラフトの PR の CI".into(),
+        StepKind::Script { script: Script::Builtin(Builtin::Ready), .. } => "PR のドラフトを外すところ".into(),
         StepKind::Gate { .. } => "マージ前の最後の確認".into(),
         StepKind::Approval { .. } => own("人の承認"),
+    }
+}
+
+/// やり直すと、だれが何をするか
+fn redo(s: Option<&Step>) -> String {
+    let what = match s.map(|s| (&s.kind, name(s))) {
+        Some((StepKind::Agent { .. }, _)) => "エージェントに作業を続けさせる".into(),
+        Some((StepKind::Verify { .. }, _)) => "エージェントに動かして確かめさせる".into(),
+        Some((StepKind::Review { .. }, _)) => "エージェントにコードを見直させる".into(),
+        Some((StepKind::Script { .. }, n)) => format!("{n}を実行する"),
+        Some((_, n)) => format!("{n}をする"),
+        None => "試す".into(),
+    };
+    format!("もう一度、{what}")
+}
+
+/// 済んだことにして進めると、何を残したまま、次に何が始まるか。`how` は「〜まま」「〜ずに」、`effect` は使う人に起きること
+fn go_on(steps: &[Step], at: &str, how: &str, effect: &str) -> String {
+    // PR の下書きを外す・関門などは、読む人には何のことか分からないので飛ばし、次に人に関わることを言う
+    let next = steps.iter().skip_while(|s| s.id != at).skip(1).find_map(|s| match &s.kind {
+        StepKind::Agent { .. } => Some("次の作業に進む".into()),
+        StepKind::Verify { .. } => Some("動かして確かめるところに進む".into()),
+        StepKind::Review { .. } => Some("コードの見直しに進む".into()),
+        StepKind::Approval { .. } => Some("人の承認を待つところに進む".into()),
+        StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. } => {
+            Some(format!("{}に進む", name(s)))
+        }
+        StepKind::Script { script: Script::Builtin(Builtin::Merge), .. } => Some("マージに向けて進める".into()),
+        StepKind::Script { .. } | StepKind::Gate { .. } => None,
+    });
+    let next = next.unwrap_or_else(|| "ここで終わりにする".into());
+    match effect.is_empty() {
+        true => format!("{how}、{next}"),
+        false => format!("{how}、{next}。その結果:{effect}"),
     }
 }
 
@@ -213,7 +250,7 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
     let step = steps.iter().find(|s| s.id == f.at);
     let what = step.map_or("作業".into(), name);
-    let again = format!("もう一度、{what}をする");
+    let go_on = |how: &str, effect: &str| go_on(&steps, &f.at, how, effect);
     let said = plain(f, &what, reason);
     // 今聞いているわけになった回(前の回の結果を、今のわけと取り違えないように、聞いた時刻で見分ける)
     let last = f.runs.last().filter(|r| r.step == f.at);
@@ -241,34 +278,38 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
     };
     let effect = |checks: &[Check], or: &str| match lost {
         0 => effect(checks, or),
-        n => format!("{}。結果の無い手順 {n} つも省く", effect(checks, or)),
+        n => [effect(checks, or), format!("結果の無い手順 {n} つも、確かめないまま")]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("。"),
     };
-    let (mut body, mut retry, mut proceed) = (said.clone(), again.clone(), "このまま進める".to_string());
+    let (mut body, mut retry, mut proceed) = (said.clone(), redo(step), go_on("止まったわけはそのまま", ""));
     let went = match step.map(|s| &s.kind) {
         _ if reason.starts_with(NOT_CLEAN) => {
             body = reason[NOT_CLEAN.len()..].trim().into();
             retry = "片付いたので、続きから進める".into();
-            proceed = format!("このまま進める({what}は省く)");
+            proceed = go_on(&format!("{what}をしないまま"), "");
             "作業フォルダが片付いていないため、先へ進めません。片付けて続けますか?".into()
         }
         Some(StepKind::Verify { .. }) if limit => {
             listed = checked(checks);
-            proceed = format!("このまま進める({})", effect(checks, "問題は残したまま"));
-            format!("{what}に{failed}回通りませんでした。このまま進めますか?")
+            proceed = go_on("うまくいかなかったことは直さないまま", &effect(checks, ""));
+            format!("{what}に{failed}回失敗しました。このまま進めますか?")
         }
         Some(StepKind::Verify { .. }) if run.is_some() => {
             let left = checks.iter().filter(|c| c.result == Outcome::Unverified).count();
             let all = checks.iter().filter(|c| c.result != Outcome::Noticed).count();
             if left > 0 && !checks.iter().any(|c| c.result == Outcome::Failed) {
                 listed = checked(checks);
-                proceed = format!("このまま進める({})", effect(checks, "確かめられなかった分は省く"));
+                proceed = go_on("確かめられなかったことはそのまま", &effect(checks, ""));
                 match (all, left) {
                     (1, _) => format!("{what}の1件を確かめられませんでした。このまま進めますか?"),
                     (a, l) if a == l => format!("{what}の{all}件を、どれも確かめられませんでした。このまま進めますか?"),
                     _ => format!("{what}の{all}件のうち{left}件を確かめられませんでした。このまま進めますか?"),
                 }
             } else {
-                proceed = format!("このまま進める({what}は省く)");
+                proceed = go_on("動かして確かめないまま", "");
                 format!("{what}の結果を受け取れませんでした。もう一度しますか?")
             }
         }
@@ -280,7 +321,7 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
             let done = f.rounds.get(&f.at).copied().unwrap_or(1).max(1);
             if left.is_empty() {
                 body = format!("{what}を、決めた回数({done}回)までした。そのあとに変えたところは、まだ見ていない");
-                proceed = "このまま進める(変えたところは見ない)".into();
+                proceed = go_on("そのあとに変えたところは見ないまま", "");
                 format!("{what}を{done}回したあとに、また変更がありました。見ないまま進めますか?")
             } else {
                 body = format!("{what}を{done}回しても、直すべき指摘が残った");
@@ -289,7 +330,7 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
                     format!("- {}{}:{}\n", i.file, i.line.map(|l| format!(":{l}")).unwrap_or_default(), i.summary)
                 };
                 detail = left.iter().map(at).collect::<String>() + &last.map(|r| look(&t.id, r)).unwrap_or_default();
-                proceed = "このまま進める(残った指摘は直さない)".into();
+                proceed = go_on("残った指摘は直さないまま", "");
                 format!("{what}を{done}回しても、直すべき指摘が{}件残りました。このまま進めますか?", left.len())
             }
         }
@@ -297,9 +338,9 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
             format!("{what}の結果を受け取れませんでした。もう一度しますか?")
         }
         Some(StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }) if limit => {
-            body = why(run).map_or(format!("{what}に通らなかった"), |w| format!("{what}に通らなかった({w})"));
-            proceed = format!("このまま進める({what}は通っていないまま)");
-            format!("{what}に{failed}回通りませんでした。このまま進めますか?")
+            body = why(run).map_or(format!("{what}に失敗した"), |w| format!("{what}に失敗した({w})"));
+            proceed = go_on(&format!("{what}に失敗したまま"), "");
+            format!("{what}に{failed}回失敗しました。このまま進めますか?")
         }
         Some(StepKind::Script { script: Script::Run(_) | Script::Builtin(Builtin::Checks), .. }) if run.is_some() => {
             match run.and_then(|r| r.result) {
@@ -317,30 +358,48 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
         }
         Some(StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }) if limit => {
             body = why(run).unwrap_or(body);
-            retry = "もう一度、確かめる".into();
-            proceed = "このまま進める(マージはしない)".into();
-            format!("マージする直前の確認を{failed}回通りませんでした。もう一度確かめますか?")
+            retry = "もう一度、マージしてよい状態かを確かめる".into();
+            proceed = go_on("マージしないまま", "");
+            format!("マージする直前の確認に{failed}回失敗しました。もう一度確かめますか?")
         }
         Some(StepKind::Script { script: Script::Builtin(Builtin::Merge), .. }) if run.is_some() => {
-            retry = "もう一度、確かめる".into();
+            retry = "もう一度、マージしてよい状態かを確かめる".into();
             "マージしてよいかを確かめられませんでした。もう一度確かめますか?".into()
+        }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::DraftCi | Builtin::Ready), .. }) if limit => {
+            // 落ちた検査の名前は、記録にだけある
+            body = why(run).unwrap_or(body);
+            retry = "もう一度、GitHub の CI の結果を確かめる".into();
+            proceed = go_on("GitHub の CI に失敗したまま", "");
+            format!("GitHub の CI に{failed}回失敗しました。このまま進めますか?")
+        }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::DraftCi), .. }) if run.is_some() => {
+            retry = "もう一度、GitHub の CI の結果を確かめる".into();
+            proceed = go_on("GitHub の CI が成功したかを確かめないまま", "");
+            "GitHub の CI が成功したかを確かめられませんでした。もう一度確かめますか?".into()
+        }
+        Some(StepKind::Script { script: Script::Builtin(Builtin::Ready), .. }) if run.is_some() => {
+            retry = "もう一度、PR のドラフトを外す".into();
+            "PR のドラフトを外せませんでした。もう一度外しますか?".into()
         }
         Some(StepKind::Gate { .. }) if run.is_some() => {
             body = why(run).unwrap_or(body);
-            retry = "もう一度、確かめる".into();
-            "マージ前の最後の確認を通りませんでした。もう一度確かめますか?".into()
+            retry = "もう一度、マージしてよい状態かを確かめる".into();
+            "マージ前の最後の確認に失敗しました。もう一度確かめますか?".into()
         }
         kind => {
             // まだ動かしていなくても、進めれば済んだことになる
             if matches!(kind, Some(StepKind::Verify { .. })) {
-                proceed = format!("このまま進める({what}は省く)");
+                proceed = go_on("動かして確かめないまま", "");
             }
-            retry = "もう一度試す".into();
             "作業が途中で止まり、先へ進めません。もう一度試しますか?".to_string()
         }
     };
+    // 「〜でした。このまま進めますか?」の、起きたことのほう
+    let fact = went.trim_end_matches(|c| c != '。').to_string();
     Words {
         question: format!("{}の変更で、{went}", work(&t.work_name(f))),
+        fact,
         // 何が落ちたかを1件ずつ出すなら、わけはそれで分かる
         body: match listed.is_empty() {
             true => format!("止まったわけ:{body}"),
@@ -352,16 +411,46 @@ pub fn stopped(t: &TaskRec, f: &Flow, reason: &str, limit: bool, show: Show) -> 
     }
 }
 
-/// 人に許してもらうことの、題と、許すときの選択肢と、本文の頭
-pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'static str, String) {
+/// 人に許してもらうことの文
+pub struct Allowing {
+    pub question: String,
+    /// 許すときの選択肢
+    pub allow: &'static str,
+    /// 許す前に見ること(リードが文を書いても、いつも出す)
+    pub body: String,
+    /// 通ったものなど、開いて読むもの
+    pub detail: String,
+}
+
+/// 前に答えたことの見出し。いま決めることではないので、「くわしく」に入れる
+pub const TOLD: &str = "この仕事で、前に答えたこと";
+
+pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> Allowing {
     let w = work(&t.work_name(f));
     let on = match &f.status {
         FlowStatus::Asking { on: Some(on), .. } => on.as_str(),
         _ => "",
     };
     let said = reason.replace("関門を通った: ", "PR: ").replace("方針が人の承認を求めるファイル", "承認が要るファイル");
-    let passed = |s: String| [passed(f), s].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-    match c {
+    let mut detail = String::new();
+    let mut passed = |s: String| {
+        let (ok, open) = sorted(f);
+        let (s, told) = match s.split_once(&format!("\n\n{TOLD}:")) {
+            Some((s, told)) => (s.to_string(), format!("{TOLD}:{told}")),
+            None => (s, String::new()),
+        };
+        // 1行目が PR の場所だけなら、そこは開いて読む
+        let (pr, s) = match s.split_once('\n').unwrap_or((&s, "")) {
+            (pr, rest) if pr.starts_with("PR: ") => (pr.to_string(), rest.trim_start().to_string()),
+            _ => (String::new(), s.clone()),
+        };
+        detail = joined([ok, pr, told]);
+        match joined([open, s]) {
+            s if s.is_empty() => "成功していないもの・いつもと違うところは、記録にはありません。".into(),
+            s => s,
+        }
+    };
+    let (question, allow, body) = match c {
         Consent::Push => (
             format!("{w}の変更を、ほかの人のリポジトリ({on})に送って、PR を出してよいですか?"),
             "PR を出す(このリポジトリだけ)",
@@ -384,7 +473,13 @@ pub fn consent(t: &TaskRec, f: &Flow, c: Consent, reason: &str) -> (String, &'st
         Consent::Policy => {
             (format!("{w}の変更は、人の承認が要るファイルを変えています。承認しますか?"), "承認する", passed(said))
         }
-    }
+    };
+    Allowing { question, allow, body, detail }
+}
+
+/// 空でないものを、行を空けてつなぐ
+pub fn joined<const N: usize>(parts: [String; N]) -> String {
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// 人が飛ばすと決めた段で、何を確かめていないか(分からなければ、段の名前)
@@ -442,8 +537,8 @@ fn seen_before(f: &Flow, s: &Step) -> Option<String> {
     ))
 }
 
-/// マージの前に、通ったものと、通っていないのに進めたもの
-fn passed(f: &Flow) -> String {
+/// マージの前に、通ったものと、通っていないのに進めたもの(前の中身だけを見たものも)
+fn sorted(f: &Flow) -> (String, String) {
     let steps = crate::workflow::parse(&f.def).map(|w| w.steps).unwrap_or_default();
     let (mut ok, mut not, mut before) = (Vec::new(), Vec::new(), Vec::new());
     let now = f.runs.last().map_or("", |r| r.head.as_str());
@@ -487,29 +582,38 @@ fn passed(f: &Flow) -> String {
                 RunResult::Passed if !r.on_ci.is_empty() => match on_ci {
                     true => ok.push(format!("{}(GitHub でも見た)", name(s))),
                     false => {
-                        ok.push(format!("{}(手元の分)", name(s)));
+                        ok.push(format!("{}(この Mac の分)", name(s)));
                         not.push(format!("{}(GitHub で見る分。まだ結果を見ていない)", name(s)));
                     }
                 },
                 RunResult::Passed => ok.push(name(s)),
                 RunResult::Waived => not.extend(waived(f, s, &r.head)),
                 RunResult::Skipped => {
-                    not.push(format!("{}({})", name(s), r.note.as_deref().unwrap_or("流さずに通した")))
+                    not.push(format!("{}({})", name(s), r.note.as_deref().unwrap_or("実行せずに進めた")))
                 }
                 _ => {}
             },
             _ => {}
         }
     }
-    let ok = if ok.is_empty() { String::new() } else { format!("通ったもの:{}", ok.join("・")) };
-    let not = list("通っていないもの", not.into_iter());
+    let ok = if ok.is_empty() { String::new() } else { format!("成功したもの:{}", ok.join("・")) };
+    let not = list("成功していないもの", not.into_iter());
     let before = list("前の中身だけを見たもの", before.into_iter());
-    format!("{ok}{not}{before}").trim().to_string()
+    (ok, format!("{not}{before}").trim().to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2つ目の案を選ぶと起きること
+    fn effect(a: &crate::ask::Ask) -> &str {
+        a.choices[1].effect.as_deref().unwrap()
+    }
+
+    fn passed(f: &Flow) -> String {
+        joined(sorted(f).into())
+    }
 
     #[test]
     fn a_long_title_is_cut() {
@@ -574,6 +678,16 @@ mod tests {
         t.asks_with(&|e| e.name.ends_with(".png").then(|| format!("/data/{}", e.name))).remove(0)
     }
 
+    /// GitHub の CI に上限まで落ちたら、落ちた検査の名前まで出す
+    #[test]
+    fn a_failed_draft_ci_is_named() {
+        let runs =
+            serde_json::json!([{"step": "draft-ci", "result": "failed", "note": "CI が落ちた: nix(x86_64-linux)"}]);
+        let ask = asked("draft-ci", serde_json::json!({"limit": true}), runs);
+        let body = ask.background.unwrap_or_default();
+        assert!(body.contains("nix(x86_64-linux)"), "{body}");
+    }
+
     /// どの場面でも、題と選択肢だけで何を決めるのかが分かる(`--nocapture` で全部の文を見られる)
     #[test]
     fn every_question_says_what_happened_and_what_to_decide() {
@@ -609,39 +723,60 @@ mod tests {
         let one = |step: &str, result: &str| json!([{"step": step, "result": result, "note": "わけの詳しい文"}]);
         let scenes = [
             (
-                "実機チェックで、確かめられないものがあった",
+                "動作確認で、確かめられないものがあった",
                 "verify",
                 none.clone(),
                 json!([{"step": "verify", "result": "void", "verify": mixed}]),
                 "3件のうち1件を確かめられませんでした",
             ),
             (
-                "実機チェックの1件だけを、確かめられなかった",
+                "動作確認の1件だけを、確かめられなかった",
                 "verify",
                 none.clone(),
                 json!([{"step": "verify", "result": "void", "verify": verify(vec![look])}]),
                 "1件を確かめられませんでした",
             ),
             (
-                "実機チェックの結果を受け取れなかった",
+                "動作確認の結果を受け取れなかった",
                 "verify",
                 json!({"reason": "段 verify の答えを使えない: 時間切れ"}),
                 one("verify", "void"),
                 "結果を受け取れませんでした",
             ),
             (
-                "実機チェックに上限まで落ちた",
+                "動作確認に上限まで落ちた",
                 "verify",
                 limit.clone(),
                 json!([{"step": "verify", "result": "failed", "verify": verify(vec![open, bad])}]),
-                "実機チェックに3回通りませんでした",
+                "動作確認に3回失敗しました",
             ),
             (
                 "テストに上限まで落ちた",
                 "checks",
                 limit.clone(),
                 json!([{"step": "checks", "result": "failed", "exit": 1, "output": "b", "checks": ["cargo fmt", "cargo build"], "note": "2つの検査のうち、2つ目が落ちた(終了コード 1)"}]),
-                "テストに3回通りませんでした",
+                "テストに3回失敗しました",
+            ),
+            (
+                "GitHub の CI に上限まで落ちた",
+                "draft-ci",
+                limit.clone(),
+                one("draft-ci", "failed"),
+                "GitHub の CI に3回失敗しました",
+            ),
+            (
+                "GitHub の CI の結果を確かめられなかった",
+                "draft-ci",
+                json!({"reason": "段 draft-ci を通れない: 検査が、PR に無い"}),
+                one("draft-ci", "void"),
+                "成功したかを確かめられませんでした",
+            ),
+            (
+                "PR のドラフトを外せなかった",
+                "ready",
+                json!({"reason": "段 ready で、PR の下書きを外せなかった: 許可が無い"}),
+                one("ready", "void"),
+                "ドラフトを外せませんでした",
             ),
             (
                 "テストを始められなかった",
@@ -692,13 +827,7 @@ mod tests {
                 one("open-pr", "void"),
                 "PR を出せませんでした",
             ),
-            (
-                "マージ前の最後の確認で止まった",
-                "gate",
-                none.clone(),
-                one("gate", "void"),
-                "最後の確認を通りませんでした",
-            ),
+            ("マージ前の最後の確認で止まった", "gate", none.clone(), one("gate", "void"), "最後の確認に失敗しました"),
             ("マージの前(人が決める)", "merge", ask("merge", "c0ffee", url), passed.clone(), "マージしてよいですか"),
             (
                 "マージされたかを確かめられない",
@@ -741,19 +870,28 @@ mod tests {
         for (scene, at, status, runs, want) in scenes {
             let a = asked(at, status, runs);
             let labels: Vec<&str> = a.choices.iter().map(|c| c.label.as_str()).collect();
-            let body = a.background.unwrap();
+            let body = a.background.clone().unwrap();
             println!("## {scene}\n題:{}\n選択肢:{}\n本文:\n{body}\n", a.question, labels.join(" / "));
             assert!(a.question.contains(want) && a.question.starts_with("「看板の本番」"), "{scene}: {}", a.question);
-            if scene == "実機チェックに上限まで落ちた" {
+            if scene == "動作確認に上限まで落ちた" {
                 let want = "- してみたこと:カードを1つ下へ引っ張って離した\n  なるはず:1つ下に入るはず\n  実際:元の場所に戻ってしまった\n  /data/after.png";
                 assert!(body.contains(want) && body.contains("ほかの 1 件は大丈夫"), "{body}");
-                assert_eq!(labels[1], "このまま進める(並べ替えはできないまま出る)");
+                assert_eq!(
+                    a.choices[1].effect.as_deref(),
+                    Some(
+                        "うまくいかなかったことは直さないまま、マージに向けて進める。その結果:並べ替えはできないまま出る"
+                    )
+                );
             }
             if scene.starts_with("マージの前") {
-                assert!(body.contains("- カードを引っ張っているときの見た目を見ようとした:確かめていない"), "{body}");
+                // 開かなくても見えるところに出す
+                assert!(
+                    a.brief.unwrap().contains("- カードを引っ張っているときの見た目を見ようとした:確かめていない"),
+                    "{body}"
+                );
             }
             let seen = format!("{}{}", a.question, labels.concat());
-            let (main, _) = body.split_once("詳しく:").unwrap_or((&body, ""));
+            let (main, _) = body.split_once("くわしく:").unwrap_or((&body, ""));
             for word in ["change", "段", "verify", "checks", "gate", "review", "関門", "commit", "worktree", "garenne "]
             {
                 assert!(!seen.contains(word) && !main.contains(word), "{scene}: 「{word}」が出ている\n{seen}\n{main}");
@@ -774,31 +912,36 @@ mod tests {
             {"agent": "claude", "tier": "light", "procedures": ["a.md", "b.md"], "checks": checks}}])
         };
         let a = asked("verify", json!({}), verify(vec![check(1, "passed", None), check(1, "unverified", None)]));
-        assert!(a.background.unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
-        assert!(a.choices[1].label.contains("結果の無い手順 1 つも省く"), "{}", a.choices[1].label);
+        assert!(a.background.as_ref().unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
+        assert!(effect(&a).contains("結果の無い手順 1 つも、確かめないまま"), "{}", effect(&a));
         let a = asked("verify", json!({}), verify(vec![check(1, "unverified", None), check(2, "noticed", None)]));
-        assert!(a.background.unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
+        assert!(a.background.as_ref().unwrap().contains("返ってこなかった手順が、ほかに 1 つ"));
         let a = asked("verify", json!({}), json!([]));
-        assert!(a.choices[1].label.ends_with("は省く)"), "{}", a.choices[1].label);
+        assert!(effect(&a).starts_with("動かして確かめないまま、マージに向けて"), "{}", effect(&a));
         // マージの前にも、分からないままの手順を出す
         let mut runs = verify(vec![check(1, "unverified", None)]).as_array().unwrap().clone();
         runs.push(json!({"step": "verify", "result": "waived"}));
         runs.push(json!({"step": "merge", "result": "void"}));
         let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
-        assert!(a.background.unwrap().contains("手順 1 つ:結果が返ってこなかった"));
+        assert!(a.background.as_ref().unwrap().contains("手順 1 つ:結果が返ってこなかった"));
         let mut runs = verify(vec![check(1, "passed", None), check(2, "unverified", None)]).as_array().unwrap().clone();
         runs[0]["verify"]["moved"] = true.into();
         runs.push(json!({"step": "verify", "result": "waived"}));
         runs.push(json!({"step": "merge", "result": "void"}));
         let a = asked("merge", json!({"consent": "merge", "on": "c0ffee"}), runs.into());
-        assert!(a.background.unwrap().contains("実機チェック(人が、このまま進めると決めた)"));
+        assert!(a.background.as_ref().unwrap().contains("動作確認(人が、このまま進めると決めた)"));
         let some = vec![check(1, "failed", Some("x が出ない")), check(2, "failed", None), check(2, "unverified", None)];
         let a = asked("verify", json!({"limit": true}), verify(some));
-        assert_eq!(a.choices[1].label, "このまま進める(x が出ない。ほか 2 件)");
+        assert_eq!(
+            effect(&a),
+            "うまくいかなかったことは直さないまま、マージに向けて進める。その結果:x が出ない。ほか 2 件"
+        );
 
         let limit = json!([{"step": "merge", "result": "failed", "note": "main とぶつかっている"}]);
         let a = asked("merge", json!({"limit": true}), limit);
-        assert!(a.background.unwrap().contains("main とぶつかっている") && a.question.contains("3回通りませんでした"));
+        assert!(
+            a.background.as_ref().unwrap().contains("main とぶつかっている") && a.question.contains("3回失敗しました")
+        );
 
         // 承認がマージの許しを兼ねるときも、CI が無いまま進めたことを出す
         let mut f = crate::flow::Flow::clone(
@@ -815,9 +958,9 @@ mod tests {
             got.contains("CI(付いていないまま進めた)") && got.contains("そのあとに変えたところは、見ていない"),
             "{got}"
         );
-        assert!(!got.contains("通ったもの"), "{got}");
+        assert!(!got.contains("成功したもの"), "{got}");
         f.consents.clear();
-        assert!(passed(&f).starts_with("通ったもの:CI"));
+        assert!(passed(&f).starts_with("成功したもの:CI"));
     }
 
     #[test]
@@ -854,7 +997,7 @@ mod tests {
             .unwrap();
         let got = passed(&f);
         assert!(
-            got.contains("前の中身を 1 回見て、重い指摘 1 件を直すと決めた") && !got.contains("通っていないもの"),
+            got.contains("前の中身を 1 回見て、重い指摘 1 件を直すと決めた") && !got.contains("成功していないもの"),
             "{got}"
         );
         let mut left = f.clone();
@@ -865,6 +1008,6 @@ mod tests {
         same.runs[0].review.as_mut().unwrap().judgements.clear();
         (same.runs[0].head, same.runs[0].result) = ("new".into(), Some(RunResult::Passed));
         let got = passed(&same);
-        assert!(got.starts_with("通ったもの:") && !got.contains("前の中身だけ"), "{got}");
+        assert!(got.starts_with("成功したもの:") && !got.contains("前の中身だけ"), "{got}");
     }
 }

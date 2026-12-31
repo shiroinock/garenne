@@ -111,7 +111,7 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     let ask = |n: u32| format!("{id}/flow-{n}");
     // 上限まで落ちたものは、人が決める。代わりに答えるなら、人に言われたことを添えるよう案内する
     assert!(
-        got.contains("「流れ」の変更で、自動の検査に2回通りませんでした。このまま進めますか?")
+        got.contains("「流れ」の変更で、自動の検査に2回失敗しました。このまま進めますか?")
             && got.contains("人が決める")
             && got.contains(&format!("garenne answer {} retry --human", ask(1))),
         "{got}"
@@ -128,19 +128,24 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask(1), "手元では直せない"]));
     let asks = screen.asks_until("上限の質問", |a| a.len() == 1);
     assert_eq!((asks[0]["id"].as_str(), asks[0]["human"].as_bool()), (Some(ask(1).as_str()), Some(true)), "{asks:?}");
-    // 題と選択肢だけで、何を決めるのかが分かる。ワークフローの名前は出さず、コマンドは「詳しく」にまとめる
+    // 題と選択肢だけで、何を決めるのかが分かる。ワークフローの名前は出さず、コマンドは「くわしく」にまとめる
     let labels: Vec<_> = asks[0]["choices"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
     assert_eq!(
         labels,
-        [
-            "もう一度、自動の検査をする",
-            "このまま進める(自動の検査は通っていないまま)",
-            "ここでやめる(作ったものは取っておく)",
-            "どれでもない(文で答える)"
-        ]
+        ["もう一度、自動の検査を実行する", "このまま進める", "ここで作業を止める", "どれでもない(文で答える)"]
     );
-    let (why, detail) = asks[0]["background"].as_str().unwrap().split_once("詳しく:").unwrap();
-    assert!(why.contains("終了コード 1") && !why.contains("garenne task") && !why.contains("mini"), "{why}");
+    assert_eq!(asks[0]["choices"][1]["effect"], "自動の検査に失敗したまま、ここで終わりにする");
+    let (why, detail) = (asks[0]["brief"].as_str().unwrap(), asks[0]["detail"].as_str().unwrap());
+    assert!(
+        detail.contains("終了コード 1")
+            && why.contains("自動の検査に2回失敗しました")
+            && !why.contains("garenne task")
+            && !why.contains("mini"),
+        "{why}"
+    );
+    // 短い本文を知らない画面には、全部を渡す
+    let all = asks[0]["background"].as_str().unwrap();
+    assert!(all.contains(why) && all.contains(detail) && all.contains("書いたコードは残る"), "{all}");
     assert!(detail.contains("garenne task flow log 4"), "{detail}");
     // CLI からは、リードも、セッションの外からも、人に言われたことを添えなければ、どの道でも答えられない
     for from in [Some(lead.as_str()), None] {
@@ -163,7 +168,7 @@ fn a_workflow_goes_back_on_failure_asks_at_the_limit_and_finishes() {
     // 窓口にも、答えたことだけが届く
     let got = ok(&l.cli_as(Some(&desk), &["inbox"]));
     assert!(
-        got.contains(&ask(1)) && got.contains("人が画面で答えた") && got.contains("もう一度、自動の検査をする"),
+        got.contains(&ask(1)) && got.contains("人が画面で答えた") && got.contains("もう一度、自動の検査を実行する"),
         "{got}"
     );
     // 答えたことが記録に残り、リードにひとことごと届く。同じ質問には、もう答えられない
@@ -886,7 +891,7 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
     let got = inbox();
     assert!(
         got.contains("- unverified を見た")
-            && got.contains("実機チェックの1件を確かめられませんでした。このまま進めますか?")
+            && got.contains("動作確認の1件を確かめられませんでした。このまま進めますか?")
             && got.contains(&format!("garenne task raise {id}/flow-")),
         "{got}"
     );
@@ -902,12 +907,14 @@ fn a_change_is_verified_with_evidence_before_it_goes_on() {
         .cli_as(Some(&lead), &["task", "word", &two, "色を見ないまま仕上げてよいですか?", "ボタンの色を変えました。"]));
     ok(&l.cli_as(Some(&lead), &raise));
     let asks: serde_json::Value = serde_json::from_str(&ok(&l.cli(&["asks", "--json"]))).unwrap();
-    let background = asks[0]["background"].as_str().unwrap();
+    let detail = asks[0]["detail"].as_str().unwrap();
     assert!(asks[0]["stuck"] == true && asks[0]["id"] == two.as_str(), "{asks}");
     assert!(
-        background.contains("タスクリードかメインエージェントの見立て") && background.contains("進めてよいと思う"),
+        detail.contains("タスクリードかメインエージェントの見立て") && detail.contains("進めてよいと思う"),
         "{asks}"
     );
+    // タスクリードの文が何を書いても、確かめられなかったことは、開かなくても見える
+    assert_eq!(asks[0]["brief"], "ボタンの色を変えました。\n\n記録:動作確認の1件を確かめられませんでした。");
     assert!(err(l.cli_as(Some(&lead), &["answer", &two, "proceed"])).contains("人が決める"));
     ok(&l.cli_as(Some(&lead), &["answer", &two, "proceed", "--human", "確かめなくてよい"]));
     let f = wait_flow(&l, &id, |f| f["status"]["state"] == "done");
@@ -2113,7 +2120,7 @@ fn merging_waits_for_the_human() {
     let head = f["runs"][0]["head"].as_str().unwrap();
     // 聞く前に、何が通ったかを出す
     assert!(question.contains("「流れ」の変更を、マージしてよいですか?"), "{question}");
-    assert!(question.contains("通ったもの:レビュー・CI"), "{question}");
+    assert!(question.contains("成功したもの:レビュー・CI"), "{question}");
     assert_eq!(merges.lines().count(), 1);
     assert!(merges.contains("--merge --match-head-commit ") && merges.trim_end().ends_with(head), "{merges}");
     let last = f["runs"].as_array().unwrap().last().unwrap().clone();
@@ -2332,8 +2339,9 @@ fn what_is_raised_after_a_fix_is_shown_to_the_human() {
     // 直したあとで上げたものも、そのまま進めると選べる
     ok(&l.cli_as(Some(&lead), &["task", "raise", &ask, "進めてよいか決めてほしい"]));
     let a = shown(&l)[0].take();
-    assert!(a["background"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{a}");
-    assert!(a["choices"][1]["label"].as_str().unwrap().contains("止まったあとの変更も、確かめないまま"), "{a}");
+    // 「くわしく」を開かなくても見える
+    assert!(a["brief"].as_str().unwrap().contains("その変更は、まだ確かめていません"), "{a}");
+    assert!(a["choices"][1]["effect"].as_str().unwrap().contains("止まったあとの変更も、確かめない"), "{a}");
     ok(&l.cli(&["answer", &ask, "proceed", "--human", "進めて"]));
     wait_flow(&l, &id, |f| f["status"]["state"] == "done");
 }
@@ -2509,8 +2517,9 @@ fn the_lead_words_a_question_before_the_human_sees_it() {
     let a = shown(&l)[0].take();
     assert_eq!(a["question"], "起動が速くなる直しを、このまま仕上げてよいですか?");
     let body = a["background"].as_str().unwrap();
-    assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n止まったわけ:"), "{body}");
-    assert_eq!(a["choices"][1]["label"], "このまま進める(自動の検査は通っていないまま)");
+    assert!(body.starts_with("起動を速くしました。") && body.contains("\n\n記録:自動の検査に"), "{body}");
+    assert!(a["detail"].as_str().unwrap().contains("止まったわけ:"), "{a}");
+    assert_eq!(a["choices"][1]["effect"], "自動の検査に失敗したまま、ここで終わりにする");
 
     // だれも書かず、動きもしなければ、本体の文で出す。画面にも、そのときに流す
     let l = Launcher::with_env(&[
