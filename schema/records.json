@@ -7983,6 +7983,7 @@
           "Listed": {
             "properties": {
               "about": {
+                "default": "",
                 "type": "string"
               },
               "description": {
@@ -7998,14 +7999,13 @@
                 "type": "array"
               },
               "title": {
+                "default": "",
                 "type": "string"
               }
             },
             "required": [
               "name",
               "description",
-              "title",
-              "about",
               "roles"
             ],
             "type": "object"

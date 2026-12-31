@@ -99,7 +99,8 @@ async fn skills_op(core: &Core, act: SkillsAct) -> Result<crate::skills_view::Sk
             SkillsAct::Install => _ = crate::skills::install(&data, &exe)?,
             SkillsAct::Remove => _ = crate::skills::remove(&data)?,
         }
-        crate::skills_view::view(&data, &exe)
+        let view = crate::skills_view::view(&data, &exe);
+        if let SkillsAct::Show = act { view } else { view.context("変えたが、いまの様子を読めない") }
     })
     .await?
 }

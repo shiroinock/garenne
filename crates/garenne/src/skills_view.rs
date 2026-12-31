@@ -74,7 +74,7 @@ pub fn view(data: &Path, exe: &Path) -> Result<SkillsView> {
         (None, Some(_)) => SkillState::Latest,
     };
     let item = |l: &skills::Listed| SkillItem {
-        title: l.title.clone(),
+        title: if l.title.is_empty() { l.name.clone() } else { l.title.clone() },
         about: l.about.clone(),
         roles: if l.for_all() {
             "全部のロール".into()

@@ -16,7 +16,7 @@ public struct SkillPage: Equatable, Sendable {
     public init(_ state: State, count: Int, version: String?, bundled: String, trouble: String?) {
         switch state {
         case .absent:
-            (title, detail) = ("skill は、まだ入っていない", "インストールすると、下の \(count) つが、次に始める Claude Code のセッションから渡る。")
+            (title, detail) = ("skill は、まだ入っていない", "インストールすると、下の \(count) つのうち、ロールに合うものが、次に始める Claude Code のセッションに渡る。")
             (button, act, badge, place) = ("インストール", .install, "skill をインストール", "入る場所")
         case .outdated:
             (title, detail) = ("skill の更新がある", "いまは \(version ?? "前のバージョン")。更新すると、次に始めるセッションから \(bundled) が渡る。動いているセッションは変わらない。")

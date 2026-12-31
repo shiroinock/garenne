@@ -60,13 +60,17 @@ extension SkillsView {
 
 /// することがあるときだけ、ツールバーに出す
 struct SkillsBadge: View {
+    /// 文も出すか(狭ければ、アイコンだけ)
+    let text: Bool
     @ObservedObject private var state = SkillsState.shared
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        if let text = state.view?.page.badge {
-            Button { openWindow(id: SkillsState.window) } label: { Label(text, systemImage: "shippingbox").labelStyle(.titleAndIcon) }
-                .help("\(SkillsState.title)を開く")
+        if let badge = state.view?.page.badge {
+            Button { openWindow(id: SkillsState.window) } label: {
+                if text { Label(badge, systemImage: "shippingbox").labelStyle(.titleAndIcon) } else { Label(badge, systemImage: "shippingbox") }
+            }
+            .help("\(badge)。押すと、\(SkillsState.title)を開く")
         }
     }
 }

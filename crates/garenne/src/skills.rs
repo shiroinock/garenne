@@ -50,7 +50,10 @@ pub struct Preset {
 pub struct Listed {
     pub name: String,
     pub description: String,
+    /// 前の版が入れたものには無い(そのときは、画面に `name` を出す)
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub about: String,
     pub roles: Vec<Role>,
 }

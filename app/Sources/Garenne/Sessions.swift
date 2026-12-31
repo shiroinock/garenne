@@ -187,7 +187,10 @@ final class SessionsModel: ObservableObject {
     }
 
     private func received(_ snap: Snapshot) {
+        // 新しく始まったものに skill を渡せなかったら、ツールバーに出る
+        let fresh = Set(snap.sessions.map(\.id)).subtracting(all.map(\.id))
         all = snap.sessions
+        if linked, !fresh.isEmpty { SkillsState.shared.refresh() }
         // 変わったものだけを入れる(入れるたびに、見張っている画面が描き直されるので)
         if asks != snap.asks { asks = snap.asks }
         let back = !linked
@@ -382,8 +385,6 @@ final class SessionsModel: ObservableObject {
                     .start(ScreenRequestStart(agent: agent, cols: 80, cwd: NSHomeDirectory(), env: env, rows: 24)),
                     timeout: 60)
                 error = nil
-                // 渡せるはずの skill を渡せなかったら、ツールバーに出る
-                SkillsState.shared.refresh()
                 guard let id = r.session else { return }
                 // 立てた本人が開くので、一覧に載るのを待たずにつなぐ(すぐ終わっても、そのエラーの出力が見られる)
                 attached.insert(id)
