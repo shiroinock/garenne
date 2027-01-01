@@ -4,6 +4,7 @@ use garenne::proto::{Kind, MAX_BODY, Op};
 use garenne::{client, codex, data_dir, server, socket_path, visible, visible_line};
 use std::io::Read;
 
+mod inbox_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod ticket_cmd;
@@ -2392,8 +2393,6 @@ fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
     }
     Ok(())
 }
-
-mod inbox_cmd;
 
 async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
     match cmd {
