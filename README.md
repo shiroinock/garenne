@@ -1327,7 +1327,7 @@ open app/build/Garenne.app
 
 ## 開発の決まり
 
-- [サーバーのモジュール別の行数と依存関係](docs/architecture.md)
+- [サーバーの依存関係と行数・依存数の調べ方](docs/architecture.md)
 - [ファイルごとの最悪の影響を4段に分けた表](docs/blast.md)は、人が分類と理由を確かめるための下書き。マージの判断にはまだ使わない。
 
 - [tests/core のテストの仕分け](docs/verify/unit-sort.md)に、サーバーを起動せずに確認できる判断と、起動して確認する動作をまとめた。

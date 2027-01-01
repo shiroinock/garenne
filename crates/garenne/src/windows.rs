@@ -15,7 +15,7 @@
 //! `open` で開いたアプリは launchd が立てるので、親をたどれない。それは入口で断り、すり抜けたものは「分からない」と記録する。
 //!
 //! # ブラウザを画面に出さずに起動する
-//! - `garenne-headless.cjs` — Node から起動するブラウザにヘッドレス指定を加える。読み込み設定は `node_options` を見る
+//! `garenne-headless.cjs` は Node から起動するブラウザにヘッドレス指定を加える。読み込み設定は `node_options` を見る
 
 use crate::process::{self, Running};
 use anyhow::{Context, Result};

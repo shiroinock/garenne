@@ -69,7 +69,7 @@
 //! - `git_gate` — エージェントによる Git の共用設定への書き込みを防ぐ
 //! - `shared` — 工程の前後で共用設定や既定ブランチの位置を比べる
 //! - `github` — gh で PR を作成し、状態やチェック結果を取得する
-//! - `runs` — 定期実行の GitHub Actions で通知する回を選ぶ
+//! - `runs` — 定刻またはブランチへの push で動く GitHub Actions のうち、通知する回を選ぶ
 //!
 //! # エージェントと設定
 //! - `adapter` — エージェントに合わせてモデルや会話再開の引数を選ぶ
@@ -381,36 +381,55 @@ pub(crate) fn state_home() -> Option<PathBuf> {
 mod tests {
     #[test]
     fn every_module_is_in_the_map() {
-        let mut missing = Vec::new();
-        for (file, source) in [
-            ("lib.rs", include_str!("lib.rs")),
-            ("server.rs", include_str!("server.rs")),
-            ("models.rs", include_str!("models.rs")),
-            ("question.rs", include_str!("question.rs")),
-            ("screen.rs", include_str!("screen.rs")),
-            ("skill_pack.rs", include_str!("skill_pack.rs")),
-            ("usage.rs", include_str!("usage.rs")),
-            ("windows.rs", include_str!("windows.rs")),
-        ] {
-            let names: Vec<_> = source
-                .lines()
-                .take_while(|line| line.starts_with("//!"))
-                .filter_map(|line| line.strip_prefix("//! - `")?.split_once("` — ").map(|(name, _)| name))
-                .collect();
-            for line in source.lines() {
-                let code = line.split("//").next().unwrap_or_default().trim_end();
-                let Some(declaration) = code.strip_suffix(';') else {
+        use std::collections::BTreeSet;
+        use std::fs;
+
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut dirs = vec![src.clone()];
+        let mut errors = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                if entry.file_type().unwrap().is_dir() {
+                    dirs.push(path);
                     continue;
-                };
-                let mut words = declaration.split_whitespace().rev();
-                if let (Some(name), Some("mod")) = (words.next(), words.next())
-                    && !names.contains(&name)
-                {
-                    missing.push(format!("{file}: {name}"));
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                let source = fs::read_to_string(&path).unwrap();
+                let file = path.strip_prefix(&src).unwrap().display();
+                let mut names = BTreeSet::new();
+                for line in source.lines().take_while(|line| line.starts_with("//!")) {
+                    if let Some((name, _)) = line.strip_prefix("//! - `").and_then(|s| s.split_once("` — "))
+                        && !names.insert(name)
+                    {
+                        errors.push(format!("{file}: 一覧で重複: {name}"));
+                    }
+                }
+                // CLI の main.rs にはライブラリの一覧がない。
+                if path == src.join("main.rs") && names.is_empty() {
+                    continue;
+                }
+                for line in source.lines() {
+                    let code = line.split("//").next().unwrap().trim_end();
+                    let Some(declaration) = code.strip_suffix(';') else {
+                        continue;
+                    };
+                    let mut words = declaration.split_whitespace().rev();
+                    if let (Some(name), Some("mod")) = (words.next(), words.next())
+                        && !names.remove(name)
+                    {
+                        errors.push(format!("{file}: 一覧にない: {name}"));
+                    }
+                }
+                for name in names {
+                    errors.push(format!("{file}: 宣言がない: {name}"));
                 }
             }
         }
-        assert!(missing.is_empty(), "一覧にないモジュール: {}", missing.join(", "));
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 
     #[test]
