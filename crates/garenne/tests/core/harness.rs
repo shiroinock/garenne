@@ -7,12 +7,21 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Core {
+    pub born: Instant,
     pub child: Child,
     pub dir: PathBuf,
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
+        let _ = std::io::stderr().write_all(
+            format!(
+                "\nTESTTIME {:.2} {}\n",
+                self.born.elapsed().as_secs_f64(),
+                std::thread::current().name().unwrap_or("?")
+            )
+            .as_bytes(),
+        );
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -149,7 +158,7 @@ pub fn start() -> Core {
     let dir = new_dir();
     let child = spawn_core(&dir);
     wait_sock(&dir.join("core.sock"));
-    Core { child, dir }
+    Core { born: Instant::now(), child, dir }
 }
 
 pub fn ok(o: &Output) -> String {
@@ -357,7 +366,7 @@ cat "$f"
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
         let child = Self::serve(cmd, &dir);
-        let core = Core { child, dir };
+        let core = Core { born: Instant::now(), child, dir };
         wait_sock(&core.sock());
         Launcher { core }
     }
