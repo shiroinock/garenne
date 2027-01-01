@@ -210,7 +210,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
 }
 
 /// シェルのペインのエージェントが終わったと、ラッパーが知らせる
-pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
+pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) -> Result<Response> {
     use garenne_pty::proto::Op as PtyOp;
     let id = from.context("セッションの ID が無い")?;
     core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -223,15 +223,18 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Re
         bail!("シェルのペインで立てたエージェントではない: {id}");
     }
     // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
-    let _ = pty_request(
-        core,
-        Path::new(&rec.pty_sock),
-        PtyOp::SetToken { id: rec.pty, token: None, expect: rec.status_token },
-    )
-    .await;
-    if !rec.stopped {
-        with_sessions(core, move |s, _| s.stopped(&id)).await?;
-    }
+    let token = rec.status_token;
+    let clear = PtyOp::SetToken { id: rec.pty, token: None, expect: token.clone() };
+    let _ = pty_request(core, Path::new(&rec.pty_sock), clear).await;
+    // PTY ホストを待つあいだに、ほかの所([`reclaim`] など)が先に、終わり方の分からない「止まった」を記録していることがある
+    with_sessions(core, move |s, _| {
+        match s.get(&id) {
+            // 待つあいだに、始め直されていれば、書かない
+            Some(r) if r.status_token == token && (!r.stopped || quit && !r.quit) => s.ended(&id, quit),
+            _ => Ok(()),
+        }
+    })
+    .await?;
     Ok(Response { ok: true, ..Default::default() })
 }
 

@@ -678,7 +678,7 @@ fn a_stopped_pane_session_without_a_wrapper_pid_is_resumed_while_its_shell_is_al
     std::fs::create_dir_all(&talks).unwrap();
     std::fs::write(talks.join(format!("conv-{id}.jsonl")), "").unwrap();
     let (v, from) = (garenne::proto::VERSION, Some(id.clone()));
-    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release };
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release { quit: false } };
     assert_eq!(raw(&l.core.sock(), &req)["ok"], true);
     ok(&resume(&l, &id));
     assert_eq!(view(&l, &id)["state"], "running");
@@ -728,4 +728,90 @@ fn a_resumed_read_only_session_is_not_told_to_run_commands() {
     ok(&resume(&l, &id));
     let got = ok(&cli(&l, None, &["inbox", "--peek", "--session", &id, "--json"]));
     assert!(got.contains("続きから始めた") && !got.contains("git status") && !got.contains("garenne inbox"), "{got}");
+}
+
+/// ペインのエージェントを人が終わらせたか(自分から終わったか、ラッパーに HUP が届いたか)が、記録に残る
+#[test]
+fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let quit = |id: &str| {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        let end = lines.filter(|v| v["t"] == "stopped" && v["id"] == id).last();
+        end.map(|v| v["quit"] == true)
+    };
+    let start = |word: &str| {
+        let pty = spawn(&l, &pane.1, &["wrap", "claude", word]);
+        let mut id = String::new();
+        until("始まらない", || {
+            id = l
+                .sessions()
+                .iter()
+                .find(|s| s["pty"] == *pty)
+                .map_or(String::new(), |s| s["id"].as_str().unwrap().into());
+            !id.is_empty() && !l.out_of("claude", &id).is_empty()
+        });
+        let pid = held(&pane.1, &pty)["pid"].as_i64().unwrap();
+        (id, pid, pty)
+    };
+    let (by_hand, ..) = start("exit-soon");
+    until("終わらない", || quit(&by_hand).is_some());
+    assert_eq!(quit(&by_hand), Some(true));
+    // HUP を受けると、片付けて 0 で終わるエージェント。ラッパーに届いたものは、エージェントにも回る
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replace("\nexec sleep 600\n", "\ntrap 'exit 0' HUP\nwhile :; do sleep 0.1; done\n"))
+        .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let (closed, wrapper, pty) = start("待つ");
+    // 受ける用意ができるまで待つ
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(unsafe { libc::kill(wrapper as i32, libc::SIGHUP) }, 0);
+    until("終わらない", || quit(&closed).is_some());
+    until("ラッパーが終わらない", || !held(&pane.1, &pty)["exit"].is_null());
+    assert_eq!(held(&pane.1, &pty)["exit"], 0);
+    assert_eq!(quit(&closed), Some(false));
+}
+
+/// PTY ホストが答えないあいだに、サーバーが先に「止まった」と記録しても、人が終わらせたことは、あとから記録に残る
+#[test]
+fn how_an_agent_ended_is_recorded_even_after_it_was_found_dead() {
+    struct Frozen(i32);
+    impl Drop for Frozen {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGCONT) };
+        }
+    }
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let mut wrapper = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+    let id = pane.adopt(&l, None, Some(wrapper.id()))["session"].as_str().unwrap().to_string();
+    let pid = pane.0.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    // 確かめに失敗しても、後片付けで待ち続けないように
+    let frozen = Frozen(pid);
+    let (v, from, sock) = (garenne::proto::VERSION, Some(id.clone()), l.core.sock());
+    let op = Op::Release { quit: true };
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op };
+    let asked = std::thread::spawn(move || raw(&sock, &req));
+    std::thread::sleep(Duration::from_millis(500));
+    // ラッパーは、答えを待ちきれずに終わる
+    wrapper.kill().unwrap();
+    wrapper.wait().unwrap();
+    let ends = || {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.filter(|v| v["t"] == "stopped" && v["id"] == *id).map(|v| v["quit"] == true).collect::<Vec<_>>()
+    };
+    until("止まったと記録されない", || {
+        l.sessions();
+        !ends().is_empty()
+    });
+    assert_eq!(ends(), [false]);
+    drop(frozen);
+    assert_eq!(asked.join().unwrap()["ok"], true);
+    assert_eq!(ends(), [false, true]);
 }
