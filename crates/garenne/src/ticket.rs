@@ -222,6 +222,34 @@ pub fn cut_title(title: &str) -> String {
 }
 
 impl Ticket {
+    pub fn new(title: String, repo: String, state: State) -> Self {
+        Self {
+            id: String::new(),
+            title,
+            short: None,
+            short_auto: false,
+            body: None,
+            change: None,
+            repo,
+            priority: Default::default(),
+            after: Vec::new(),
+            by: None,
+            screen: false,
+            said: None,
+            routine: None,
+            spare: None,
+            place: Default::default(),
+            github: None,
+            github_id: None,
+            cloud: None,
+            stay: None,
+            returned: false,
+            state,
+            created_ms: 0,
+            moves: Vec::new(),
+        }
+    }
+
     /// 短い呼び名。まだ無ければ、題の頭
     pub fn label(&self) -> String {
         self.short.clone().unwrap_or_else(|| cut_title(&self.title))
