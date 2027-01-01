@@ -145,6 +145,9 @@ const LIGHT: &[(&str, &[&str])] = &[
             "started の pick の why の start",
             // 渡した skill のバージョン。前のバージョンの skill で動いているセッションの一覧に出すためだけに使う
             "started の skills",
+            // 人が自分から終わらせたか。`resume --all` だけが使う。前のバージョンでは見えないだけで、行は残る
+            "started の quit",
+            "stopped の quit",
         ],
     ),
     // 段を進めたものの、実際のモデルと、選んだわけ。見せるためと、集計だけに使う
@@ -1131,6 +1134,9 @@ mod tests {
             }
         };
         assert_eq!(old("sessions.jsonl", &session("skills")).verdict, Verdict::Hides);
+        // 人が終わらせたかは、まとめて続きから始めるときに使うだけ
+        assert_eq!(old("sessions.jsonl", &session("quit")).verdict, Verdict::Hides);
+        assert_eq!(old("sessions.jsonl", &field("stopped", "quit")).verdict, Verdict::Hides);
         assert_eq!(old("sessions.jsonl", &session("environment")).verdict, Verdict::Loses);
         let mut noted = new.clone();
         noted.records.iter_mut().find(|r| r.name == "events.jsonl").unwrap().light.push("pr_planned の on".into());

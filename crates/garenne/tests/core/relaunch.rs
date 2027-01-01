@@ -749,9 +749,9 @@ fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
     assert_eq!(quit(&closed), Some(false));
 }
 
-/// PTY ホストが答えないあいだに終わっても、人が終わらせたことが、先に記録に残る
+/// PTY ホストが答えないあいだに終わっても、人が終わらせたことが記録に残る
 #[test]
-fn how_an_agent_ended_is_recorded_before_the_pty_host_answers() {
+fn how_an_agent_ended_is_recorded_while_the_pty_host_does_not_answer() {
     struct Frozen(i32);
     impl Drop for Frozen {
         fn drop(&mut self) {

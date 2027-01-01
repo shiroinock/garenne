@@ -4887,7 +4887,9 @@
         "started の pick の sent",
         "started の pick の ran",
         "started の pick の why の start",
-        "started の skills"
+        "started の skills",
+        "started の quit",
+        "stopped の quit"
       ],
       "line": 1,
       "name": "sessions.jsonl",
