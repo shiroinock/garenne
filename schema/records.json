@@ -842,6 +842,60 @@
                       "null"
                     ]
                   },
+                  "human": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "paused",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "human": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "unpaused",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "n": {
                     "format": "uint32",
                     "minimum": 0,
@@ -2870,6 +2924,60 @@
               "t",
               "ask",
               "told"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "unpaused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
             ],
             "type": "object"
           },
