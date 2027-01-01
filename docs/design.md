@@ -120,8 +120,8 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue.rs` の `run`](../crates/garenne/src/queue.rs#L1405)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
 | 44 | 別の Mac で処理を実行する | 人・リード | far run | [`far.rs` の `run`](../crates/garenne/src/far.rs#L516)、[`far_serve.rs` の `work`](../crates/garenne/src/far_serve.rs#L268) | 資源・設定 | SSH、Git、プロセス |
 | 45 | 利用量を更新する | 定期 | watch_usage | [`server/usage.rs` の `watch_usage`](../crates/garenne/src/server/usage.rs#L12)、[`server/usage.rs` の `ask_usage`](../crates/garenne/src/server/usage.rs#L52) | 資源・セッション | Claude Code・Codex、利用量記録 |
-| 46 | プロファイルを検査する | 人 | profile check | [`main.rs` の `profile`](../crates/garenne/src/main.rs#L1224)、[`profile.rs` の `read_file`](../crates/garenne/src/profile.rs#L158) | 設定・セッション | TOML |
-| 47 | 変更ファイルに適用する方針を表示する | 人・リード | policy show | [`main.rs` の `policy`](../crates/garenne/src/main.rs#L1419)、[`policy.rs` の `load`](../crates/garenne/src/policy.rs#L548)、[`policy.rs` の `effect`](../crates/garenne/src/policy.rs#L490) | 設定・レビュー | Git、TOML |
+| 46 | プロファイルを検査する | 人 | profile check | [`profile_cmd.rs` の `profile`](../crates/garenne/src/profile_cmd.rs#L5)、[`profile.rs` の `read_file`](../crates/garenne/src/profile.rs#L158) | 設定・セッション | TOML |
+| 47 | 変更ファイルに適用する方針を表示する | 人・リード | policy show | [`policy_cmd.rs` の `policy`](../crates/garenne/src/policy_cmd.rs#L5)、[`policy.rs` の `load`](../crates/garenne/src/policy.rs#L548)、[`policy.rs` の `effect`](../crates/garenne/src/policy.rs#L490) | 設定・レビュー | Git、TOML |
 | 48 | ロール別の skill を導入する | 人 | skill install、画面 SkillsInstall | [`main.rs` の `skill`](../crates/garenne/src/main.rs#L2467)、[`server/screen_conn.rs` の `skills_op`](../crates/garenne/src/server/screen_conn.rs#L94)、[`skills.rs` の `install`](../crates/garenne/src/skills.rs#L261) | 設定・セッション | ファイル |
 | 49 | スマホを登録する | 人 | 画面 PhonePair、スマホ pair | [`server/phone.rs` の `phone_op`](../crates/garenne/src/server/phone.rs#L172)、[`server/phone.rs` の `pair`](../crates/garenne/src/server/phone.rs#L554)、[`phone.rs` の `pair`](../crates/garenne/src/phone.rs#L281) | 端末・記録 | Tailscale、端末記録 |
 | 50 | スマホからターミナルを操作する | 人 | スマホ operate | [`server/operate.rs` の `accept`](../crates/garenne/src/server/operate.rs#L103)、[`server/operate.rs` の `serve`](../crates/garenne/src/server/operate.rs#L537) | 端末・セッション | WebSocket、PTY |
@@ -185,9 +185,9 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 103 | 資源 | リードが待つ理由を記録する | 定期 watch_waits | [`server/waits.rs` の `watch_waits`](../crates/garenne/src/server/waits.rs#L60) |
 | 104 | 設定 | 作業環境を一覧・検査する | 人 env list/check | [`main.rs` の `check_environments`](../crates/garenne/src/main.rs#L1208)、[`server/sessions.rs` の `sessions_op`](../crates/garenne/src/server/sessions.rs#L195) |
 | 105 | 設定 | 認証を検査する | 人 auth check | [`auth.rs` の `check`](../crates/garenne/src/auth.rs#L80) |
-| 106 | 設定 | プロファイルを表示する | 人 profile show | [`main.rs` の `profile`](../crates/garenne/src/main.rs#L1224) |
-| 107 | 設定 | ワークフローを一覧・表示・検査する | 人 workflow list/show/check | [`main.rs` の `workflow`](../crates/garenne/src/main.rs#L1136) |
-| 108 | 設定 | 方針を検査する | 人 policy check | [`main.rs` の `policy`](../crates/garenne/src/main.rs#L1419) |
+| 106 | 設定 | プロファイルを表示する | 人 profile show | [`profile_cmd.rs` の `profile`](../crates/garenne/src/profile_cmd.rs#L5) |
+| 107 | 設定 | ワークフローを一覧・表示・検査する | 人 workflow list/show/check | [`workflow_cmd.rs` の `workflow`](../crates/garenne/src/workflow_cmd.rs#L5) |
+| 108 | 設定 | 方針を検査する | 人 policy check | [`policy_cmd.rs` の `policy`](../crates/garenne/src/policy_cmd.rs#L5) |
 | 109 | 設定 | skill を表示・生成・削除する | 人 skill、画面 Skills/SkillsRemove | [`main.rs` の `skill`](../crates/garenne/src/main.rs#L2467)、[`server/screen_conn.rs` の `skills_op`](../crates/garenne/src/server/screen_conn.rs#L94) |
 | 110 | 設定 | 外部設定の確認・整理・保留を記録する | 人 setup、定期 watch_setup | [`setup.rs` の `look`](../crates/garenne/src/setup.rs#L331)、[`server/phone.rs` の `watch_setup`](../crates/garenne/src/server/phone.rs#L731) |
 | 111 | 端末 | スマホ連携を切り替え、登録と操作権を管理する | 人 画面 Phone 系 | [`server/phone.rs` の `phone_op`](../crates/garenne/src/server/phone.rs#L172) |
