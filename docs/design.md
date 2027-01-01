@@ -92,7 +92,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 15 | チケットを完了にする | リード・人 | ticket done | [`server/tickets.rs` の `ticket_op`](../crates/garenne/src/server/tickets.rs#L167)、[`server/tickets.rs` の `change`](../crates/garenne/src/server/tickets.rs#L275) | チケット・タスク | チケット記録、PR 指定時は gh |
 | 16 | 定刻に仕事を登録する | 定期 | watch_routines | [`server/routines.rs` の `tick`](../crates/garenne/src/server/routines.rs#L106)、[`server/routines.rs` の `write_ticket`](../crates/garenne/src/server/routines.rs#L265) | チケット・資源・設定 | 時計、設定、チケット記録 |
 | 17 | 作業場所とタスクを作成する | 人・メイン | task new | [`server/task_new.rs` の `task_new_asked`](../crates/garenne/src/server/task_new.rs#L6)、[`server/task_new.rs` の `task_new`](../crates/garenne/src/server/task_new.rs#L33)、[`server/task_new.rs` の `make_task`](../crates/garenne/src/server/task_new.rs#L158) | タスク・セッション・資源 | Git worktree、PTY |
-| 18 | タスクの詳細を表示する | 人・リード | task show、画面 Task | [`main.rs` の `task_cmd`](../crates/garenne/src/main.rs#L2542)、[`server/tasks.rs` の `task_op`](../crates/garenne/src/server/tasks.rs#L24)、[`server/page.rs` の `task_page`](../crates/garenne/src/server/page.rs#L13) | タスク・記録 | タスク記録、通知履歴 |
+| 18 | タスクの詳細を表示する | 人・リード | task show、画面 Task | [`task_cmd.rs` の `task_cmd`](../crates/garenne/src/task_cmd.rs#L8)、[`server/tasks.rs` の `task_op`](../crates/garenne/src/server/tasks.rs#L24)、[`server/page.rs` の `task_page`](../crates/garenne/src/server/page.rs#L13) | タスク・記録 | タスク記録、通知履歴 |
 | 19 | PR を計画する | リード | task pr plan、MCP plan_pr | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193)、[`task.rs` の `plan_for`](../crates/garenne/src/task.rs#L871) | タスク・チケット | タスク記録 |
 | 20 | 既存の PR を関連付ける | リード | task pr link | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193)、[`task.rs` の `link`](../crates/garenne/src/task.rs#L917) | タスク・チケット | gh、タスク記録 |
 | 21 | ワークフローを開始する | リード | task flow start | [`server/flows.rs` の `flow_act`](../crates/garenne/src/server/flows.rs#L6)、[`server/flows.rs` の `kick_flow`](../crates/garenne/src/server/flows.rs#L249) | タスク・設定 | 定義ファイル、タスク記録 |
@@ -156,7 +156,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 74 | タスク | PR と修正の状態を再確認する | リード task refresh、定期 watch_tasks/watch_fixed | [`server/tasks.rs` の `refresh_prs`](../crates/garenne/src/server/tasks.rs#L117)、[`server/flows.rs` の `watch_fixed`](../crates/garenne/src/server/flows.rs#L555)、[`server/watch.rs` の `watch_tasks`](../crates/garenne/src/server/watch.rs#L119) |
 | 75 | タスク | タスクを保留・解除する | リード task hold add/done | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193) |
 | 76 | タスク | ワークフローを再試行・停止する | リード task flow retry/stop | [`server/flows.rs` の `flow_act`](../crates/garenne/src/server/flows.rs#L6) |
-| 77 | タスク | ログや証拠を取得する | リード task flow log/evidence、画面 TaskFile | [`main.rs` の `task_cmd`](../crates/garenne/src/main.rs#L2542)、[`server/page.rs` の `task_file`](../crates/garenne/src/server/page.rs#L95) |
+| 77 | タスク | ログや証拠を取得する | リード task flow log/evidence、画面 TaskFile | [`task_cmd.rs` の `task_cmd`](../crates/garenne/src/task_cmd.rs#L8)、[`server/page.rs` の `task_file`](../crates/garenne/src/server/page.rs#L95) |
 | 78 | タスク | 保留事項を人に提示・言語化する | メイン task raise/word | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193) |
 | 79 | タスク | 作業の完了・保持を指定する | リード task done/keep | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193) |
 | 80 | タスク | 決定を検索・表示する | 人 decision list/show | [`server/tasks.rs` の `decisions`](../crates/garenne/src/server/tasks.rs#L952) |

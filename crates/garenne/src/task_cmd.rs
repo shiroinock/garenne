@@ -235,7 +235,7 @@ pub(crate) async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()>
     }
 }
 
-/// 同じく、あとから戻しにくい頼み(PR を結び付ける・ワークフローを進める・終わりにするなど)のとき。タスクを2つ持つあいだは、
+/// `task_id` と同じく、あとから戻しにくい頼み(PR を結び付ける・ワークフローを進める・終わりにするなど)のとき。タスクを2つ持つあいだは、
 /// フォルダだけでは決めない
 async fn task_id_sure(sock: &std::path::Path, id: Option<String>) -> Result<String> {
     task_id_for(sock, id, None, true).await
