@@ -1089,12 +1089,19 @@ impl Tasks {
 
     /// 片付けようとしたら、マージされていない変更が残っていた。`again` なら、残すと答えたものも聞き直す(見張りの
     /// 片付けでは聞き直さず、人やリードが片付けを頼んだときだけ聞き直す)
-    pub fn found_left(&mut self, id: &str, digest: &str, items: Vec<String>, again: bool) -> Result<TaskRec> {
+    pub fn found_left(
+        &mut self,
+        id: &str,
+        digest: &str,
+        items: Vec<String>,
+        again: bool,
+        now_ms: u64,
+    ) -> Result<TaskRec> {
         let t = self.open(id)?;
         if t.left.as_ref().is_some_and(|l| l.digest == digest && !(l.keep && again)) {
             return Ok(t.clone());
         }
-        let churning = |l: &Left| l.items == items && l.same > 0 && crate::store::now_ms() < l.at_ms + LEFT_AGAIN_MS;
+        let churning = |l: &Left| l.items == items && l.same > 0 && now_ms < l.at_ms + LEFT_AGAIN_MS;
         // 捨ててよいと答えたあとに変わったものは、間を空けずに聞き直す(答えたのに、片付かないまま黙らないように)
         let answered = t.left.as_ref().is_some_and(|l| t.discarded.as_deref() == Some(&l.digest));
         if !again && !answered && t.left.as_ref().is_some_and(churning) {
@@ -2240,16 +2247,16 @@ mod tests {
             said: Some("捨てて".into()),
             ..Default::default()
         };
-        t.found_left(&a, "abc", vec!["変更: x".into()], false).unwrap();
+        t.found_left(&a, "abc", vec!["変更: x".into()], false, 0).unwrap();
         assert_eq!(ids(&t), left(1));
         assert_eq!(t.keep(&a, me()).unwrap().answers.len(), 3);
-        t.found_left(&a, "abc", vec!["変更: x".into()], false).unwrap();
+        t.found_left(&a, "abc", vec!["変更: x".into()], false, 0).unwrap();
         assert!(ids(&t).is_empty());
-        t.found_left(&a, "abc", vec!["変更: x".into()], true).unwrap();
+        t.found_left(&a, "abc", vec!["変更: x".into()], true, 0).unwrap();
         assert_eq!(ids(&t), left(2));
         // 前に聞いたものへの遅れた答えは、様子が同じでも当てない
         assert!(t.discard(&a, "abc", to(1)).is_err());
-        t.found_left(&a, "def", vec!["変更: y".into()], false).unwrap();
+        t.found_left(&a, "def", vec!["変更: y".into()], false, 0).unwrap();
         assert_eq!(ids(&t), left(3));
         assert!(t.discard(&a, "ghi", to(3)).is_err(), "聞いたときから変わった");
         // 捨てるのは、人の言葉か画面での答えだけ。上げるのは、今聞いているものだけ
@@ -2268,34 +2275,34 @@ mod tests {
         // 片付く前なら、残すに変えられる
         assert_eq!(t.keep(&a, me()).unwrap().discarded, None);
         // 残すと答えたら、別の様子に捨ててよいと答えていても効かない
-        t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
+        t.found_left(&a, "one", vec!["変更: z".into()], false, 0).unwrap();
         t.discard(&a, "one", to(4)).unwrap();
-        t.found_left(&a, "two", vec!["変更: z2".into()], false).unwrap();
+        t.found_left(&a, "two", vec!["変更: z2".into()], false, 0).unwrap();
         assert!(ids(&t) == left(5) && quiet(&t, 5), "変わったものは、まずタスクリードが見直す");
         assert_eq!(t.keep(&a, me()).unwrap().discarded, None);
-        t.found_left(&a, "one", vec!["変更: z".into()], false).unwrap();
+        t.found_left(&a, "one", vec!["変更: z".into()], false, 0).unwrap();
         assert_eq!(ids(&t), left(6));
         assert!(t.left_gone(&a).unwrap().asks().is_empty());
         // 聞く前には、人の言葉があっても決められない
         let said = || Answering { said: Some("捨てて".into()), ..Default::default() };
         assert!(t.discard(&a, "pre", said()).is_err());
         // 捨ててよいと答えて消えた変更を残すに変えたら、同じ様子に戻っても聞かない
-        t.found_left(&a, "pre", vec!["変更: p".into()], false).unwrap();
+        t.found_left(&a, "pre", vec!["変更: p".into()], false, 0).unwrap();
         t.discard(&a, "pre", said()).unwrap();
         t.left_gone(&a).unwrap();
         t.keep(&a, me()).unwrap();
-        t.found_left(&a, "pre", vec!["変更: p".into()], false).unwrap();
+        t.found_left(&a, "pre", vec!["変更: p".into()], false, 0).unwrap();
         assert!(ids(&t).is_empty());
         // 同じ顔ぶれのまま中身が変わり続けるなら、1度目だけすぐ聞き直す(頼まれたら、いつでも聞き直す)
-        let mut log = |s: &str, again| t.found_left(&a, s, vec!["変更: dev.log".into()], again).unwrap().left_asked;
+        let mut log = |s: &str, again| t.found_left(&a, s, vec!["変更: dev.log".into()], again, 0).unwrap().left_asked;
         assert_eq!([log("l1", false), log("l2", false), log("l3", false), log("l4", true)], [8, 9, 9, 10]);
         // 捨ててよいと答えたあとに変わったら、間を空けずに聞き直す
         t.discard(&a, "l4", said()).unwrap();
-        t.found_left(&a, "l5", vec!["変更: dev.log".into()], false).unwrap();
+        t.found_left(&a, "l5", vec!["変更: dev.log".into()], false, 0).unwrap();
         assert_eq!(ids(&t), left(11));
         // 片付けるつもりだと答えたことは、変更が消えても覚えていて、残す・続けると分かったら忘れる
         assert!(t.left_gone(&a).unwrap().clean_agreed);
-        t.found_left(&a, "l6", vec!["変更: q".into()], false).unwrap();
+        t.found_left(&a, "l6", vec!["変更: q".into()], false, 0).unwrap();
         assert!(!t.keep(&a, me()).unwrap().clean_agreed);
         // 前の版で、人の答え無しに捨てると決めた記録は、効かせない
         let by = |by: &str| crate::ask::Answer {
