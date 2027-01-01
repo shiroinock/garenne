@@ -120,7 +120,7 @@ jobs:
 
       # Nix takes a part from the cache only if it carries our signature (.github/nix-cache.pub).
       # A pull request skips the release build, which takes longer than anything else here, and what needs it. Those run
-      # after the merge: `nix flake check` below builds everything. No candidate is built from a commit that fails it.
+      # after the merge: `nix flake check` below builds everything.
       - name: Checks before the merge
         if: env.DOCS_ONLY != 'true' && github.event_name == 'pull_request'
         env:
