@@ -73,7 +73,7 @@ pub(super) async fn relaunch_session(
 ) -> Result<Response> {
     access::relaunch(from.as_deref())?;
     let _one = Hold::new(core, &id)?;
-    if let Some(t) = pause::of_lead(core, &id).await?.first() {
+    if let Some(t) = pause::of_member(core, &id).await? {
         bail!("タスク {t} を中断しているので、起動し直していない。続けるなら `garenne task resume {t}`");
     }
     let rec = get(core, &id).await?;
@@ -139,6 +139,8 @@ pub(super) async fn resume_session(
         }
         access::ticket_by_human(&who, said.as_deref(), "中断しているタスクを続ける")
             .with_context(|| format!("タスク {t} を中断している。始めるなら `garenne task resume {t}`"))?;
+    } else if let Some(t) = pause::of_member(core, &id).await? {
+        bail!("タスク {t} を中断しているので、始めていない。先に `garenne task resume {t}` でタスクリードを始める");
     }
     let rec = get(core, &id).await?;
     let ended = seen.unwrap_or(rec.stopped);

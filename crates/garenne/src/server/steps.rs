@@ -60,9 +60,11 @@ pub(super) struct StepCtx<'a> {
     pub(super) f: &'a Flow,
 }
 
-/// 今も `n` 番を動かしているか(やめられた・タスクが終わったら偽)
+/// 今も `n` 番を動かしているか(やめられた・タスクが終わった・中断したら偽)。中断のときは「動かしている」という記録を残すので、解くと、
+/// サーバーが落ちたときと同じく流し直す。マージを頼んだあとは取り消せないので、中断しても、結果を見届ける
 pub(super) fn running(t: Option<&TaskRec>, n: u32) -> bool {
-    t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.status == FlowStatus::Running { run: n }))
+    let on = |t: &TaskRec, f: &Flow| f.status == FlowStatus::Running { run: n } && (t.paused.is_none() || f.merging());
+    t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| on(t, f)))
 }
 
 /// 順番を待つあいだに worktree が変わったので、流さなかった(段が落ちたのではないので、回数に数えない)

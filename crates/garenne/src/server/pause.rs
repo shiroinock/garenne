@@ -1,7 +1,9 @@
 //! 人が決めた、タスクの中断と、その解除。決められるのは人で、メインエージェントは人の言葉を添えたときだけ頼める。
 //!
-//! 中断は、タスクに記録してから、タスクリードを止める(途中で失敗しても、まとめて戻すときに始まらないように)。解くのは、続きから
-//! 始められたあと(始められなければ、中断したまま)。止める・起動し直す・続きから始めることは、タスクリードごとに1つずつにする([`Hold`])。
+//! 中断すると、タスクリードと、そのタスクのほかのエージェントを止め、ワークフローも進めない(人が 2027-01-02 に決めた)。先にタスクに
+//! 記録するので、途中で失敗しても、まとめて戻すときに始まらず、エージェントも増えない([`crate::task::Tasks::join`])。解くのは、
+//! タスクリードを続きから始められたあと(始められなければ、中断したまま)。止める・起動し直す・続きから始めることは、セッションごとに
+//! 1つずつにする([`Hold`])。
 
 use super::relaunch::{Hold, Place, get, resume_session};
 use super::*;
@@ -10,7 +12,7 @@ use crate::task::TaskRec;
 
 const BUSY: &str = "タスクリードを始めている途中か、止めている途中なので、何もしていない。少し待って、もう一度頼む";
 
-/// タスクを中断し、タスクリードを止める
+/// タスクを中断し、そのタスクのエージェントを全部止める
 pub(super) async fn pause(
     core: &Arc<Core>,
     id: String,
@@ -31,14 +33,32 @@ pub(super) async fn pause(
     if matches!(going, Ok(true)) {
         can_go_on(&rec)?;
     }
+    // 始めている途中のエージェントが、記録されるのを待つ(下で止めるものから漏れないように)
+    let slots = tokio::time::timeout(HALT, core.slots.lock()).await;
+    let slots = slots
+        .context("ほかのセッションを始めるか片付けているところなので、中断していない。少し待って、もう一度頼む")?;
     let t = with_tasks(core, move |t| t.pause(&id, from, reason, human)).await?;
-    const KEPT: &str = "中断したことは記録したが、タスクリードを止められていない。もう一度頼む";
-    // 終わっているものは、どう終わったかの記録を変えない
-    let hint = match going.context(KEPT)? {
-        true => halt(core, &t, rec).await.context(KEPT)?,
-        false => None,
+    drop(slots);
+    let (mut hints, mut left) = (Vec::from_iter(again), Vec::new());
+    let mut note = |who: &str, got: Result<Option<String>>| match got {
+        Ok(hint) => hints.extend(hint),
+        Err(e) => left.push(format!("{who}: {e:#}")),
     };
-    let hint = super::tickets::both(again, hint);
+    let name = format!("タスクリード {}", rec.id);
+    // 終わっているものは、どう終わったかの記録を変えない
+    let got = match going {
+        Ok(true) => halt_lead(core, &t, rec).await,
+        Ok(false) => Ok(None),
+        Err(e) => Err(e),
+    };
+    note(&name, got);
+    for s in t.sessions.iter().filter(|s| t.lead.as_ref() != Some(*s)) {
+        note(s, halt_member(core, s).await);
+    }
+    if !left.is_empty() {
+        bail!("中断したことは記録したが、止められていないものがある。もう一度頼む\n- {}", left.join("\n- "));
+    }
+    let hint = hints.into_iter().fold(None, |all, h| super::tickets::both(all, Some(h)));
     Ok(Response { ok: true, tasks: Some(vec![t]), hint, ..Default::default() })
 }
 
@@ -59,15 +79,35 @@ fn can_go_on(rec: &SessionRec) -> Result<()> {
 /// (中断の記録は残るので、まとめて戻すときには始まらない)
 const HALT: Duration = Duration::from_secs(10);
 
-/// 動いているタスクリード `rec` を止める。シェルのペインのものは止めず、ペインで終わらせるよう返す
-async fn halt(core: &Arc<Core>, t: &TaskRec, rec: SessionRec) -> Result<Option<String>> {
-    let lead = rec.id;
+/// 動いているセッション `rec` を止める。シェルのペインのものは止めず、ペインで終わらせるよう返す
+async fn halt(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
     if rec.pane {
-        return Ok(Some(format!(
-            "タスクリード {lead} は、シェルのペインで動いている。止めていないので、ペインで終わらせる"
-        )));
+        return Ok(Some(format!("{} は、シェルのペインで動いている。止めていないので、ペインで終わらせる", rec.id)));
     }
-    tokio::time::timeout(HALT, super::sessions::stop(core, lead.clone())).await.context("PTY ホストが答えない")??;
+    tokio::time::timeout(HALT, super::sessions::stop(core, rec.id.clone())).await.context("PTY ホストが答えない")??;
+    Ok(None)
+}
+
+/// タスクリードでないエージェントを、動いていれば止める
+async fn halt_member(core: &Arc<Core>, id: &str) -> Result<Option<String>> {
+    let s = id.to_string();
+    let Some(rec) = with_sessions(core, move |t, _| Ok(t.get(&s).filter(|r| !r.stopped).cloned())).await? else {
+        return Ok(None);
+    };
+    let _one = Hold::new(core, id)?;
+    match agent_running(core, &rec).await? {
+        true => halt(core, &rec).await,
+        false => Ok(None),
+    }
+}
+
+/// 動いているタスクリードを止める。同じタスクリードが持つ、ほかのタスクも止まるので、その名前を返す
+async fn halt_lead(core: &Arc<Core>, t: &TaskRec, rec: SessionRec) -> Result<Option<String>> {
+    let kept = halt(core, &rec).await?;
+    if kept.is_some() {
+        return Ok(kept);
+    }
+    let lead = rec.id;
     let own = t.id.clone();
     let others = with_tasks(core, move |t| {
         let other = |t: &&TaskRec| t.id != own && t.lead.as_deref() == Some(&lead) && t.paused.is_none();
@@ -109,6 +149,12 @@ pub(super) async fn resume(
     resume_session(core, lead, at, from, exe, None, human).await
 }
 
+/// `session` が入っている、中断しているタスク
+pub(super) async fn of_member(core: &Arc<Core>, session: &str) -> Result<Option<String>> {
+    let s = session.to_string();
+    with_tasks(core, move |t| Ok(t.held(&s).into_iter().find(|t| t.paused.is_some()).map(|t| t.id.clone()))).await
+}
+
 /// `session` がタスクリードの、中断しているタスク
 pub(super) async fn of_lead(core: &Arc<Core>, session: &str) -> Result<Vec<String>> {
     let s = session.to_string();
@@ -119,11 +165,12 @@ pub(super) async fn of_lead(core: &Arc<Core>, session: &str) -> Result<Vec<Strin
     .await
 }
 
-/// 始まったタスクリード `session` のタスクの、中断を解く
+/// 始まったタスクリード `session` のタスクの、中断を解く。止めていたワークフローは、続きから進める
 pub(super) async fn lift(core: &Arc<Core>, session: &str, by: Option<String>, human: Option<String>) -> Result<()> {
     for id in of_lead(core, session).await? {
         let (by, human) = (by.clone(), human.clone());
-        with_tasks(core, move |t| t.unpause(&id, by, human)).await?;
+        let t = with_tasks(core, move |t| t.unpause(&id, by, human)).await?;
+        kick_flow(core, t.id);
     }
     Ok(())
 }

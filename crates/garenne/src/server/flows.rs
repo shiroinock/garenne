@@ -263,7 +263,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                     None
                 } else {
                     let tasks = c.tasks.lock().unwrap_or_else(|e| e.into_inner());
-                    tasks.get(&i).filter(|t| !t.closed).and_then(|t| Some((t.clone(), t.flow.as_ref()?.action()?)))
+                    tasks.get(&i).filter(|t| t.goes_on()).and_then(|t| Some((t.clone(), t.flow.as_ref()?.action()?)))
                 };
                 if next.is_none() {
                     flows.remove(&i);

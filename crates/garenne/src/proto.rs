@@ -573,7 +573,7 @@ pub enum Op {
     EndedLeads,
     /// 終わっているタスクリード1つを、人が止めたものでなく、空きもあれば、続きから始める(まとめて戻すときに、1つずつ頼む)
     ResumeLead { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
-    /// タスクを中断し、タスクリードを止める。人と、人の言葉 `human` を添えたメインエージェントが頼める
+    /// タスクを中断し、そのタスクのエージェントを全部止める。人と、人の言葉 `human` を添えたメインエージェントが頼める
     PauseTask {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

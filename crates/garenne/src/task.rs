@@ -853,6 +853,10 @@ impl Tasks {
         if let Some(other) = self.held(session).into_iter().find(|o| o.id != id) {
             bail!("{session} はもうタスク {} に入っている", other.id);
         }
+        // 中断するときに止めたものを見たあとで、増えないように
+        if t.paused.is_some() && !lead {
+            bail!("タスク {id} は中断しているので、エージェントを始めない");
+        }
         self.record(id, Event::Joined { session: session.to_string(), lead })
     }
 
@@ -1420,6 +1424,11 @@ pub struct Concern {
 }
 
 impl TaskRec {
+    /// 進めてよいか(終わっても、中断してもいない)。中断していても、マージを頼んだあとは、結果を見届ける
+    pub fn goes_on(&self) -> bool {
+        !self.closed && (self.paused.is_none() || self.flow.as_ref().is_some_and(|f| f.merging()))
+    }
+
     /// マージの前に、人に聞いたほうがよいとされたわけ。いまの PR のものと言い切れないものも、見たブランチを添えて出す(絞ると、隠れる道が
     /// できる)
     pub fn raised_now(&self) -> Vec<String> {
