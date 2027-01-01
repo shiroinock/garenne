@@ -45,7 +45,27 @@ enum SetupCmd {
 }
 
 #[derive(Subcommand)]
+enum ChangeCmd {
+    /// チケットかタスクの事実と、次にできる操作を見る
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 記録の状態と計算した段を比べる
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
+    /// 記録だけから変更の進み具合を見る
+    Change {
+        #[command(subcommand)]
+        cmd: ChangeCmd,
+    },
     /// エージェントの道具を標準入出力で提供する
     Mcp,
     /// 本体を動かす(前に出たまま動く)
@@ -1530,6 +1550,12 @@ async fn run() -> Result<()> {
         Err(e) => e.exit(),
     };
     match &cli.cmd {
+        Cmd::Change { cmd } => {
+            return match cmd {
+                ChangeCmd::Show { id, json } => garenne::change::show(&data, id, *json),
+                ChangeCmd::Check { json } => garenne::change::check(&data, *json),
+            };
+        }
         Cmd::Mcp => return garenne::mcp::serve(&sock).await,
         Cmd::Serve => return server::serve(&sock, data).await,
         // 手元だけで済むので、本体を立てない
@@ -1916,6 +1942,7 @@ async fn run() -> Result<()> {
         | Cmd::Trials { .. }
         | Cmd::Disk { .. }
         | Cmd::Doctor { .. }
+        | Cmd::Change { .. }
         | Cmd::Records { .. }
         | Cmd::Setup { .. }
         | Cmd::Skill { .. }
