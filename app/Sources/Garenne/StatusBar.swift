@@ -606,18 +606,21 @@ extension SelfTest {
             // 詳細は、押したメーターのすぐ上に出る
             guard want, let p = popover()?.frame, let w = main()?.frame else { return }
             log("SELFTEST detail x=\(p.midX - w.minX) y=\(p.minY - w.minY)")
+            log("SELFTEST frames popover=\(p) window=\(w) screen=\(NSScreen.main?.frame ?? .zero) visible=\(NSScreen.main?.visibleFrame ?? .zero)")
             if !(18...400).contains(p.midX - w.minX) || !(0...40).contains(p.minY - w.minY) { log("SELFTEST BAD \(name) の位置") }
         }
         step(14) {
             size(900)
             model.queue = QueueCount(running: 0, waiting: 0)
+            // グラフのある詳細は高く、低い画面では macOS が横に出す。位置を見るあいだは、グラフを出さない
+            model.paces = []
             model.usage = [usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1), usage(.codex, [("5時間", 50, 80), ("週", 18, 4000)], at: -1)]
         }
         step(15) { stays("detail-open", true); size(520) }
         // いちばん狭い幅で、三角のアイコンと重い処理の数が両方出ても、名前が欠けない
         step(15.5) {
             size(420)
-            model.paces = [week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])]
+            model.paces = [UsagePace(agent: .claude, endMean: 126, endRecent: 130, name: UsagePace.week, outMeanMs: ms(2000), outRecentMs: ms(1900))]
             model.queue = QueueCount(running: 1, waiting: 3)
         }
         step(16) { stays("detail-stays-open-when-narrowed", true); shot("16-detail-narrow", main()); size(700); model.queue = QueueCount(running: 0, waiting: 0) }
