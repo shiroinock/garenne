@@ -262,7 +262,7 @@ async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
                 let list = res.sessions.context("PTY ホストの一覧が読めない").context(UNKNOWN)?;
                 exit = list.into_iter().find(|i| i.id == rec.pty).and_then(|i| i.exit);
             }
-            Err(e) if e.to_string().starts_with("持ち手につなげない") => {}
+            Err(e) if garenne_pty::client::unreachable(&e) => {}
             Err(e) => return Err(e.context(UNKNOWN)),
         }
     }
