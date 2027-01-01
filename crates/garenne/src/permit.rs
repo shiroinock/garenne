@@ -140,6 +140,7 @@ const CALLED: &[&str] = &[
     "scripts/ios-sim-test.py",
     "scripts/ios-sim.py",
     "scripts/ios.sh",
+    "scripts/left-procs.sh",
     "scripts/mutants.sh",
     "scripts/release-notes.sh",
     "scripts/release.sh",
