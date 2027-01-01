@@ -89,7 +89,7 @@ pub(super) async fn note_left(
         items.push(format!("ほか {more} 件"));
     }
     let id = id.to_string();
-    with_tasks(core, move |t| t.found_left(&id, &digest, items, again)).await
+    with_tasks(core, move |t| t.found_left(&id, &digest, items, again, crate::store::now_ms())).await
 }
 
 /// 残った変更(聞いていること `ask`)をどう決めるか。捨てるのは人だけなので、リードか窓口は、中身を見てから上げる
