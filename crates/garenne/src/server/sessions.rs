@@ -256,7 +256,11 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             relaunch::relaunch_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await
         }
         Op::ResumeSession { id, env, cols, rows } => {
-            relaunch::resume_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await
+            relaunch::resume_session(core, id, relaunch::Place { env, cols, rows }, from, exe, None).await
+        }
+        Op::EndedLeads => relaunch::ended_leads(core, from).await,
+        Op::ResumeLead { id, env, cols, rows } => {
+            relaunch::resume_lead(core, id, relaunch::Place { env, cols, rows }, from, exe).await
         }
         Op::Stop { id } => stop(core, id).await,
         Op::SetRole { id, role, relaunch } => set_role(core, id, role, relaunch, from).await,

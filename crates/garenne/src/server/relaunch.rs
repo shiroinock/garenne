@@ -6,6 +6,7 @@
 
 use super::start::{Ready, Who, ready};
 use super::*;
+use crate::proto::{Back, EndedLead};
 use crate::session::{self, Role, SessionRec};
 use std::collections::BTreeMap;
 
@@ -107,24 +108,27 @@ pub(super) async fn relaunch_session(
     }
     // 前のプロセスと、それが残したものが終わるのを待つ(同じ会話を、2つのプロセスが同時に書かないように)
     leftover::after_stop(core, vec![id.clone()]).await;
-    let begun = again(core, &now, &conv, ready, &stopped(&now, &conv)).await?;
+    let begun = again(core, &now, &conv, ready, true, &stopped(&now, &conv)).await?;
     drop(slots);
     let slow = begins(core, &begun).await.with_context(|| stopped(&begun, &conv))?;
     let hint = super::tickets::both(lost(&now, &begun), slow);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
 
-/// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める
+/// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める。`seen` は、呼び手が見たときに、止まったと記録されていたか
+/// (そのあとに止められたら、始めない)
 pub(super) async fn resume_session(
     core: &Arc<Core>,
     id: String,
     mut at: Place,
     from: Option<String>,
     exe: PathBuf,
+    seen: Option<bool>,
 ) -> Result<Response> {
     access::resume(&caller(core, &from).await?)?;
     let _one = Hold::new(core, &id)?;
     let rec = get(core, &id).await?;
+    let ended = seen.unwrap_or(rec.stopped);
     over(&rec).await?;
     in_progress(core, &id).await?;
     // シェルのペインに残った印を外す(そのペインで、あとからエージェントを始められるように)
@@ -155,7 +159,7 @@ pub(super) async fn resume_session(
     in_progress(core, &id).await?;
     over(&get(core, &id).await?).await?;
     alone(core, &was, &conv).await?;
-    let begun = again(core, &was, &conv, ready, &unresumed(&was, &conv)).await?;
+    let begun = again(core, &was, &conv, ready, ended, &unresumed(&was, &conv)).await?;
     drop(slots);
     if !was.pane {
         // 終わったものを、PTY ホストの一覧から外す。外せなくても、始めたものには関わらない
@@ -176,6 +180,93 @@ pub(super) async fn resume_session(
     let note = super::tickets::both(note, untold);
     let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
+}
+
+/// まとめて戻すときに、戻さないもの(人が止めたもの)のわけ。`exit` は、PTY ホストに残っている終了コード(Mac の再起動のあとは、PTY
+/// ホストごと無くなるので、残っていない)
+fn left_out(r: &SessionRec, exit: Option<u32>) -> Option<&'static str> {
+    if r.role.or(r.last_role) != Some(Role::Lead) {
+        return Some("タスクリードのロールが外れている");
+    }
+    let quit = exit.is_some_and(|c| session::quit_by_hand(c as i32, false));
+    match (r.pane, r.stopped) {
+        (true, _) if r.quit => Some("人がペインで終わらせた"),
+        (false, true) => Some("`garenne stop` で止めたか、始めてすぐに終わった"),
+        // サーバーが始めたものを、`garenne attach` やアプリのペインで終わらせた
+        (false, false) if quit => Some("人が終わらせた"),
+        _ => None,
+    }
+}
+
+/// 開いているタスクのタスクリードで、終わっているもの
+pub(super) async fn ended_leads(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
+    access::resume(&caller(core, &from).await?)?;
+    let mut ended: Vec<EndedLead> = Vec::new();
+    for t in super::tickets::open_tasks(core).await? {
+        // タスクを2つ持つタスクリードも、1回だけ
+        let Some(session) = t.lead.filter(|l| ended.iter().all(|e| e.session != *l)) else { continue };
+        // 分からないものも入れる(始めるときに、わけを返す)
+        if let Ok(rec) = get(core, &session).await
+            && matches!(agent_running(core, &rec).await, Ok(true))
+        {
+            continue;
+        }
+        ended.push(EndedLead { session, title: t.title });
+    }
+    Ok(Response { ok: true, ended: Some(ended), ..Default::default() })
+}
+
+/// 終わっているタスクリード1つを、人が止めたものでなく、空きもあれば、続きから始める
+pub(super) async fn resume_lead(
+    core: &Arc<Core>,
+    id: String,
+    at: Place,
+    from: Option<String>,
+    exe: PathBuf,
+) -> Result<Response> {
+    access::resume(&caller(core, &from).await?)?;
+    // 空きを見てから始めるまでのあいだに、ほかのタスクリードを始めさせない
+    let _one = core.giving.lock().await;
+    let told = |back, hint| Ok(Response { ok: true, back: Some(back), hint, ..Default::default() });
+    let rec = get(core, &id).await?;
+    if agent_running(core, &rec).await? {
+        return told(Back::Running, None);
+    }
+    if let Some(why) = kept_out(&rec).await? {
+        return told(Back::Left, Some(why.into()));
+    }
+    // 始められないものは、空きを見る前に、そのわけを返す
+    resumable(&SessionRec { pane: false, ..rec.clone() }, &at)?;
+    if let Some(why) = super::room::short_to_resume(core, rec.agent).await? {
+        return told(Back::Waiting, Some(why));
+    }
+    // 空きを見ているあいだに、人が止めたか
+    let rec = get(core, &id).await?;
+    if let Some(why) = kept_out(&rec).await? {
+        return told(Back::Left, Some(why.into()));
+    }
+    let res = resume_session(core, id, at, from, exe, Some(rec.stopped)).await?;
+    Ok(Response { back: Some(Back::Started), ..res })
+}
+
+/// いまの様子で [`left_out`]。PTY ホストが答えなければ、終了コードが分からないので、エラーにする(つなげないのは、Mac の再起動などで
+/// PTY ホストごと無くなったもの)
+async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
+    let mut exit = None;
+    if !rec.pane {
+        let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
+        let got = tokio::time::timeout(Duration::from_secs(3), ask).await;
+        const UNKNOWN: &str = "人が終わらせたか分からないので、始めていない";
+        match got.context("PTY ホストが答えない").context(UNKNOWN)? {
+            Ok((res, _)) => {
+                let list = res.sessions.context("PTY ホストの一覧が読めない").context(UNKNOWN)?;
+                exit = list.into_iter().find(|i| i.id == rec.pty).and_then(|i| i.exit);
+            }
+            Err(e) if e.to_string().starts_with("持ち手につなげない") => {}
+            Err(e) => return Err(e.context(UNKNOWN)),
+        }
+    }
+    Ok(left_out(rec, exit))
 }
 
 /// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)
@@ -411,12 +502,13 @@ pub(super) async fn prepare(
 }
 
 /// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始めて、記録する。失敗しても繰り返さない。
-/// `failed` は、始められなかったときに言うこと
+/// `ended` は、止まったと記録されているはずか(違えば、用意しているあいだに人が止めた)。`failed` は、始められなかったときに言うこと
 pub(super) async fn again(
     core: &Arc<Core>,
     was: &SessionRec,
     conv: &str,
     ready: Ready,
+    ended: bool,
     failed: &str,
 ) -> Result<SessionRec> {
     use garenne_pty::proto::Op as PtyOp;
@@ -431,7 +523,12 @@ pub(super) async fn again(
         bail!("前のプロセスがまだ終わっていないので、始めていない");
     }
     let (sid, started, talk) = (id.clone(), was.started_ms, conv.to_string());
+    // ペインのものは `garenne stop` で止められない(止まったという記録は、ラッパーがいなくなったときに付く)
+    let halted = move |r: Option<&SessionRec>| r.is_some_and(|r| !r.pane && r.stopped != ended);
     let mine = with_sessions(core, move |s, _| {
+        if halted(s.get(&sid)) {
+            bail!("用意しているあいだに止められたので、始めていない");
+        }
         let same = |r: &SessionRec| r.started_ms == started && r.conversation.as_ref() == Some(&talk);
         Ok(s.get(&sid).is_some_and(same) && s.reserve(&sid))
     });
@@ -459,6 +556,10 @@ pub(super) async fn again(
     let rec = was.clone().again(pty.clone(), sock.to_string_lossy().into_owned(), conv.to_string(), skills);
     let recorded = with_sessions(core, move |s, _| {
         let mut rec = rec;
+        if halted(s.get(&rec.id)) {
+            s.release(&rec.id);
+            bail!("起動しているあいだに止められた");
+        }
         // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
         if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
             rec.role = None;
@@ -472,7 +573,7 @@ pub(super) async fn again(
         Err(e) => {
             // 記録できないセッションは、誰も片付けられないので止める
             let _ = pty_request(core, &sock, PtyOp::Kill { id: pty }).await;
-            return Err(e.context("起動したセッションを記録できないので止めた").context(failed.to_string()));
+            return Err(e.context("起動したセッションを記録せずに止めた").context(failed.to_string()));
         }
     };
     super::adopt::unhold(core, &id).await;
@@ -524,5 +625,27 @@ async fn begins(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
             return Ok(Some(SLOW.into()));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_person_ended_is_left_out_of_resuming_all() {
+        let new = || SessionRec {
+            last_role: Some(Role::Lead),
+            ..SessionRec::new("a".into(), session::Agent::Claude, "p".into(), "/s".into(), "/".into())
+        };
+        let out = |pane, stopped, quit, exit| left_out(&SessionRec { pane, stopped, quit, ..new() }, exit).is_some();
+        // サーバーが始めたもの:Mac の再起動で終わった・エラーや TERM で終わった・人が終わらせた・`garenne stop` で止めた
+        assert!(![None, Some(1), Some(143)].iter().any(|e| out(false, false, false, *e)));
+        assert!(out(false, false, false, Some(0)) && out(false, false, false, Some(130)));
+        assert!(out(false, true, false, None));
+        // ペインで始めたもの:再起動や、前のバージョンで終わった・人が終わらせた
+        assert!(!out(true, true, false, None) && out(true, true, true, None));
+        // 人がロールを外した
+        assert!(left_out(&SessionRec { last_role: None, ..new() }, None).is_some());
     }
 }
