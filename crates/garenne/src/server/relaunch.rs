@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 /// 時間で決めるわけ:始まったことが届かないまま待ち続けると、画面のボタンが戻らない。過ぎても失敗とはせず、分からないと伝える
 const BEGIN: Duration = Duration::from_secs(20);
 
+/// PTY ホストが、起動したと答えるのを待つ長さ。過ぎたあとに起動していても、次の resume が、プロセスを探して見つける([`over`])
+const SPAWN: Duration = Duration::from_secs(30);
+
 const STILL: &str = "前のプロセスがまだ終わらないので、起動し直せていない。ペインを開いて、様子を見る";
 const SLOW: &str =
     "起動し直したが、動き始めたことが、まだ届いていない。ペインを開いて、確かめの画面などで止まっていないかを見る";
@@ -179,11 +182,14 @@ async fn alone(core: &Arc<Core>, rec: &SessionRec, conv: &str) -> Result<()> {
     })
     .await?;
     let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
-    if let Some(r) = unknown.iter().find(|r| real(&r.cwd) == real(&rec.cwd) && wrapper_alive(r)) {
-        bail!(
-            "同じ作業フォルダのペインで始まった {} が、どの会話を開いたか、まだ分からないので、始めていない。そのペインの確かめの画面などを済ませてから、頼み直す",
-            r.id
-        );
+    for r in unknown.iter().filter(|r| real(&r.cwd) == real(&rec.cwd)) {
+        if agent_running(core, r).await.unwrap_or(true) {
+            bail!(
+                "同じ作業フォルダのペインで始まった {} が、どの会話を開いたか、まだ分からないので、始めていない。そのペインの確かめの画面を済ませるか、そこの {} を終わらせてから、頼み直す",
+                r.id,
+                r.agent.name()
+            );
+        }
     }
     Ok(())
 }
@@ -402,7 +408,7 @@ pub(super) async fn again(
     }
     let Ready { spawn, sock, skills } = ready;
     let spawned = async {
-        let (res, _) = pty_request(core, &sock, spawn).await.context("PTY ホストが起動できなかった")?;
+        let res = pty_request_within(core, &sock, spawn, SPAWN).await.context("PTY ホストが起動できなかった")?;
         res.id.context("PTY ホストが ID を返さなかった")
     };
     let pty = match spawned.await {
