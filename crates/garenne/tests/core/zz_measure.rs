@@ -83,6 +83,21 @@ fn zz_costs() {
             });
             qos.join().unwrap();
         }
+        for spin in [1, 3] {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|s| {
+                for _ in 0..spin {
+                    s.spawn(|| {
+                        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::hint::spin_loop();
+                        }
+                    });
+                }
+                let name = format!("休まないスレッドが {spin} つあるときの sleep 50ms");
+                time(&name, 20, |_| std::thread::sleep(Duration::from_millis(50)));
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
         // CPU が取り上げられているか:休まず時計を見て、あいた間を数える
         let (t, mut last, mut lost) = (Instant::now(), Instant::now(), Duration::ZERO);
         while t.elapsed() < Duration::from_secs(1) {
@@ -136,6 +151,6 @@ fn zz_costs() {
             drop(start());
         });
         drop(l);
-        std::thread::sleep(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_secs(45));
     }
 }

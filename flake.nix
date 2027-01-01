@@ -207,7 +207,7 @@
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
             # 持ち手は、上で組み立てた配る物のほうを使う
             checkPhaseCargoCommand = ''
-              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne --no-fail-fast -- --test-threads=8
             '';
             postInstall = ''
               mkdir -p $out/share/garenne/mods
