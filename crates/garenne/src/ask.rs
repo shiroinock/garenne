@@ -10,6 +10,23 @@ use crate::task::{PrState, TaskRec};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// 答えを待っていることの ID([`Ask::id`])が、どちらのものか
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Of<'a> {
+    /// エージェントが聞いた質問
+    Question,
+    /// タスクの中のこと(タスクの ID)
+    Task(&'a str),
+}
+
+/// ID から見分ける。どちらの形でもなければ None
+pub fn of(ask: &str) -> Option<Of<'_>> {
+    if ask.starts_with(crate::question::PREFIX) {
+        return Some(Of::Question);
+    }
+    ask.split_once('/').map(|(task, _)| Of::Task(task))
+}
+
 /// 答えを待っていること
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Ask {
@@ -578,5 +595,17 @@ impl Ask {
             s.push_str(&format!("\n- {}: `garenne answer {} {}{text}{human}`", c.label, self.id, c.key));
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_id_says_whose_question_it_is() {
+        assert_eq!(of("q-abc123"), Some(Of::Question));
+        assert_eq!(of("t-abc123/flow-1"), Some(Of::Task("t-abc123")));
+        assert_eq!(of("t-abc123"), None);
     }
 }
