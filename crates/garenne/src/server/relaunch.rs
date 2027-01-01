@@ -180,7 +180,12 @@ async fn alone(core: &Arc<Core>, rec: &SessionRec, conv: &str) -> Result<()> {
     .await?;
     let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
     for r in unknown.iter().filter(|r| real(&r.cwd) == real(&rec.cwd)) {
-        if agent_running(core, r).await.unwrap_or(true) {
+        // PID の無い古い記録だけは、PTY ホストに聞く(PID だけでは、いつまでも動いているとみなすので)
+        let going = match r.wrapper_pid {
+            Some(_) => wrapper_alive(r),
+            None => agent_running(core, r).await.unwrap_or(true),
+        };
+        if going {
             bail!(
                 "同じ作業フォルダのペインで始まった {} が、どの会話を開いたか、まだ分からないので、始めていない。そのペインの確かめの画面を済ませるか、そこの {} を終わらせてから、頼み直す",
                 r.id,

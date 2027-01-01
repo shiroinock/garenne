@@ -703,3 +703,14 @@ fn a_pane_that_is_gone_does_not_block_a_resume_in_the_same_folder() {
     drop(pane);
     ok(&resume(&l, &id));
 }
+
+/// ラッパーが生きているなら、PTY ホストのソケットだけが消えていても、ペインは動いているとみなす
+#[test]
+fn a_pane_whose_socket_is_gone_still_blocks_a_resume_in_the_same_folder() {
+    let l = Launcher::new();
+    let id = ended_here(&l);
+    let pane = Pane::new(&l.core.dir);
+    let other = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
+    std::fs::remove_file(&pane.1).unwrap();
+    refused(resume(&l, &id), &other);
+}
