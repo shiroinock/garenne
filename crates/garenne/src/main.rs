@@ -4,6 +4,9 @@ use garenne::proto::{Kind, MAX_BODY, Op};
 use garenne::{client, data_dir, server, socket_path, visible, visible_line};
 use std::io::Read;
 
+mod codex_cmd;
+mod inbox_cmd;
+mod report_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod ticket_cmd;
@@ -2093,10 +2096,6 @@ async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-mod codex_cmd;
-
-mod inbox_cmd;
-
 async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
     match cmd {
         TaskCmd::New { title, body, base, name, agent, model, effort, cwd, human, attach } => {
@@ -2492,8 +2491,6 @@ enum TrialsCmd {
         days: u32,
     },
 }
-
-mod report_cmd;
 
 fn print_raised(t: &garenne::task::TaskRec) {
     let left: Vec<_> = t.open_holds().map(|h| h.why.as_str()).collect();
