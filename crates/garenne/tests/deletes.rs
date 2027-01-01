@@ -55,6 +55,7 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("garenne/git_gate.rs", "\"remove\"", 1, "消すのでなく、設定を書き換えるコマンドを見分ける言葉"),
     ("garenne/git_gate.rs", "\"rm\"", 1, "消すのでなく、設定を書き換えるコマンドを見分ける言葉"),
     ("garenne/server/watch.rs", "\"clean\"", 1, "消すのでなく、通知の種類の名前"),
+    ("garenne/usage/claude.rs", "\"reset\"", 1, "消すのでなく、利用枠の出力から、リセットの時刻の行を探す言葉"),
 ];
 
 #[derive(Debug, Clone, PartialEq)]

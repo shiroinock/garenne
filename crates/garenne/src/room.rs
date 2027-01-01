@@ -473,7 +473,8 @@ mod tests {
     fn usage_that_is_not_known_is_a_lack() {
         const NOW: u64 = 1_798_000_000_000;
         let week = |used, resets| UsageWindow { name: WEEKLY.into(), used, resets_ms: Some(resets) };
-        let of = |at_ms, windows, why| AgentUsage { agent: Agent::Claude, windows, at_ms: Some(at_ms), why };
+        let of =
+            |at_ms, windows, why| AgentUsage { agent: Agent::Claude, windows, at_ms: Some(at_ms), why, banked: None };
         let look = |u: Option<&[AgentUsage]>| {
             let mut n = Numbers::default();
             let lacks = usage_into(&mut n, Agent::Claude, u, NOW);

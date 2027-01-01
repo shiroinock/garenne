@@ -59,7 +59,14 @@ extension AgentUsage {
         let all = zip(live(now), UsageBar.names(slots(now))).map { w, name in
             "\(name) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
         }
-        return all.isEmpty ? "不明" : all.joined(separator: "、") + (old(now).map { "、\($0)の数字" } ?? "")
+        return UsageBar.spoken(limits: all, stock: stock(now)?.text(now), old: old(now))
+    }
+
+    /// `now` に使える、ためてあるリセット(使うと 0% に戻る)。無ければ nil
+    func stock(_ now: Date) -> Stock? {
+        banked.flatMap { b in
+            Stock(count: Int(b.count), expires: (b.expiresMs ?? []).map { Date(timeIntervalSince1970: Double($0) / 1000) }, now: now)
+        }
     }
 
     /// 数字を取ってから長くたっているか、いま取れないなら、「40分前」(聞く間は5分)
@@ -160,6 +167,14 @@ private struct UsageMeter: View {
                 }
             }
             if let unknown = text.unknown { Text(unknown).foregroundStyle(.secondary) }
+            // ためてあるリセットは、あるときだけ。期限が近ければオレンジ
+            if !narrow, let stock = usage.stock(now) {
+                HStack(spacing: 2) {
+                    Image(systemName: "arrow.counterclockwise")
+                    Text("\(stock.count)").monospacedDigit()
+                }
+                .font(.caption).foregroundStyle(stock.expiring(now) ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            }
         }
         .lineLimit(1).fixedSize(horizontal: !cut, vertical: true)
         // 古い数字か、いま取れないときは、全体を薄くする(理由はポップオーバー)
@@ -230,6 +245,12 @@ private struct UsageDetail: View {
                     } else if w.name == UsagePace.week, !w.isOver(now), usage.stale(now) {
                         PaceUnknown(why: text.staleReason)
                     }
+                }
+            }
+            if let stock = usage.stock(now) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(stock.text(now), systemImage: "arrow.counterclockwise").foregroundStyle(stock.expiring(now) ? .orange : .primary)
+                    Text("使うと、使用率が 0% に戻る。使うときは、\(usage.name) のアプリの設定(Usage & billing)で操作する").font(.callout).foregroundStyle(.secondary)
                 }
             }
             if let reason = text.reason {
@@ -492,6 +513,12 @@ extension SelfTest {
             let now = Date()
             let done = usage(.claude, [("5時間", 92, -5), ("週", 63, 5000)], at: -1)
             check("a_reset_window_is_left_out", done.live(now).map(\.name) == ["週"])
+            // ためてあるリセットの見た目は、画像で見る(文は UsageBarTests)
+            var rich = usage(.codex, [("週", 80, 3 * 1440)], at: -1)
+            rich.banked = BankedResets(count: 2, expiresMs: [ms(1440), ms(20 * 1440)])
+            for (name, v) in [("16-banked", picture(UsageDetail(usage: rich, paces: [], now: now))), ("17-banked-bar", picture(UsageMeters(all: [rich], paces: [], now: now).padding(12)))] {
+                try? v?.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
+            }
             let over = week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])
             // 新しい数字でないと、使い切りそうな見込みが使われない
             let fresh = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1)

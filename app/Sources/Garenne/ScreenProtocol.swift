@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 37
+let screenRevision: UInt32 = 38
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -26,6 +26,8 @@ struct AgentUsage: Codable, Equatable, Sendable {
     var agent: Agent
     /// その数字を取った時刻
     var atMs: UInt64?
+    /// ためてあるリセット(答えに無ければ無し。0 件なら `count` が 0)
+    var banked: BankedResets?
     /// 最後に聞いたときに取れなかったわけ(取れたなら無し)
     var why: String?
     /// 最後に取れた数字(まだ取れたことが無ければ空)
@@ -34,6 +36,7 @@ struct AgentUsage: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case agent
         case atMs = "at_ms"
+        case banked
         case why
         case windows
     }
@@ -72,6 +75,18 @@ struct Ask: Codable, Equatable, Sendable {
     /// どのチケットのものか(分からなければ無し)
     var ticket: String?
     var title: String?
+}
+
+/// ためてあるリセットの、数と期限
+struct BankedResets: Codable, Equatable, Sendable {
+    var count: UInt32
+    /// 期限の分かっているものの、期限(早いものから)
+    var expiresMs: [UInt64]?
+
+    enum CodingKeys: String, CodingKey {
+        case count
+        case expiresMs = "expires_ms"
+    }
 }
 
 /// チケットと routine の一覧
