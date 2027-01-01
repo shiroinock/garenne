@@ -19,10 +19,17 @@ const SLOW: &str =
 
 /// 続きから始めたセッションの受信箱に置く通知(人が 2027-01-02 に決めた:途中の仕事は、自分で再開する)
 const RESUMED: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
-- 動いていたビルド・テスト・サブエージェントは、もう動いていない。結果を待たず、要るものはもう一度始める。
+- この Mac で動いていたビルド・テスト・サブエージェントは、もう動いていない。結果を待たず、要るものはもう一度始める。
 - 一時フォルダのファイルは、消えていることがある。
 - まず、作業フォルダの変更(git status)と、届いている通知(garenne inbox)を見る。
 - 途中の仕事があれば、そのまま続ける。無ければ、待つ。";
+
+/// メインエージェントと、ロールの無いものへの通知。人と話して動くものなので、自分からは続けない。終わっているあいだに、ほかの
+/// セッションがメインエージェントになって、ロールが外れたものも入る(前のロールの記録は消えるので、見分けられない)
+const RESUMED_WAIT: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
+- この Mac で動いていたビルド・テスト・サブエージェントは、もう動いていない。
+- 一時フォルダのファイルは、消えていることがある。
+- 途中の仕事は、話しかけられるまで続けない。続けるときは、まず、作業フォルダの変更(git status)と、届いている通知(garenne inbox)を見る。";
 
 /// 読むだけの道具で始めたもの(レビュー)への通知。コマンドを実行できないので、できることだけを書く
 const RESUMED_READ_ONLY: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
@@ -157,7 +164,11 @@ pub(super) async fn resume_session(
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
     // 伝えられなくても、始めたものは止めない
-    let text = if begun.read_only { RESUMED_READ_ONLY } else { RESUMED };
+    let text = match begun.role {
+        _ if begun.read_only => RESUMED_READ_ONLY,
+        None | Some(Role::Desk) => RESUMED_WAIT,
+        Some(_) => RESUMED,
+    };
     let untold = core_notify(core, id.clone(), crate::proto::Kind::Info, text.into())
         .await
         .err()
