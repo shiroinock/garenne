@@ -33,20 +33,10 @@ struct BankedTests {
         #expect(stock(1, [after(49)])?.expiring(now) == false)
     }
 
-    @Test func the_forecast_is_told_as_one_time_or_a_span() {
-        #expect(Times.span([after(1), nil], utc) == "12/30(水) 13時ごろ")
-        #expect(Times.span([after(3), after(1)], utc) == "12/30(水) 13時ごろ〜15時ごろ")
-        #expect(Times.span([after(1), after(24)], utc) == "12/30(水) 13時ごろ〜12/31(木) 12時ごろ")
-        let over = { (until: Date?) in Speed(known: true, out: true, until: until) }
-        #expect(Times.withStock([over(after(1)), over(after(1))], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
-        #expect(Times.withStock([over(nil), over(nil)], utc) == "リセットを使えば、使い切らない")
-        // 使い切らない速さは、見込みに入れない
-        let fine = Speed(known: true, out: false, until: nil)
-        #expect(Times.withStock([over(after(1)), fine], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
-        #expect(Times.withStock([fine, fine], utc) == nil)
-        // もう使い切っていても、速さが分からなければ、使い切らないとは言わない
-        let unknown = Speed(known: false, out: true, until: nil)
-        #expect(Times.withStock([unknown, unknown], utc) == nil)
-        #expect(Times.withStock([unknown, over(after(1))], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
+    @Test func a_banked_reset_is_spoken_even_when_the_limits_are_unknown() {
+        #expect(UsageBar.spoken(limits: ["週 63%"], stock: nil, old: nil) == "週 63%")
+        #expect(UsageBar.spoken(limits: ["5時間 12%", "週 63%"], stock: "リセット 2 回分", old: "40分前") == "5時間 12%、週 63%、リセット 2 回分、40分前の数字")
+        #expect(UsageBar.spoken(limits: [], stock: "リセット 2 回分", old: "40分前") == "不明、リセット 2 回分")
+        #expect(UsageBar.spoken(limits: [], stock: nil, old: "40分前") == "不明")
     }
 }

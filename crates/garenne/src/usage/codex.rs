@@ -9,9 +9,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
-/// ためてあるリセットを、人が使う所
-pub(super) const USE_AT: &str = "Codex のアプリの Settings > Usage & billing か、Web の設定";
-
 /// ためてあるリセットの1件 `credit` の期限(もう使えないものと、期限が分からないものは None)
 pub(super) fn expires_ms(credit: &Value) -> Option<u64> {
     let usable = credit["status"] == "available";
@@ -31,17 +28,11 @@ pub(super) fn read(mut cmd: Command) -> Result<Answer, String> {
     Ok(Answer { windows: found, banked: banked(&answer["result"]), unread: Vec::new() })
 }
 
-/// 残しておく、ためてあるリセットの数
-const MAX_CREDITS: usize = 50;
-
 /// ためてあるリセット。使える数は、いつも `availableCount` に入る。無ければ無し(0 件とも、一覧の長さとも、みなさない。
 /// 一覧は、使える数より短いことがある)
 pub(super) fn banked(r: &Value) -> Option<Banked> {
     let b = &r["rateLimitResetCredits"];
-    // 多すぎれば、使えないものから落とす
-    let mut credits: Vec<Value> = b["credits"].as_array().cloned().unwrap_or_default();
-    credits.sort_by_key(|c| c["status"] != "available");
-    credits.truncate(MAX_CREDITS);
+    let credits = b["credits"].as_array().cloned().unwrap_or_default();
     let count = u32::try_from(b["availableCount"].as_u64()?).unwrap_or(u32::MAX);
     Some(Banked { count, credits })
 }

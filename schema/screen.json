@@ -3806,23 +3806,6 @@
         "agent": {
           "$ref": "#/$defs/Agent"
         },
-        "banked_mean_ms": {
-          "description": "使い切る見込みのときに、ためてあるリセットを使うと、いつまで持つか(それぞれの速さで。使えば使い切らないなら無し。版 38 から)",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "banked_recent_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "before": {
           "description": "前の期間の、これまでの数字(古いものから。枠が戻るたびに1つに分ける)。いまの期間が始まって間もないときだけ(版 30 から)",
           "items": {

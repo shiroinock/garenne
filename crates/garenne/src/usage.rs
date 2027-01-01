@@ -67,24 +67,6 @@ pub struct BankedResets {
     pub expires_ms: Vec<u64>,
 }
 
-/// 期限がこれより近いのに使っていないリセットは、知らせる。時間で決めるわけ:期限そのものが時刻で、過ぎると使えなくなる
-pub const EXPIRES_SOON: u64 = 48 * HOUR;
-
-/// ためてあるリセットを、人がどこで使うか(ためる仕組みの無いものは None)
-pub fn use_at(agent: Agent) -> Option<&'static str> {
-    match agent {
-        Agent::Codex => Some(codex::USE_AT),
-        Agent::Claude => None,
-    }
-}
-
-impl BankedResets {
-    /// もうすぐ期限の来るもの
-    pub fn expiring(&self, now: u64) -> impl Iterator<Item = u64> {
-        self.expires_ms.iter().copied().filter(move |at| *at > now && *at <= now + EXPIRES_SOON)
-    }
-}
-
 /// エージェントごとの使用量
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
 pub struct AgentUsage {
@@ -390,11 +372,11 @@ mod tests {
     }
 
     #[test]
-    fn used_resets_do_not_push_out_the_usable_ones() {
+    fn every_reset_is_recorded_however_many_there_are() {
         let mut all = vec![json!({ "status": "redeemed" }); 60];
         all.push(json!({ "status": "available", "expiresAt": 1_799_000_000 }));
         let b = codex::banked(&json!({ "rateLimitResetCredits": { "availableCount": 1, "credits": all } })).unwrap();
-        assert_eq!((b.credits.len(), b.view(Agent::Codex).expires_ms), (50, vec![1_799_000_000_000]));
+        assert_eq!((b.credits.len(), b.view(Agent::Codex).expires_ms), (61, vec![1_799_000_000_000]));
     }
 
     #[test]

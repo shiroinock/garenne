@@ -77,66 +77,30 @@ fn usage_is_asked_shown_and_recorded() {
     assert_eq!(stats["now"]["usage"][0]["peak"], 13, "{stats}");
 }
 
-/// 期限の近いリセットは、メインエージェントに1度だけ知らせる。使う操作はしない
+/// ためてあるリセットの数と期限が、画面に届く。聞くだけで、使う操作はしない
 #[test]
-fn a_reset_about_to_expire_unused_is_told() {
+fn banked_resets_reach_the_screen_and_are_never_used() {
     let l = Launcher::with_env(&[("GARENNE_USAGE_POLL_MS", "300")]);
-    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-    let answer = |credits: serde_json::Value| {
-        let limits =
-            serde_json::json!({"primary": {"usedPercent": 6, "windowDurationMins": 10080, "resetsAt": now + 400_000}});
-        let result = serde_json::json!({"rateLimits": limits,
-            "rateLimitResetCredits": {"availableCount": credits.as_array().unwrap().len(), "credits": credits}});
-        let script = format!(
-            "echo \"$*\" >> '{}'; read a; read b; read c; echo \"$c\" >> '{}'\necho '{}'\nexec sleep 600",
-            l.core.dir.join("codex.asked").display(),
-            l.core.dir.join("codex.asked").display(),
-            serde_json::json!({"id": 2, "result": result})
-        );
-        answering(&l, "codex", "*app-server*", &script);
-    };
-    let credit = |id: &str, at: u64| serde_json::json!({"id": id, "grantedAt": now, "expiresAt": at, "status": "available", "resetType": "codexRateLimits"});
-    let mut s = Screen::subscribed(&l.core.dir);
-    let told = || {
-        let text = ok(&l.cli(&["inbox", "--peek", "--session", &desk]));
-        text.matches("に期限が切れる").count()
-    };
-    // まだ先のものは知らせない
-    answer(serde_json::json!([credit("a", now + 30 * 86400)]));
-    usage_until(&mut s, "ためたリセット", |_, x| x["banked"]["count"] == 1);
-    assert_eq!(told(), 0);
-    answer(serde_json::json!([credit("a", now + 30 * 86400), credit("b", now + 86400)]));
-    usage_until(&mut s, "期限の近いもの", |_, x| x["banked"]["count"] == 2);
-    let until = Instant::now() + Duration::from_secs(20);
-    while told() == 0 {
-        assert!(Instant::now() < until, "知らせない");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(told(), 1);
-    // 期限の近いものが増えたら、先のものが切れるのを待たずに、また知らせる
-    answer(serde_json::json!([credit("a", now + 30 * 86400), credit("b", now + 86400), credit("c", now + 90000)]));
-    let until = Instant::now() + Duration::from_secs(20);
-    while told() < 2 {
-        assert!(Instant::now() < until, "増えた分を知らせない");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    // 同じ期限のものや、先に期限の来るものが増えても、増えた分だけを知らせる
-    let more = [credit("b", now + 86400), credit("c", now + 90000), credit("d", now + 90000), credit("e", now + 80000)];
-    answer(serde_json::json!(more));
-    let until = Instant::now() + Duration::from_secs(20);
-    while told() < 4 {
-        assert!(Instant::now() < until, "同じ期限の分か、先の分を知らせない: {}", told());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(1200));
-    assert_eq!(told(), 4);
-    let asked = std::fs::read_to_string(l.core.dir.join("codex.asked")).unwrap();
-    assert!(
-        asked.contains("account/rateLimits/read") && !asked.contains("consume") && !asked.contains("redeem"),
-        "{asked}"
+    let limits =
+        serde_json::json!({"primary": {"usedPercent": 6, "windowDurationMins": 10080, "resetsAt": now + 400_000}});
+    let credit = serde_json::json!({"id": "a", "grantedAt": now, "expiresAt": now + 86400, "status": "available", "resetType": "codexRateLimits"});
+    let result =
+        serde_json::json!({"rateLimits": limits, "rateLimitResetCredits": {"availableCount": 2, "credits": [credit]}});
+    let asked = l.core.dir.join("codex.asked");
+    let script = format!(
+        "echo \"$*\" >> '{0}'; read a; read b; read c; echo \"$c\" >> '{0}'\necho '{1}'\nexec sleep 600",
+        asked.display(),
+        serde_json::json!({"id": 2, "result": result})
     );
+    answering(&l, "codex", "*app-server*", &script);
+    let mut s = Screen::subscribed(&l.core.dir);
+    usage_until(&mut s, "ためたリセット", |_, x| {
+        x["banked"]["count"] == 2 && x["banked"]["expires_ms"] == serde_json::json!([(now + 86400) * 1000])
+    });
+    let asked = std::fs::read_to_string(asked).unwrap();
+    assert!(asked.contains("account/rateLimits/read"), "{asked}");
+    assert!(!asked.contains("consume") && !asked.contains("redeem"), "{asked}");
 }
 
 /// 使用量を聞かれたときだけ `answer` を流し、ほかは元の振りに任せる
