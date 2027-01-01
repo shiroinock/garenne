@@ -1,4 +1,7 @@
-//! 記録だけで分かる進み具合。実際にマージするときの再確認や権限検査には使わない。
+//! 変更全体では手で付けた終了状態、現在の作業、タスクリードへの割り当て、着手の許可の順に見る。
+//! 作業ではマージ済み、閉鎖、予定の取りやめ（作業なし）、停止、マージの結果待ち、検査失敗、
+//! 採用した指摘の修正、指摘の判断待ち、PR 未提出、下書き CI、動作確認、マージ前の検査、許可、
+//! マージ可能の順に見る。現在時刻を取得しない。
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -39,50 +42,62 @@ pub enum Work<'a> {
     },
 }
 
+/// 変更1件の中で、呼び出し側が記録順に重複しない seq を付ける。配列の順序は自由。
 #[derive(Clone, Copy, Debug, Serialize)]
-pub struct Fact<'a> {
-    pub work: Work<'a>,
-    pub event: Event<'a>,
+pub enum Fact<'a> {
+    Change { seq: u64, event: Change<'a> },
+    Work { seq: u64, work: Work<'a>, event: Event<'a> },
 }
 
 impl<'a> Work<'a> {
-    pub fn fact(self, event: Event<'a>) -> Fact<'a> {
-        Fact { work: self, event }
+    pub fn fact(self, seq: u64, event: Event<'a>) -> Fact<'a> {
+        Fact::Work { seq, work: self, event }
     }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Event<'a> {
-    Requested {
-        allowed: bool,
-    },
-    Assigned {
-        task: &'a str,
-    },
+pub enum Change<'a> {
+    Requested { allowed: bool },
+    Allowed,
+    Assigned { task: &'a str },
     CloudHanded,
-    CloudSent {
-        thread: &'a str,
-        branch: &'a str,
-    },
-    CloudBack {
-        thread: Option<&'a str>,
-    },
-    More,
-    MergePending {
-        head: &'a str,
-    },
+    CloudSent { thread: &'a str, branch: &'a str },
+    CloudBack,
     DoneWithoutPr,
-    PlanCancelled,
-    BeforeOpen,
+    Hand(Option<Hand>),
+}
+
+/// review はレビューの回を識別する開始時の seq（Run の started）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct FindingId<'a> {
+    pub step: &'a str,
+    pub review: u64,
+    pub n: u32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub enum Decision<'a> {
+    Accept,
+    Reject { reason: &'a str },
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub enum Event<'a> {
     Planned {
         more: Option<bool>,
+    },
+    PlanCancelled,
+    More,
+    BeforeOpen {
+        head: &'a str,
     },
     Opened {
         url: &'a str,
         head: Option<&'a str>,
     },
+    /// started は実行開始時の seq。同じ回の開始と終了に同じ値を使う。
     Run {
+        started: u64,
         step: &'a str,
         kind: Kind,
         head: &'a str,
@@ -90,17 +105,27 @@ pub enum Event<'a> {
         note: Option<&'a str>,
     },
     Finding {
-        step: &'a str,
         head: &'a str,
+        id: FindingId<'a>,
         summary: &'a str,
         important: bool,
-        accepted: Option<bool>,
-        reason: Option<&'a str>,
+    },
+    Judged {
+        head: &'a str,
+        id: FindingId<'a>,
+        decision: Decision<'a>,
     },
     Permitted {
         head: &'a str,
     },
+    MergePending {
+        head: &'a str,
+    },
+    Resend {
+        head: &'a str,
+    },
     Stopped,
+    Resumed,
     Closed,
     Merged,
 }
@@ -206,96 +231,199 @@ pub struct Steps {
     pub hand: Option<Hand>,
 }
 
-pub fn steps(current: Work<'_>, facts: &[Fact<'_>], hand: Option<Hand>) -> Steps {
-    let stage_by_events = stage(current, facts);
+/// 手で付けた状態は、出来事からの計算が終わってから反映する。
+pub fn steps(current: Option<Work<'_>>, facts: &[Fact<'_>]) -> Steps {
+    let changes = || {
+        facts.iter().filter_map(|f| match *f {
+            Fact::Change { seq, event } => Some((seq, event)),
+            _ => None,
+        })
+    };
+    let hand = changes()
+        .filter_map(|(seq, e)| match e {
+            Change::Hand(h) => Some((seq, h)),
+            _ => None,
+        })
+        .max_by_key(|x| x.0)
+        .and_then(|x| x.1);
+    let work = current.and_then(|w| History::of(w, facts).stage());
+    let stage_by_events = work.unwrap_or_else(|| {
+        use Change::*;
+        let assigned = changes()
+            .filter_map(|(seq, e)| match e {
+                Assigned { .. } | CloudHanded | CloudSent { .. } => Some((seq, Stage::Assigned)),
+                DoneWithoutPr => Some((seq, Stage::Completed)),
+                Requested { .. } | CloudBack => Some((seq, Stage::Requested)),
+                _ => None,
+            })
+            .max_by_key(|x| x.0)
+            .map(|x| x.1);
+        let allowed = changes()
+            .filter_map(|(seq, e)| match e {
+                Requested { allowed } => Some((seq, allowed)),
+                Allowed | CloudBack => Some((seq, true)),
+                _ => None,
+            })
+            .max_by_key(|x| x.0)
+            .is_some_and(|x| x.1);
+        match assigned {
+            Some(Stage::Assigned) => Stage::Assigned,
+            Some(Stage::Completed) => Stage::Completed,
+            _ if allowed => Stage::Requested,
+            _ => Stage::Candidate,
+        }
+    });
     let stage = match hand {
         Some(Hand::Cancelled) => Stage::Cancelled,
-        Some(Hand::Completed) if stage_by_events != Stage::Merged => Stage::Completed,
+        Some(Hand::Completed) => Stage::Completed,
         _ => stage_by_events,
     };
     Steps { stage_by_events, stage, hand }
 }
 
-/// 進めている作業は呼び出し側が指定する。作業ごとの出来事は古い順に受け取る。
-/// 他の予定のマージや取りやめが後から届いても、現在の検査結果や停止は変わらない。
-pub fn stage(current: Work<'_>, facts: &[Fact<'_>]) -> Stage {
-    use Event::*;
-    use ResultOf as R;
-    use Stage as S;
-    let mut progress = S::Requested;
-    // 出し直し・再開前の許可は、同じ commit でも引き継がない。
-    let start =
-        facts.iter().rposition(|f| f.work == current && matches!(f.event, Opened { .. } | BeforeOpen)).unwrap_or(0);
-    let events = || facts[start..].iter().filter(|f| f.work == current).map(|f| f.event);
-    let first = events().next();
-    // PR に結び付くまでは作業中の commit、結び付いた後は記録された PR の head で見る。
-    let head = match first {
-        Some(Opened { head, .. }) => head,
-        _ => events().rev().find_map(|f| match f {
-            Run { head, .. } => Some(head),
-            _ => None,
-        }),
-    }
-    .filter(|h| !h.is_empty());
-    let mut failed = std::collections::BTreeMap::new();
-    let mut issues = std::collections::BTreeMap::new();
-    let mut permitted = false;
+struct History<'a>(Vec<(u64, Event<'a>)>);
 
-    for event in events() {
-        match event {
-            Requested { allowed } => progress = if allowed { S::Requested } else { S::Candidate },
-            Assigned { .. } | CloudHanded | CloudSent { .. } => progress = S::Assigned,
-            CloudBack { .. } => progress = S::Requested,
-            Planned { .. } => progress = S::Planned,
-            Opened { .. } | BeforeOpen => progress = S::WaitingCi,
-            Run { kind: Kind::Merge, result: R::Passed, .. } | Merged => progress = S::Merged,
-            More | PlanCancelled => {
-                progress = S::Assigned;
-                failed.clear();
-                issues.clear();
-            }
-            MergePending { head: h } if Some(h) == head => progress = S::MergePending,
-            Run { step, kind, head: h, result, .. } if Some(h) == head => {
-                if kind == Kind::Review {
-                    issues.remove(step);
-                }
-                if result == R::Failed {
-                    failed.insert(step, if kind == Kind::DraftCi { S::CiFailed } else { S::Fix });
-                } else if matches!(result, R::Passed | R::Skipped | R::Waived) {
-                    failed.remove(step);
-                }
-                progress = match (kind, result) {
-                    (Kind::DraftCi, R::Passed | R::Waived) => S::Verify,
-                    (Kind::DraftCi, _) => S::WaitingCi,
-                    (Kind::Gate, R::Passed | R::Waived) if matches!(first, Some(Opened { .. })) => S::Permission,
-                    (Kind::Verify, R::Passed | R::Skipped | R::Waived) | (Kind::Gate, _) => S::Gate,
-                    (Kind::Verify, _) => S::Verify,
-                    _ => progress,
-                };
-            }
-            Finding { step, head: h, important: true, accepted, reason, .. } if Some(h) == head => match accepted {
-                Some(false) if reason.is_some_and(|s| !s.trim().is_empty()) => {}
-                Some(true) => {
-                    issues.entry(step).or_insert(S::Fix);
-                }
-                _ => {
-                    issues.insert(step, S::Review);
-                }
-            },
-            Permitted { head: h } if Some(h) == head => permitted = true,
-            Closed => progress = S::Closed,
-            Stopped => progress = S::Stopped,
-            DoneWithoutPr if progress != S::Merged => progress = S::Completed,
-            _ => {}
-        }
+use Event::*;
+
+#[derive(Default)]
+struct Findings {
+    accepted: bool,
+    unanswered: bool,
+}
+
+impl ResultOf {
+    fn conclusive(self) -> bool {
+        matches!(self, Self::Passed | Self::Skipped | Self::Waived | Self::Failed)
     }
-    match progress {
-        S::MergePending | S::Closed | S::Stopped | S::Merged | S::Completed | S::Cancelled => progress,
-        _ if issues.values().any(|s| *s == S::Review) => S::Review,
-        _ if failed.values().any(|s| *s == S::CiFailed) => S::CiFailed,
-        _ if !issues.is_empty() || !failed.is_empty() => S::Fix,
-        S::Permission if permitted => S::Ready,
-        _ => progress,
+}
+
+impl<'a> History<'a> {
+    fn of(current: Work<'_>, facts: &[Fact<'a>]) -> Self {
+        Self(
+            facts
+                .iter()
+                .filter_map(|f| match *f {
+                    Fact::Work { seq, work, event } if work == current => Some((seq, event)),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    fn latest<T>(&self, pick: impl Fn(Event<'a>) -> Option<T>) -> Option<T> {
+        self.0.iter().filter_map(|&(seq, e)| pick(e).map(|v| (seq, v))).max_by_key(|x| x.0).map(|x| x.1)
+    }
+
+    fn last(&self, matches: impl Fn(Event<'a>) -> bool) -> Option<u64> {
+        self.0.iter().filter_map(|&(seq, e)| matches(e).then_some(seq)).max()
+    }
+
+    fn result(&self, head: &str, kind: Kind) -> Option<ResultOf> {
+        self.latest(|e| match e {
+            Event::Run { head: h, kind: k, result, .. } if head == h && kind == k && result.conclusive() => {
+                Some(result)
+            }
+            _ => None,
+        })
+    }
+
+    fn pending(&self, head: &str) -> bool {
+        let sent = self.last(|e| matches!(e, MergePending { head: h } if h == head));
+        let cleared = self.last(|e| match e {
+            Resend { head: h } | Run { head: h, kind: Kind::Merge, result: ResultOf::Failed, .. } => h == head,
+            _ => false,
+        });
+        sent > cleared
+    }
+
+    fn permitted(&self, head: &str) -> bool {
+        self.0.iter().any(|&(_, e)| matches!(e, Permitted { head: h } if h == head))
+    }
+
+    // 実行中・中断だけでは前のレビューを置き換えない。指摘のない完了も新しい回に数える。
+    fn latest_review(&self, head: &str, step: &str) -> Option<u64> {
+        self.0
+            .iter()
+            .filter_map(|&(_, e)| match e {
+                Run { started, head: h, step: s, kind: Kind::Review, result, .. }
+                    if h == head && s == step && result.conclusive() =>
+                {
+                    Some(started)
+                }
+                Finding { head: h, id, .. } if h == head && id.step == step => Some(id.review),
+                _ => None,
+            })
+            .max()
+    }
+
+    fn findings(&self, head: &str) -> Findings {
+        let important = || {
+            self.0.iter().filter_map(|&(_, e)| match e {
+                Finding { head: h, id, important: true, .. } if h == head => Some(id),
+                _ => None,
+            })
+        };
+        let decisions = |id| {
+            self.0.iter().filter_map(move |&(_, e)| match e {
+                Judged { head: h, id: i, decision } if h == head && i == id => Some(decision),
+                _ => None,
+            })
+        };
+        // 採用したものは同じ head で再レビューしても解消しない。
+        let accepted = important().any(|id| decisions(id).any(|d| matches!(d, Decision::Accept)));
+        let unanswered = important().any(|id| {
+            self.latest_review(head, id.step) == Some(id.review)
+                && !decisions(id).any(|d| matches!(d, Decision::Reject { reason } if !reason.trim().is_empty()))
+        });
+        Findings { accepted, unanswered }
+    }
+
+    fn stage(&self) -> Option<Stage> {
+        use ResultOf::Failed;
+        use Stage as S;
+        let has = |predicate: fn(Event<'a>) -> bool| self.last(predicate).is_some();
+        let opened = self.last(|e| matches!(e, Opened { .. }));
+        let has_pr = opened > self.last(|e| matches!(e, BeforeOpen { .. }));
+        let head = self
+            .latest(|e| match e {
+                Opened { head, .. } => Some(head),
+                BeforeOpen { head } => Some(Some(head)),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                self.latest(|e| match e {
+                    Run { head, .. } => Some(head),
+                    _ => None,
+                })
+            })
+            .filter(|h| !h.is_empty());
+        let result = |kind| head.and_then(|h| self.result(h, kind));
+        let stopped = self.last(|e| matches!(e, Stopped)) > self.last(|e| matches!(e, Run { .. } | Resumed));
+        let failed = || {
+            [Kind::Checks, Kind::Review, Kind::Verify, Kind::Gate, Kind::Merge, Kind::Other]
+                .iter()
+                .any(|&kind| result(kind) == Some(Failed))
+        };
+        // 同じ head でマージ前の検査を通った記録は、先行する検査の記録がない場合にも使える。
+        let gate = result(Kind::Gate).is_some();
+        Some(match head.map(|h| self.findings(h)).unwrap_or_default() {
+            _ if has(|e| matches!(e, Merged)) => S::Merged,
+            _ if self.last(|e| matches!(e, Closed)) > opened => S::Closed,
+            _ if has(|e| matches!(e, PlanCancelled)) => return None,
+            _ if stopped => S::Stopped,
+            _ if head.is_some_and(|h| self.pending(h)) => S::MergePending,
+            _ if result(Kind::DraftCi) == Some(Failed) => S::CiFailed,
+            _ if failed() => S::Fix,
+            Findings { accepted: true, .. } => S::Fix,
+            Findings { unanswered: true, .. } => S::Review,
+            _ if !has_pr && has(|e| matches!(e, Planned { .. })) => S::Planned,
+            _ if !has_pr => return None,
+            _ if !gate && result(Kind::DraftCi).is_none() => S::WaitingCi,
+            _ if !gate && result(Kind::Verify).is_none() => S::Verify,
+            _ if !gate => S::Gate,
+            _ if !head.is_some_and(|h| self.permitted(h)) => S::Permission,
+            _ => S::Ready,
+        })
     }
 }
 
@@ -315,124 +443,4 @@ pub fn operations(step: Stage) -> Operations {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use Event::*;
-    use Stage as S;
-
-    const FIRST: Work = Work::Plan { task: "t-1", n: 1 };
-    const SECOND: Work = Work::Plan { task: "t-1", n: 2 };
-    const NEXT: Work = Work::BeforePlan { id: "next" };
-
-    fn single(events: &[Event<'_>]) -> Stage {
-        stage(FIRST, &events.iter().map(|&e| FIRST.fact(e)).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn progress_and_actions() {
-        let request = Requested { allowed: true };
-        let pr = Opened { url: "pr", head: Some("a") };
-        let run = |kind, result| Run { step: "s", kind, head: "a", result, note: None };
-        let failed = run(Kind::DraftCi, ResultOf::Failed);
-        let gate = Run { step: "gate", kind: Kind::Gate, head: "a", result: ResultOf::Passed, note: None };
-        let yes = Permitted { head: "a" };
-        let issue =
-            Finding { step: "s", head: "a", important: true, summary: "壊れる", accepted: None, reason: None };
-        let cases: &[(&[Event], Stage, Option<Action>)] = &[
-            (&[pr, failed, gate, yes], S::CiFailed, Some(Action::Fix)),
-            (&[pr, gate, yes, MergePending { head: "a" }], S::MergePending, None),
-            (&[run(Kind::Review, ResultOf::Running), issue], S::Review, Some(Action::Judge)),
-            (&[pr, gate, yes, pr], S::WaitingCi, Some(Action::CheckCi)),
-            (&[pr, run(Kind::Verify, ResultOf::Failed), gate, yes], S::Fix, Some(Action::Fix)),
-            (&[pr, run(Kind::DraftCi, ResultOf::Passed)], S::Verify, Some(Action::Verify)),
-            (&[request], S::Requested, Some(Action::Assign)),
-            (&[request, pr], S::WaitingCi, Some(Action::CheckCi)),
-            (&[pr, failed], S::CiFailed, Some(Action::Fix)),
-            (&[pr, issue, gate, yes], S::Review, Some(Action::Judge)),
-            (&[pr, gate, yes], S::Ready, Some(Action::Merge)),
-            (&[pr, gate, yes, Merged], S::Merged, None),
-            (&[request, Assigned { task: "t-1" }, PlanCancelled], S::Assigned, Some(Action::Plan)),
-            (&[pr, gate, Permitted { head: "b" }], S::Permission, Some(Action::AskPermission)),
-            (&[pr, yes], S::WaitingCi, Some(Action::CheckCi)),
-            (&[pr, gate, yes, Stopped], S::Stopped, Some(Action::Resume)),
-            (&[pr, issue, run(Kind::Review, ResultOf::Passed), gate, yes], S::Ready, Some(Action::Merge)),
-        ];
-        for &(facts, expected, next) in cases {
-            let got = single(facts);
-            assert_eq!(got, expected, "{facts:?}");
-            let ops = operations(got);
-            assert_eq!(ops.allowed, next.as_slice());
-            assert!(ops.blocked.iter().all(|(a, why)| Some(*a) != next && !why.is_empty()));
-            assert_eq!(ops.blocked.iter().any(|(a, _)| *a == Action::Merge), got != S::Ready);
-        }
-    }
-
-    #[test]
-    fn ignores_old_ci_review_and_gate() {
-        let pr = Opened { url: "pr", head: Some("new") };
-        let old = |kind, result| Run { step: "s", kind, head: "old", result, note: None };
-        let issue = Finding { step: "s", head: "old", summary: "x", important: true, accepted: None, reason: None };
-        for stale in [
-            old(Kind::DraftCi, ResultOf::Failed),
-            old(Kind::DraftCi, ResultOf::Passed),
-            old(Kind::Review, ResultOf::Failed),
-            issue,
-            old(Kind::Gate, ResultOf::Passed),
-        ] {
-            assert_eq!(single(&[pr, stale, Permitted { head: "new" }]), S::WaitingCi);
-        }
-    }
-
-    #[test]
-    fn permission_is_local_to_the_plan_even_on_the_same_head() {
-        let other = Work::Plan { task: "t-2", n: 1 };
-        let gate = Run { step: "gate", kind: Kind::Gate, head: "a", result: ResultOf::Passed, note: None };
-        let facts = [
-            FIRST.fact(Opened { url: "pr", head: Some("a") }),
-            FIRST.fact(gate),
-            SECOND.fact(Permitted { head: "a" }),
-            other.fact(Permitted { head: "a" }),
-        ];
-        assert_eq!(stage(FIRST, &facts), S::Permission);
-    }
-
-    #[test]
-    fn cancellation_keeps_the_event_stage() {
-        let result = steps(NEXT, &[NEXT.fact(Stopped)], Some(Hand::Cancelled));
-        assert_eq!(result.stage_by_events, S::Stopped);
-        assert_eq!(result.stage, S::Cancelled);
-        assert!(operations(result.stage).allowed.is_empty());
-    }
-
-    #[test]
-    fn more_keeps_later_check_failure() {
-        let pr = Opened { url: "pr", head: Some("a") };
-        let failed = Run { step: "checks", kind: Kind::Checks, head: "a", result: ResultOf::Failed, note: None };
-        let facts = [FIRST.fact(pr), NEXT.fact(failed), FIRST.fact(Merged), FIRST.fact(More)];
-        assert_eq!(stage(NEXT, &facts), S::Fix);
-        assert_eq!(stage(FIRST, &facts), S::Assigned);
-    }
-
-    #[test]
-    fn cancelled_plan_keeps_later_finding() {
-        let issue =
-            Finding { step: "review", head: "a", summary: "bug", important: true, accepted: None, reason: None };
-        let run = Run { step: "review", kind: Kind::Review, head: "a", result: ResultOf::Running, note: None };
-        let facts = [SECOND.fact(run), SECOND.fact(issue), FIRST.fact(PlanCancelled)];
-        assert_eq!(stage(SECOND, &facts), S::Review);
-    }
-
-    #[test]
-    fn more_keeps_later_stop() {
-        let facts = [NEXT.fact(Stopped), FIRST.fact(Merged), FIRST.fact(More)];
-        assert_eq!(stage(NEXT, &facts), S::Stopped);
-    }
-
-    #[test]
-    fn waived_draft_ci_advances_to_verify() {
-        let pr = Opened { url: "pr", head: Some("a") };
-        let waived = Run { step: "ci", kind: Kind::DraftCi, head: "a", result: ResultOf::Waived, note: None };
-        assert_eq!(single(&[pr, waived]), S::Verify);
-        assert_eq!(single(&[pr, waived]).next(), Some(Action::Verify));
-    }
-}
+mod tests;
