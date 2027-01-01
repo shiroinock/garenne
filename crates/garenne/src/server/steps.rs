@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::flow::{Flow, FlowEvent, FlowStatus, Next, RunResult};
+use crate::review::{ANSWER, PROMPT, SCHEMA};
 use crate::runner::Ended;
 use crate::task::TaskRec;
 
@@ -559,17 +560,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         (None, Err(e)) => return s.unreviewed(n, format!("{e:#}"), kept).await,
         (None, Ok(r)) => r,
     };
-    let review = crate::flow::Review {
-        agent: p.reviewer.agent,
-        pick: Some(crate::pick::Pick { ran, ..p.reviewer.pick(p.tier) }),
-        model: p.reviewer.model,
-        tier: p.tier.name().into(),
-        aspects: p.aspects,
-        findings: report.findings,
-        judgements: Vec::new(),
-        ask_human: report.ask_human.clone(),
-        usage,
-    };
+    let review = crate::review::Reviewer { ran, ..p.reviewer }.record(p.tier, p.aspects, report, usage);
     let text = review.text();
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
@@ -600,11 +591,6 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     })
     .await
 }
-
-/// 材料のフォルダの中の、答えのスキーマ・指示・答え
-const SCHEMA: &str = "schema.json";
-const PROMPT: &str = "prompt.txt";
-const ANSWER: &str = "answer";
 
 fn prepare_review(
     data: &Path,
@@ -651,9 +637,7 @@ fn prepare_review(
         std::fs::write(at.join(review::VERIFIED), &text)?;
     }
     let waived: Vec<&str> = verified.iter().filter(|v| v.waived).map(|v| v.step.as_str()).collect();
-    std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, purpose, &f.judged(), !text.is_empty(), &waived))?;
-    let argv = reviewer.argv(at, &at.join(SCHEMA))?;
+    let argv = reviewer.hand(at, &m.prompt(at, purpose, &f.judged(), !text.is_empty(), &waived))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
     Ok(Prepared { run, reviewer, tier: m.tier, aspects })
