@@ -271,32 +271,6 @@ fn asking_twice_does_not_start_two() {
     assert_eq!(l.sessions().iter().filter(|s| s["state"] == "running").count(), 1);
 }
 
-/// `dir` の PTY ホストに、コマンド `cmd` を動かすセッションを作る(シェルのペインの代わり)
-fn spawn(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
-    let dir = &l.core.dir;
-    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
-    let home = std::env::var("HOME").unwrap_or_default();
-    let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
-    let env = [
-        ("PATH", path.as_str()),
-        ("HOME", home.as_str()),
-        ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
-        ("GARENNE_DATA_DIR", data.to_str().unwrap()),
-        IDLE,
-        ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
-    ];
-    let op = garenne_pty::proto::Op::Spawn {
-        cmd: [&[env!("CARGO_BIN_EXE_garenne")], cmd].concat().iter().map(|c| c.to_string()).collect(),
-        cwd: Some(dir.to_string_lossy().into()),
-        env: Some(env.map(|(k, v)| (k.to_string(), v.to_string())).into()),
-        cols: 80,
-        rows: 24,
-        status_token: None,
-    };
-    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
-    v["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_string()
-}
-
 /// PTY ホストの中のセッション `pty` の様子
 fn held(sock: &Path, pty: &str) -> serde_json::Value {
     let op = garenne_pty::proto::Op::List;
@@ -310,7 +284,7 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
     let l = Launcher::new();
     ok(&l.cli(&["skill", "install"]));
     let pane = Pane::new(&l.core.dir);
-    let pty = spawn(&l, &pane.1, &["wrap", "claude", "--model", "opus", "最初の頼み"]);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--model", "opus", "最初の頼み"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -344,7 +318,7 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
 fn a_failed_relaunch_in_a_shell_pane_is_told() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    spawn(&l, &pane.1, &["wrap", "claude"]);
+    spawn_in_pane(&l, &pane.1, &["wrap", "claude"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -370,7 +344,7 @@ fn a_session_with_nothing_said_is_not_stopped() {
 fn a_pane_session_with_options_that_would_be_lost_is_not_stopped() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    spawn(&l, &pane.1, &["wrap", "claude", "--disallowedTools", "Bash"]);
+    spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--disallowedTools", "Bash"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -419,7 +393,7 @@ fn an_attached_screen_follows_the_relaunched_session() {
     let l = Launcher::new();
     let id = idle(&l, "lead");
     let (pane, sock) = (Pane::new(&l.core.dir), l.core.dir.join("pty.sock"));
-    let screen = spawn(&l, &pane.1, &["attach", &id]);
+    let screen = spawn_in_pane(&l, &pane.1, &["attach", &id]);
     let shown = || held(&sock, view(&l, &id)["pty"].as_str().unwrap())["attached"] == 1;
     until("つながらない", shown);
     let was = view(&l, &id)["pty"].clone();
@@ -601,7 +575,7 @@ fn a_stopped_desk_is_resumed_without_taking_the_role_from_the_new_desk() {
 fn a_session_alive_in_a_shell_pane_is_not_started_twice() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    let pty = spawn(&l, &pane.1, &["wrap", "claude"]);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -742,7 +716,7 @@ fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
         end.map(|v| v["quit"] == true)
     };
     let start = |word: &str| {
-        let pty = spawn(&l, &pane.1, &["wrap", "claude", word]);
+        let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", word]);
         let mut id = String::new();
         until("始まらない", || {
             id = l
