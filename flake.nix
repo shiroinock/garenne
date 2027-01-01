@@ -270,13 +270,17 @@
           // {
             pname = "garenne-tested";
             src = garenneSrc pkgs;
-            nativeBuildInputs = [ pkgs.git ];
+            nativeBuildInputs = [
+              pkgs.git
+              pkgs.unixtools.ps
+            ];
             buildPhaseCargoCommand = ''
               # 先に全部を1度にビルドする(コマンドを分けると、順番にしかビルドしない)。結合テストがあるので、バイナリもできる
               cargo test --profile ci --locked -p garenne -p garenne-pty -p garenne-vt --no-run
               threads=$(( NIX_BUILD_CORES > 8 ? NIX_BUILD_CORES : 8 ))
               cargo test --profile ci --locked -p garenne-pty -p garenne-vt
               GARENNE_PTY_BIN="$PWD/target/ci/garenne-pty" cargo test --profile ci --locked -p garenne -- --test-threads="$threads"
+              sh ${./scripts/left-procs.sh}
             '';
             doInstallCargoArtifacts = false;
             installPhaseCommand = ''
