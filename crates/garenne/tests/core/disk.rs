@@ -158,8 +158,13 @@ fn the_end_of_a_step_keeps_what_a_running_test_may_still_start() {
     let old = slot.join("target/debug/deps/liba-0000000000000001.rlib");
     free_line(&l, 0);
     let bin = slot.join("target/debug/deps/a-test");
-    let test =
-        Kid(std::process::Command::new("sh").args(["-c", "sleep 600; :", bin.to_str().unwrap()]).spawn().unwrap());
+    // シェルの中で sleep を起動すると、シェルだけが止まり、sleep が残る。macOS の nix は、残ったものが出力を閉じるまで
+    // ビルドを終えない(10 分待つ)ので、シェルだけで待つ
+    let test = Kid(std::process::Command::new("sh")
+        .args(["-c", "read _; :", bin.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap());
 
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
     let at = |n: u64| crate::flows::wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
