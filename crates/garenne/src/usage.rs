@@ -9,6 +9,10 @@
 //! そのまま残す)。
 //!
 //! 記録は `<データの置き場>/usage.jsonl`。数字かわけが変わったときと、変わらなくても1時間ごとに、1行足す。
+//!
+//! # エージェント別の利用量
+//! - `claude` — `claude -p /usage` の出力から利用率とリセット時刻を読む
+//! - `codex` — `codex app-server` の `account/rateLimits/read` で利用枠を取得する
 
 mod claude;
 mod codex;

@@ -8,6 +8,9 @@
 //! - 頼みには呼び手が決めた `id` を付け、本体は同じ `id` の `reply` で答える(答えの順は、頼みの順と限らない)。
 //! - `subscribe` のあとは、一覧が変わるたびに、一覧の全体(`snapshot`)を流す。最初の1つは今の一覧。
 //! - この口からの頼みは、人の頼みとして扱う(画面は人の入り口なので)。
+//!
+//! # 画面の型
+//! - `swift` — テストで `schema` の結果から Swift の型を `swift::generate` で書き出す
 
 use crate::page::PrView;
 use crate::proto::{Notice, SessionView};
