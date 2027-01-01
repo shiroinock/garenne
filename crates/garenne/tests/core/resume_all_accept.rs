@@ -459,7 +459,8 @@ impl PaneLead {
         let p = PaneLead::new(f, pane, title, &[]);
         let (l, id) = (&f.l, &p.lead.id);
         until("テストの用意:ペインのダミーの claude が、待つところまで進まない", || {
-            p.claude(pane).is_some_and(|c| command_of(c).contains("sleep"))
+            // nix の `sleep` は `coreutils` へのリンクで、macOS では、リンクの先の名前になる
+            p.claude(pane).is_some_and(|c| ["sleep", "coreutils"].contains(&command_of(c).as_str()))
         });
         let v = view(l, id);
         assert_eq!(
