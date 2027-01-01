@@ -12,9 +12,24 @@ use tokio::net::UnixStream;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Mutex;
 
+/// PTY ホストのソケットにつなげない(PTY ホストがいない)。つないだあとのエラーには付けない
+#[derive(Debug)]
+struct Unreachable(std::path::PathBuf);
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "持ち手につなげない: {}", self.0.display())
+    }
+}
+
+/// [`request`] のエラーが、PTY ホストのソケットにつなげなかったものか
+pub fn unreachable(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Unreachable>().is_some()
+}
+
 /// 頼みごとを送り、答えの行まで読んだソケットを返す
 pub async fn request(path: &Path, op: Op) -> Result<(Response, BufReader<UnixStream>)> {
-    let stream = UnixStream::connect(path).await.with_context(|| format!("持ち手につなげない: {}", path.display()))?;
+    let stream = UnixStream::connect(path).await.with_context(|| Unreachable(path.into()))?;
     // 相手が自分と同じユーザーの持ち手かを確かめてから送る(頼みごとには環境変数も入るので)
     let me = unsafe { libc::getuid() };
     match stream.peer_cred() {
@@ -524,5 +539,25 @@ mod tests {
         for b in ["a", "\r", "\x1b", "\x1b[A", "\x1bOP", "\x1b[97;5u", "\x1b[12;40Ra", "あ", "\x1b[1;a"] {
             assert_eq!(replies(b.as_bytes()), None, "{b:?}");
         }
+    }
+
+    /// つなげないものと、つないだあとに切られたものを、分ける。ほかの説明を足しても、変わらない
+    #[test]
+    fn only_a_host_that_cannot_be_reached_is_unreachable() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let sock = std::env::temp_dir().join(format!("gpty-un-{}", std::process::id()));
+            let _ = std::fs::remove_file(&sock);
+            let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+            let cut = async { drop(listener.accept().await.unwrap()) };
+            let (asked, ()) = tokio::join!(request(&sock, Op::List), cut);
+            assert!(!unreachable(&asked.err().unwrap()));
+            // ソケットのファイルだけが残った
+            drop(listener);
+            let gone = request(&sock, Op::List).await.err().unwrap();
+            assert!(gone.to_string().starts_with("持ち手につなげない"), "{gone}");
+            assert!(unreachable(&gone) && unreachable(&gone.context("止められない")));
+            std::fs::remove_file(&sock).unwrap();
+        });
     }
 }
