@@ -277,12 +277,12 @@ pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
 }
 
 /// 終わったタスクリードを戻すときに、余裕の無いもの。前からある仕事に戻すだけなので、人の答えを待つ質問・開いた PR・前に始めて
-/// からの間は見ない。`busy` は、いま作業中と、戻したばかりのもの(戻した直後は、まだ作業中に見えない)を足した数
+/// からの間は見ない。`busy` は、作業中のタスクリードと、これから作業を始めるものの数
 pub fn lacks_to_resume(look: &Look, max: u32, busy: u32) -> Vec<Lack> {
     let mut out = look.lacks.clone();
     out.retain(|l| !matches!(l.kind, Kind::People | Kind::Gap | Kind::Leads));
     if busy >= max {
-        let text = format!("作業中と、戻したばかりのタスクリードが {busy} 人いて、上限({max} 人)に達している");
+        let text = format!("作業中か、これから作業を始めるタスクリードが {busy} 人いて、上限({max} 人)に達している");
         out.push(Lack { kind: Kind::Leads, text });
     }
     out
@@ -466,7 +466,6 @@ mod tests {
         assert!(lacks_to_resume(&look(&[Kind::People, Kind::Gap]), 8, 7).is_empty());
         let short = [Kind::Memory, Kind::Cpu, Kind::Queue, Kind::Usage, Kind::Unknown];
         assert_eq!(kinds(lacks_to_resume(&look(&short), 8, 0)), short);
-        // 戻したばかりのものも、上限に数える
         assert_eq!(kinds(lacks_to_resume(&look(&[]), 8, 8)), [Kind::Leads]);
     }
 

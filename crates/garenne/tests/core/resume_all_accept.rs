@@ -346,8 +346,11 @@ impl Pane {
 
 impl Drop for Pane {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("kill").arg(self.0.id().to_string()).status();
-        let _ = self.0.wait();
+        // もう終わったもの(`killed`)の PID は、ほかのプロセスが使っていることがある
+        if matches!(self.0.try_wait(), Ok(None)) {
+            let _ = std::process::Command::new("kill").arg(self.0.id().to_string()).status();
+            let _ = self.0.wait();
+        }
     }
 }
 

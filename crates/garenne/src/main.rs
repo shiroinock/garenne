@@ -442,8 +442,8 @@ enum Cmd {
     Resume {
         #[arg(required_unless_present = "all", conflicts_with = "all")]
         id: Option<String>,
-        /// 開いているタスクのタスクリードで、終わっているものを全部、1つずつ始める。Mac の空きが足りなくなったら、そこでやめる。
-        /// `garenne stop` で止めたものと、人がペインで終わらせたものは始めない
+        /// 開いているタスクのタスクリードで、終わっているものを全部、1つずつ始める。始める前に毎回、Mac の空きを見る。
+        /// `garenne stop` で止めたものと、人が `/exit` などで終わらせたものは始めない
         #[arg(long)]
         all: bool,
     },
@@ -2250,31 +2250,37 @@ async fn run() -> Result<()> {
             Ok(())
         }
         Cmd::Resume { id: None, .. } => {
-            let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
-            let (res, _) = client::request(&sock, Op::ResumeAll { env, cols, rows }).await?;
-            let leads = res.back.context("本体の答えが足りない")?;
+            use garenne::proto::Back;
+            let (res, _) = client::request(&sock, Op::EndedLeads).await?;
+            let leads = res.ended.context("本体の答えが足りない")?;
             if leads.is_empty() {
                 eprintln!("garenne: 終わっているタスクリードは無い");
             }
-            use garenne::proto::Back;
+            let (mut failed, mut waiting) = (0, 0);
+            // 1つずつ頼む(途中でやめれば、残りは始まらない)
             for l in &leads {
-                let why = l.why.as_deref().unwrap_or_default();
-                let (id, title) = (&l.session, garenne::visible(&l.title));
-                let what = match l.done {
-                    Back::Started => format!("会話の続きから始めた。開くなら `garenne attach {id}`"),
-                    Back::Left => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
-                    Back::Failed => format!("始められなかった:{why}"),
-                    Back::Waiting => format!("空きが足りないので、始めていない({why})"),
+                let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
+                let id = l.session.clone();
+                let got = client::request(&sock, Op::ResumeLead { id: id.clone(), env, cols, rows }).await;
+                let (back, why) = match got {
+                    Ok((res, _)) => (res.back, garenne::visible(&res.hint.unwrap_or_default())),
+                    Err(e) => (None, garenne::visible(&format!("{e:#}"))),
                 };
-                eprintln!("garenne: 「{title}」のタスクリード {id}:{what}");
-                if l.done == Back::Started && !why.is_empty() {
-                    eprintln!("garenne: {why}");
+                let what = match back {
+                    Some(Back::Started) => format!("会話の続きから始めた。開くなら `garenne attach {id}`"),
+                    Some(Back::Running) => "もう動いている".to_string(),
+                    Some(Back::Left) => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
+                    Some(Back::Waiting) => format!("空きが足りないので、始めていない({why})"),
+                    None => format!("始められなかった:{why}"),
+                };
+                eprintln!("garenne: 「{}」のタスクリード {id}:{what}", garenne::visible(&l.title));
+                match back {
+                    Some(Back::Started) if !why.is_empty() => eprintln!("garenne: {why}"),
+                    Some(Back::Waiting) => waiting += 1,
+                    None => failed += 1,
+                    _ => {}
                 }
             }
-            let (failed, waiting) = (
-                leads.iter().filter(|l| l.done == Back::Failed).count(),
-                leads.iter().filter(|l| l.done == Back::Waiting).count(),
-            );
             if waiting > 0 {
                 eprintln!("garenne: 空いてから、もう一度 `garenne resume --all` で頼む");
             }

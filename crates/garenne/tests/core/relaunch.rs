@@ -815,3 +815,51 @@ fn how_an_agent_ended_is_recorded_even_after_it_was_found_dead() {
     assert_eq!(asked.join().unwrap()["ok"], true);
     assert_eq!(ends(), [false, true]);
 }
+
+/// タスクを作り、そのタスクリードを、シグナル `sig` で終わらせる
+fn ended_lead(l: &Launcher, repo: &Path, title: &str, sig: i32) -> String {
+    let task = ok(&cli(l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), title])).trim().to_string();
+    let id = task_json(l, &task)["lead"].as_str().unwrap().to_string();
+    ready(l, &id);
+    let pty = view(l, &id)["pty"].as_str().unwrap().to_string();
+    let pid = held(&l.core.dir.join("pty.sock"), &pty)["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(pid as i32, sig) }, 0);
+    until("終わらない", || view(l, &id)["state"] == "exited");
+    id
+}
+
+/// サーバーが始めたタスクリードを、人が開いて `/exit` などで終わらせたら(終了コード 0)、まとめて戻さない
+#[test]
+fn a_lead_that_a_person_exited_is_left_out_of_resuming_all() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replace("\nexec sleep 600\n", "\ntrap 'exit 0' USR1\nwhile :; do sleep 0.1; done\n"))
+        .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let by_hand = ended_lead(&l, &repo, "a", libc::SIGUSR1);
+    let killed = ended_lead(&l, &repo, "b", libc::SIGTERM);
+    let o = cli(&l, None, &["resume", "--all"]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("garenne resume {by_hand}")), "{o:?}");
+    assert_eq!(
+        (view(&l, &by_hand)["state"].as_str(), view(&l, &killed)["state"].as_str()),
+        (Some("exited"), Some("running"))
+    );
+}
+
+/// 戻したばかりで、まだ作業を始めていないものも、タスクリードの上限に数える
+#[test]
+fn resuming_all_stops_at_the_most_leads_even_before_they_begin_to_work() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let ids = ["a", "b", "c"].map(|t| ended_lead(&l, &repo, t, libc::SIGTERM));
+    std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 2\n[room]\ngap_minutes = 0\n").unwrap();
+    let o = cli(&l, None, &["resume", "--all"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(ids.iter().filter(|id| view(&l, id)["state"] == "running").count(), 2, "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("上限(2 人)"), "{o:?}");
+}

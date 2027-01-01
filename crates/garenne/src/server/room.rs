@@ -88,6 +88,30 @@ async fn lead_counts(core: &Arc<Core>, but: Option<&str>) -> Result<(u32, u32, u
     Ok((busy, leads.len() as u32 - busy, prs))
 }
 
+/// 作業中のタスクリードと、読んでいない通知があって、これから作業を始めるものの数。戻した直後のものは、まだ手が空いて見えるが、
+/// 戻ったことの通知が届いているので、ここに入る
+async fn busy_or_waking(core: &Arc<Core>) -> Result<u32> {
+    let mut busy = std::collections::BTreeSet::new();
+    for t in open_tasks(core).await? {
+        let Some(lead) = contact_lead(core, &t).await else { continue };
+        let (c, l) = (core.clone(), lead.clone());
+        let st = tokio::task::spawn_blocking(move || c.lock().status(&l)).await??;
+        if (!st.held && st.arrived > st.read + st.given) || task_working(core, &t).await {
+            busy.insert(lead);
+        }
+    }
+    Ok(busy.len() as u32)
+}
+
+/// 終わったタスクリードを1つ戻すのに、足りないもの(足りていれば無し)
+pub(super) async fn short_to_resume(core: &Arc<Core>, agent: Agent) -> Result<Option<String>> {
+    let max = Settings::load()?.max_leads;
+    let look = look_to_start(core, agent, None).await?;
+    let lacks = crate::room::lacks_to_resume(&look, max, busy_or_waking(core).await?);
+    let why = lacks.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("、");
+    Ok((!lacks.is_empty()).then_some(why))
+}
+
 /// 記録に残す。残せなくても、頼みは続ける
 pub(super) async fn keep_look(core: &Arc<Core>, ev: Event, look: Look) {
     let dir = core.data_dir.clone();
