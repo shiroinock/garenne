@@ -1,4 +1,5 @@
-use super::{Cmd, TurnEvent, print_link, text_of};
+use super::cmd_common::{print_link, text_of};
+use super::{Cmd, TurnEvent};
 use anyhow::{Context, Result, bail};
 use garenne::proto::{Kind, MAX_BODY, Op, Status};
 use garenne::{client, visible};

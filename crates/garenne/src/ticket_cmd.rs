@@ -1,5 +1,6 @@
 //! `garenne ticket` の CLI
 
+use crate::cmd_common::description;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use garenne::cloud::Where;
@@ -232,7 +233,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 TicketAct::Add {
                     title,
                     short,
-                    body: crate::description(body)?,
+                    body: description(body)?,
                     change,
                     cwd,
                     priority,
@@ -282,16 +283,8 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
         }
         TicketCmd::Edit { id, title, short, body, change, priority, after, no_after, place } => {
             let after = (no_after || !after.is_empty()).then_some(after);
-            let edit = Edit {
-                title,
-                short,
-                body: crate::description(body)?,
-                change,
-                priority,
-                after,
-                place,
-                ..Default::default()
-            };
+            let edit =
+                Edit { title, short, body: description(body)?, change, priority, after, place, ..Default::default() };
             if edit == Edit::default() {
                 bail!("直すものを指す(--title・--short・--body・--change・--priority・--after・--no-after・--place)");
             }
