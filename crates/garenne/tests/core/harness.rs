@@ -699,3 +699,14 @@ pub fn wait_dead_within(pid: i64, limit: Duration) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// 試し:このプロセスのタイマーを、まとめて遅らせないように頼む
+#[cfg(target_os = "macos")]
+pub fn hurry() -> i32 {
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_policy_set(task: u32, flavor: u32, info: *const i32, count: u32) -> i32;
+    }
+    let tiers = [(0xFF << 16) | 1, (0xFE << 16) | 1];
+    unsafe { task_policy_set(mach_task_self_, 8, tiers.as_ptr(), 2) }
+}
