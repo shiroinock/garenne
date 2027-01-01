@@ -256,8 +256,6 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             relaunch::relaunch_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await
         }
         Op::ResumeSession { id, env, cols, rows } => {
-            // 始めているあいだに、タスクを中断させない
-            let _one = core.giving.lock().await;
             relaunch::resume_session(core, id, relaunch::Place { env, cols, rows }, from, exe, None, None).await
         }
         Op::PauseTask { id, reason, human } => pause::pause(core, id, reason, human, from).await,

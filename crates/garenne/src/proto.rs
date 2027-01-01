@@ -783,6 +783,9 @@ pub struct Response {
     /// ResumeLead の答え:どうしたか(始めなかったわけと、始めたことに添える注意は `hint`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub back: Option<Back>,
+    /// ResumeLead の答え:中断しているので始めなかった、タスクの ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// 作業環境の一覧(Environments の答え)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments: Option<Vec<crate::environment::View>>,

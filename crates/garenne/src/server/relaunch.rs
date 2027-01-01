@@ -45,10 +45,10 @@ pub(super) struct Place {
 }
 
 /// 起動し直している印。同じセッションを、2つ同時に起動し直さない
-struct Hold<'a>(&'a Core, String);
+pub(super) struct Hold<'a>(&'a Core, String);
 
 impl<'a> Hold<'a> {
-    fn new(core: &'a Core, id: &str) -> Result<Self> {
+    pub(super) fn new(core: &'a Core, id: &str) -> Result<Self> {
         if !core.again.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
             bail!("もう起動し直している");
         }
@@ -96,11 +96,6 @@ pub(super) async fn relaunch_session(
     at.env.remove("OLDPWD");
     super::start::check_auth(core, rec.agent, &at.env, &rec.cwd, &from).await?;
     let ready = prepare(core, &rec, &conv, at, handed, &exe).await?;
-    // 止めてから始めるまでのあいだに、タスクを中断させない
-    let giving = core.giving.lock().await;
-    if let Some(t) = pause::of_lead(core, &id).await?.first() {
-        bail!("タスク {t} を中断しているので、起動し直していない");
-    }
     // 止めてから記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
     let now = unchanged(core, &rec).await?;
@@ -115,7 +110,6 @@ pub(super) async fn relaunch_session(
     leftover::after_stop(core, vec![id.clone()]).await;
     let begun = again(core, &now, &conv, ready, true, &stopped(&now, &conv)).await?;
     drop(slots);
-    drop(giving);
     let slow = begins(core, &begun).await.with_context(|| stopped(&begun, &conv))?;
     let hint = super::tickets::both(lost(&now, &begun), slow);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
@@ -134,12 +128,15 @@ pub(super) async fn resume_session(
 ) -> Result<Response> {
     let who = caller(core, &from).await?;
     access::resume(&who)?;
-    // 人が中断すると決めたタスクを、メインエージェントが、人の言葉無しで始めない
+    let _one = Hold::new(core, &id)?;
+    // 人が中断すると決めたタスクを、メインエージェントが、人の言葉無しで始めない。まとめて戻すとき(`seen`)は、だれが頼んでも始めない
     if let Some(t) = pause::of_lead(core, &id).await?.first() {
+        if seen.is_some() {
+            bail!("用意しているあいだに、タスク {t} が中断されたので、始めていない");
+        }
         access::ticket_by_human(&who, said.as_deref(), "中断しているタスクを続ける")
             .with_context(|| format!("タスク {t} を中断している。始めるなら `garenne task resume {t}`"))?;
     }
-    let _one = Hold::new(core, &id)?;
     let rec = get(core, &id).await?;
     let ended = seen.unwrap_or(rec.stopped);
     over(&rec).await?;
@@ -248,7 +245,9 @@ pub(super) async fn resume_lead(
         return told(Back::Running, None);
     }
     if let Some(t) = pause::of_lead(core, &id).await?.into_iter().next() {
-        return told(Back::Left, Some(format!("タスクを中断している。`garenne task resume {t}` で続けられる")));
+        // `paused` を知らない前のバージョンの CLI には、わけだけが出る
+        let why = Some("タスクを中断している".into());
+        return Ok(Response { ok: true, back: Some(Back::Left), hint: why, paused: Some(t), ..Default::default() });
     }
     if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));

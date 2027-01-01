@@ -938,7 +938,7 @@ fn a_lead_without_a_conversation_yet_is_not_paused() {
     let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
     let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     assert!(view(&l, &id)["conversation"].is_null(), "{}", view(&l, &id));
-    refused(cli(&l, None, &["task", "pause", &task]), "会話の ID が、まだ届いていない");
+    refused(cli(&l, None, &["task", "pause", &task]), "会話がまだ残っていない");
     assert_eq!(view(&l, &id)["state"], "running");
     assert!(task_json(&l, &task)["paused"].is_null());
     ready(&l, &id);
@@ -950,7 +950,7 @@ fn a_lead_without_a_conversation_yet_is_not_paused() {
     assert!(task_json(&l, &task)["paused"]["reason"].is_null());
 }
 
-/// 起動し直しているあいだに中断しても、始まったままにならない
+/// 起動し直しているあいだは、中断しない(記録も付けない)。始まってから頼めば、止まる
 #[test]
 fn a_task_paused_while_its_lead_is_relaunched_does_not_go_on() {
     let l = Launcher::new();
@@ -973,10 +973,12 @@ fn a_task_paused_while_its_lead_is_relaunched_does_not_go_on() {
         let again = s.spawn(|| cli(&l, None, &["relaunch", &id]));
         until("止まらない", || view(&l, &id)["stopped"] == true || again.is_finished());
         assert!(!again.is_finished(), "{:?}", again.join());
-        ok(&cli(&l, None, &["task", "pause", &task]));
-        // 起動し直したものも止めるので、起動し直しの返事は、どちらでもよい
-        let _ = again.join().unwrap();
+        refused(cli(&l, None, &["task", "pause", &task]), "始まってから、もう一度頼む");
+        assert!(task_json(&l, &task)["paused"].is_null());
+        ok(&again.join().unwrap());
     });
+    assert_eq!(view(&l, &id)["state"], "running");
+    ok(&cli(&l, None, &["task", "pause", &task]));
     until("中断したのに、動いている", || view(&l, &id)["state"] != "running");
     assert!(!task_json(&l, &task)["paused"].is_null());
 }

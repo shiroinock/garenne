@@ -1,9 +1,9 @@
 //! 人が決めた、タスクの中断と、その解除。決められるのは人で、メインエージェントは人の言葉を添えたときだけ頼める。
 //!
 //! 中断は、タスクに記録してから、タスクリードを止める(途中で失敗しても、まとめて戻すときに始まらないように)。解くのは、続きから
-//! 始められたあと(始められなければ、中断したまま)。中断・解除と、続きから始めることは、`Core::giving` で1つずつにする。
+//! 始められたあと(始められなければ、中断したまま)。止める・起動し直す・続きから始めることは、タスクリードごとに1つずつにする([`Hold`])。
 
-use super::relaunch::{Place, get, resume_session};
+use super::relaunch::{Hold, Place, get, resume_session};
 use super::*;
 use crate::session::SessionRec;
 use crate::task::TaskRec;
@@ -18,40 +18,46 @@ pub(super) async fn pause(
 ) -> Result<Response> {
     let (reason, human) = (crate::ask::check_note(reason)?, crate::ask::check_note(human)?);
     access::ticket_by_human(&caller(core, &from).await?, human.as_deref(), "タスクを中断する")?;
-    let _one = core.giving.lock().await;
     let t = open_task(core, &id).await?;
     let again = t.paused.is_some().then(|| "もう中断していたので、初めの記録のまま変えていない".to_string());
-    let going = match &t.lead {
-        Some(lead) => going(core, lead).await?,
+    let _one = t.lead.as_ref().map(|lead| Hold::new(core, lead)).transpose();
+    let _one = _one.context("タスクリードを始めているところなので、中断していない。始まってから、もう一度頼む")?;
+    let rec = match &t.lead {
+        Some(lead) => Some(get(core, lead).await?),
         None => None,
     };
+    let going = match &rec {
+        Some(rec) => agent_running(core, rec).await,
+        None => Ok(false),
+    };
+    if let (Some(rec), Ok(true)) = (&rec, &going) {
+        can_go_on(rec)?;
+    }
     let t = with_tasks(core, move |t| t.pause(&id, from, reason, human)).await?;
-    let hint = match going {
-        Some(rec) => halt(core, &t, rec).await.context("中断したことは記録したが、タスクリードを止められなかった")?,
-        None => None,
+    const KEPT: &str = "中断したことは記録したが、タスクリードを止められていない。もう一度頼む";
+    let hint = match rec {
+        // 終わっているものは、どう終わったかの記録を変えない
+        Some(rec) if going.context(KEPT)? => halt(core, &t, rec).await.context(KEPT)?,
+        _ => None,
     };
     let hint = super::tickets::both(again, hint);
     Ok(Response { ok: true, tasks: Some(vec![t]), hint, ..Default::default() })
 }
 
-/// タスクリードが動いていれば、その記録。止めると続きから始められなくなるものは、中断を記録する前にエラーにする
-async fn going(core: &Arc<Core>, lead: &str) -> Result<Option<SessionRec>> {
-    let rec = get(core, lead).await?;
-    // 終わっているものは、どう終わったかの記録を変えない
-    if !agent_running(core, &rec).await? {
-        return Ok(None);
-    }
+/// 動いているタスクリードを止めても、続きから始められるか。最初の頼みを受け取る前に止めると、会話が残らない
+fn can_go_on(rec: &SessionRec) -> Result<()> {
     let resumes = !crate::adapter::Adapter::of(rec.agent).resume_args("x").is_empty();
-    if !rec.pane && resumes && rec.conversation.is_none() {
+    if !rec.pane && resumes && (rec.conversation.is_none() || rec.stage.is_some()) {
         bail!(
-            "タスクリード {lead} の会話の ID が、まだ届いていない。いま止めると続きから始められないので、中断していない。少し待って、もう一度頼む(続きが要らなければ、`garenne stop {lead}` のあとで中断する)"
+            "タスクリード {0} は、始まったばかりで、会話がまだ残っていない。いま止めると続きから始められないので、中断していない。少し待って、もう一度頼む(続きが要らなければ、`garenne stop {0}` のあとで中断する)",
+            rec.id
         );
     }
-    Ok(Some(rec))
+    Ok(())
 }
 
 /// 止めるのを待つ長さ。
-/// 時間で決めるわけ:PTY ホストが答えないと、ロックを持ったまま待ち続け、ほかのタスクを始めることも止まる。過ぎたらエラーにする
+/// 時間で決めるわけ:PTY ホストが答えないと、止まったかを返せないまま待ち続ける。過ぎたらエラーにする
 /// (中断の記録は残るので、まとめて戻すときには始まらない)
 const HALT: Duration = Duration::from_secs(10);
 
@@ -84,7 +90,6 @@ pub(super) async fn resume(
 ) -> Result<Response> {
     let human = crate::ask::check_note(human)?;
     access::ticket_by_human(&caller(core, &from).await?, human.as_deref(), "タスクの中断を解く")?;
-    let _one = core.giving.lock().await;
     let t = open_task(core, &id).await?;
     let lead = t.lead.clone().context("このタスクには、タスクリードがいない")?;
     if t.paused.is_none() {
