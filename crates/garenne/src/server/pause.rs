@@ -8,6 +8,8 @@ use super::*;
 use crate::session::SessionRec;
 use crate::task::TaskRec;
 
+const BUSY: &str = "タスクリードを始めている途中か、止めている途中なので、何もしていない。少し待って、もう一度頼む";
+
 /// タスクを中断し、タスクリードを止める
 pub(super) async fn pause(
     core: &Arc<Core>,
@@ -20,25 +22,21 @@ pub(super) async fn pause(
     access::ticket_by_human(&caller(core, &from).await?, human.as_deref(), "タスクを中断する")?;
     let t = open_task(core, &id).await?;
     let again = t.paused.is_some().then(|| "もう中断していたので、初めの記録のまま変えていない".to_string());
-    let _one = t.lead.as_ref().map(|lead| Hold::new(core, lead)).transpose();
-    let _one = _one.context("タスクリードを始めているところなので、中断していない。始まってから、もう一度頼む")?;
-    let rec = match &t.lead {
-        Some(lead) => Some(get(core, lead).await?),
-        None => None,
-    };
-    let going = match &rec {
-        Some(rec) => agent_running(core, rec).await,
-        None => Ok(false),
-    };
-    if let (Some(rec), Ok(true)) = (&rec, &going) {
-        can_go_on(rec)?;
+    // 作っている途中のタスクには、まだいない(ここで中断すると、そのあとにタスクリードが始まる)
+    let lead =
+        t.lead.as_ref().context("タスクリードがまだ始まっていないので、中断していない。少し待って、もう一度頼む")?;
+    let _one = Hold::new(core, lead).context(BUSY)?;
+    let rec = get(core, lead).await?;
+    let going = agent_running(core, &rec).await;
+    if matches!(going, Ok(true)) {
+        can_go_on(&rec)?;
     }
     let t = with_tasks(core, move |t| t.pause(&id, from, reason, human)).await?;
     const KEPT: &str = "中断したことは記録したが、タスクリードを止められていない。もう一度頼む";
-    let hint = match rec {
-        // 終わっているものは、どう終わったかの記録を変えない
-        Some(rec) if going.context(KEPT)? => halt(core, &t, rec).await.context(KEPT)?,
-        _ => None,
+    // 終わっているものは、どう終わったかの記録を変えない
+    let hint = match going.context(KEPT)? {
+        true => halt(core, &t, rec).await.context(KEPT)?,
+        false => None,
     };
     let hint = super::tickets::both(again, hint);
     Ok(Response { ok: true, tasks: Some(vec![t]), hint, ..Default::default() })
@@ -95,6 +93,8 @@ pub(super) async fn resume(
     if t.paused.is_none() {
         bail!("タスク {id} は、中断していない。終わったタスクリードを続きから始めるなら `garenne resume {lead}`");
     }
+    // 止めている途中に解いて、中断の記録が無いまま止まることのないように
+    let one = Hold::new(core, &lead).context(BUSY)?;
     let rec = get(core, &lead).await?;
     if agent_running(core, &rec).await? {
         lift(core, &lead, from, human).await?;
@@ -105,6 +105,7 @@ pub(super) async fn resume(
             ..Default::default()
         });
     }
+    drop(one);
     resume_session(core, lead, at, from, exe, None, human).await
 }
 

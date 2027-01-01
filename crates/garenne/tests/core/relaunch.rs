@@ -899,6 +899,7 @@ fn a_paused_lead_started_again_in_a_pane_is_only_unpaused() {
     let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--resume", &format!("conv-{id}")]);
     until("始まらない", || view(&l, &id)["pty"] == *pty && view(&l, &id)["state"] == "running");
     assert!(!task_json(&l, &task)["paused"].is_null());
+    refused(relaunch(&l, &id), &format!("garenne task resume {task}"));
     let o = cli(&l, None, &["task", "resume", &task]);
     ok(&o);
     assert!(String::from_utf8_lossy(&o.stderr).contains("もう動いている"), "{o:?}");
@@ -973,7 +974,7 @@ fn a_task_paused_while_its_lead_is_relaunched_does_not_go_on() {
         let again = s.spawn(|| cli(&l, None, &["relaunch", &id]));
         until("止まらない", || view(&l, &id)["stopped"] == true || again.is_finished());
         assert!(!again.is_finished(), "{:?}", again.join());
-        refused(cli(&l, None, &["task", "pause", &task]), "始まってから、もう一度頼む");
+        refused(cli(&l, None, &["task", "pause", &task]), "少し待って、もう一度頼む");
         assert!(task_json(&l, &task)["paused"].is_null());
         ok(&again.join().unwrap());
     });

@@ -73,6 +73,9 @@ pub(super) async fn relaunch_session(
 ) -> Result<Response> {
     access::relaunch(from.as_deref())?;
     let _one = Hold::new(core, &id)?;
+    if let Some(t) = pause::of_lead(core, &id).await?.first() {
+        bail!("タスク {t} を中断しているので、起動し直していない。続けるなら `garenne task resume {t}`");
+    }
     let rec = get(core, &id).await?;
     // 止める前に、始められることを全部確かめ、起動するコマンドまで作っておく
     let conv = resumable(&rec, &at)?;
