@@ -546,7 +546,8 @@ mod tests {
     fn only_a_host_that_cannot_be_reached_is_unreachable() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
-            let sock = std::env::temp_dir().join(format!("gpty-un-{}", std::process::id()));
+            // ソケットの場所には長さの上限があるので、長くなりうる TMPDIR を使わない
+            let sock = Path::new("/tmp").join(format!("gpty-un-{}", std::process::id()));
             let _ = std::fs::remove_file(&sock);
             let listener = tokio::net::UnixListener::bind(&sock).unwrap();
             let cut = async { drop(listener.accept().await.unwrap()) };
