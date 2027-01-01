@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use garenne::ask::Of;
 use garenne::proto::{Kind, MAX_BODY, Op};
 use garenne::{client, data_dir, server, socket_path, visible, visible_line};
 use std::io::Read;
@@ -1711,14 +1712,16 @@ async fn run() -> Result<()> {
             );
             Ok(())
         }
-        Cmd::Answer { ask, choice, text, human } if ask.starts_with(garenne::question::PREFIX) => {
+        Cmd::Answer { ask, choice, text, human } if garenne::ask::of(&ask) == Some(Of::Question) => {
             client::request(&sock, Op::Reply { ask, choice, text, said: human }).await?;
             eprintln!("garenne: 答えた");
             Ok(())
         }
         Cmd::Answer { ask, choice, text, human } => {
-            let id = ask.split_once('/').map(|(t, _)| t.to_string());
-            let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}(garenne asks で見る)"))?;
+            let Some(Of::Task(id)) = garenne::ask::of(&ask) else {
+                bail!("聞かれたことの ID でない: {ask:?}(garenne asks で見る)")
+            };
+            let id = id.to_string();
             // 本体も断るが、まだ立て直していない前の版の本体は、人の言葉無しでも捨ててしまうので、ここでも断る
             if choice == garenne::ask::DISCARD && human.as_ref().is_none_or(|h| h.trim().is_empty()) {
                 bail!("{}", garenne::ask::human_decides(&ask, &choice));
