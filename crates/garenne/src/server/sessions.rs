@@ -19,7 +19,7 @@ pub(super) async fn agent_running(core: &Arc<Core>, rec: &crate::session::Sessio
         }
         // 持ち手ごと終わったもの(ソケットが無いか、残っていてもつなげない)は、動いていない
         _ if !Path::new(&rec.pty_sock).exists() => false,
-        Ok(Err(e)) if e.to_string().starts_with("持ち手につなげない") => false,
+        Ok(Err(e)) if garenne_pty::client::unreachable(&e) => false,
         _ => bail!("持ち手に聞けないので、動いているか分からない: {}", rec.id),
     };
     if running && rec.pane && !wrapper_alive(rec) {
@@ -289,7 +289,7 @@ pub(super) async fn stop(core: &Arc<Core>, id: String) -> Result<Response> {
         // 終わっているが、つないでいる呼び手がいるので外せない。止まったことは書く
         Err(e) if e.to_string().starts_with("つないでいる呼び手がいる") => {}
         // 持ち手がいない(ソケットが無いか、残っていてもつなげない)
-        Err(e) if !Path::new(&rec.pty_sock).exists() || e.to_string().starts_with("持ち手につなげない") => {}
+        Err(e) if !Path::new(&rec.pty_sock).exists() || garenne_pty::client::unreachable(&e) => {}
         Err(e) => return Err(e.context("持ち手が止められなかった")),
     }
     if !rec.stopped {
