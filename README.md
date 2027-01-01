@@ -483,9 +483,9 @@ keep = 40                      # 人の分として残す割合(%。10〜90。�
 - **今すぐ流す(`routine run`)ときは、枠を見ない。**
 - **記録:** 始めた回・見送った回の両方に、そのときの数字と見込み(`looks`)を残す。始めた回数・マージまで行った数などは、`garenne stats` で見る。
 
-### 決まった時刻に動くワークフローの失敗
+### GitHub のワークフローの失敗
 
-GitHub Actions で決まった時刻に動くワークフロー(毎晩のテストなど)が成功しなかったら、メインエージェントに通知する。見るものは、設定に書く(無ければ、何も見ない)。
+GitHub Actions で、決まった時刻に動くワークフロー(毎晩のテストなど)や、main に push すると動くワークフロー(マージのあとの CI など)が成功しなかったら、メインエージェントに通知する。見るものは、設定に書く(無ければ、何も見ない)。
 
 ```toml
 # $XDG_CONFIG_HOME/garenne/runs.toml。見るワークフローの数だけ並べる
@@ -494,9 +494,15 @@ name = "毎晩の画面テスト"   # 通知に書く名前
 repo = "~/git/garenne"      # この Mac にあるリポジトリの場所
 file = "app-trial.yml"      # .github/workflows/ の中のファイルの名前
 when = "FREQ=DAILY;BYHOUR=6"  # 結果を見に行く時刻(無ければ、毎日 6:00)。書き方は routine と同じ
+
+[[workflow]]
+name = "main の CI"
+repo = "~/git/garenne"
+file = "ci.yml"
+push = "main"               # このブランチに push して動いた回を見る。when が無ければ、1時間ごとに見に行く
 ```
 
-- **見るもの:** `schedule` で始まった回だけ。手で始めた回や PR の回は見ない。
+- **見るもの:** `push` が無ければ `schedule` で始まった回だけ、あれば、そのブランチへの push で始まった回だけ。手で始めた回や PR の回は見ない。`push` は、それを知らない前の版のサーバーが動いているあいだは書かない(`runs.toml` の全部を読めなくなり、ほかの通知も止まる)。
 - **通知するもの:** 失敗・時間切れ・取り消し・始められなかった回。1回につき1度だけ、実行のページの URL を付けて知らせる。成功した回と、動かすものが無くて飛ばした回は、知らせない。設定に足したときは、終わった中でいちばん新しい回から見る。
 - **いつ:** `when` の時刻に、サーバーが GitHub に見に行く(GitHub からこの Mac には知らせられないため)。この Mac が眠っていたら、起きたあとに見る。メインエージェントがいなければ、いるようになってから見る。
 - **見ていなかった分:** 最後に見た回の番号を `<データの置き場>/runs-seen.json` に残し、それより後の回を、さかのぼって全部見る(新しいほうから 50 回まで)。見たときにまだ動いていた回は、次に見る(ほかの回は待たせない)。
@@ -1294,7 +1300,7 @@ open app/build/Garenne.app
 ```
 
 - 版は、コミットの日(日本の時刻)とコミットで、`2026.12.29 (f02611e)` の形。未コミットの変更があれば `f02611e-dirty` になる。「Garenne について」・`garenne --version`・`garenne doctor` に同じものが出る。Nix の組み立てが `share/garenne/version` に書くので、cargo や swift で直に組み立てたものには無い。`CFBundleVersion` は `20261229.130405`(日と時刻)の形で、同じ日の版も見分けられる。
-- **GitHub で組み立てるリリース**([リリースの一覧](https://github.com/shiroinock/garenne/releases)。入れ方は、それぞれの版に書いてある。この Mac の使うアプリに入れるのは `scripts/app-release.sh`):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのはメインエージェントだけで、のちに本体が条件で決める。タスクリードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。画面は、`Info.plist` に本体の場所が書いていなければ、隣の `core` か、版のフォルダ(`<データの置き場>/apps/<版>/core`)の本体を使う(版が同じときだけ)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
+- **GitHub で組み立てるリリース**([リリースの一覧](https://github.com/shiroinock/garenne/releases)。入れ方は、それぞれの版に書いてある。この Mac の使うアプリに入れるのは `scripts/app-release.sh`):main に入っている commit に、タグ `candidate-<commit>` を付けると、`.github/workflows/release.yml` が組み立て、公開しない下書きのリリースに置く。main での CI が成功していない commit と、前に組み立ててから3時間たっていないものと、24時間で5つめのものは、組み立てずに終わる(`candidate-<commit>-urgent` は、3時間だけを飛ばす)。タグを付けるのはメインエージェントだけで、のちに本体が条件で決める。タスクリードは付けない。中は、`Garenne.app` と `core`(Nix の無い Mac でも動く本体。`nix build .#garenne-portable`)。画面は、`Info.plist` に本体の場所が書いていなければ、隣の `core` か、版のフォルダ(`<データの置き場>/apps/<版>/core`)の本体を使う(版が同じときだけ)。同梱する部品のライセンスの一覧は、`Garenne.app/Contents/Resources/third-party-licenses.txt` と `core/share/garenne/third-party-licenses.txt` に入る。
   - 変更点は、前に公開した版からの PR の題で書く(`scripts/release-notes.sh`)。配るものを変えた PR を先に並べ、ほかは畳む。人が公開する前に、画面で書き直してよい。
   - 下書きは、書ける人にしか見えない。できた印に、その回の成果物 `ready-<版>`(中は `release.json`)を30日置く。
   - 組み立てる仕事は、読む権限だけで動く。リリースと証明(artifact attestation)を作る仕事は、リポジトリのコードを動かさず、受け取ったファイルのハッシュを確かめてから付ける。
