@@ -469,10 +469,10 @@ fn reports_wake_the_desk_without_their_text() {
     until(&l, "起こさない", || !wakes().is_empty());
     let w = wakes();
     let body = w[0]["body"].as_str().unwrap();
-    assert!(w.len() == 1 && body.contains("セッションから知らせが届いた") && !body.contains("秘密"), "{w:?}");
+    assert!(w.len() == 1 && body.contains("セッションから通知が届いた") && !body.contains("秘密"), "{w:?}");
     // 起こすための知らせは、一覧に出さない
     let seen = Screen::subscribed(&l.core.dir).ask(serde_json::json!({"op": "recent", "session": desk, "limit": 9}));
-    assert!(!seen.to_string().contains("知らせが届いた"), "{seen}");
+    assert!(!seen.to_string().contains("通知が届いた"), "{seen}");
     settle();
     // 続けて届いた報告と質問は、まとめて1度だけ知らせる。送り手の文は入れない
     send("report", "秘密の報告");
@@ -1151,7 +1151,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let o = l.cli_as(desk_, &["ticket", "start", &a, "--why", "x"]);
     let task = ok(&o).trim().to_string();
     let said = String::from_utf8(o.stderr).unwrap();
-    assert!(said.contains("まだ始まっていない") && said.contains("始まったら知らせを置く"), "{said}");
+    assert!(said.contains("まだ始まっていない") && said.contains("始まったら通知を置く"), "{said}");
     // どの一覧でも、始まったとは言わない
     let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
     assert!(ok(&l.cli(&["sessions"])).lines().any(|l| l.split_whitespace().any(|w| w == lead)), "{lead}");
@@ -1166,7 +1166,7 @@ fn starting_a_ticket_says_it_has_not_begun_yet() {
     let o = l.cli(&["ticket", "start", &b, "--why", "x"]);
     ok(&o);
     let said = String::from_utf8(o.stderr).unwrap();
-    assert!(said.contains("garenne ticket leads") && !said.contains("始まったら知らせを置く"), "{said}");
+    assert!(said.contains("garenne ticket leads") && !said.contains("始まったら通知を置く"), "{said}");
     // 始まったら、頼んだ窓口に1回だけ知らせる
     for _ in 0..2 {
         ok(&l.cli_as(Some(&lead), &["turn", "begun"]));

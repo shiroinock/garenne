@@ -50,7 +50,7 @@ enum Cmd {
     Mcp,
     /// 本体を動かす(前に出たまま動く)
     Serve,
-    /// セッションに知らせを置く。本文は引数、無いか `-` なら標準入力から
+    /// セッションに通知を置く。本文は引数、無いか `-` なら標準入力から
     Notify {
         /// 宛て先のセッションの ID
         #[arg(long, required_unless_present_any = ["to_role", "up"], conflicts_with_all = ["to_role", "up"])]
@@ -70,7 +70,7 @@ enum Cmd {
         ticket: Option<String>,
         body: Vec<String>,
     },
-    /// 自分(GARENNE_SESSION_ID)宛ての済んでいない知らせを読み、読んだところまでを済んだとする
+    /// 自分(GARENNE_SESSION_ID)宛ての済んでいない通知を読み、読んだところまでを済んだとする
     Inbox {
         /// JSON で出す
         #[arg(long, conflicts_with = "follow")]
@@ -78,27 +78,27 @@ enum Cmd {
         /// 読まずに、状態(届いた数・済んだ位置・割り込みの待ち)を変わるたびに1行の JSON で流す
         #[arg(long)]
         follow: bool,
-        /// 済んだことにせずに見る(画面や人が、セッションに届いた知らせを見るため。--session で宛て先を選ぶ)
+        /// 済んだことにせずに見る(画面や人が、セッションに届いた通知を見るため。--session で宛て先を選ぶ)
         #[arg(long, conflicts_with = "follow")]
         peek: bool,
-        /// 済んだことにせずに、済んでいない知らせの要約(送り手・種類・件数)と、そのセッションの役を、1行の JSON で出す
+        /// 済んだことにせずに、済んでいない通知の要約(送り手・種類・件数)と、そのセッションの役を、1行の JSON で出す
         /// (Claude Code の mod が、メインエージェントの人の送信に要約を添えるのに使う)
         #[arg(long, conflicts_with_all = ["follow", "peek", "json"])]
         summary: bool,
         /// --follow・--peek・--summary で見るセッション(既定は自分)
         #[arg(long)]
         session: Option<String>,
-        /// 自分宛ての知らせを、通し番号がこの数の手前のものまで済んだとする(読むだけの役の Claude Code に、mod が
+        /// 自分宛ての通知を、通し番号がこの数の手前のものまで済んだとする(読むだけの役の Claude Code に、mod が
         /// 中身を渡したあとに使う)
         #[arg(long, hide = true, conflicts_with_all = ["follow", "peek", "summary", "json", "session"])]
         ack: Option<u64>,
-        /// 自分宛ての知らせのうち、この通し番号のもの(`1,3`)の中身を、mod がこれからメインエージェントに渡す(2度渡さない印)
+        /// 自分宛ての通知のうち、この通し番号のもの(`1,3`)の中身を、mod がこれからメインエージェントに渡す(2度渡さない印)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack"])]
         shown: Vec<u64>,
-        /// --shown で渡し始めた知らせを、mod がメインエージェントに渡し終えた(もう出さない)
+        /// --shown で渡し始めた通知を、mod がメインエージェントに渡し終えた(もう出さない)
         #[arg(long, hide = true, value_delimiter = ',', conflicts_with_all = ["follow", "peek", "summary", "json", "session", "ack", "shown"])]
         given: Vec<u64>,
-        /// --peek で出す知らせを、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
+        /// --peek で出す通知を、本文の合計がこのバイト数までにする(1件目はいつも出す。mod が一度に読みすぎないように)
         #[arg(long, hide = true, requires = "peek")]
         max_bytes: Option<usize>,
         /// --peek で、通し番号がこの数より前のものを出さない(mod が、もう渡したものを読み直さないように)
@@ -130,7 +130,7 @@ enum Cmd {
         #[arg(value_enum)]
         event: TurnEvent,
     },
-    /// エージェントのセッションを立て、ID を出す(ID と、知らせを受ける仕掛けは本体が用意する)
+    /// エージェントのセッションを立て、ID を出す(ID と、通知を受ける仕掛けは本体が用意する)
     Start {
         /// エージェント(claude・codex)と、最初のプロンプト。`--tier` を付けたら、エージェントは書かず、プロンプトだけ
         #[arg(value_name = "AGENT] [PROMPT")]
@@ -329,7 +329,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// 人に聞く(エージェントのセッションから)。ID を出してすぐ終わり、答えは知らせで届く。人は、garenne の画面で答えるか、
+    /// 人に聞く(エージェントのセッションから)。ID を出してすぐ終わり、答えは通知で届く。人は、garenne の画面で答えるか、
     /// 口で言う(言われたセッションが `garenne answer <ID> <選ぶもの> --human "<言われたこと>"` で記録する)
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Ask {
@@ -360,7 +360,7 @@ enum Cmd {
         #[arg(long, value_name = "ID", conflicts_with_all = ["question", "options", "choices", "background", "detail", "blocks", "ticket"])]
         withdraw: Option<String>,
     },
-    /// 変更を人に見てもらう(タスクリードから)。決まった形にそろえて、人の画面に出す。答えは知らせで届く
+    /// 変更を人に見てもらう(タスクリードから)。決まった形にそろえて、人の画面に出す。答えは通知で届く
     ///
     /// 確かめたことは書かない。方針の検査が今の commit で通った記録(ワークフローの段か `garenne queue run`)と、実機チェックの
     /// 結果を、本体が埋める。欠けがあれば、足りないものを並べて断る。出したものは `garenne ask --withdraw <ID>` で取り下げる
@@ -797,14 +797,14 @@ enum FlowCmd {
     },
     /// エージェントの段が終わった。変更はコミットしておく
     Done {
-        /// 動かした番号(段の番の知らせと、`garenne task show` に出る)
+        /// 動かした番号(段の番の通知と、`garenne task show` に出る)
         n: u32,
         #[arg(long)]
         task: Option<String>,
     },
     /// レビューの指摘を、採用するか却下するか決める。採用した重い指摘があれば直しに戻り、無ければ次の段に進む
     Judge {
-        /// レビューの番号(判定を頼む知らせと、`garenne task show` に出る)
+        /// レビューの番号(判定を頼む通知と、`garenne task show` に出る)
         n: u32,
         /// 採用する指摘の番号(`1,3` か、わけを添えて `1:わけ`)
         #[arg(long)]
@@ -1065,7 +1065,7 @@ fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum TurnEvent {
-    /// 人がターンを割り込みで止めた(人の次の1行まで声かけを待たせる)
+    /// 人がターンを割り込みで止めた(人の次の1行までリマインドを待たせる)
     Interrupted,
     /// 人が1行送った(割り込みの待ちを解く)
     HumanLine,
@@ -1942,7 +1942,7 @@ async fn run() -> Result<()> {
             let (res, _) = client::request(&sock, op).await?;
             print_link(&res, wanted.as_deref());
             if let Some(s) = res.stage {
-                eprintln!("garenne: 知らせは置いたが、相手は{}。読まれるのは、始まってから", s.text());
+                eprintln!("garenne: 通知は置いたが、相手は{}。読まれるのは、始まってから", s.text());
             }
             // 役で宛てたとき・上に送ったときは、どのセッションに置いたかを出す
             if let Some(id) = res.session {
@@ -2186,7 +2186,7 @@ async fn run() -> Result<()> {
                     );
                 }
                 eprintln!(
-                    "garenne: 許しの質問 {id}。上の文を、そのまま返事に貼る。画面で答えれば知らせで届く。口で答えをもらったら `garenne answer {id} <yes か no。文なら other \"…\"> --human \"<言われたこと>\"`、出し直すなら `garenne ask permit --show {id}`、要らなくなったら `garenne ask --withdraw {id}`",
+                    "garenne: 許しの質問 {id}。上の文を、そのまま返事に貼る。画面で答えれば通知で届く。口で答えをもらったら `garenne answer {id} <yes か no。文なら other \"…\"> --human \"<言われたこと>\"`、出し直すなら `garenne ask permit --show {id}`、要らなくなったら `garenne ask --withdraw {id}`",
                     id = a.id
                 );
             }
@@ -2225,7 +2225,7 @@ async fn run() -> Result<()> {
             let how = if res.role == Some(garenne::session::Role::Desk) {
                 "人が画面で答えれば、Claude Code のメインエージェントには答えが届く(ターンを終えて待ってよい)。Codex のメインエージェントは、人が次に話しかけたときに `garenne inbox` で読む"
             } else {
-                "答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)"
+                "答えは通知で届く(待つあいだにできることが無ければ、ターンを終えてよい)"
             };
             eprintln!(
                 "garenne: 人に聞いた。{how}。口で答えをもらったら `garenne answer {} <選ぶもの> --human \"<言われたこと>\"`、要らなくなったら `garenne ask --withdraw {}`",
@@ -2262,7 +2262,7 @@ async fn run() -> Result<()> {
             let a = res.asks.and_then(|mut v| v.pop()).context("本体が頼んだものを返さなかった")?;
             println!("{}", a.id);
             eprintln!(
-                "garenne: 人にレビューを頼んだ。答えは知らせで届く(待つあいだにできることが無ければ、ターンを終えてよい)。見せたのは今の commit まで。進めたら、もう一度頼む(前のものは本体が取り下げる)。口で答えをもらったら `garenne answer {} <ok か fix> --human \"<言われたこと>\"`",
+                "garenne: 人にレビューを頼んだ。答えは通知で届く(待つあいだにできることが無ければ、ターンを終えてよい)。見せたのは今の commit まで。進めたら、もう一度頼む(前のものは本体が取り下げる)。口で答えをもらったら `garenne answer {} <ok か fix> --human \"<言われたこと>\"`",
                 a.id
             );
             Ok(())
@@ -2411,15 +2411,15 @@ async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// 知らせを出す。`marked` は、読んだところまでを済んだとしたか
+/// 通知を出す。`marked` は、読んだところまでを済んだとしたか
 fn print_notices(notices: &[garenne::proto::Notice], json: bool, marked: bool) -> Result<()> {
     if json {
         println!("{}", serde_json::to_string_pretty(notices)?);
     } else if notices.is_empty() {
-        println!("済んでいない知らせは無い。");
+        println!("済んでいない通知は無い。");
     } else {
         let note = if marked { "ここまでを済んだとした" } else { "済んだことにはしていない" };
-        println!("知らせ {} 件({note})", notices.len());
+        println!("通知 {} 件({note})", notices.len());
         for n in notices {
             println!("\n--- #{} {} から({}) ---", n.seq, n.from, kind_name(n.kind));
             // 本文の行には印を付ける(本文の中に見出しに似た行を書いて、別の知らせに見せかけられないように)
@@ -2525,7 +2525,7 @@ fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
 
 fn kind_name(k: Kind) -> &'static str {
     match k {
-        Kind::Info => "知らせ",
+        Kind::Info => "通知",
         Kind::Report => "報告",
         Kind::Question => "質問",
     }

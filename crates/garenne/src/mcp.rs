@@ -72,7 +72,7 @@ fn reasons(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Notify {
-    /// info は返事の要らない知らせ、report は完了・マージできる報告、question は任せる範囲の相談
+    /// info は返事の要らない通知、report は完了・マージできる報告、question は任せる範囲の相談
     kind: Kind,
     /// 伝える本文
     body: String,
@@ -274,7 +274,7 @@ fn tools() -> Vec<Tool> {
         ),
         tool(
             "read_inbox",
-            "自分の未読の知らせを読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
+            "自分の未読の通知を読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
             false,
             |a: Inbox| Ok(Query::Inbox(a)),
         ),
@@ -368,7 +368,7 @@ fn tools() -> Vec<Tool> {
 }
 
 /// 出力が途中で切れても、届いていない人の答えを既読にしない。末尾まで読んだ側が次の呼び出しで済ませる。
-/// 長い1件は UTF-8 の境目で分け、続きの位置は通し番号と組にする(途中で CLI が読んだら別の知らせを飛ばさない)
+/// 長い1件は UTF-8 の境目で分け、続きの位置は通し番号と組にする(途中で CLI が読んだら別の通知を飛ばさない)
 async fn inbox(sock: &Path, args: Inbox) -> Result<String> {
     if let Some(upto) = args.ack {
         client::request_tool(sock, Op::Ack { upto }).await?;
@@ -380,7 +380,7 @@ async fn inbox(sock: &Path, args: Inbox) -> Result<String> {
         let first = notices
             .first_mut()
             .filter(|n| n.seq == seq && offset < n.body.len() && n.body.is_char_boundary(offset))
-            .context("知らせの続きの位置が変わった。next を外して読み直す")?;
+            .context("通知の続きの位置が変わった。next を外して読み直す")?;
         first.body.drain(..offset);
     }
     let mut left = 6000;

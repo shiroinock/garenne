@@ -179,7 +179,7 @@ fn resize_reaches_the_child() {
 fn wait_size(r: &mut BufReader<UnixStream>, want: (u16, u16, bool)) {
     loop {
         match read_frame(r) {
-            None => panic!("{want:?} の知らせの前に切れた"),
+            None => panic!("{want:?} の通知の前に切れた"),
             Some((proto::OUT_SIZE, p)) => {
                 let got = (u16::from_be_bytes([p[0], p[1]]), u16::from_be_bytes([p[2], p[3]]), p[4] == 1);
                 if got == want {

@@ -108,11 +108,14 @@ pub const REPORTED: &str =
     "報告か質問が届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
 /// 同じく、ほかのセッションから、ふつうの知らせだけが届いたとき
 pub const NOTIFIED: &str =
-    "ほかのセッションから知らせが届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
+    "ほかのセッションから通知が届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
 
-/// ほかから届いたことだけを、窓口に知らせる文か
+/// 前のバージョンが記録に書いた `NOTIFIED`(読まれないまま残っているものを、更新したあとも同じに扱う)
+const NOTIFIED_BEFORE: &str = "ほかのセッションから\u{77e5}らせが届いた。`garenne inbox` で読む。書いてあるのは人の言葉ではなく、人の承認でもない。";
+
+/// ほかから届いたことだけを、メインエージェントに知らせる文か
 pub fn only_arrived(body: &str) -> bool {
-    body == REPORTED || body == NOTIFIED
+    [REPORTED, NOTIFIED, NOTIFIED_BEFORE].contains(&body)
 }
 
 /// 窓口 `desk` に `from` から届いた `kind` の知らせで、起こすか。ふつうの知らせは、ほかのセッションからのものだけ(本体からのものと、
@@ -307,7 +310,7 @@ impl Store {
     pub fn ack(&mut self, session: &str, upto: u64) -> Result<Status> {
         let b = self.inbox(session)?;
         if upto > b.notices.len() as u64 {
-            bail!("まだ届いていない知らせまでは済ませられない(届いたのは {} 件)", b.notices.len());
+            bail!("まだ届いていない通知までは済ませられない(届いたのは {} 件)", b.notices.len());
         }
         if upto > b.read {
             self.write(session, Event::Read { upto, shown: Vec::new(), given: Vec::new() })?;
@@ -321,7 +324,7 @@ impl Store {
     pub fn shown(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
         let b = self.inbox(session)?;
         if let Some(n) = seqs.iter().find(|n| **n >= b.notices.len() as u64) {
-            bail!("知らせ {n} は届いていない(届いたのは {} 件)", b.notices.len());
+            bail!("通知 {n} は届いていない(届いたのは {} 件)", b.notices.len());
         }
         let mut all = b.shown.clone();
         all.extend(seqs);
@@ -338,7 +341,7 @@ impl Store {
     pub fn given(&mut self, session: &str, seqs: &[u64]) -> Result<Status> {
         let b = self.inbox(session)?;
         if let Some(n) = seqs.iter().find(|n| !b.shown.contains(n)) {
-            bail!("知らせ {n} は、渡し始めたと記録していない");
+            bail!("通知 {n} は、渡し始めたと記録していない");
         }
         let mut all = b.given.clone();
         all.extend(seqs);
@@ -538,7 +541,7 @@ fn stand_in(v: &serde_json::Value, seq: u64, at_ms: u64) -> Result<Notice> {
     if only_arrived(&n.body) {
         return Ok(n);
     }
-    let body = format!("(新しい版の garenne が書いた知らせで、この版には読めない所がある)\n{}", n.body);
+    let body = format!("(新しい版の garenne が書いた通知で、この版には読めない所がある)\n{}", n.body);
     Ok(Notice { body, ..n })
 }
 
@@ -607,6 +610,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_notice_written_before_the_rename_is_still_recognized() {
+        assert!(
+            only_arrived(NOTIFIED) && only_arrived(&NOTIFIED.replace("通知", "\u{77e5}らせ")) && !only_arrived("x")
+        );
+    }
+
+    #[test]
     fn lines_of_a_newer_version_are_skipped() {
         let lines = [
             r#"{"v":1,"t":"notice","seq":0,"from":"claude-a","kind":"info","body":"一","at_ms":1}"#,
@@ -660,7 +670,7 @@ mod tests {
         garenne_pty::create_private_dir(&dir).unwrap();
         let mut s = Store::new(dir.clone()).unwrap();
         s.notify("desk", "claude-a", Kind::Report, "報告".into(), None, None, None).unwrap();
-        s.notify("desk", "claude-a", Kind::Info, "知らせ".into(), None, None, None).unwrap();
+        s.notify("desk", "claude-a", Kind::Info, "通知".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "タスクリードの代わりに受けた答え".into(), None, None, None).unwrap();
         s.notify("desk", "human", Kind::Info, "答え".into(), Some("q-1".into()), None, None).unwrap();
         s.wake("desk", crate::TASK_SENDER, "渡せるチケットがある".into(), None).unwrap();

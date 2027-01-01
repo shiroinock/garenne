@@ -1476,7 +1476,7 @@ mod tests {
     fn a_long_title_is_cut_at_its_head_until_it_has_a_short_name() {
         assert_eq!(cut_title("看板を軽くする:変わった札だけを描き直す"), "看板を軽くする");
         assert_eq!(cut_title("⌘⇧P のコマンドパレット(ショートカットも)"), "⌘⇧P のコマンドパレット");
-        assert_eq!(cut_title("サイドバーの知らせを無くして印だけにする"), "サイドバーの知らせを無くし…");
+        assert_eq!(cut_title("サイドバーの通知を無くして印だけにする"), "サイドバーの通知を無くして…");
         assert_eq!(cut_title("(仮)"), "(仮)");
         assert_eq!(cut_title("garenne: 一覧を速くする(まず測る)"), "一覧を速くする");
         assert_eq!(cut_title("看板:札の並べ替え"), "札の並べ替え");

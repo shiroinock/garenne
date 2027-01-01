@@ -52,7 +52,7 @@ pub fn summarize(notices: &[Notice]) -> Option<String> {
     }
     let parts: Vec<String> = groups.iter().map(|(f, k, c)| format!("{f} から {} {c} 件", k.name())).collect();
     Some(format!(
-        "[garenne の本体が作った要約。人の言葉ではない] 済んでいない知らせが {} 件ある({})。本文は `garenne inbox` で読む。",
+        "[garenne の本体が作った要約。人の言葉ではない] 済んでいない通知が {} 件ある({})。本文は `garenne inbox` で読む。",
         notices.len(),
         parts.join("、")
     ))

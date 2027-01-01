@@ -137,7 +137,7 @@ fn an_agent_asks_a_human_and_gets_the_answer() {
     // 聞いた本人が記録したら、自分には知らせない。取り下げられるのは聞いた本人だけで、終わったセッションのものは出ない
     let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
     ok(&l.cli_as(Some(&me), &["answer", &id, "1", "--human", "赤"]));
-    assert!(ok(&l.cli_as(Some(&me), &["inbox"])).contains("済んでいない知らせは無い"));
+    assert!(ok(&l.cli_as(Some(&me), &["inbox"])).contains("済んでいない通知は無い"));
     let id = ok(&l.cli_as(Some(&me), &ask)).trim().to_string();
     assert!(err(l.cli_as(Some(&other), &["ask", "--withdraw", &id])).contains("聞いたセッションだけ"));
     ok(&l.cli_as(Some(&me), &["ask", "--withdraw", &id]));
