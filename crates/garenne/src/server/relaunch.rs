@@ -154,7 +154,11 @@ pub(super) async fn resume_session(
     leftover::after_stop(core, vec![id.clone()]).await;
     // 用意しているあいだに、変わっていないか
     in_progress(core, &id).await?;
-    over(&get(core, &id).await?).await?;
+    let now = get(core, &id).await?;
+    if now.stopped && !was.stopped {
+        bail!("用意しているあいだに止められたので、始めていない");
+    }
+    over(&now).await?;
     alone(core, &was, &conv).await?;
     let begun = again(core, &was, &conv, ready, &unresumed(&was, &conv)).await?;
     drop(slots);
@@ -229,7 +233,7 @@ pub(super) async fn resume_lead(
     if agent_running(core, &rec).await? {
         return told(Back::Running, None);
     }
-    if let Some(why) = kept_out(&rec).await {
+    if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));
     }
     // 始められないものは、空きを見る前に、そのわけを返す
@@ -238,20 +242,28 @@ pub(super) async fn resume_lead(
         return told(Back::Waiting, Some(why));
     }
     // 空きを見ているあいだに、人が止めたか
-    if let Some(why) = kept_out(&get(core, &id).await?).await {
+    if let Some(why) = kept_out(&get(core, &id).await?).await? {
         return told(Back::Left, Some(why.into()));
     }
     let res = resume_session(core, id, at, from, exe).await?;
     Ok(Response { back: Some(Back::Started), ..res })
 }
 
-async fn kept_out(rec: &SessionRec) -> Option<&'static str> {
-    let list = match rec.pane {
-        true => None,
-        false => ask_pty(&rec.pty_sock).await,
-    };
-    let exit = list.and_then(|l| l.into_iter().find(|i| i.id == rec.pty)).and_then(|i| i.exit);
-    left_out(rec, exit)
+/// いまの様子で [`left_out`]。PTY ホストが答えなければ、終了コードが分からないので、エラーにする(つなげないのは、Mac の再起動などで
+/// PTY ホストごと無くなったもの)
+async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
+    let mut exit = None;
+    if !rec.pane {
+        let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
+        let got = tokio::time::timeout(Duration::from_secs(3), ask).await;
+        if let Ok((res, _)) = got.context("PTY ホストが答えないので、人が終わらせたか分からない。始めていない")?
+        {
+            let list =
+                res.sessions.context("PTY ホストの一覧が読めないので、人が終わらせたか分からない。始めていない")?;
+            exit = list.into_iter().find(|i| i.id == rec.pty).and_then(|i| i.exit);
+        }
+    }
+    Ok(left_out(rec, exit))
 }
 
 /// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)
