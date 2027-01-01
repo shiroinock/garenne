@@ -207,21 +207,24 @@ fn read(dir: &Path, from: u64) -> Result<()> {
     loop {
         // 居なくなったかは、読む前に見る(読んだあとに書かれた終わりを、見落とさないように)
         let gone = lock(&dir.join("alive"), false)?.is_some();
-        let (lines, next) = lines_from(&dir.join("log"), at)?;
-        let more = next > at;
-        at = next;
-        for l in lines {
-            if n >= from {
+        let mut ended = false;
+        let next = lines_from(&dir.join("log"), at, |l| {
+            n += 1;
+            // もう届いている行は、解析しない(長い記録では、続きに着く前につなぎがまた切れて、進まなくなる)
+            if n > from {
+                let l: Line = serde_json::from_slice(l).context("記録が読めない")?;
                 say(&l)?;
                 beat = Instant::now();
+                ended = matches!(l, Line::End { .. } | Line::Failed { .. });
             }
-            n += 1;
-            if matches!(l, Line::End { .. } | Line::Failed { .. }) {
-                return Ok(());
-            }
+            Ok(!ended)
+        })?;
+        if ended {
+            return Ok(());
         }
-        // 長い記録は、分けて読む
-        if more {
+        // 読んでいるあいだに増えた分を、先に読む
+        if next > at {
+            at = next;
             continue;
         }
         if gone {
@@ -235,21 +238,25 @@ fn read(dir: &Path, from: u64) -> Result<()> {
     }
 }
 
-/// `at` バイト目からの、書き終わっている行と、次に読む場所
-fn lines_from(log: &Path, at: u64) -> Result<(Vec<Line>, u64)> {
-    use std::io::{Seek, SeekFrom};
+/// `at` バイト目から、書き終わっている行を1つずつ `got` に渡す(false を返したら、そこでやめる)。返すのは、次に読む場所
+fn lines_from(log: &Path, mut at: u64, mut got: impl FnMut(&[u8]) -> Result<bool>) -> Result<u64> {
+    use std::io::{BufRead, Seek, SeekFrom};
     let mut f = match File::open(log) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), at)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(at),
         Err(e) => return Err(e.into()),
     };
     f.seek(SeekFrom::Start(at))?;
-    let mut b = Vec::new();
-    f.take(4 << 20).read_to_end(&mut b)?;
-    let whole = b.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
-    let lines = b[..whole].split(|c| *c == b'\n').filter(|l| !l.is_empty());
-    let lines = lines.map(serde_json::from_slice).collect::<Result<_, _>>().context("記録が読めない")?;
-    Ok((lines, at + whole as u64))
+    let mut f = std::io::BufReader::with_capacity(1 << 20, f);
+    let mut l = Vec::new();
+    while f.read_until(b'\n', &mut l)? > 0 && l.ends_with(b"\n") {
+        at += l.len() as u64;
+        if l.len() > 1 && !got(&l)? {
+            break;
+        }
+        l.clear();
+    }
+    Ok(at)
 }
 
 /// 記録に、番号を付けて足す
