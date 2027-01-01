@@ -29,8 +29,15 @@ struct Row<'a> {
 struct Check<'a> {
     total: usize,
     mismatches: usize,
+    unreadable_tasks: Unreadable<'a>,
     by_kind: BTreeMap<&'static str, Group<'a>>,
     changes: Vec<Row<'a>>,
+}
+
+#[derive(Serialize)]
+struct Unreadable<'a> {
+    count: usize,
+    ids: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -42,7 +49,7 @@ struct Group<'a> {
 }
 
 impl<'a> Check<'a> {
-    fn collect(changes: Vec<Row<'a>>) -> Self {
+    fn collect(changes: Vec<Row<'a>>, unreadable: &'a [String]) -> Self {
         // 0 件の種類も表示し、比較材料の不足と実際の食い違いを分ける。
         let kinds = [
             ("done_without_merged_pr", "済みだがマージ記録なし。PR が必要な仕事か不明", true),
@@ -72,12 +79,14 @@ impl<'a> Check<'a> {
             }
             mismatches += usize::from(different);
         }
-        Self { total: changes.len(), mismatches, by_kind, changes }
+        let unreadable_tasks = Unreadable { count: unreadable.len(), ids: unreadable };
+        Self { total: changes.len(), mismatches, by_kind, changes, unreadable_tasks }
     }
 }
 
 #[derive(Serialize)]
 struct Show<'a> {
+    plan_scope: &'static str,
     #[serde(flatten)]
     row: Row<'a>,
     facts: Vec<Fact<'a>>,
@@ -191,7 +200,8 @@ impl<'a> Change<'a> {
             facts.push(Fact::Assigned { task: id });
         }
 
-        // 未決の予定を先に見る。前のタスクリードのマージで、戻した依頼を済みにしない。
+        // 一度に進める予定は1つ。未決のうち作成済みを優先し、同じ条件なら予定順に選ぶ。
+        // 前のタスクリードのマージで、戻した依頼を済みにしない。
         let open =
             self.plans.iter().copied().filter(|p| !p.state.terminal()).min_by_key(|p| p.state == PrState::NotCreated);
         let plan = open.or_else(|| {
@@ -206,8 +216,12 @@ impl<'a> Change<'a> {
         if let Some(url) = url.or_else(|| flow.and_then(|f| f.pr.as_deref()).filter(|_| plan.is_none())) {
             facts.push(Fact::Opened { url, head: plan.and_then(|p| p.head.as_deref()) });
         }
-        let current =
-            flow.filter(|f| plan.is_none() || f.pr.as_deref() == url).and_then(|f| infra::flow_facts(f, &mut facts));
+        let current = flow.filter(|f| plan.is_none() || f.pr.is_none() || f.pr.as_deref() == url).and_then(|f| {
+            if f.pr.is_none() && url.is_some() {
+                facts.push(Fact::BeforeOpen);
+            }
+            infra::flow_facts(f, &mut facts)
+        });
         if let Some(p) = plan {
             match p.state {
                 PrState::Merged => {
@@ -229,14 +243,14 @@ impl<'a> Change<'a> {
         let mut differences = self.compare(&facts, &steps);
         if let Some(p) = plan {
             let fits = match p.state {
-                PrState::NotCreated => stage == Stage::Planned,
+                PrState::NotCreated => matches!(stage, Stage::Planned | Stage::Fix | Stage::Review | Stage::Stopped),
                 PrState::Open => !matches!(
                     stage,
                     Stage::Planned | Stage::Merged | Stage::Completed | Stage::Cancelled | Stage::Closed
                 ),
                 PrState::Merged => stage == Stage::Merged || p.more == Some(true),
                 PrState::Closed => stage == Stage::Closed,
-                PrState::Cancelled | PrState::Superseded => stage == Stage::Cancelled,
+                PrState::Cancelled | PrState::Superseded => matches!(stage, Stage::Assigned | Stage::Cancelled),
             };
             if !fits && !differences.contains(&"cancelled_plan_on_done") {
                 differences.push("pr");
@@ -282,7 +296,12 @@ impl<'a> Change<'a> {
             at: flow.map(|f| f.at.as_str()),
             differences,
         };
-        Show { row, facts, operations: domain::operations(stage) }
+        Show {
+            plan_scope: "一度に進める PR の予定は1つです。未決のうち作成済みを優先し、同じ条件なら先に立てた予定を見ます。",
+            row,
+            facts,
+            operations: domain::operations(stage),
+        }
     }
 }
 
@@ -303,6 +322,7 @@ pub fn show(data: &Path, id: &str, json: bool) -> Result<()> {
                 s.row.steps.stage,
                 s.row.steps.stage.reason()
             );
+            println!("{}", s.plan_scope);
             for fact in s.facts {
                 println!("  {}", crate::visible_line(&describe(fact)));
             }
@@ -318,10 +338,11 @@ pub fn check(data: &Path, json: bool) -> Result<()> {
     let records = infra::read(data)?;
     let all = records.changes();
     let changes: Vec<_> = all.iter().map(|(id, c)| c.inspect(id).row).collect();
-    let report = Check::collect(changes);
+    let report = Check::collect(changes, &records.unreadable);
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
+        println!("読めなかったタスク {} 件  {}", report.unreadable_tasks.count, report.unreadable_tasks.ids.join("、"));
         println!("種類  件数  例（最大3件）");
         for (kind, group) in report.by_kind {
             let examples = group.ids.iter().take(3).copied().collect::<Vec<_>>().join("、");
@@ -379,6 +400,7 @@ fn describe(fact: Fact<'_>) -> String {
         Closed => "PR を閉じた".into(),
         Merged => "マージ済み".into(),
         DoneWithoutPr => "PR を出さずに完了".into(),
+        BeforeOpen => "再開後、まだ PR を結び直していない".into(),
         PlanCancelled => "PR の予定を取りやめ".into(),
     }
 }

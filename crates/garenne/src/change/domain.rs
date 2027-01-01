@@ -48,6 +48,7 @@ pub enum Fact<'a> {
     },
     DoneWithoutPr,
     PlanCancelled,
+    BeforeOpen,
     Planned {
         n: u32,
         more: Option<bool>,
@@ -196,34 +197,31 @@ pub fn stage(facts: &[Fact<'_>]) -> Stage {
     use ResultOf as R;
     use Stage as S;
     let mut progress = S::Requested;
-    // PR を出す前の検査は最後に作業した commit で見る。
-    let opened = facts.iter().rev().find_map(|f| match f {
-        Opened { head, .. } => Some(*head),
-        _ => None,
-    });
-    let head = opened
-        .unwrap_or_else(|| {
-            facts.iter().rev().find_map(|f| match f {
-                Run { head, .. } => Some(*head),
-                _ => None,
-            })
-        })
-        .filter(|h| !h.is_empty());
+    // 出し直し・再開前の許可は、同じ commit でも引き継がない。
+    let start = facts.iter().rposition(|f| matches!(f, Opened { .. } | BeforeOpen)).unwrap_or(0);
+    let facts = &facts[start..];
+    // PR に結び付くまでは作業中の commit、結び付いた後は記録された PR の head で見る。
+    let head = match facts.first() {
+        Some(Opened { head, .. }) => *head,
+        _ => facts.iter().rev().find_map(|f| match f {
+            Run { head, .. } => Some(*head),
+            _ => None,
+        }),
+    }
+    .filter(|h| !h.is_empty());
     let mut failed = std::collections::BTreeMap::new();
     let mut issues = std::collections::BTreeMap::new();
     let mut permitted = false;
 
-    // 同じ commit で別の PR を出し直しても、前の許可を引き継がない。
-    let start = facts.iter().rposition(|f| matches!(f, Opened { .. })).unwrap_or(0);
-    for &fact in &facts[start..] {
+    for &fact in facts {
         match fact {
             Requested { allowed } => progress = if allowed { S::Requested } else { S::Candidate },
             Assigned { .. } | CloudHanded | CloudSent { .. } => progress = S::Assigned,
             CloudBack { .. } => progress = S::Requested,
             Planned { .. } => progress = S::Planned,
-            Opened { .. } => progress = S::WaitingCi,
+            Opened { .. } | BeforeOpen => progress = S::WaitingCi,
             Run { kind: Kind::Merge, result: R::Passed, .. } | Merged => progress = S::Merged,
-            More => {
+            More | PlanCancelled => {
                 progress = S::Assigned;
                 failed.clear();
                 issues.clear();
@@ -241,7 +239,9 @@ pub fn stage(facts: &[Fact<'_>]) -> Stage {
                 progress = match (kind, result) {
                     (Kind::DraftCi, R::Passed) => S::Verify,
                     (Kind::DraftCi, _) => S::WaitingCi,
-                    (Kind::Gate, R::Passed) if opened.is_some() => S::Permission,
+                    (Kind::Gate, R::Passed | R::Waived) if matches!(facts.first(), Some(Opened { .. })) => {
+                        S::Permission
+                    }
                     (Kind::Verify, R::Passed | R::Skipped | R::Waived) | (Kind::Gate, _) => S::Gate,
                     (Kind::Verify, _) => S::Verify,
                     _ => progress,
@@ -260,7 +260,6 @@ pub fn stage(facts: &[Fact<'_>]) -> Stage {
             Closed => progress = S::Closed,
             Stopped => progress = S::Stopped,
             DoneWithoutPr if progress != S::Merged => progress = S::Completed,
-            PlanCancelled => progress = S::Cancelled,
             _ => {}
         }
     }
@@ -318,7 +317,7 @@ mod tests {
             (&[pr, issue, gate, yes], S::Review, Some(Action::Judge)),
             (&[pr, gate, yes], S::Ready, Some(Action::Merge)),
             (&[pr, gate, yes, Merged], S::Merged, None),
-            (&[request, PlanCancelled], S::Cancelled, None),
+            (&[request, Assigned { task: "t-1" }, PlanCancelled], S::Assigned, Some(Action::Plan)),
             (&[pr, gate, Permitted { head: "b" }], S::Permission, Some(Action::AskPermission)),
             (&[pr, yes], S::WaitingCi, Some(Action::CheckCi)),
             (&[pr, gate, yes, Stopped], S::Stopped, Some(Action::Resume)),
@@ -331,6 +330,22 @@ mod tests {
             assert_eq!(ops.allowed, next.as_slice());
             assert!(ops.blocked.iter().all(|(a, why)| Some(*a) != next && !why.is_empty()));
             assert_eq!(ops.blocked.iter().any(|(a, _)| *a == Action::Merge), got != S::Ready);
+        }
+    }
+
+    #[test]
+    fn ignores_old_ci_review_and_gate() {
+        let pr = Opened { url: "pr", head: Some("new") };
+        let old = |kind, result| Run { step: "s", kind, head: "old", result, note: None };
+        let issue = Finding { step: "s", head: "old", summary: "x", important: true, accepted: None, reason: None };
+        for stale in [
+            old(Kind::DraftCi, ResultOf::Failed),
+            old(Kind::DraftCi, ResultOf::Passed),
+            old(Kind::Review, ResultOf::Failed),
+            issue,
+            old(Kind::Gate, ResultOf::Passed),
+        ] {
+            assert_eq!(stage(&[pr, stale, Permitted { head: "new" }]), S::WaitingCi);
         }
     }
 }
