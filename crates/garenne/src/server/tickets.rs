@@ -313,13 +313,9 @@ async fn change(
             let repo = tokio::task::spawn_blocking(move || crate::worktree::Repo::find(Path::new(&cwd))).await??;
             let repo = repo.top.to_string_lossy().into_owned();
             let t = Ticket {
-                id: String::new(),
-                title,
                 short,
-                short_auto: false,
                 body,
                 change,
-                repo,
                 priority,
                 after,
                 by: from,
@@ -330,12 +326,7 @@ async fn change(
                 place,
                 github: origin.0,
                 github_id: origin.1,
-                cloud: None,
-                stay: None,
-                returned: false,
-                state,
-                created_ms: 0,
-                moves: Vec::new(),
+                ..Ticket::new(title, repo, state)
             };
             let t = with_tickets(core, move |ts| ts.add(t)).await?;
             Ok(Response { placed: Some(t.place), ..one(t) })

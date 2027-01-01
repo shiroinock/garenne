@@ -17,6 +17,7 @@
 //! # セッションと PTY
 //! - `start` — 認証や作業場所を確認してセッションを起動する
 //! - `relaunch` — 稼働中のセッションを再起動する。終了後は `resume_session` で同じ ID と会話を再開する
+//! - `claim` — `garenne resume` とシェルのペインからの登録が同じ会話を同時に始めるのを防ぐ
 //! - `adopt` — シェルから起動したエージェントを登録、解除、再起動する
 //! - `sessions` — 稼働中のセッションを探し、依頼を振り分ける
 //! - `roles` — セッションのロールを付ける、外す、移す
@@ -85,6 +86,7 @@ use tokio::sync::broadcast;
 mod adopt;
 mod board;
 mod calls;
+mod claim;
 mod cleanup;
 mod cloud;
 mod codex_queue;
@@ -189,6 +191,8 @@ struct Core {
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
     /// 起動し直している途中のセッション
     again: Mutex<std::collections::BTreeSet<String>>,
+    /// 始めているところの会話
+    claims: Mutex<claim::Claims>,
     /// ラッパーが、起動し直す引数を取りに来たセッション(頼むときに外す)
     renewed: Mutex<std::collections::BTreeSet<String>>,
     /// タスクの記録
@@ -393,6 +397,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         summarized: Default::default(),
         relaunch: Default::default(),
         again: Default::default(),
+        claims: Default::default(),
         renewed: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),

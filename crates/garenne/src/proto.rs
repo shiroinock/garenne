@@ -759,6 +759,10 @@ pub struct Response {
     /// Adopt の答え:resume で、前の garenne の ID を引き継いだ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resumed: bool,
+    /// Adopt の答え:その会話は、`garenne resume` が、このセッションで始めているところ。登録していないので、ラッパーは始めずに終わる
+    /// (前のバージョンのラッパーは、答えが足りないとみて、つながずに始める)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     /// TakeSummary の答え:添える要約(渡すものが無ければ無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
