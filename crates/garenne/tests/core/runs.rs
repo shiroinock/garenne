@@ -1,4 +1,4 @@
-//! 決まった時刻に動く GitHub のワークフローが失敗したら、メインエージェントに知らせること
+//! 決まった時刻か push で動く GitHub のワークフローが失敗したら、メインエージェントに知らせること
 
 use crate::harness::*;
 use crate::tickets::{unread, until};
@@ -75,4 +75,24 @@ fn a_failed_nightly_run_is_told_once() {
     until(&l, "見ていない", || looked(4));
     let all = told();
     assert!(all.len() == 3 && all[2].contains("https://github.com/o/other/actions/runs/1004"), "{all:?}");
+}
+
+/// push で動いた回は、push の回として知らせる。前に見た番号は、決まった時刻の回と分けて覚える
+#[test]
+fn a_failed_run_of_a_push_is_told() {
+    let l = Launcher::with_env(&[("GARENNE_RUNS_POLL_MS", "100"), ("GARENNE_RUNS_RETRY_MS", "100")]);
+    let dir = std::fs::canonicalize(&l.core.dir).unwrap();
+    let desk = ok(&l.cli(&["start", "claude", "--role", "desk"])).trim().to_string();
+    let repo = dir.join("pushed");
+    git_in(&dir, &["init", "--quiet", "-b", "main", repo.to_str().unwrap()]);
+    git_in(&repo, &["remote", "add", "origin", "https://github.com/o/pushed.git"]);
+    let run = serde_json::json!([{ "number": 7, "databaseId": 1007, "status": "completed", "conclusion": "failure" }]);
+    swap(&dir, dir.join("gh-prs/--workflow=ci.yml"), run.to_string());
+    let one = format!("[[workflow]]\nname = \"CI\"\nrepo = {:?}\nfile = \"ci.yml\"\n", repo.to_str().unwrap());
+    swap(&dir, dir.join("config/garenne/runs.toml"), format!("{one}push = \"main\"\n"));
+    let told = || unread(&l, &desk).iter().map(|n| n["body"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let want = "main に push すると GitHub で動く「CI」が、失敗した:https://github.com/o/pushed/actions/runs/1007";
+    until(&l, "知らせない", || told().iter().any(|b| b.contains(want)));
+    let seen = || std::fs::read_to_string(l.core.data().join("runs-seen.json")).unwrap_or_default();
+    until(&l, "覚えない", || seen().contains(&format!("{} ci.yml push main", repo.display())));
 }

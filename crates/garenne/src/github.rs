@@ -222,12 +222,13 @@ pub fn reverts(dir: &Path) -> Result<Vec<Revert>> {
     Ok(all.into_iter().filter_map(made).filter(|r| !r.undone.is_empty()).collect())
 }
 
-/// `.github/workflows/` の `file` が、決まった時刻に動いた近ごろの回と、そのリポジトリ
-pub fn scheduled_runs(dir: &Path, file: &str) -> Result<(Slug, Vec<crate::runs::Run>)> {
+/// `.github/workflows/` のファイルが動いた近ごろの回(`w` の見るものだけ)と、そのリポジトリ
+pub fn runs(dir: &Path, w: &crate::runs::Watched) -> Result<(Slug, Vec<crate::runs::Run>)> {
     let at = origin(dir)?;
-    let (repo, file) = (at.to_string(), format!("--workflow={file}"));
-    let args = ["run", "list", &file, "-R", &repo, "--event", "schedule", "--limit", "50"];
-    let args = [&args[..], &["--json", "number,databaseId,status,conclusion"]].concat();
+    let (repo, file, filter) = (at.to_string(), format!("--workflow={}", w.file), w.filter());
+    let mut args = vec!["run", "list", &file, "-R", &repo];
+    args.extend(filter.iter().map(String::as_str));
+    args.extend(["--limit", "50", "--json", "number,databaseId,status,conclusion"]);
     let runs = serde_json::from_str(&gh(dir, &args)?).context("gh の実行の一覧が読めない")?;
     Ok((at, runs))
 }
