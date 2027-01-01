@@ -108,24 +108,27 @@ pub(super) async fn relaunch_session(
     }
     // 前のプロセスと、それが残したものが終わるのを待つ(同じ会話を、2つのプロセスが同時に書かないように)
     leftover::after_stop(core, vec![id.clone()]).await;
-    let begun = again(core, &now, &conv, ready, &stopped(&now, &conv)).await?;
+    let begun = again(core, &now, &conv, ready, true, &stopped(&now, &conv)).await?;
     drop(slots);
     let slow = begins(core, &begun).await.with_context(|| stopped(&begun, &conv))?;
     let hint = super::tickets::both(lost(&now, &begun), slow);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
 
-/// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める
+/// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める。`seen` は、呼び手が見たときに、止まったと記録されていたか
+/// (そのあとに止められたら、始めない)
 pub(super) async fn resume_session(
     core: &Arc<Core>,
     id: String,
     mut at: Place,
     from: Option<String>,
     exe: PathBuf,
+    seen: Option<bool>,
 ) -> Result<Response> {
     access::resume(&caller(core, &from).await?)?;
     let _one = Hold::new(core, &id)?;
     let rec = get(core, &id).await?;
+    let ended = seen.unwrap_or(rec.stopped);
     over(&rec).await?;
     in_progress(core, &id).await?;
     // シェルのペインに残った印を外す(そのペインで、あとからエージェントを始められるように)
@@ -154,13 +157,9 @@ pub(super) async fn resume_session(
     leftover::after_stop(core, vec![id.clone()]).await;
     // 用意しているあいだに、変わっていないか
     in_progress(core, &id).await?;
-    let now = get(core, &id).await?;
-    if now.stopped && !was.stopped {
-        bail!("用意しているあいだに止められたので、始めていない");
-    }
-    over(&now).await?;
+    over(&get(core, &id).await?).await?;
     alone(core, &was, &conv).await?;
-    let begun = again(core, &was, &conv, ready, &unresumed(&was, &conv)).await?;
+    let begun = again(core, &was, &conv, ready, ended, &unresumed(&was, &conv)).await?;
     drop(slots);
     if !was.pane {
         // 終わったものを、PTY ホストの一覧から外す。外せなくても、始めたものには関わらない
@@ -242,10 +241,11 @@ pub(super) async fn resume_lead(
         return told(Back::Waiting, Some(why));
     }
     // 空きを見ているあいだに、人が止めたか
-    if let Some(why) = kept_out(&get(core, &id).await?).await? {
+    let rec = get(core, &id).await?;
+    if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));
     }
-    let res = resume_session(core, id, at, from, exe).await?;
+    let res = resume_session(core, id, at, from, exe, Some(rec.stopped)).await?;
     Ok(Response { back: Some(Back::Started), ..res })
 }
 
@@ -256,11 +256,14 @@ async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
     if !rec.pane {
         let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
         let got = tokio::time::timeout(Duration::from_secs(3), ask).await;
-        if let Ok((res, _)) = got.context("PTY ホストが答えないので、人が終わらせたか分からない。始めていない")?
-        {
-            let list =
-                res.sessions.context("PTY ホストの一覧が読めないので、人が終わらせたか分からない。始めていない")?;
-            exit = list.into_iter().find(|i| i.id == rec.pty).and_then(|i| i.exit);
+        const UNKNOWN: &str = "人が終わらせたか分からないので、始めていない";
+        match got.context("PTY ホストが答えない").context(UNKNOWN)? {
+            Ok((res, _)) => {
+                let list = res.sessions.context("PTY ホストの一覧が読めない").context(UNKNOWN)?;
+                exit = list.into_iter().find(|i| i.id == rec.pty).and_then(|i| i.exit);
+            }
+            Err(e) if e.to_string().starts_with("持ち手につなげない") => {}
+            Err(e) => return Err(e.context(UNKNOWN)),
         }
     }
     Ok(left_out(rec, exit))
@@ -499,12 +502,13 @@ pub(super) async fn prepare(
 }
 
 /// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始めて、記録する。失敗しても繰り返さない。
-/// `failed` は、始められなかったときに言うこと
+/// `ended` は、止まったと記録されているはずか(違えば、用意しているあいだに人が止めた)。`failed` は、始められなかったときに言うこと
 pub(super) async fn again(
     core: &Arc<Core>,
     was: &SessionRec,
     conv: &str,
     ready: Ready,
+    ended: bool,
     failed: &str,
 ) -> Result<SessionRec> {
     use garenne_pty::proto::Op as PtyOp;
@@ -519,7 +523,13 @@ pub(super) async fn again(
         bail!("前のプロセスがまだ終わっていないので、始めていない");
     }
     let (sid, started, talk) = (id.clone(), was.started_ms, conv.to_string());
+    // ペインのものは `garenne stop` で止められない(止まったという記録は、ラッパーがいなくなったときに付く)
+    let halted = move |r: Option<&SessionRec>| r.is_some_and(|r| !r.pane && r.stopped != ended);
+    const HALTED: &str = "用意しているあいだに止められたので、始めていない";
     let mine = with_sessions(core, move |s, _| {
+        if halted(s.get(&sid)) {
+            bail!(HALTED);
+        }
         let same = |r: &SessionRec| r.started_ms == started && r.conversation.as_ref() == Some(&talk);
         Ok(s.get(&sid).is_some_and(same) && s.reserve(&sid))
     });
@@ -547,6 +557,10 @@ pub(super) async fn again(
     let rec = was.clone().again(pty.clone(), sock.to_string_lossy().into_owned(), conv.to_string(), skills);
     let recorded = with_sessions(core, move |s, _| {
         let mut rec = rec;
+        if halted(s.get(&rec.id)) {
+            s.release(&rec.id);
+            bail!(HALTED);
+        }
         // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
         if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
             rec.role = None;

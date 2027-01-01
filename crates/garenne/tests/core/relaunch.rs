@@ -863,3 +863,23 @@ fn resuming_all_stops_at_the_most_leads_even_before_they_begin_to_work() {
     assert_eq!(ids.iter().filter(|id| view(&l, id)["state"] == "running").count(), 2, "{o:?}");
     assert!(String::from_utf8_lossy(&o.stderr).contains("上限(2 人)"), "{o:?}");
 }
+
+/// 続きから始める用意をしているあいだに `garenne stop` されたら、始めない
+#[test]
+fn a_lead_stopped_while_getting_ready_is_not_resumed() {
+    let l = Launcher::new();
+    let id = ended_lead(&l, &repo_with_origin(&l.core.dir), "a", libc::SIGTERM);
+    let (asked, out) = (l.core.dir.join("asked"), forget(&l, &id));
+    // 認証を聞かれたら、印を置いて、しばらく答えない
+    std::fs::write(l.core.dir.join("auth.sh"), format!("echo x > '{}'; sleep 3\n", asked.display())).unwrap();
+    std::thread::scope(|s| {
+        let all = s.spawn(|| cli(&l, None, &["resume", "--all"]));
+        until("認証を聞かない", || asked.exists());
+        ok(&l.cli(&["stop", &id]));
+        let o = all.join().unwrap();
+        assert_eq!(o.status.code(), Some(1), "{o:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("止められた"), "{o:?}");
+    });
+    assert_ne!(view(&l, &id)["state"], "running");
+    assert!(!out.exists(), "止めたのに、起動した");
+}
