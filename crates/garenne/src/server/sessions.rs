@@ -250,7 +250,7 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             Ok(Response { ok: true, ..Default::default() })
         }
         op @ Op::Adopt { .. } => adopt(core, op, from, exe).await,
-        Op::Release => release(core, from).await,
+        Op::Release { quit } => release(core, from, quit).await,
         Op::Relaunch => relaunch(core, from, exe).await,
         Op::RelaunchSession { id, env, cols, rows } => {
             relaunch::relaunch_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await

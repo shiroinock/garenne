@@ -5103,6 +5103,10 @@
               "pty_sock": {
                 "type": "string"
               },
+              "quit": {
+                "type": "boolean",
+                "x-record-only": true
+              },
               "read_only": {
                 "type": "boolean"
               },
@@ -5348,6 +5352,9 @@
             "properties": {
               "id": {
                 "type": "string"
+              },
+              "quit": {
+                "type": "boolean"
               },
               "t": {
                 "const": "stopped",

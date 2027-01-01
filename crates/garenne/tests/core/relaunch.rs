@@ -675,7 +675,7 @@ fn a_stopped_pane_session_without_a_wrapper_pid_is_resumed_while_its_shell_is_al
     std::fs::create_dir_all(&talks).unwrap();
     std::fs::write(talks.join(format!("conv-{id}.jsonl")), "").unwrap();
     let (v, from) = (garenne::proto::VERSION, Some(id.clone()));
-    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release };
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release { quit: false } };
     assert_eq!(raw(&l.core.sock(), &req)["ok"], true);
     ok(&resume(&l, &id));
     assert_eq!(view(&l, &id)["state"], "running");
@@ -713,4 +713,38 @@ fn a_pane_whose_socket_is_gone_still_blocks_a_resume_in_the_same_folder() {
     let other = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
     std::fs::remove_file(&pane.1).unwrap();
     refused(resume(&l, &id), &other);
+}
+
+/// ペインのエージェントを人が終わらせたか(自分から終わったか、ラッパーに HUP が届いたか)が、記録に残る
+#[test]
+fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let quit = |id: &str| {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        let end = lines.filter(|v| v["t"] == "stopped" && v["id"] == id).last();
+        end.map(|v| v["quit"] == true)
+    };
+    let start = |word: &str| {
+        let pty = spawn(&l, &pane.1, &["wrap", "claude", word]);
+        let mut id = String::new();
+        until("始まらない", || {
+            id = l
+                .sessions()
+                .iter()
+                .find(|s| s["pty"] == *pty)
+                .map_or(String::new(), |s| s["id"].as_str().unwrap().into());
+            !id.is_empty() && !l.out_of("claude", &id).is_empty()
+        });
+        (id, held(&pane.1, &pty)["pid"].as_i64().unwrap())
+    };
+    let (by_hand, _) = start("exit-soon");
+    until("終わらない", || quit(&by_hand).is_some());
+    assert_eq!(quit(&by_hand), Some(true));
+    // ラッパーに届いたものは、エージェントにも回る
+    let (closed, wrapper) = start("待つ");
+    assert_eq!(unsafe { libc::kill(wrapper as i32, libc::SIGHUP) }, 0);
+    until("終わらない", || quit(&closed).is_some());
+    assert_eq!(quit(&closed), Some(false));
 }

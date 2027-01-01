@@ -753,7 +753,7 @@ async fn handle_op(
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }
-        | Op::Release
+        | Op::Release { .. }
         | Op::Relaunch
         | Op::RelaunchSession { .. }
         | Op::ResumeSession { .. }

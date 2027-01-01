@@ -559,7 +559,11 @@ pub enum Op {
     Subagents { report: crate::subagents::Report },
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
-    Release,
+    Release {
+        /// 人が自分から終わらせた(前のバージョンのラッパーは付けない)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quit: bool,
+    },
     // 足しただけなので、番号は上げない(前のバージョンのサーバーは、この頼みを読めずにエラーを返す)
     /// 動いているセッションを止め、同じ ID・同じ会話・同じロールで起動し直す。手が空いているときだけ。人だけが頼める
     RelaunchSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },

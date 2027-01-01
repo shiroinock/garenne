@@ -210,7 +210,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
 }
 
 /// シェルのペインのエージェントが終わったと、ラッパーが知らせる
-pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
+pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) -> Result<Response> {
     use garenne_pty::proto::Op as PtyOp;
     let id = from.context("セッションの ID が無い")?;
     core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -230,7 +230,7 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Re
     )
     .await;
     if !rec.stopped {
-        with_sessions(core, move |s, _| s.stopped(&id)).await?;
+        with_sessions(core, move |s, _| s.ended(&id, quit)).await?;
     }
     Ok(Response { ok: true, ..Default::default() })
 }

@@ -508,8 +508,9 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             }
         }
     };
+    let quit = crate::session::quit_by_hand(code, TOLD_TO_END.load(std::sync::atomic::Ordering::SeqCst));
     let released = rt.block_on(within(RELEASE_WAIT, async {
-        crate::client::request_as(sock, Some(id.clone()), Op::Release).await.map(|_| ())
+        crate::client::request_as(sock, Some(id.clone()), Op::Release { quit }).await.map(|_| ())
     }));
     if let Err(e) = released {
         eprintln!("garenne: 終わったことを本体に知らせられない({id}): {}", shown(&e));
@@ -858,9 +859,15 @@ pub fn lost_args(args: &[String]) -> Vec<String> {
 /// 立てた子の PID(シグナルを回す先)
 static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// ラッパーに HUP か TERM が届いた
+static TOLD_TO_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// ほかのプロセスが送ったシグナルを子に回す。端末が送ったもの(送り手の PID が 0)は、子も同じものを受けているので
 /// 回さない(Ctrl+C が子に2回届かないように)。端末が無くなったときの HUP は回す(Linux は、ラッパーにだけ送ることがある)
 extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    if sig == libc::SIGHUP || sig == libc::SIGTERM {
+        TOLD_TO_END.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
     let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
     // 同じプロセスグループの送り手(シェルのジョブの制御。`kill -INT %1` など)は、グループごとに送っていて子も
