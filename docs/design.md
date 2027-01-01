@@ -92,7 +92,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 15 | チケットを完了にする | リード・人 | ticket done | [`server/tickets.rs` の `ticket_op`](../crates/garenne/src/server/tickets.rs#L167)、[`server/tickets.rs` の `change`](../crates/garenne/src/server/tickets.rs#L275) | チケット・タスク | チケット記録、PR 指定時は gh |
 | 16 | 定刻に仕事を登録する | 定期 | watch_routines | [`server/routines.rs` の `tick`](../crates/garenne/src/server/routines.rs#L106)、[`server/routines.rs` の `write_ticket`](../crates/garenne/src/server/routines.rs#L265) | チケット・資源・設定 | 時計、設定、チケット記録 |
 | 17 | 作業場所とタスクを作成する | 人・メイン | task new | [`server/task_new.rs` の `task_new_asked`](../crates/garenne/src/server/task_new.rs#L6)、[`server/task_new.rs` の `task_new`](../crates/garenne/src/server/task_new.rs#L33)、[`server/task_new.rs` の `make_task`](../crates/garenne/src/server/task_new.rs#L158) | タスク・セッション・資源 | Git worktree、PTY |
-| 18 | タスクの詳細を表示する | 人・リード | task show、画面 Task | [`task_cmd.rs` の `task_cmd`](../crates/garenne/src/task_cmd.rs#L8)、[`server/tasks.rs` の `task_op`](../crates/garenne/src/server/tasks.rs#L24)、[`server/page.rs` の `task_page`](../crates/garenne/src/server/page.rs#L13) | タスク・記録 | タスク記録、通知履歴 |
+| 18 | タスクの詳細を表示する | 人・リード | task show、画面 Task | [`task_cmd.rs` の `task_cmd`](../crates/garenne/src/task_cmd.rs#L9)、[`server/tasks.rs` の `task_op`](../crates/garenne/src/server/tasks.rs#L24)、[`server/page.rs` の `task_page`](../crates/garenne/src/server/page.rs#L13) | タスク・記録 | タスク記録、通知履歴 |
 | 19 | PR を計画する | リード | task pr plan、MCP plan_pr | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193)、[`task.rs` の `plan_for`](../crates/garenne/src/task.rs#L871) | タスク・チケット | タスク記録 |
 | 20 | 既存の PR を関連付ける | リード | task pr link | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193)、[`task.rs` の `link`](../crates/garenne/src/task.rs#L917) | タスク・チケット | gh、タスク記録 |
 | 21 | ワークフローを開始する | リード | task flow start | [`server/flows.rs` の `flow_act`](../crates/garenne/src/server/flows.rs#L6)、[`server/flows.rs` の `kick_flow`](../crates/garenne/src/server/flows.rs#L249) | タスク・設定 | 定義ファイル、タスク記録 |
@@ -103,10 +103,10 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 26 | 許可を確認してマージする | サーバー | マージステップ | [`server/merge_steps.rs` の `merge_step`](../crates/garenne/src/server/merge_steps.rs#L163)、[`server/merge_steps.rs` の `ready`](../crates/garenne/src/server/merge_steps.rs#L38)、[`github.rs` の `merge`](../crates/garenne/src/github.rs#L501) | タスク・質問・レビュー | gh、タスク記録 |
 | 27 | 決定を記録する | メイン・リード | decision add | [`server/tasks.rs` の `decide`](../crates/garenne/src/server/tasks.rs#L926)、[`task.rs` の `decide`](../crates/garenne/src/task.rs#L1241) | タスク・記録 | 決定の索引、タスク記録 |
 | 28 | 作業場所を片付ける | 人・リード | task clean、定期 watch_tasks | [`server/cleanup.rs` の `clean_task`](../crates/garenne/src/server/cleanup.rs#L117)、[`server/cleanup.rs` の `leftovers_of`](../crates/garenne/src/server/cleanup.rs#L49) | タスク・セッション・記録 | Git、PTY、ファイル |
-| 29 | 人に質問する | エージェント | ask、MCP ask_human | [`server/questions.rs` の `question_op`](../crates/garenne/src/server/questions.rs#L122)、[`question.rs` の `add`](../crates/garenne/src/question.rs#L384) | 質問・記録 | 質問記録 |
+| 29 | 人に質問する | エージェント | ask、MCP ask_human | [`server/questions.rs` の `question_op`](../crates/garenne/src/server/questions.rs#L117)、[`question.rs` の `add`](../crates/garenne/src/question.rs#L384) | 質問・記録 | 質問記録 |
 | 30 | 操作の許可を求める | エージェント | ask permit | [`server/permits.rs` の `ask`](../crates/garenne/src/server/permits.rs#L31)、[`question.rs` の `permit`](../crates/garenne/src/question.rs#L468) | 質問・タスク | gh、質問記録 |
-| 31 | 回答待ちを一覧にする | 人・メイン | asks | [`server/tasks.rs` の `asks`](../crates/garenne/src/server/tasks.rs#L403)、[`server/questions.rs` の `open_questions`](../crates/garenne/src/server/questions.rs#L215) | 質問・タスク | 質問・タスク記録 |
-| 32 | 回答を登録して依頼者へ届ける | 人 | answer、画面 Answer、スマホ answer | [`server/tasks.rs` の `answer_on_screen`](../crates/garenne/src/server/tasks.rs#L523)、[`server/questions.rs` の `answer_question`](../crates/garenne/src/server/questions.rs#L158)、[`server/tasks.rs` の `task_act_as`](../crates/garenne/src/server/tasks.rs#L599) | 質問・タスク・記録 | 質問記録、通知 |
+| 31 | 回答待ちを一覧にする | 人・メイン | asks | [`server/tasks.rs` の `asks`](../crates/garenne/src/server/tasks.rs#L403)、[`server/questions.rs` の `open_questions`](../crates/garenne/src/server/questions.rs#L210) | 質問・タスク | 質問・タスク記録 |
+| 32 | 回答を登録して依頼者へ届ける | 人 | answer、画面 Answer、スマホ answer | [`server/tasks.rs` の `answer_on_screen`](../crates/garenne/src/server/tasks.rs#L523)、[`server/questions.rs` の `answer_question`](../crates/garenne/src/server/questions.rs#L153)、[`server/tasks.rs` の `task_act_as`](../crates/garenne/src/server/tasks.rs#L599) | 質問・タスク・記録 | 質問記録、通知 |
 | 33 | 任せる範囲を変更する | 人 | scope accept | [`server/scope.rs` の `scope_op`](../crates/garenne/src/server/scope.rs#L14)、[`scope.rs` の `accept`](../crates/garenne/src/scope.rs#L475) | 質問・設定 | 設定、変更記録 |
 | 34 | 人にレビューを依頼する | リード | request-review | [`server/requests.rs` の `request_review`](../crates/garenne/src/server/requests.rs#L7)、[`server/requests.rs` の `gather`](../crates/garenne/src/server/requests.rs#L48) | レビュー・質問・タスク | Git、質問記録 |
 | 35 | 単発のレビューを実行する | 人・リード | review | [`review_cmd.rs` の `run`](../crates/garenne/src/review_cmd.rs#L40)、[`review.rs` の `gather`](../crates/garenne/src/review.rs#L213) | レビュー・設定 | Git、一時フォルダ、CLI |
@@ -115,7 +115,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 38 | 指摘の採否を登録する | リード | task flow judge | [`server/flows.rs` の `flow_act`](../crates/garenne/src/server/flows.rs#L6)、[`flow.rs` の `apply`](../crates/garenne/src/flow.rs#L614) | レビュー・タスク | タスク記録 |
 | 39 | 通知を送信する | エージェント | notify | [`server.rs` の `handle_op`](../crates/garenne/src/server.rs#L608)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `notify`](../crates/garenne/src/store.rs#L175) | 記録・セッション | ソケット、通知記録 |
 | 40 | 未読の通知を取得する | エージェント | inbox | [`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `take_unread`](../crates/garenne/src/store.rs#L295) | 記録・セッション | 通知記録 |
-| 41 | 前回読んだ後の変更を取得する | 人・メイン | since、画面 Unread | [`server/questions.rs` の `since_op`](../crates/garenne/src/server/questions.rs#L72)、[`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L89) | 記録・チケット・タスク | 記録、既読位置 |
+| 41 | 前回読んだ後の変更を取得する | 人・メイン | since、画面 Unread | [`server/questions.rs` の `since_op`](../crates/garenne/src/server/questions.rs#L67)、[`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L84) | 記録・チケット・タスク | 記録、既読位置 |
 | 42 | 記録の互換性を比較する | 人 | records --compare | [`records.rs` の `ask`](../crates/garenne/src/records.rs#L349)、[`records.rs` の `compare_toward`](../crates/garenne/src/records.rs#L279) | 記録・設定 | 形式の JSON、旧版の実行ファイル |
 | 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue.rs` の `run`](../crates/garenne/src/queue.rs#L1405)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
 | 44 | 別の Mac で処理を実行する | 人・リード | far run | [`far.rs` の `run`](../crates/garenne/src/far.rs#L516)、[`far_serve.rs` の `work`](../crates/garenne/src/far_serve.rs#L268) | 資源・設定 | SSH、Git、プロセス |
@@ -156,19 +156,19 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 74 | タスク | PR と修正の状態を再確認する | リード task refresh、定期 watch_tasks/watch_fixed | [`server/tasks.rs` の `refresh_prs`](../crates/garenne/src/server/tasks.rs#L117)、[`server/flows.rs` の `watch_fixed`](../crates/garenne/src/server/flows.rs#L555)、[`server/watch.rs` の `watch_tasks`](../crates/garenne/src/server/watch.rs#L119) |
 | 75 | タスク | タスクを保留・解除する | リード task hold add/done | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193) |
 | 76 | タスク | ワークフローを再試行・停止する | リード task flow retry/stop | [`server/flows.rs` の `flow_act`](../crates/garenne/src/server/flows.rs#L6) |
-| 77 | タスク | ログや証拠を取得する | リード task flow log/evidence、画面 TaskFile | [`task_cmd.rs` の `task_cmd`](../crates/garenne/src/task_cmd.rs#L8)、[`server/page.rs` の `task_file`](../crates/garenne/src/server/page.rs#L95) |
+| 77 | タスク | ログや証拠を取得する | リード task flow log/evidence、画面 TaskFile | [`task_cmd.rs` の `task_cmd`](../crates/garenne/src/task_cmd.rs#L9)、[`server/page.rs` の `task_file`](../crates/garenne/src/server/page.rs#L95) |
 | 78 | タスク | 保留事項を人に提示・言語化する | メイン task raise/word | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193) |
 | 79 | タスク | 作業の完了・保持を指定する | リード task done/keep | [`server/tasks.rs` の `task_act`](../crates/garenne/src/server/tasks.rs#L193) |
 | 80 | タスク | 決定を検索・表示する | 人 decision list/show | [`server/tasks.rs` の `decisions`](../crates/garenne/src/server/tasks.rs#L952) |
 | 81 | タスク | 小さな指摘を issue に残す | サーバー nits | [`server/merge_steps.rs` の `nits_step`](../crates/garenne/src/server/merge_steps.rs#L318) |
 | 82 | タスク | 起動時にタスクを復旧する | サーバー serve | [`server/tasks.rs` の `settle_tasks`](../crates/garenne/src/server/tasks.rs#L868)、[`server/flows.rs` の `kick_flow`](../crates/garenne/src/server/flows.rs#L249) |
-| 83 | 質問 | 質問を撤回する | 質問者 ask --withdraw | [`server/questions.rs` の `question_op`](../crates/garenne/src/server/questions.rs#L122) |
+| 83 | 質問 | 質問を撤回する | 質問者 ask --withdraw | [`server/questions.rs` の `question_op`](../crates/garenne/src/server/questions.rs#L117) |
 | 84 | 質問 | 許可の照会と失効を処理する | 人 ask permit、定期 permits | [`server/permits.rs` の `show`](../crates/garenne/src/server/permits.rs#L89)、[`server/permits.rs` の `watch`](../crates/garenne/src/server/permits.rs#L205) |
 | 85 | 質問 | 許可の聞き方を点検する | hook ask-stop | [`ask_stop.rs` の `hook`](../crates/garenne/src/ask_stop.rs#L215)、[`server/permits.rs` の `ask_rules`](../crates/garenne/src/server/permits.rs#L73) |
 | 86 | 質問 | 任せる範囲を表示・変更通知する | 人 scope、サーバー | [`server/scope.rs` の `scope_op`](../crates/garenne/src/server/scope.rs#L14)、[`server/scope.rs` の `tell_changes`](../crates/garenne/src/server/scope.rs#L59) |
-| 87 | 質問 | 未配達の回答を再送する | サーバー起動時 | [`server/questions.rs` の `tell_askers`](../crates/garenne/src/server/questions.rs#L187) |
+| 87 | 質問 | 未配達の回答を再送する | サーバー起動時 | [`server/questions.rs` の `tell_askers`](../crates/garenne/src/server/questions.rs#L182) |
 | 88 | 記録 | 通知の購読・確認・既読管理をする | 人・hook inbox、画面 Peek/Recent | [`server/screen_conn.rs` の `follow`](../crates/garenne/src/server/screen_conn.rs#L6)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195) |
-| 89 | 記録 | 未読位置を変更する | 人 since、画面 UnreadRead/UnreadBack | [`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L89)、[`since.rs` の `mark`](../crates/garenne/src/since.rs#L1035) |
+| 89 | 記録 | 未読位置を変更する | 人 since、画面 UnreadRead/UnreadBack | [`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L84)、[`since.rs` の `mark`](../crates/garenne/src/since.rs#L1035) |
 | 90 | 記録 | 新しい仕事や報告でメインエージェントを起こす | サーバー wake | [`server/wake.rs` の `wake_desk`](../crates/garenne/src/server/wake.rs#L68)、[`server/wake.rs` の `wake_for_reports`](../crates/garenne/src/server/wake.rs#L253) |
 | 91 | 記録 | 記録と残存物を点検する | 人 doctor | [`doctor.rs` の `run`](../crates/garenne/src/doctor.rs#L163) |
 | 92 | 記録 | 期間別の実績を集計する | 人 stats | [`stats.rs` の `report`](../crates/garenne/src/stats.rs#L912) |
@@ -504,7 +504,7 @@ c と d は調査の候補であり、複数箇所にあるだけで不具合と
 |---|---|---|
 | C1 | 対話セッションの開始。server/start.rs:272–293,336,366、server/adopt.rs:98,129,186、server/relaunch.rs:220–242,285,302、wrap.rs:588 | 起動引数とセッション登録が三経路にある。シェル経由ではラッパーが起動する。再開だけは元の ID と会話を引き継ぐ |
 | C2 | 非対話レビュー。review_cmd.rs:50–80、server/steps.rs:499,544,625–658 | 両方で材料を集め、モデルを解決し、引数を作る。単発は直接 spawn、ワークフローは同ファイルの command（140,199）から runner::run を使う |
-| C3 | 質問への回答。main.rs:2271,2282、server/screen_conn.rs:282、server/phone.rs:603、server/tasks.rs:523–537、server/questions.rs:148–177 | CLI と画面側で一般質問とタスク内の回答を振り分ける。スマホも画面と同じ関数を使う。権限の根拠は経路ごとに異なる |
+| C3 | 質問への回答。main.rs の `Cmd::Answer`、server/screen_conn.rs:282、server/phone.rs:603、server/tasks.rs の `answer_on_screen`、server/questions.rs の `question_op` | 質問の ID の見分け方は、ask.rs の `of` に取り出した。CLI と画面側で、別々の依頼としてサーバーに渡す。スマホも画面と同じ関数を使う。権限の根拠は経路ごとに異なる |
 | C4 | チケットの作成。server/tickets.rs:300–340、server/routines.rs:265–305、ticket.rs:1289–1297 | 通常依頼と定期作業が作成元や初期状態を設定し、ともに Tickets::add を呼ぶ。定期作業には有効化時の同意がある |
 | C5 | 処理の順番待ち。server/queue.rs:395–452,581–610 | CLI とワークフローで別々に実行条件を用意する。後者はこの Mac に限定し、依頼元プロセスを持たない |
 

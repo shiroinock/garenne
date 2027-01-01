@@ -2,6 +2,7 @@ use super::{
     FlowCmd, HoldCmd, PrCmd, TaskCmd, attach_to, description, print_asks, task_act, task_id, task_id_for, text_of,
 };
 use anyhow::{Context, Result, bail};
+use garenne::ask::Of;
 use garenne::proto::Op;
 use garenne::{client, data_dir, visible};
 
@@ -208,15 +209,19 @@ pub(crate) async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()>
             Ok(())
         }
         TaskCmd::Word { ask, question, body } => {
-            let id = ask.split_once('/').map(|(t, _)| t.to_string());
-            let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
+            let Some(Of::Task(id)) = garenne::ask::of(&ask) else {
+                bail!("聞いていることの ID でない: {ask:?}")
+            };
+            let id = id.to_string();
             task_act(sock, id, garenne::proto::TaskAct::Word { ask, question, body, unchecked: None }).await?;
             eprintln!("garenne: 質問の文を書いた。人には、これが題と説明として出る");
             Ok(())
         }
         TaskCmd::Raise { ask, note } => {
-            let id = ask.split_once('/').map(|(t, _)| t.to_string());
-            let id = id.with_context(|| format!("聞いていることの ID でない: {ask:?}"))?;
+            let Some(Of::Task(id)) = garenne::ask::of(&ask) else {
+                bail!("聞いていることの ID でない: {ask:?}")
+            };
+            let id = id.to_string();
             use garenne::proto::TaskAct;
             let flow = ask.contains("/flow-");
             let can_word = true;
