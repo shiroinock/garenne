@@ -7,21 +7,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Core {
-    pub born: Instant,
     pub child: Child,
     pub dir: PathBuf,
 }
 
 impl Drop for Core {
     fn drop(&mut self) {
-        let _ = std::io::stderr().write_all(
-            format!(
-                "\nTESTTIME {:.2} {}\n",
-                self.born.elapsed().as_secs_f64(),
-                std::thread::current().name().unwrap_or("?")
-            )
-            .as_bytes(),
-        );
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -144,21 +135,16 @@ pub fn wait_sock(sock: &Path) {
     }
 }
 
-/// テストのフォルダを作る
-fn new_dir() -> PathBuf {
+pub fn start() -> Core {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = base().join(format!("gcore-{}-{n}", std::process::id()));
+    let base = if Path::new("/tmp").is_dir() { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    let dir = base.join(format!("gcore-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-pub fn start() -> Core {
-    let dir = new_dir();
     let child = spawn_core(&dir);
     wait_sock(&dir.join("core.sock"));
-    Core { born: Instant::now(), child, dir }
+    Core { child, dir }
 }
 
 pub fn ok(o: &Output) -> String {
@@ -170,60 +156,22 @@ pub fn inbox_json(c: &Core, me: &str) -> Vec<serde_json::Value> {
     serde_json::from_str(&ok(&c.cli(Some(me), &["inbox", "--json"]))).unwrap()
 }
 
-/// 実行できる振りのコマンド `to` を、中身 `text` で置く(前のものがあれば替える)。同じ中身は1度だけ書き、あとはハードリンクにする:
-/// macOS は、書いたばかりの実行ファイルを初めて動かすとき、確かめるのに 0.1 秒ほどかかる(リンクなら、かからない)。中身には、テストごとに
-/// 違うもの(フォルダの場所など)を書かず、[`HERE`] を使う。書いたものはほかのテストと同じ実体なので、書き込めないようにしてある
-pub fn fake(to: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    static MADE: std::sync::Mutex<Vec<(String, PathBuf)>> = std::sync::Mutex::new(Vec::new());
-    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    let from = made.iter().find(|(t, _)| t == text).map(|(_, p)| p.clone()).unwrap_or_else(|| {
-        let p = fakes().join(made.len().to_string());
-        std::fs::write(&p, text).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
-        made.push((text.to_string(), p.clone()));
-        p
-    });
-    let new = to.with_extension("link");
-    std::fs::hard_link(from, &new).unwrap();
-    std::fs::rename(&new, to).unwrap();
-}
-
-/// 振りの元を置くフォルダ。このプロセスのために新しく作り、終わるときに消す(途中で強制終了したら残る。ほかのものと見分けられないので、
-/// 前に残ったものは消さない)
-fn fakes() -> &'static Path {
-    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    extern "C" fn clean() {
-        if let Some(d) = DIR.get() {
-            let _ = std::fs::remove_dir_all(d);
-        }
-    }
-    DIR.get_or_init(|| {
-        let name = base().join("gfake-XXXXXX").into_os_string().into_encoded_bytes();
-        let name = std::ffi::CString::new(name).unwrap().into_raw();
-        // 同じ名前のものがあれば、別の名前で作る
-        assert!(!unsafe { libc::mkdtemp(name) }.is_null(), "{}", std::io::Error::last_os_error());
-        assert_eq!(unsafe { libc::atexit(clean) }, 0);
-        PathBuf::from(unsafe { std::ffi::CString::from_raw(name) }.into_string().unwrap())
-    })
-}
-
-/// 振りの頭:`D` に、このテストのフォルダ(振りの置いてあるフォルダか、その1つ上)を入れる
-pub const HERE: &str = "#!/bin/sh\nD=\"${0%/*}\"; [ -d \"$D/gh-prs\" ] || D=\"${D%/*}\"\n";
-
-/// テストのフォルダを作るところ
-fn base() -> PathBuf {
-    if Path::new("/tmp").is_dir() { PathBuf::from("/tmp") } else { std::env::temp_dir() }
-}
-
 /// Codex の振り:呼ばれた引数を1行ずつファイルに書く。fail-once のファイルがあれば、それを消して1回だけ失敗する
 pub fn fake_codex(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("fake-codex");
-    // gh-prs の無いフォルダでも使うので、置いてあるフォルダをそのまま見る
-    fake(
+    let log = dir.join("codex.log");
+    let fail = dir.join("fail-once");
+    std::fs::write(
         &bin,
-        "#!/bin/sh\nD=\"${0%/*}\"\nif [ -e \"$D/fail-once\" ]; then rm \"$D/fail-once\"; exit 1; fi\nprintf '%s\\n' \"$*\" >> \"$D/codex.log\"\n",
-    );
+        format!(
+            "#!/bin/sh\nif [ -e '{f}' ]; then rm '{f}'; exit 1; fi\nprintf '%s\\n' \"$*\" >> '{l}'\n",
+            f = fail.display(),
+            l = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
 }
 
@@ -256,10 +204,6 @@ pub fn codex_hook(dir: &Path, bin: &Path, input: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// 認証の種類を聞かれたときの答え
-const SUBSCRIBED: &str =
-    r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}"#;
-
 /// 本体がセッションを立てる試験の場:持ち手は garenne の隠しコマンドで立て、claude と codex は振りを置く
 pub struct Launcher {
     pub core: Core,
@@ -290,61 +234,75 @@ impl Launcher {
     }
 
     pub fn build(codex_queue: bool, env: &[(&str, &str)]) -> Self {
-        let dir = new_dir();
-        for d in ["bin", "core-bin", "gh-prs"] {
-            std::fs::create_dir(dir.join(d)).unwrap();
-        }
-        let garenne_exe = env!("CARGO_BIN_EXE_garenne");
-        fake(&dir.join("pty-holder"), &format!("{HERE}echo $$ > \"$D/pty.pid\"\nexec '{garenne_exe}' pty-serve\n"));
-        // 認証の種類を聞かれたら、サブスクリプションと答える(auth.sh があれば、それに答えさせる)。
-        // ほかは、引数を1行に1つ、続けて環境の一部を書き、あとは止められるまで待つ。
-        // permission.json は、Codex の PermissionRequest の hook の入力。あれば、状態は hook に送らせる
-        // (続けて送るものは、名前のうしろに番号を付けて並べる)。送り終えたら、印のファイル hooks-sent を置く
-        let agent = format!(
-            r#"{HERE}case "$*" in
-*'auth status'|*'login status') if [ -e "$D/auth.sh" ]; then . "$D/auth.sh"; fi
-echo '{SUBSCRIBED}'
-echo 'Logged in using ChatGPT' >&2; exit 0;;
-esac
-out="$D/${{0##*/}}.out"
-for a in "$@"; do printf '%s\n' "$a"; done > "$out.$$"
-printf 'ENV GARENNE_SESSION_ID=%s\nENV ANTHROPIC_API_KEY=%s\nENV GARENNE_BIN=%s\nENV PWD=%s\nENV GARENNE=%s\nENV GARENNE_TASK_ID=%s\nENV RAW_PWD=%s\nENV CLAUDE_CODE_TMPDIR=%s\n' "$GARENNE_SESSION_ID" "$ANTHROPIC_API_KEY" "$GARENNE_BIN" "$(pwd -P)" "$(command -v garenne)" "$GARENNE_TASK_ID" "$PWD" "$CLAUDE_CODE_TMPDIR" >> "$out.$$"
-cp "$out.$$" "$out.$$.c"; mv "$out.$$.c" "$out.$GARENNE_SESSION_ID"; mv "$out.$$" "$out"
-if [ -e "$D/permission.json" ]; then garenne codex hook user-prompt-submit < /dev/null; for f in "$D/permission.json"*; do garenne codex hook permission-request < "$f"; done; : > "$D/hooks-sent"; elif [ -n "$GARENNE_FAKE_IDLE" ]; then garenne turn begun; garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi
-case "$*" in *exit-soon*) sleep 2; exit 0;; esac
-exec sleep 600
-"#
+        use std::os::unix::fs::PermissionsExt;
+        let mut core = start();
+        let dir = core.dir.clone();
+        let exe = |p: &Path, body: String| {
+            std::fs::write(p, body).unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        exe(
+            &dir.join("pty-holder"),
+            format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec '{}' pty-serve\n",
+                dir.join("pty.pid").display(),
+                env!("CARGO_BIN_EXE_garenne")
+            ),
         );
-        // 本体が直に流す claude と codex(レビュー)の振り。本物を呼ばないように、本体の PATH の先頭にいつも置く。
-        // 認証を聞かれたら上と同じに答え、レビューなら、指示・引数・環境を書いてから review.sh に答えさせる(中で `$cd` を、テストのフォルダとして使える)
-        let direct = format!(
-            r#"{HERE}n="${{0##*/}}"; cd="$D"
-case "$*" in
-*'auth status'|*'login status') if [ -e "$D/auth.sh" ]; then . "$D/auth.sh"; fi
-echo '{SUBSCRIBED}'
-echo 'Logged in using ChatGPT' >&2; exit 0;;
-*schema*) cat > "$D/review.prompt"; echo "${{n%%.*}} key=$ANTHROPIC_API_KEY $*" > "$D/review.args"
-. "$D/review.sh"; exit;;
-esac
-exit 1
-"#
-        );
+        std::fs::create_dir(dir.join("bin")).unwrap();
         for name in ["claude", "codex"] {
-            fake(&dir.join("bin").join(name), &agent);
-            fake(&dir.join("core-bin").join(name), &direct);
+            // 認証の種類を聞かれたら、サブスクリプションと答える(auth.sh があれば、それに答えさせる)。
+            // ほかは、引数を1行に1つ、続けて環境の一部を書き、あとは止められるまで待つ
+            exe(
+                &dir.join("bin").join(name),
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in\n*'auth status'|*'login status') if [ -e '{auth}' ]; then . '{auth}'; fi\n\
+                     echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"max\"}}'\n\
+                     echo 'Logged in using ChatGPT' >&2; exit 0;;\nesac\nout='{}'\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$out.$$\"\n\
+                     printf 'ENV GARENNE_SESSION_ID=%s\\nENV ANTHROPIC_API_KEY=%s\\nENV GARENNE_BIN=%s\\nENV PWD=%s\\nENV GARENNE=%s\\nENV GARENNE_TASK_ID=%s\\nENV RAW_PWD=%s\\nENV CLAUDE_CODE_TMPDIR=%s\\n' \
+                     \"$GARENNE_SESSION_ID\" \"$ANTHROPIC_API_KEY\" \"$GARENNE_BIN\" \"$(pwd -P)\" \"$(command -v garenne)\" \"$GARENNE_TASK_ID\" \"$PWD\" \"$CLAUDE_CODE_TMPDIR\" >> \"$out.$$\"\n\
+                     cp \"$out.$$\" \"$out.$$.c\"; mv \"$out.$$.c\" \"$out.$GARENNE_SESSION_ID\"; mv \"$out.$$\" \"$out\"\n\
+                     if [ -e '{hook}' ]; then garenne codex hook user-prompt-submit < /dev/null; for f in '{hook}'*; do garenne codex hook permission-request < \"$f\"; done; : > '{done}'; elif [ -n \"$GARENNE_FAKE_IDLE\" ]; then garenne turn begun; garenne status idle; else garenne status blocked --kind permission --msg '許可を待つ'; fi\n\
+                     case \"$*\" in *exit-soon*) sleep 2; exit 0;; esac\nexec sleep 600\n",
+                    dir.join(format!("{name}.out")).display(),
+                    auth = dir.join("auth.sh").display(),
+                    // Codex の PermissionRequest の hook の入力。あれば、状態は hook に送らせる
+                    // (続けて送るものは、名前のうしろに番号を付けて並べる)。送り終えたら、印のファイルを置く
+                    hook = dir.join("permission.json").display(),
+                    done = dir.join("hooks-sent").display()
+                ),
+            );
+        }
+        // 本体が直に流す claude と codex(レビュー)の振り。本物を呼ばないように、本体の PATH の先頭にいつも置く。
+        // 認証を聞かれたら上と同じに答え、レビューなら、指示・引数・環境を書いてから review.sh に答えさせる
+        std::fs::create_dir(dir.join("core-bin")).unwrap();
+        for name in ["claude", "codex"] {
+            exe(
+                &dir.join("core-bin").join(name),
+                format!(
+                    "#!/bin/sh\ncd='{d}'\ncase \"$*\" in\n*'auth status'|*'login status') if [ -e \"$cd/auth.sh\" ]; then . \"$cd/auth.sh\"; fi\n\
+                     echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"max\"}}'\n\
+                     echo 'Logged in using ChatGPT' >&2; exit 0;;\n*schema*) cat > \"$cd/review.prompt\"; echo \"{name} key=$ANTHROPIC_API_KEY $*\" > \"$cd/review.args\"\n\
+                     . \"$cd/review.sh\"; exit;;\nesac\nexit 1\n",
+                    d = dir.display()
+                ),
+            );
         }
         // gh の振り:`gh pr view <番号か URL> --json ...` に、gh-prs/<番号> の中身を返す。
         // gh-prs/<番号>.wait(名前付きの管)があれば、書く側が閉じるまで答えを待たせる。
         // `gh api --hostname=<所> repos/<持ち主>/<名前>` には、リポジトリの番号(gh-prs/<名前>.id。無ければ、名前ごとに決まる数)も付けて返す
-        let gh = format!(
-            r#"{HERE}f="$D/gh-prs/$(basename -- "$3")"
-[ -f "$f" ] || {{ echo 'no pull requests found' >&2; exit 1; }}
-[ -p "$f.wait" ] && cat "$f.wait"
-case "$1 $3" in 'api repos/'*) if [ -f "$f.id" ]; then cat "$f.id"; else printf %s "$3" | cksum | cut -d' ' -f1; fi | tr '\n' ' ';; esac
-cat "$f"
-"#
+        std::fs::create_dir(dir.join("gh-prs")).unwrap();
+        exe(
+            &dir.join("gh"),
+            format!(
+                "#!/bin/sh\nf='{}'/\"$(basename -- \"$3\")\"\n[ -f \"$f\" ] || {{ echo 'no pull requests found' >&2; exit 1; }}\n[ -p \"$f.wait\" ] && cat \"$f.wait\"\n\
+                 case \"$1 $3\" in 'api repos/'*) if [ -f \"$f.id\" ]; then cat \"$f.id\"; else printf %s \"$3\" | cksum | cut -d' ' -f1; fi | tr '\\n' ' ';; esac\ncat \"$f\"\n",
+                dir.join("gh-prs").display()
+            ),
         );
-        fake(&dir.join("gh"), &gh);
+        // 本体を、持ち手の場所を指して立て直す
+        let _ = core.child.kill();
+        let _ = core.child.wait();
         let mut cmd = garenne();
         if codex_queue {
             cmd.env("GARENNE_CODEX_BIN", fake_codex(&dir));
@@ -365,8 +323,7 @@ cat "$f"
         cmd.env("GARENNE_LEFTOVER_POLL_MS", "0").env("GARENNE_PERMITS_POLL_MS", "0");
         calm_mac(&dir);
         cmd.envs(env.iter().copied());
-        let child = Self::serve(cmd, &dir);
-        let core = Core { born: Instant::now(), child, dir };
+        core.child = Self::serve(cmd, &dir);
         wait_sock(&core.sock());
         Launcher { core }
     }
@@ -698,15 +655,4 @@ pub fn wait_dead_within(pid: i64, limit: Duration) {
         assert!(Instant::now() < until, "{pid} が残っている");
         std::thread::sleep(Duration::from_millis(50));
     }
-}
-
-/// 試し:このプロセスのタイマーを、まとめて遅らせないように頼む
-#[cfg(target_os = "macos")]
-pub fn hurry() -> i32 {
-    unsafe extern "C" {
-        static mach_task_self_: u32;
-        fn task_policy_set(task: u32, flavor: u32, info: *const i32, count: u32) -> i32;
-    }
-    let tiers = [(0xFF << 16) | 1, (0xFE << 16) | 1];
-    unsafe { task_policy_set(mach_task_self_, 8, tiers.as_ptr(), 2) }
 }

@@ -263,7 +263,7 @@ fn the_core_watches_task_prs_asks_about_closed_ones_and_cleans_up() {
             if let Some(n) = from_core(to, has).into_iter().next() {
                 return n;
             }
-            assert!(Instant::now() < deadline, "{to} に「{has}」の知らせが届かない: {}", l.log());
+            assert!(Instant::now() < deadline, "{to} に「{has}」の通知が届かない: {}", l.log());
             std::thread::sleep(Duration::from_millis(50));
         }
     };

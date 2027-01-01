@@ -13,7 +13,7 @@ fn github(l: &Launcher) -> std::path::PathBuf {
     }
     std::fs::write(dir.join("ci"), check("nix", "SUCCESS")).unwrap();
     let script = r#"#!/bin/sh
-cd "${0%/*}"
+cd 'DIR'
 [ -e down ] && { echo 'gh: rate limit' >&2; exit 1; }
 head=$(cat head); state=$(cat state)
 case "$1 $2" in
@@ -24,7 +24,7 @@ case "$1 $2" in
 *) echo "知らない頼み: $*" >&2; exit 1;;
 esac
 "#;
-    fake(&dir.join("gh"), &script.replace("URL", URL));
+    std::fs::write(dir.join("gh"), script.replace("DIR", dir.to_str().unwrap()).replace("URL", URL)).unwrap();
     dir
 }
 

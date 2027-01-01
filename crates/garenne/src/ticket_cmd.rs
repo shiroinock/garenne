@@ -385,7 +385,7 @@ pub async fn run(sock: &Path, cmd: TicketCmd) -> Result<()> {
                 Some(s) if client::caller_session().is_none() => {
                     format!("。{}。始まったかは `garenne ticket leads` で見る", s.text())
                 }
-                Some(s) => format!("。{}。始まったら知らせを置く(`garenne inbox` で読める)", s.text()),
+                Some(s) => format!("。{}。始まったら通知を置く(`garenne inbox` で読める)", s.text()),
                 None => String::new(),
             };
             eprintln!(
@@ -618,7 +618,7 @@ fn print_leads(l: &Leads, names: &Names) {
             _ => "作業中",
         };
         // 下の「重なりそう」と同じ呼び名にする(どのリードのことか、突き合わせられるように)
-        println!("\n{}のタスクリード: {state}(済んでいない知らせ {} 件)", names.task(&t.task), t.unread);
+        println!("\n{}のタスクリード: {state}(済んでいない通知 {} 件)", names.task(&t.task), t.unread);
         println!("  タスク: {}(リポジトリ {}、ブランチ {})", t.task, repo_name(&t.repo), visible_line(&t.branch));
         for h in &t.tickets {
             println!("  チケット: {}(優先度 {})\t{}", visible_line(&h.title), h.priority.label(), h.id);

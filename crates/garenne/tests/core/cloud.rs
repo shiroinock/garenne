@@ -85,7 +85,7 @@ impl Lab {
     /// 遅い機械で別の知らせが先に届いても、読んでから次を待つ
     fn read_wake(&self, part: &str) -> String {
         let read = std::cell::RefCell::new(String::new());
-        self.until(&format!("「{part}」の知らせが無い"), || {
+        self.until(&format!("「{part}」の通知が無い"), || {
             if !self.wakes().is_empty() {
                 read.borrow_mut().push_str(&ok(&self.l.cli_as(Some(&self.desk), &["inbox"])));
             }

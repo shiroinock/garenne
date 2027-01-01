@@ -178,3 +178,72 @@ jobs:
       - name: Check the iPhone app
         if: ${{ !cancelled() && env.DOCS_ONLY != 'true' }}
         run: scripts/ios.sh check
+
+  # 計測用。マージしない:nix のデーモンの ProcessType と、テストを並べる数で、秒数がどう変わるか
+  measure:
+    name: measure(${{ matrix.order }}, threads ${{ matrix.threads }}, ${{ matrix.rep }})
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        rep: [1, 2]
+        threads: [default, "8"]
+        order: [Standard Interactive, Interactive Standard]
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+      - name: Key
+        id: key
+        run: scripts/ci-cache.sh key aarch64-darwin >> "$GITHUB_OUTPUT"
+      - name: Read the cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/garenne-nix-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Measure
+        shell: bash
+        env:
+          ORDER: ${{ matrix.order }}
+          THREADS: ${{ matrix.threads }}
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          set -uo pipefail
+          args=()
+          if [ "$HIT" = true ]; then
+            while IFS= read -r a; do args+=("$a"); done < <(scripts/ci-cache.sh args /tmp/garenne-nix-cache)
+          fi
+          cp flake.nix "$RUNNER_TEMP/flake.nix"
+          plist=/Library/LaunchDaemons/org.nixos.nix-daemon.plist
+          ls -l "$plist"
+          cat > "$RUNNER_TEMP/sleep.nix" <<'N'
+          { stamp }: derivation {
+            name = "sleep-${stamp}"; system = "aarch64-darwin"; builder = "/bin/sh";
+            args = [ "-c" ''/usr/bin/perl -MTime::HiRes=time,sleep -e 'for(1..40){$t=time;sleep 0.05;push @r,(time-$t)*1000} @r=sort{$a<=>$b}@r; printf "median %.0f max %.0f ms\n",$r[20],$r[39]' > $out'' ];
+          }
+          N
+          n=0
+          for type in $ORDER; do
+            n=$((n + 1))
+            sudo launchctl bootout system/org.nixos.nix-daemon
+            # リンクなら、リンク先を書き換えずに、ファイルに置き換える
+            sudo cp -L "$plist" "$RUNNER_TEMP/daemon.plist" && sudo rm "$plist" && sudo cp "$RUNNER_TEMP/daemon.plist" "$plist"
+            sudo plutil -replace ProcessType -string "$type" "$plist"
+            sudo chown root:wheel "$plist" && sudo chmod 644 "$plist"
+            for _ in 1 2 3 4 5; do sudo launchctl bootstrap system "$plist" && break; sleep 2; done
+            until nix store info >/dev/null 2>&1; do sleep 1; done
+            echo "RESULT $n $type type=$(plutil -extract ProcessType raw "$plist")"
+            out=$(nix build --impure --no-link --print-out-paths --expr "import $RUNNER_TEMP/sleep.nix { stamp = \"$n\"; }") && echo "RESULT $n $type sleep50 $(cat "$out")"
+            more=""; [ "$THREADS" = default ] || more=" --no-fail-fast -- --test-threads=$THREADS"
+            # 環境変数を足して、同じものでも作り直させる
+            sed "s|cargo test --profile ci --locked -p garenne\$|ZZ_STAMP=$n cargo test --profile ci --locked -p garenne$more|" "$RUNNER_TEMP/flake.nix" > flake.nix
+            grep -c "ZZ_STAMP=$n" flake.nix
+            t=$SECONDS
+            nix build .#garenne --no-link --print-build-logs ${args[@]+"${args[@]}"} 2>&1 | tee "$RUNNER_TEMP/log"
+            echo "RESULT $n $type threads=$THREADS exit=${PIPESTATUS[0]} build=$((SECONDS - t))s"
+            sed $'s/\x1b\\[[0-9;]*m//g' "$RUNNER_TEMP/log" | grep -aE "test result:|\.\.\. FAILED|panicked at" | sed "s|^|RESULT $n $type |"
+          done

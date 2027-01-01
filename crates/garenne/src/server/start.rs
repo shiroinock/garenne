@@ -145,7 +145,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         let theirs = home(env.get("CODEX_HOME").cloned(), env.get("HOME").cloned());
         if mine != theirs {
             bail!(
-                "CODEX_HOME が本体({mine:?})と違う({theirs:?})。声かけが届かないので立てない。本体を同じ環境で立て直す"
+                "CODEX_HOME が本体({mine:?})と違う({theirs:?})。リマインドが届かないので立てない。本体を同じ環境で立て直す"
             );
         }
     }

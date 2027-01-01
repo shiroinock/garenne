@@ -33,7 +33,8 @@ fn only_the_browser_of_an_agent_is_stopped() {
         l.core.dir.join("ended").display()
     );
     assert!(body.contains("exec sleep 600\n"));
-    fake(&claude, &body.replace("exec sleep 600\n", &run));
+    std::fs::write(&claude, body.replace("exec sleep 600\n", &run)).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     // 人のブラウザ:同じ実行ファイルを、エージェントの外で立てる
     let person = ok(&l.cli(&["start", "claude", "x"])).trim().to_string();
     let mut mine = clean(&exe)

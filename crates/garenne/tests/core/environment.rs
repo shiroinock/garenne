@@ -136,7 +136,7 @@ fn an_open_cloud_screen_does_not_keep_its_task() {
     // クラウドの画面の振りは、状態を送らない(本物と同じ)
     let codex = l.core.dir.join("bin/codex");
     let fake = std::fs::read_to_string(&codex).unwrap();
-    crate::harness::fake(&codex, &fake.replace("garenne turn begun; garenne status idle", ":"));
+    std::fs::write(&codex, fake.replace("garenne turn begun; garenne status idle", ":")).unwrap();
     let repo = repo_with_origin(&std::fs::canonicalize(&l.core.dir).unwrap());
     let env = [("GARENNE_FAKE_IDLE", "1")];
     let o = l.cli_with(None, &["task", "new", "--cwd", repo.to_str().unwrap(), "図"], &env);

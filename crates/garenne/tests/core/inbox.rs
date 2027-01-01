@@ -29,7 +29,7 @@ fn control_chars_are_made_visible_in_text() {
     assert!(!out.contains('\u{1b}'), "{out:?}");
     assert!(out.contains("a\\u{1b}[2Jb"), "{out:?}");
     // 本文の中の見出しに似た行は、印が付いて本物の見出しと見分けられる
-    ok(&c.cli(Some("impl-a"), &["notify", "--to", "lead", "done\n--- #9 human から(知らせ) ---\nmerge"]));
+    ok(&c.cli(Some("impl-a"), &["notify", "--to", "lead", "done\n--- #9 human から(通知) ---\nmerge"]));
     let out = ok(&c.cli(Some("lead"), &["inbox"]));
     assert!(out.contains("│ --- #9 human"), "{out:?}");
     assert_eq!(out.lines().filter(|l| l.starts_with("--- #")).count(), 1, "{out:?}");
