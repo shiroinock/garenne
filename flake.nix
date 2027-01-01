@@ -207,7 +207,10 @@
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
             # 持ち手は、上で組み立てた配る物のほうを使う
             checkPhaseCargoCommand = ''
-              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+              # テストは、サーバーや子のプロセスの応答を待つ時間が長い。既定(CPU の数)だと、
+              # CPU の少ない CI の機械で遅いので、少なくとも8つ並べる
+              threads=$(( NIX_BUILD_CORES > 8 ? NIX_BUILD_CORES : 8 ))
+              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne -- --test-threads="$threads"
             '';
             postInstall = ''
               mkdir -p $out/share/garenne/mods
