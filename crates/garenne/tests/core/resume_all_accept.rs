@@ -381,16 +381,39 @@ fn spawn(l: &Launcher, sock: &Path, cwd: &Path, cmd: &[&str]) -> String {
     v["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_string()
 }
 
-/// プロセス `pid` の、直の子の pid
+/// プロセス `pid` の、直の子の pid(`pgrep` と `ps` は、nix のビルドの中に無い)
+#[cfg(target_os = "macos")]
 fn children(pid: i64) -> Vec<i64> {
-    let o = std::process::Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+    const PROC_PPID_ONLY: u32 = 6;
+    let mut pids = [0 as libc::pid_t; 256];
+    let size = std::mem::size_of_val(&pids) as libc::c_int;
+    let n = unsafe { libc::proc_listpids(PROC_PPID_ONLY, pid as u32, pids.as_mut_ptr().cast(), size) };
+    let n = usize::try_from(n).unwrap() / size_of::<libc::pid_t>();
+    pids[..n].iter().filter(|p| **p > 0).map(|p| i64::from(*p)).collect()
 }
 
-/// プロセス `pid` のコマンドの名前
+#[cfg(not(target_os = "macos"))]
+fn children(pid: i64) -> Vec<i64> {
+    let parent = |p: i64| -> Option<i64> {
+        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        // 名前(括弧の中)のあとは、様子・親の pid
+        stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()
+    };
+    let all = std::fs::read_dir("/proc").unwrap().filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok());
+    all.filter(|p| parent(*p) == Some(pid)).collect()
+}
+
+/// プロセス `pid` のコマンドの名前(もういなければ空)
+#[cfg(target_os = "macos")]
 fn command_of(pid: i64) -> String {
-    let o = std::process::Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
+    let mut buf = [0u8; 256];
+    let n = unsafe { libc::proc_name(pid as libc::c_int, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    String::from_utf8_lossy(&buf[..usize::try_from(n).unwrap_or(0)]).into_owned()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn command_of(pid: i64) -> String {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default().trim().to_string()
 }
 
 /// ペインで始めたタスクリード(作り方は、ファイルの先頭)
