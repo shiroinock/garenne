@@ -136,12 +136,12 @@ pub(super) async fn resume_session(
     alone(core, &was, &conv).await?;
     let begun = again(core, &was, &conv, ready, &unresumed(&was, &conv)).await?;
     drop(slots);
-    let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
     if !was.pane {
         // 終わったものを、PTY ホストの一覧から外す。外せなくても、始めたものには関わらない
         let old = garenne_pty::proto::Op::Kill { id: was.pty.clone() };
         let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
     }
+    let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
     let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
@@ -368,7 +368,11 @@ pub(super) async fn again(
     use garenne_pty::proto::Op as PtyOp;
     let id = was.id.clone();
     // 前のものが残っているか、ほかで始まっているなら、自分で続けるようには勧めない(同じ会話を、2つが同時に書かないように)
-    let going = agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await;
+    // シェルのペインのものは、止まったと記録されていれば、終わっている(残っているのはシェル)
+    let going = match was.pane && was.stopped {
+        true => Ok(false),
+        false => agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await,
+    };
     if going.with_context(|| failed.to_string())? {
         bail!("前のプロセスがまだ終わっていないので、始めていない");
     }

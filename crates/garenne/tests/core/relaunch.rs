@@ -444,6 +444,11 @@ impl Pane {
     }
 
     fn resume(&self, l: &Launcher, conv: &str) -> serde_json::Value {
+        self.adopt(l, conv, Some(std::process::id()))
+    }
+
+    /// `wrapper` は、ラッパーの PID(古いバージョンのラッパーは届けない)
+    fn adopt(&self, l: &Launcher, conv: &str, wrapper: Option<u32>) -> serde_json::Value {
         let dir = l.core.dir.to_string_lossy().into_owned();
         let spawn = garenne_pty::proto::Op::Spawn {
             cmd: vec!["sleep".into(), "600".into()],
@@ -461,7 +466,7 @@ impl Pane {
             cwd: dir,
             codex_home: None,
             token: format!("{:032x}", 7),
-            wrapper_pid: Some(std::process::id()),
+            wrapper_pid: wrapper,
             resume: Some(conv.into()),
             relaunch: false,
         };
@@ -642,4 +647,36 @@ fn a_conversation_just_opened_elsewhere_is_not_started_twice() {
     stop(&l, &id);
     refused(resume(&l, &id), "同じ会話を");
     assert_ne!(view(&l, &id)["state"], "running");
+}
+
+/// 始めてすぐ終わっても、前の終わったものが、PTY ホストの一覧に残らない
+#[test]
+fn the_ended_pty_is_removed_even_when_the_resumed_one_ends_at_once() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let (sock, pty) = (l.core.dir.join("pty.sock"), view(&l, &id)["pty"].as_str().unwrap().to_string());
+    let pid = held(&sock, &pty)["pid"].as_i64().unwrap();
+    assert!(std::process::Command::new("kill").arg(pid.to_string()).status().unwrap().success());
+    until("終わらない", || view(&l, &id)["state"] == "exited");
+    assert!(held(&sock, &pty)["id"].is_string());
+    fail_to_resume(&l);
+    refused(resume(&l, &id), "続きから始められなかった");
+    assert!(held(&sock, &pty).is_null(), "{}", held(&sock, &pty));
+}
+
+/// 古いバージョンの記録(ラッパーの PID が無い)でも、止まっていれば、シェルが残っていても戻せる
+#[test]
+fn a_stopped_pane_session_without_a_wrapper_pid_is_resumed_while_its_shell_is_alive() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let id = pane.adopt(&l, "conv-x", None)["session"].as_str().unwrap().to_string();
+    ok(&l.cli_as(Some(&id), &["conversation", &format!("conv-{id}")]));
+    let talks = l.core.dir.join("claude-home/projects/work");
+    std::fs::create_dir_all(&talks).unwrap();
+    std::fs::write(talks.join(format!("conv-{id}.jsonl")), "").unwrap();
+    let (v, from) = (garenne::proto::VERSION, Some(id.clone()));
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release };
+    assert_eq!(raw(&l.core.sock(), &req)["ok"], true);
+    ok(&resume(&l, &id));
+    assert_eq!(view(&l, &id)["state"], "running");
 }

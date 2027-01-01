@@ -332,10 +332,8 @@ pub(super) fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
     if r.wrapper_pid.zip(r.wrapper_start).is_some_and(|(pid, was)| process_start(pid).is_some_and(|now| now != was)) {
         return false;
     }
-    r.wrapper_pid.is_none_or(|p| {
-        let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
-        ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    })
+    // ラッパーは、サーバーと同じユーザーで動く。シグナルを送る権限が無いものは、ほかのユーザーのプロセス
+    r.wrapper_pid.is_none_or(|p| unsafe { libc::kill(p as libc::pid_t, 0) } == 0)
 }
 
 /// 会話の ID に使えるか(Claude Code のセッションの ID、Codex のスレッドの ID)
@@ -374,5 +372,7 @@ mod tests {
         };
         assert!(wrapper_alive(&rec(Some(start))) && wrapper_alive(&rec(None)));
         assert!(!wrapper_alive(&rec(Some(start + 1))));
+        // ほかのユーザーのプロセスは、立った時刻が読めないことがある(macOS)
+        assert!(!wrapper_alive(&SessionRec { wrapper_pid: Some(1), ..rec(Some(1)) }));
     }
 }
