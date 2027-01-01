@@ -525,10 +525,9 @@ pub(super) async fn again(
     let (sid, started, talk) = (id.clone(), was.started_ms, conv.to_string());
     // ペインのものは `garenne stop` で止められない(止まったという記録は、ラッパーがいなくなったときに付く)
     let halted = move |r: Option<&SessionRec>| r.is_some_and(|r| !r.pane && r.stopped != ended);
-    const HALTED: &str = "用意しているあいだに止められたので、始めていない";
     let mine = with_sessions(core, move |s, _| {
         if halted(s.get(&sid)) {
-            bail!(HALTED);
+            bail!("用意しているあいだに止められたので、始めていない");
         }
         let same = |r: &SessionRec| r.started_ms == started && r.conversation.as_ref() == Some(&talk);
         Ok(s.get(&sid).is_some_and(same) && s.reserve(&sid))
@@ -559,7 +558,7 @@ pub(super) async fn again(
         let mut rec = rec;
         if halted(s.get(&rec.id)) {
             s.release(&rec.id);
-            bail!(HALTED);
+            bail!("起動しているあいだに止められた");
         }
         // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
         if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
@@ -574,7 +573,7 @@ pub(super) async fn again(
         Err(e) => {
             // 記録できないセッションは、誰も片付けられないので止める
             let _ = pty_request(core, &sock, PtyOp::Kill { id: pty }).await;
-            return Err(e.context("起動したセッションを記録できないので止めた").context(failed.to_string()));
+            return Err(e.context("起動したセッションを記録せずに止めた").context(failed.to_string()));
         }
     };
     super::adopt::unhold(core, &id).await;
