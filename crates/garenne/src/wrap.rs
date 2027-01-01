@@ -508,7 +508,7 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             }
         }
     };
-    let quit = crate::session::quit_by_hand(code, TOLD_TO_END.load(std::sync::atomic::Ordering::SeqCst));
+    let quit = crate::session::quit_by_hand(code, told_to_end());
     let released = rt.block_on(within(RELEASE_WAIT, async {
         crate::client::request_as(sock, Some(id.clone()), Op::Release { quit }).await.map(|_| ())
     }));
@@ -862,6 +862,13 @@ static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0
 
 /// ラッパーに HUP か TERM が届いた
 static TOLD_TO_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 終わるよう言われたか。止めているあいだに届いて、まだ受けていないものも見る(子を始めずに終わるとき)
+fn told_to_end() -> bool {
+    TOLD_TO_END.load(std::sync::atomic::Ordering::SeqCst)
+        || pending_signal_is(libc::SIGHUP)
+        || pending_signal_is(libc::SIGTERM)
+}
 
 /// ラッパーに届いた `sig` が、終わるよう言うものなら、覚えておく(シグナルの処理の中から呼ぶ)
 fn told(sig: libc::c_int) {

@@ -737,15 +737,27 @@ fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
                 .map_or(String::new(), |s| s["id"].as_str().unwrap().into());
             !id.is_empty() && !l.out_of("claude", &id).is_empty()
         });
-        (id, held(&pane.1, &pty)["pid"].as_i64().unwrap())
+        let pid = held(&pane.1, &pty)["pid"].as_i64().unwrap();
+        (id, pid, pty)
     };
-    let (by_hand, _) = start("exit-soon");
+    let (by_hand, ..) = start("exit-soon");
     until("終わらない", || quit(&by_hand).is_some());
     assert_eq!(quit(&by_hand), Some(true));
-    // ラッパーに届いたものは、エージェントにも回る
-    let (closed, wrapper) = start("待つ");
+    // HUP を受けると、片付けて 0 で終わるエージェント。ラッパーに届いたものは、エージェントにも回る
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replace("\nexec sleep 600\n", "\ntrap 'exit 0' HUP\nwhile :; do sleep 0.1; done\n"))
+        .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let (closed, wrapper, pty) = start("待つ");
+    // 受ける用意ができるまで待つ
+    std::thread::sleep(Duration::from_secs(1));
     assert_eq!(unsafe { libc::kill(wrapper as i32, libc::SIGHUP) }, 0);
     until("終わらない", || quit(&closed).is_some());
+    until("ラッパーが終わらない", || !held(&pane.1, &pty)["exit"].is_null());
+    assert_eq!(held(&pane.1, &pty)["exit"], 0);
     assert_eq!(quit(&closed), Some(false));
 }
 
