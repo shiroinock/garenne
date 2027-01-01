@@ -275,11 +275,8 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         }
     }
     let t = Ticket {
-        id: String::new(),
-        title: c.title.clone(),
         body: Some(body),
         change: None,
-        repo: repo_of(c).await?,
         priority: Default::default(),
         after: Vec::new(),
         by: Some(crate::TASK_SENDER.into()),
@@ -287,18 +284,12 @@ async fn write_ticket(core: &Arc<Core>, name: &str, c: &Config, spare: Option<&L
         said: None,
         routine: Some(name.into()),
         short: None,
-        short_auto: false,
         spare: spare.map(|l| l.agent),
         place: Default::default(),
         github: None,
         github_id: None,
-        cloud: None,
-        stay: None,
-        returned: false,
         // 人が中身を見てオンにした(か、今すぐ流すと言った)ものなので、着手してよい
-        state: State::Todo,
-        created_ms: 0,
-        moves: Vec::new(),
+        ..Ticket::new(c.title.clone(), repo_of(c).await?, State::Todo)
     };
     let before = ready_ids(core).await?;
     let t = with_tickets(core, move |ts| ts.add(t)).await?;
