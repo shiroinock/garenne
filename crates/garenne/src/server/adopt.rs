@@ -329,7 +329,7 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
 /// シェルのペインのエージェントのラッパーが、まだいるか。PID が無い記録(前の版)は、いるとみなす
 pub(super) fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
     // Mac の再起動のあとなどに、別のプロセスが同じ PID を使っていることがある
-    if r.wrapper_pid.zip(r.wrapper_start).is_some_and(|(pid, start)| crate::process::proc_gone(pid, start)) {
+    if r.wrapper_pid.zip(r.wrapper_start).is_some_and(|(pid, was)| process_start(pid).is_some_and(|now| now != was)) {
         return false;
     }
     r.wrapper_pid.is_none_or(|p| {

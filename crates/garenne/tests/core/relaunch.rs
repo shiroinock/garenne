@@ -614,3 +614,32 @@ fn a_session_whose_conversation_moved_to_another_is_not_resumed() {
     refused(resume(&l, &old), "会話の ID");
     assert_ne!(view(&l, &old)["state"], "running");
 }
+
+/// 片付けたタスクのセッションは戻さない(worktree は、次のタスクが使うので)
+#[test]
+fn a_session_of_a_finished_task_is_not_resumed() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&l.cli_with(None, &["task", "new", "--cwd", repo.to_str().unwrap(), "最初の頼み"], &[IDLE]));
+    let id = task_json(&l, task.trim())["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    ok(&l.cli(&["task", "done", task.trim()]));
+    ok(&l.cli(&["task", "clean", task.trim()]));
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    refused(resume(&l, &id), "もう終わっている");
+    assert_ne!(view(&l, &id)["state"], "running");
+}
+
+/// ほかの所で同じ会話を開いたばかりで、会話の ID がまだ届いていなくても、2つ目を始めない
+#[test]
+fn a_conversation_just_opened_elsewhere_is_not_started_twice() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    let pane = Pane::new(&l.core.dir);
+    // 動いているあいだに開いたので、別の ID になる
+    let other = pane.resume(&l, &format!("conv-{id}"))["session"].as_str().unwrap().to_string();
+    assert_ne!(other, id);
+    stop(&l, &id);
+    refused(resume(&l, &id), "同じ会話を");
+    assert_ne!(view(&l, &id)["state"], "running");
+}

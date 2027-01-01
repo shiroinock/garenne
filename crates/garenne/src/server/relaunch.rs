@@ -107,6 +107,7 @@ pub(super) async fn resume_session(
     let _one = Hold::new(core, &id)?;
     let rec = get(core, &id).await?;
     over(&rec).await?;
+    in_progress(core, &id).await?;
     // シェルのペインに残った印を外す(そのペインで、あとからエージェントを始められるように)
     if rec.pane && !rec.stopped {
         reclaim(core, Path::new(&rec.pty_sock), &rec.pty).await;
@@ -120,11 +121,19 @@ pub(super) async fn resume_session(
     at.env.remove("OLDPWD");
     super::start::check_auth(core, was.agent, &at.env, &was.cwd, &from).await?;
     let handed = hand(core, was.agent, was.role).await;
-    let note = handed.note();
+    let options = was.pane.then(|| {
+        "シェルのペインで始めたときに付けたオプション(モデル・道具の制限など)は、引き継いでいない。要るなら、終わらせて、自分で付けて始める"
+            .to_string()
+    });
+    let note = super::tickets::both(handed.note(), options);
     let ready = prepare(core, &was, &conv, at, handed, &exe).await?;
     // 始めて記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
     leftover::after_stop(core, vec![id.clone()]).await;
+    // 用意しているあいだに、変わっていないか
+    in_progress(core, &id).await?;
+    over(&get(core, &id).await?).await?;
+    alone(core, &was, &conv).await?;
     let begun = again(core, &was, &conv, ready, &unresumed(&was, &conv)).await?;
     drop(slots);
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
@@ -137,9 +146,36 @@ pub(super) async fn resume_session(
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
 
+/// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)
+async fn in_progress(core: &Arc<Core>, id: &str) -> Result<()> {
+    let id = id.to_string();
+    let done = with_tasks(core, move |t| Ok(t.left_task(&id).map(|t| (t.id.clone(), t.title.clone())))).await?;
+    if let Some((id, title)) = done {
+        bail!("このセッションのタスク {id}「{title}」は、もう終わっているので、続きから始めない");
+    }
+    Ok(())
+}
+
+/// 同じ会話を、ほかのセッションが動かしていないか(会話の ID がまだ届いていない、始まったばかりのものも見る)
+async fn alone(core: &Arc<Core>, rec: &SessionRec, conv: &str) -> Result<()> {
+    let (id, talk) = (rec.id.clone(), conv.to_string());
+    let others: Vec<SessionRec> = with_sessions(core, move |s, _| {
+        Ok(s.all().filter(|r| r.id != id && !r.stopped && r.talks.contains(&talk)).cloned().collect())
+    })
+    .await?;
+    for r in others {
+        // 聞けなければ、動いているとみなす
+        if agent_running(core, &r).await.unwrap_or(true) {
+            bail!("同じ会話を {} が使っているので、始めていない", r.id);
+        }
+    }
+    Ok(())
+}
+
 /// 終わったと確かめる。動いているか、終わったか分からなければ、断る
 async fn over(rec: &SessionRec) -> Result<()> {
     const GOING: &str = "動いているので、続きからは始めない。何も止めていない";
+    let mut exited = false;
     if rec.pane {
         if !rec.stopped && wrapper_alive(rec) {
             bail!(GOING);
@@ -155,14 +191,19 @@ async fn over(rec: &SessionRec) -> Result<()> {
                 res.sessions.context("PTY ホストの一覧が読めないので、終わったか分からない。何も始めていない")?;
             match list.iter().find(|i| i.id == rec.pty) {
                 Some(i) if i.exit.is_none() && i.pid.is_some() => bail!(GOING),
-                Some(_) => return Ok(()),
+                Some(_) => exited = true,
                 None => {}
             }
         }
     }
-    let mark = Some(Some((rec.id.clone(), rec.pty.clone())));
+    // 始めたあと、記録する前にサーバーが落ちたものは、記録に無い PTY で動いているので、セッションの ID だけで探す。
+    // 終了コードまで分かっているときの、前のプロセスが残したものは、始める前に止める
+    let (id, pty) = (rec.id.clone(), rec.pty.clone());
     let left = tokio::task::spawn_blocking(move || {
-        crate::leftover::look().into_iter().filter(|p| p.origin == mark).map(|p| p.program).collect::<Vec<_>>()
+        let mine = |p: &crate::leftover::Proc| {
+            p.origin.as_ref().and_then(Option::as_ref).is_some_and(|(i, t)| *i == id && !(exited && *t == pty))
+        };
+        crate::leftover::look().into_iter().filter(mine).map(|p| p.program).collect::<Vec<_>>()
     })
     .await?;
     if !left.is_empty() {
@@ -329,13 +370,15 @@ pub(super) async fn again(
     // 前のものが残っているか、ほかで始まっているなら、自分で続けるようには勧めない(同じ会話を、2つが同時に書かないように)
     let going = agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await;
     if going.with_context(|| failed.to_string())? {
-        bail!("止めるよう頼んだが、前のプロセスがまだ終わらない。起動し直していない");
+        bail!("前のプロセスがまだ終わっていないので、始めていない");
     }
-    let (sid, started) = (id.clone(), was.started_ms);
-    let mine =
-        with_sessions(core, move |s, _| Ok(s.get(&sid).is_some_and(|r| r.started_ms == started) && s.reserve(&sid)));
+    let (sid, started, talk) = (id.clone(), was.started_ms, conv.to_string());
+    let mine = with_sessions(core, move |s, _| {
+        let same = |r: &SessionRec| r.started_ms == started && r.conversation.as_ref() == Some(&talk);
+        Ok(s.get(&sid).is_some_and(same) && s.reserve(&sid))
+    });
     if !mine.await? {
-        bail!("止めたあとに、同じ会話がほかの所で始まった。起動し直していない");
+        bail!("同じ会話がほかの所で始まったので、始めていない");
     }
     let Ready { spawn, sock, skills } = ready;
     let spawned = async {
