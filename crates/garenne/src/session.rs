@@ -651,10 +651,8 @@ fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conver
 
 /// 止まったものにする。役も外す(終わったエージェントに、窓口などの役が残って見えないように)。外した役は覚えておく
 fn stop(r: &mut SessionRec, quit: bool) {
-    // もう止まっているものは、初めに届いた終わり方のままにする
-    if !r.stopped {
-        r.quit = quit;
-    }
+    // 終わり方が分からないまま止まったと記録したあとに、ラッパーから届くことがある。逆には変えない
+    r.quit |= quit;
     r.stopped = true;
     lapse(r);
 }
@@ -1261,20 +1259,19 @@ mod tests {
         let dir = tmp("quit");
         let mut s = Sessions::load(&dir).unwrap();
         let rec = |id: &str| SessionRec::new(id.into(), Agent::Claude, "p".into(), "/s".into(), "/".into());
-        for id in ["a", "b"] {
+        for id in ["a", "b", "c"] {
             s.started(rec(id)).unwrap();
+            s.ended(id, id == "a").unwrap();
         }
-        s.ended("a", true).unwrap();
-        s.stopped("b").unwrap();
-        // あとから止まったとわかっても、初めの終わり方のまま
+        // 人が終わらせたことは、消えない。あとから届いても、記録する
         s.stopped("a").unwrap();
         s.ended("b", true).unwrap();
-        let quit = |s: &Sessions| (s.get("a").unwrap().quit, s.get("b").unwrap().quit);
-        assert_eq!((quit(&s), quit(&Sessions::load(&dir).unwrap())), ((true, false), (true, false)));
+        let quit = |s: &Sessions| ["a", "b", "c"].map(|id| s.get(id).unwrap().quit);
+        assert_eq!((quit(&s), quit(&Sessions::load(&dir).unwrap())), ([true, true, false], [true, true, false]));
         let again = s.get("a").unwrap().clone().again("q".into(), "/s".into(), "c".into(), None);
         s.started(again).unwrap();
         s.stopped("a").unwrap();
-        assert_eq!(quit(&Sessions::load(&dir).unwrap()), (false, false));
+        assert_eq!(quit(&Sessions::load(&dir).unwrap()), [false, true, false]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

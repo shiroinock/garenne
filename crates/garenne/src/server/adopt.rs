@@ -222,15 +222,19 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
     if !rec.pane {
         bail!("シェルのペインで立てたエージェントではない: {id}");
     }
-    // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)。
-    // 時間で決めるわけ:ラッパーが答えを待つ長さ(wrap.rs の RELEASE_WAIT、3 秒)より短くする。ラッパーがいなくなると、`reclaim` が、
-    // 終わり方の分からない「止まった」を先に記録する。印を外す前に記録すると、途中でサーバーが落ちたときに、印が残る
-    let sock = PathBuf::from(&rec.pty_sock);
-    let clear = PtyOp::SetToken { id: rec.pty, token: None, expect: rec.status_token };
-    let _ = tokio::time::timeout(Duration::from_secs(2), pty_request(core, &sock, clear)).await;
-    if !rec.stopped {
-        with_sessions(core, move |s, _| s.ended(&id, quit)).await?;
-    }
+    // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
+    let token = rec.status_token;
+    let clear = PtyOp::SetToken { id: rec.pty, token: None, expect: token.clone() };
+    let _ = pty_request(core, Path::new(&rec.pty_sock), clear).await;
+    // PTY ホストを待つあいだに、ほかの所([`reclaim`] など)が先に、終わり方の分からない「止まった」を記録していることがある
+    with_sessions(core, move |s, _| {
+        match s.get(&id) {
+            // 待つあいだに、始め直されていれば、書かない
+            Some(r) if r.status_token == token && (!r.stopped || quit && !r.quit) => s.ended(&id, quit),
+            _ => Ok(()),
+        }
+    })
+    .await?;
     Ok(Response { ok: true, ..Default::default() })
 }
 

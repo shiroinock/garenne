@@ -749,9 +749,9 @@ fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
     assert_eq!(quit(&closed), Some(false));
 }
 
-/// PTY ホストが答えないあいだに終わっても、人が終わらせたことが記録に残る
+/// PTY ホストが答えないあいだに、サーバーが先に「止まった」と記録しても、人が終わらせたことは、あとから記録に残る
 #[test]
-fn how_an_agent_ended_is_recorded_while_the_pty_host_does_not_answer() {
+fn how_an_agent_ended_is_recorded_even_after_it_was_found_dead() {
     struct Frozen(i32);
     impl Drop for Frozen {
         fn drop(&mut self) {
@@ -760,7 +760,8 @@ fn how_an_agent_ended_is_recorded_while_the_pty_host_does_not_answer() {
     }
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    let id = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
+    let mut wrapper = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+    let id = pane.adopt(&l, None, Some(wrapper.id()))["session"].as_str().unwrap().to_string();
     let pid = pane.0.id() as i32;
     assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
     // 確かめに失敗しても、後片付けで待ち続けないように
@@ -769,11 +770,21 @@ fn how_an_agent_ended_is_recorded_while_the_pty_host_does_not_answer() {
     let op = Op::Release { quit: true };
     let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op };
     let asked = std::thread::spawn(move || raw(&sock, &req));
-    until("記録されない", || {
+    std::thread::sleep(Duration::from_millis(500));
+    // ラッパーは、答えを待ちきれずに終わる
+    wrapper.kill().unwrap();
+    wrapper.wait().unwrap();
+    let ends = || {
         let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
-        let mut lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
-        lines.any(|v| v["t"] == "stopped" && v["id"] == *id && v["quit"] == true)
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.filter(|v| v["t"] == "stopped" && v["id"] == *id).map(|v| v["quit"] == true).collect::<Vec<_>>()
+    };
+    until("止まったと記録されない", || {
+        l.sessions();
+        !ends().is_empty()
     });
+    assert_eq!(ends(), [false]);
     drop(frozen);
     assert_eq!(asked.join().unwrap()["ok"], true);
+    assert_eq!(ends(), [false, true]);
 }
