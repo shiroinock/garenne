@@ -1,6 +1,6 @@
 # garenne の設計を操作から読む
 
-対象は [cb040d2f](https://github.com/shiroinock/garenne/tree/cb040d2ff46a5c4dd4a7d2142ed67a6d6f83e876/crates/garenne/src) の `crates/garenne/src/`。以下のパスと行番号はここを基準にする。[#318](https://github.com/shiroinock/garenne/pull/318) の目的別一覧と依存集計を参照し、実際の宣言と処理はこの版で調べた。
+対象は [cb040d2f](https://github.com/shiroinock/garenne/tree/cb040d2ff46a5c4dd4a7d2142ed67a6d6f83e876/crates/garenne/src) の `crates/garenne/src/`。以下のパスと行番号はここを基準にする。ただし、関数へのリンクと、「取り出した」と書いた行は、そのあとの main に合わせて直している。[#318](https://github.com/shiroinock/garenne/pull/318) の目的別一覧と依存集計を参照し、実際の宣言と処理はこの版で調べた。
 
 例えば「チケットからタスクリードを始める」なら、[操作 13](#主要な操作) から読む。
 `ticket start` はチケット、資源、タスク、セッションを横断する。
@@ -486,7 +486,7 @@ c と d は調査の候補であり、複数箇所にあるだけで不具合と
 | A5 | task.rs:1092–1097 | 同じ残存物を再度扱う条件で store::now_ms を読む |
 | A6 | queue.rs:703–709 | next_ready が次の実行候補を選ぶ途中で現在時刻を取得する |
 | A7 | server/permits.rs:147–148 | expired は期限との比較の中で時計を読む。時刻を引数にすれば境界値を固定できる |
-| A8 | server/relaunch.rs:142–162 | 再開可否の判定中にフォルダの存在、プロセス一覧、起動引数を調べる |
+| A8 | server/relaunch.rs の `resumable` | 再開可否の判定中にフォルダの存在、プロセス一覧、起動引数を調べる |
 
 ### b. インフラ側にある決まり（5 件）
 
@@ -502,9 +502,9 @@ c と d は調査の候補であり、複数箇所にあるだけで不具合と
 
 | ID | 経路とファイル:行 | 共通部分と違い |
 |---|---|---|
-| C1 | 対話セッションの開始。server/start.rs:272–293,336,366、server/adopt.rs:98,129,186、server/relaunch.rs:220–242,285,302、wrap.rs:588 | 起動引数とセッション登録が三経路にある。シェル経由ではラッパーが起動する。再開だけは元の ID と会話を引き継ぐ |
+| C1 | 対話セッションの開始。server/start.rs の `start_in`・`ready`、server/adopt.rs、server/relaunch.rs の `prepare`・`again`、wrap.rs | 起動引数と環境は start.rs の `ready`、予約を解く手順は server/sessions.rs の `release_id`、メインエージェントの役を戻さない条件は session.rs の `keep_desk` に取り出した。残る違いは、起動するもの（シェル経由ではラッパーが起動する）と、再開だけが元の ID と会話を引き継ぐこと |
 | C2 | 非対話レビュー。review_cmd.rs:40、server/steps.rs:500,545,595 | 材料とモデルの用意・引数・答えの記録は、review.rs の ready・hand・record に取り出した。残る違いは、実行のしかた。単発は直接 spawn、ワークフローは同ファイルの command（141）から runner::run を使う |
-| C3 | 質問への回答。main.rs:2271,2282、server/screen_conn.rs:282、server/phone.rs:603、server/tasks.rs:523–537、server/questions.rs:148–177 | CLI と画面側で一般質問とタスク内の回答を振り分ける。スマホも画面と同じ関数を使う。権限の根拠は経路ごとに異なる |
+| C3 | 質問への回答。main.rs の `Cmd::Answer`、server/screen_conn.rs、server/phone.rs、server/tasks.rs の `answer_on_screen`、server/questions.rs の `question_op` | 質問の ID の見分け方は、ask.rs の `of` に取り出した。CLI は、一般の質問とタスクの中のことを別々の依頼でサーバーに渡す。スマホも画面と同じ関数を使う。権限の根拠は経路ごとに異なる |
 | C4 | チケットの作成。server/tickets.rs:300–340、server/routines.rs:265–305、ticket.rs:1289–1297 | 通常依頼と定期作業が作成元や初期状態を設定し、ともに Tickets::add を呼ぶ。定期作業には有効化時の同意がある |
 | C5 | 処理の順番待ち。server/queue.rs:395–452,581–610 | CLI とワークフローで別々に実行条件を用意する。後者はこの Mac に限定し、依頼元プロセスを持たない |
 
@@ -519,10 +519,10 @@ c と d は調査の候補であり、複数箇所にあるだけで不具合と
 
 | ID | 型 | 箇所数 | ファイル:行と確認点 |
 |---|---|---:|---|
-| D1 | SessionRec | 3 | server/start.rs:336、server/adopt.rs:129、server/relaunch.rs:285。新規 2、再開 1。いずれも started に渡す |
-| D2 | session::Launch | 2 | server/start.rs:272、server/relaunch.rs:220。起動時と再開時に CLI の引数を用意する |
-| D3 | Ticket | 2 | server/tickets.rs:315、server/routines.rs:277。空の ID、作成時刻 0、空の履歴などが共通 |
-| D4 | queue::Job | 2 | server/queue.rs:429,588。開始前の時刻や送付状態の既定値が共通 |
+| D1 | SessionRec | 2 | session.rs の `new`（新規）と `again`（再開）に取り出した。調べたときは server/start.rs・server/adopt.rs・server/relaunch.rs の 3 か所 |
+| D2 | session::Launch | 1 | server/start.rs の `ready` に取り出した。再開のときも使う。調べたときは 2 か所 |
+| D3 | Ticket | 1 | ticket.rs の `new` に取り出した。調べたときは server/tickets.rs・server/routines.rs の 2 か所 |
+| D4 | queue::Job | 1 | queue.rs の `new` に取り出した。調べたときは server/queue.rs の 2 か所 |
 
 「SessionRec が 4 か所」という数は、上記 3 ファイルで `SessionRec {` を検索すれば再現する。
 `server/relaunch.rs:258` は稼働確認のためだけに stopped を変えた一時コピーだった。別に `server/sessions.rs:134,147` には表示用のコピーがある。
