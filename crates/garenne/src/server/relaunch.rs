@@ -96,6 +96,11 @@ pub(super) async fn relaunch_session(
     at.env.remove("OLDPWD");
     super::start::check_auth(core, rec.agent, &at.env, &rec.cwd, &from).await?;
     let ready = prepare(core, &rec, &conv, at, handed, &exe).await?;
+    // 止めてから始めるまでのあいだに、タスクを中断させない
+    let giving = core.giving.lock().await;
+    if let Some(t) = pause::of_lead(core, &id).await?.first() {
+        bail!("タスク {t} を中断しているので、起動し直していない");
+    }
     // 止めてから記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
     let now = unchanged(core, &rec).await?;
@@ -110,6 +115,7 @@ pub(super) async fn relaunch_session(
     leftover::after_stop(core, vec![id.clone()]).await;
     let begun = again(core, &now, &conv, ready, true, &stopped(&now, &conv)).await?;
     drop(slots);
+    drop(giving);
     let slow = begins(core, &begun).await.with_context(|| stopped(&begun, &conv))?;
     let hint = super::tickets::both(lost(&now, &begun), slow);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
@@ -174,9 +180,7 @@ pub(super) async fn resume_session(
         let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
-    let held = pause::lift(core, &id, from, said).await.err();
-    let held = held.map(|e| format!("始めたが、タスクの中断を解いたことを記録できなかった: {e:#}"));
-    let note = super::tickets::both(note, held);
+    let lifted = pause::lift(core, &id, from, said).await;
     // 伝えられなくても、始めたものは止めない
     let text = match begun.role {
         _ if begun.read_only => RESUMED_READ_ONLY,
@@ -188,6 +192,7 @@ pub(super) async fn resume_session(
         .err()
         .map(|e| format!("終わっていたことを、本人に伝えられなかった。ペインで伝える: {e:#}"));
     let note = super::tickets::both(note, untold);
+    lifted.context("始めたが、タスクの中断を解いたことを記録できなかった。もう一度 `garenne task resume` で解く")?;
     let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
@@ -243,7 +248,7 @@ pub(super) async fn resume_lead(
         return told(Back::Running, None);
     }
     if let Some(t) = pause::of_lead(core, &id).await?.into_iter().next() {
-        return told(Back::Paused, Some(t));
+        return told(Back::Left, Some(format!("タスクを中断している。`garenne task resume {t}` で続けられる")));
     }
     if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));

@@ -759,12 +759,10 @@ pub enum Back {
     Started,
     /// もう動いている
     Running,
-    /// 人が止めたものなので、始めていない
+    /// 人が止めたもの(中断したタスクのものも)なので、始めていない
     Left,
     /// 空きが足りないので、始めていない
     Waiting,
-    /// タスクを中断しているので、始めていない
-    Paused,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]

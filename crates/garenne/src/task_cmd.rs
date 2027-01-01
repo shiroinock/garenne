@@ -240,7 +240,12 @@ pub(crate) async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()>
             let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
             let (res, _) = client::request(sock, Op::ResumeTask { id: id.clone(), human, env, cols, rows }).await?;
             let lead = res.session.context("本体の答えが足りない")?;
-            eprintln!("garenne: タスク {id} の中断を解いた。タスクリードを開くなら `garenne attach {lead}`");
+            match res.resumed {
+                true => eprintln!(
+                    "garenne: タスク {id} の中断を解いて、会話の続きから始めた。開くなら `garenne attach {lead}`"
+                ),
+                false => eprintln!("garenne: タスク {id} の中断を解いた"),
+            }
             if let Some(h) = res.hint {
                 eprintln!("garenne: {}", visible(&h));
             }

@@ -2082,9 +2082,6 @@ async fn run() -> Result<()> {
                     Some(Back::Running) => "もう動いている".to_string(),
                     Some(Back::Left) => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
                     Some(Back::Waiting) => format!("空きが足りないので、始めていない({why})"),
-                    Some(Back::Paused) => {
-                        format!("タスクを中断しているので、始めていない。始めるなら `garenne task resume {why}`")
-                    }
                     None => format!("始められなかった:{why}"),
                 };
                 eprintln!("garenne: 「{}」のタスクリード {id}:{what}", garenne::visible(&l.title));
