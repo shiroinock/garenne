@@ -544,12 +544,7 @@ pub(super) async fn again(
     let pty = match spawned.await {
         Ok(p) => p,
         Err(e) => {
-            let sid = id.clone();
-            with_sessions(core, move |s, _| {
-                s.release(&sid);
-                Ok(())
-            })
-            .await?;
+            release_id(core, &id).await?;
             return Err(e.context(failed.to_string()));
         }
     };
@@ -561,9 +556,7 @@ pub(super) async fn again(
             bail!("起動しているあいだに止められた");
         }
         // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
-        if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
-            rec.role = None;
-        }
+        s.keep_desk(&mut rec);
         s.started(rec.clone())?;
         Ok(rec)
     })
