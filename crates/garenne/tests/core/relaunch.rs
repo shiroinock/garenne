@@ -857,3 +857,75 @@ fn a_lead_stopped_while_getting_ready_is_not_resumed() {
     assert_ne!(view(&l, &id)["state"], "running");
     assert!(!out.exists(), "止めたのに、起動した");
 }
+
+/// `lead` がタスクリードのタスク
+fn task_of(l: &Launcher, lead: &str) -> String {
+    let all = ok(&l.cli(&["task", "list"]));
+    let line = all.lines().find(|t| t.contains(lead)).unwrap_or_else(|| panic!("{lead} のタスクが無い: {all}"));
+    line.split('\t').next().unwrap().to_string()
+}
+
+/// 中断しているタスクのタスクリードは、メインエージェントが、人の言葉無しでは戻せない(ID を指しても)
+#[test]
+fn a_desk_does_not_resume_a_paused_lead_without_the_words_of_a_person() {
+    let l = Launcher::new();
+    let id = ended_lead(&l, &repo_with_origin(&l.core.dir), "a", libc::SIGTERM);
+    let desk = idle(&l, "desk");
+    let task = task_of(&l, &id);
+    let out = forget(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    refused(cli(&l, Some(&desk), &["resume", &id]), &format!("garenne task resume {task}"));
+    refused(cli(&l, Some(&desk), &["task", "resume", &task]), "--human");
+    assert!(!out.exists() && !task_json(&l, &task)["paused"].is_null());
+    ok(&cli(&l, Some(&desk), &["task", "resume", &task, "--human", "続けて"]));
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    // 中断していないものは、いままでどおり、人の言葉が無くても戻せる
+    stop(&l, &id);
+    ok(&cli(&l, Some(&desk), &["resume", &id]));
+}
+
+/// 中断したあとに、人がペインで始めたものは、`garenne task resume` で中断だけが解ける(もう1つ始めない)
+#[test]
+fn a_paused_lead_started_again_in_a_pane_is_only_unpaused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    let pane = Pane::new(&l.core.dir);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--resume", &format!("conv-{id}")]);
+    until("始まらない", || view(&l, &id)["pty"] == *pty && view(&l, &id)["state"] == "running");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+    let o = cli(&l, None, &["task", "resume", &task]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("もう動いている"), "{o:?}");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    assert_eq!(view(&l, &id)["pty"], *pty);
+}
+
+/// タスクを2つ持つタスクリードは、1つを中断しても止まり、ほかのタスクも止まったことが出る。始めると、両方の中断が解ける
+#[test]
+fn a_lead_with_two_tasks_stops_when_one_of_them_is_paused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let at = repo.to_str().unwrap();
+    let a = ok(&cli(&l, None, &["task", "new", "--cwd", at, "ひとつめ"])).trim().to_string();
+    let t = task_json(&l, &a);
+    let id = t["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let more = ok(&l.cli(&["ticket", "add", "ふたつめ", "--cwd", at])).trim().to_string();
+    let slot = Path::new(t["worktree"].as_str().unwrap());
+    let b = ok(&l.cli_at(slot, Some(&id), &["ticket", "take", &more, "--why", "x"], &[])).trim().to_string();
+    let o = cli(&l, None, &["task", "pause", &a]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ほかのタスクも止まった:「ふたつめ」"), "{o:?}");
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    assert!(task_json(&l, &b)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "pause", &b]));
+    ok(&cli(&l, None, &["task", "resume", &a]));
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!([&a, &b].iter().all(|t| task_json(&l, t)["paused"].is_null()));
+}

@@ -124,8 +124,15 @@ pub(super) async fn resume_session(
     from: Option<String>,
     exe: PathBuf,
     seen: Option<bool>,
+    said: Option<String>,
 ) -> Result<Response> {
-    access::resume(&caller(core, &from).await?)?;
+    let who = caller(core, &from).await?;
+    access::resume(&who)?;
+    // 人が中断すると決めたタスクを、メインエージェントが、人の言葉無しで始めない
+    if let Some(t) = pause::of_lead(core, &id).await?.first() {
+        access::ticket_by_human(&who, said.as_deref(), "中断しているタスクを続ける")
+            .with_context(|| format!("タスク {t} を中断している。始めるなら `garenne task resume {t}`"))?;
+    }
     let _one = Hold::new(core, &id)?;
     let rec = get(core, &id).await?;
     let ended = seen.unwrap_or(rec.stopped);
@@ -167,6 +174,9 @@ pub(super) async fn resume_session(
         let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
+    let held = pause::lift(core, &id, from, said).await.err();
+    let held = held.map(|e| format!("始めたが、タスクの中断を解いたことを記録できなかった: {e:#}"));
+    let note = super::tickets::both(note, held);
     // 伝えられなくても、始めたものは止めない
     let text = match begun.role {
         _ if begun.read_only => RESUMED_READ_ONLY,
@@ -232,6 +242,9 @@ pub(super) async fn resume_lead(
     if agent_running(core, &rec).await? {
         return told(Back::Running, None);
     }
+    if let Some(t) = pause::of_lead(core, &id).await?.into_iter().next() {
+        return told(Back::Paused, Some(t));
+    }
     if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));
     }
@@ -245,7 +258,7 @@ pub(super) async fn resume_lead(
     if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));
     }
-    let res = resume_session(core, id, at, from, exe, Some(rec.stopped)).await?;
+    let res = resume_session(core, id, at, from, exe, Some(rec.stopped), None).await?;
     Ok(Response { back: Some(Back::Started), ..res })
 }
 
@@ -377,7 +390,7 @@ async fn unchanged(core: &Arc<Core>, rec: &SessionRec) -> Result<SessionRec> {
     Ok(now)
 }
 
-async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
+pub(super) async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
     let id = id.to_string();
     with_sessions(core, move |s, _| s.get(&id).cloned().with_context(|| format!("サーバーが知らないセッション: {id}")))
         .await

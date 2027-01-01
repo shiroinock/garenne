@@ -573,6 +573,23 @@ pub enum Op {
     EndedLeads,
     /// 終わっているタスクリード1つを、人が止めたものでなく、空きもあれば、続きから始める(まとめて戻すときに、1つずつ頼む)
     ResumeLead { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
+    /// タスクを中断し、タスクリードを止める。人と、人の言葉 `human` を添えたメインエージェントが頼める
+    PauseTask {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<String>,
+    },
+    /// タスクの中断を解き、タスクリードを会話の続きから始める。頼めるのは `PauseTask` と同じ
+    ResumeTask {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<String>,
+        env: std::collections::BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+    },
     // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {
@@ -746,6 +763,8 @@ pub enum Back {
     Left,
     /// 空きが足りないので、始めていない
     Waiting,
+    /// タスクを中断しているので、始めていない
+    Paused,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]

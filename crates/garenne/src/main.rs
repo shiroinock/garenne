@@ -788,6 +788,27 @@ enum TaskCmd {
         /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
+    /// 中断する:中断したことを記録して、タスクリードを止める。`garenne resume --all` では始まらなくなる。タスクと worktree は
+    /// 残る。人が決める(メインエージェントは、人の言葉を --human に添える)
+    Pause {
+        /// タスクの ID
+        id: String,
+        /// 中断するわけ
+        #[arg(long)]
+        reason: Option<String>,
+        /// 人に言われたこと
+        #[arg(long)]
+        human: Option<String>,
+    },
+    /// 中断を解いて、タスクリードを会話の続きから始める。始められなければ、中断したまま。人が決める(メインエージェントは、
+    /// 人の言葉を --human に添える)
+    Resume {
+        /// タスクの ID
+        id: String,
+        /// 人に言われたこと
+        #[arg(long)]
+        human: Option<String>,
+    },
     /// 片付ける:出す予定の PR がどれもマージ済み・置き換えた・取りやめのどれかなら(PR を出さないタスクは完了と
     /// 決めてあれば)、タスクのセッションを止め、ブランチを消して、worktree を枠として空ける(無視しているファイルは
     /// 残す)。マージされていない変更が残っていれば、捨ててよいと人が答えるまで片付けない
@@ -2061,6 +2082,9 @@ async fn run() -> Result<()> {
                     Some(Back::Running) => "もう動いている".to_string(),
                     Some(Back::Left) => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
                     Some(Back::Waiting) => format!("空きが足りないので、始めていない({why})"),
+                    Some(Back::Paused) => {
+                        format!("タスクを中断しているので、始めていない。始めるなら `garenne task resume {why}`")
+                    }
                     None => format!("始められなかった:{why}"),
                 };
                 eprintln!("garenne: 「{}」のタスクリード {id}:{what}", garenne::visible(&l.title));
