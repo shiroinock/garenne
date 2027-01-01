@@ -412,6 +412,14 @@ pub fn relaunch(from: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// 終わったセッションを、会話の続きから始めてよいか(動いているものは止めないので、メインエージェントからも頼める)
+pub fn resume(c: &Caller) -> Result<()> {
+    if !c.human() && c.role() != Some(Role::Desk) {
+        bail!("終わったセッションを続きから始められるのは、人とメインエージェントだけ");
+    }
+    Ok(())
+}
+
 /// シェルのペインで立てたエージェントを届け出てよいか(届け出るのは、エージェントの外にいるラッパー)
 pub fn adopt(from: Option<&str>) -> Result<()> {
     if from.is_some() {

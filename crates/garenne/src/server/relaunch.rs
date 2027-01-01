@@ -1,4 +1,5 @@
-//! 動いているセッションを、同じ ID・同じ会話・同じロールのまま起動し直す(人の頼み。1回に1つ)。
+//! セッションを、同じ ID・同じ会話・同じロールのまま始め直す(1回に1つ)。動いているものは止めてから([`relaunch_session`]。人の頼み)、
+//! 終わったものはそのまま([`resume_session`]。人とメインエージェントの頼み)。
 //!
 //! 「止める」と「同じ ID で始める([`again`])」に分ける。続きから始めるコマンドは、引数の並びと作業フォルダで持ち、シェルの文字列には
 //! しない(Program Resume Protocol 0.6 の決まり)。その引数は、エージェントごとの `agents/<エージェント>.toml` にだけ書く。
@@ -68,7 +69,7 @@ pub(super) async fn relaunch_session(
         let rec = unchanged(core, &rec).await?;
         core.renewed.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let res = ask_wrapper(core, &rec, rec.role).await?;
-        let hint = renews(core, &rec).await.with_context(|| by_hand(&rec, &conv))?;
+        let hint = renews(core, &rec).await.with_context(|| stopped(&rec, &conv))?;
         return Ok(Response { hint, ..res });
     }
     at.env.insert("PWD".into(), rec.cwd.clone());
@@ -82,20 +83,141 @@ pub(super) async fn relaunch_session(
         // 止まったのに、記録に書けなかっただけのこともある
         return Err(match agent_running(core, &now).await {
             Ok(true) => e.context("止められなかったので、起動し直していない"),
-            _ => e.context(by_hand(&now, &conv)),
+            _ => e.context(stopped(&now, &conv)),
         });
     }
     // 前のプロセスと、それが残したものが終わるのを待つ(同じ会話を、2つのプロセスが同時に書かないように)
     leftover::after_stop(core, vec![id.clone()]).await;
-    let begun = again(core, &now, &conv, ready).await?;
+    let begun = again(core, &now, &conv, ready, &stopped(&now, &conv)).await?;
     drop(slots);
-    let slow = begins(core, &begun).await.with_context(|| by_hand(&begun, &conv))?;
-    let lost = (begun.role != now.role).then(|| {
-        "起動し直しているあいだに、ほかのセッションがメインエージェントになったので、このセッションにはロールが付いていない"
+    let slow = begins(core, &begun).await.with_context(|| stopped(&begun, &conv))?;
+    let hint = super::tickets::both(lost(&now, &begun), slow);
+    Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
+}
+
+/// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める
+pub(super) async fn resume_session(
+    core: &Arc<Core>,
+    id: String,
+    mut at: Place,
+    from: Option<String>,
+    exe: PathBuf,
+) -> Result<Response> {
+    access::resume(&caller(core, &from).await?)?;
+    let _one = Hold::new(core, &id)?;
+    let rec = get(core, &id).await?;
+    over(&rec).await?;
+    in_progress(core, &id).await?;
+    // シェルのペインに残った印を外す(そのペインで、あとからエージェントを始められるように)
+    if rec.pane && !rec.stopped {
+        reclaim(core, Path::new(&rec.pty_sock), &rec.pty).await;
+    }
+    let rec = get(core, &id).await?;
+    // 終わると外れるロールを戻す。レビューのロールは、読むだけの道具で始めるときだけ
+    let role = rec.role.or(rec.last_role).filter(|r| *r != Role::Review || rec.read_only);
+    let was = SessionRec { role, ..rec };
+    let conv = resumable(&SessionRec { pane: false, ..was.clone() }, &at)?;
+    at.env.insert("PWD".into(), was.cwd.clone());
+    at.env.remove("OLDPWD");
+    super::start::check_auth(core, was.agent, &at.env, &was.cwd, &from).await?;
+    let handed = hand(core, was.agent, was.role).await;
+    let options = was.pane.then(|| {
+        "シェルのペインで始めたときに付けたオプション(モデル・道具の制限など)は、引き継いでいない。要るなら、終わらせて、自分で付けて始める"
             .to_string()
     });
-    let hint = super::tickets::both(lost, slow);
+    let note = super::tickets::both(handed.note(), options);
+    let ready = prepare(core, &was, &conv, at, handed, &exe).await?;
+    // 始めて記録するまでのあいだに、作業フォルダが片付けられないように
+    let slots = core.slots.lock().await;
+    leftover::after_stop(core, vec![id.clone()]).await;
+    // 用意しているあいだに、変わっていないか
+    in_progress(core, &id).await?;
+    over(&get(core, &id).await?).await?;
+    alone(core, &was, &conv).await?;
+    let begun = again(core, &was, &conv, ready, &unresumed(&was, &conv)).await?;
+    drop(slots);
+    if !was.pane {
+        // 終わったものを、PTY ホストの一覧から外す。外せなくても、始めたものには関わらない
+        let old = garenne_pty::proto::Op::Kill { id: was.pty.clone() };
+        let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
+    }
+    let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
+    let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
+}
+
+/// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)
+async fn in_progress(core: &Arc<Core>, id: &str) -> Result<()> {
+    let id = id.to_string();
+    let done = with_tasks(core, move |t| Ok(t.left_task(&id).map(|t| (t.id.clone(), t.title.clone())))).await?;
+    if let Some((id, title)) = done {
+        bail!("このセッションのタスク {id}「{title}」は、もう終わっているので、続きから始めない");
+    }
+    Ok(())
+}
+
+/// 同じ会話を、ほかのセッションが動かしていないか(会話の ID がまだ届いていない、始まったばかりのものも見る)
+async fn alone(core: &Arc<Core>, rec: &SessionRec, conv: &str) -> Result<()> {
+    let (id, talk) = (rec.id.clone(), conv.to_string());
+    let others: Vec<SessionRec> = with_sessions(core, move |s, _| {
+        Ok(s.all().filter(|r| r.id != id && !r.stopped && r.talks.contains(&talk)).cloned().collect())
+    })
+    .await?;
+    for r in others {
+        // 聞けなければ、動いているとみなす
+        if agent_running(core, &r).await.unwrap_or(true) {
+            bail!("同じ会話を {} が使っているので、始めていない", r.id);
+        }
+    }
+    Ok(())
+}
+
+/// 終わったと確かめる。動いているか、終わったか分からなければ、断る
+async fn over(rec: &SessionRec) -> Result<()> {
+    const GOING: &str = "動いているので、続きからは始めない。何も止めていない";
+    let mut exited = false;
+    if rec.pane {
+        if !rec.stopped && wrapper_alive(rec) {
+            bail!(GOING);
+        }
+    } else {
+        let ask = garenne_pty::client::request(Path::new(&rec.pty_sock), garenne_pty::proto::Op::List);
+        let Ok(got) = tokio::time::timeout(Duration::from_secs(3), ask).await else {
+            bail!("PTY ホストが答えないので、終わったか分からない。何も始めていない");
+        };
+        // つなげないだけでは、終わったとはみなさない(下で、プロセスが残っていないかを見る)
+        if let Ok((res, _)) = got {
+            let list =
+                res.sessions.context("PTY ホストの一覧が読めないので、終わったか分からない。何も始めていない")?;
+            match list.iter().find(|i| i.id == rec.pty) {
+                Some(i) if i.exit.is_none() && i.pid.is_some() => bail!(GOING),
+                Some(_) => exited = true,
+                None => {}
+            }
+        }
+    }
+    // 始めたあと、記録する前にサーバーが落ちたものは、記録に無い PTY で動いているので、セッションの ID だけで探す。
+    // 終了コードまで分かっているときの、前のプロセスが残したものは、始める前に止める
+    let (id, pty) = (rec.id.clone(), rec.pty.clone());
+    let left = tokio::task::spawn_blocking(move || {
+        let mine = |p: &crate::leftover::Proc| {
+            p.origin.as_ref().and_then(Option::as_ref).is_some_and(|(i, t)| *i == id && !(exited && *t == pty))
+        };
+        crate::leftover::look().into_iter().filter(mine).map(|p| p.program).collect::<Vec<_>>()
+    })
+    .await?;
+    if !left.is_empty() {
+        let left = crate::visible_line(&left.join("・"));
+        bail!("このセッションのプロセス({left})が残っているので、終わったか分からない。何も始めていない");
+    }
+    Ok(())
+}
+
+/// 始めているあいだに、ほかのメインエージェントが決まって、ロールが付かなかったときに言うこと
+fn lost(was: &SessionRec, now: &SessionRec) -> Option<String> {
+    (now.role != was.role).then(|| {
+        "ほかのセッションがメインエージェントになっているので、このセッションにはロールが付いていない".to_string()
+    })
 }
 
 /// 止める直前に見る:用意しているあいだに、作業が始まったり、ロールなどが変わったりしていないか
@@ -116,17 +238,24 @@ async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
         .await
 }
 
-/// 止めたあとに始められなかったときに、人が自分で続ける方法
+/// 止めたあとに始められなかったときに言うこと
+fn stopped(rec: &SessionRec, conv: &str) -> String {
+    format!("止めたが、起動し直せなかった。{}", by_hand(rec, conv))
+}
+
+/// 終わったものを始められなかったときに言うこと
+fn unresumed(rec: &SessionRec, conv: &str) -> String {
+    format!("続きから始められなかった。{}", by_hand(&SessionRec { pane: false, ..rec.clone() }, conv))
+}
+
+/// 人が自分で続ける方法
 fn by_hand(rec: &SessionRec, conv: &str) -> String {
     let resume = crate::adapter::Adapter::of(rec.agent).resume_args(conv).join(" ");
     let place = match rec.pane {
         true => "そのペインで、".into(),
         false => format!("ターミナルのペインで {} に移り、", rec.cwd),
     };
-    format!(
-        "止めたが、起動し直せなかった。会話は残っている。{place}`{} {resume}` を実行すると続けられる",
-        rec.agent.name()
-    )
+    format!("会話は残っている。{place}`{} {resume}` を実行すると続けられる", rec.agent.name())
 }
 
 /// 手が空いていなければ、断る
@@ -227,20 +356,33 @@ pub(super) async fn prepare(
     ready(core, who, at, &handed, exe, &pty_bin).await
 }
 
-/// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始めて、記録する。失敗しても繰り返さない
-pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready: Ready) -> Result<SessionRec> {
+/// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始めて、記録する。失敗しても繰り返さない。
+/// `failed` は、始められなかったときに言うこと
+pub(super) async fn again(
+    core: &Arc<Core>,
+    was: &SessionRec,
+    conv: &str,
+    ready: Ready,
+    failed: &str,
+) -> Result<SessionRec> {
     use garenne_pty::proto::Op as PtyOp;
     let id = was.id.clone();
     // 前のものが残っているか、ほかで始まっているなら、自分で続けるようには勧めない(同じ会話を、2つが同時に書かないように)
-    let going = agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await;
-    if going.with_context(|| by_hand(was, conv))? {
-        bail!("止めるよう頼んだが、前のプロセスがまだ終わらない。起動し直していない");
+    // シェルのペインのものは、止まったと記録されていれば、終わっている(残っているのはシェル)
+    let going = match was.pane && was.stopped {
+        true => Ok(false),
+        false => agent_running(core, &SessionRec { stopped: false, ..was.clone() }).await,
+    };
+    if going.with_context(|| failed.to_string())? {
+        bail!("前のプロセスがまだ終わっていないので、始めていない");
     }
-    let (sid, started) = (id.clone(), was.started_ms);
-    let mine =
-        with_sessions(core, move |s, _| Ok(s.get(&sid).is_some_and(|r| r.started_ms == started) && s.reserve(&sid)));
+    let (sid, started, talk) = (id.clone(), was.started_ms, conv.to_string());
+    let mine = with_sessions(core, move |s, _| {
+        let same = |r: &SessionRec| r.started_ms == started && r.conversation.as_ref() == Some(&talk);
+        Ok(s.get(&sid).is_some_and(same) && s.reserve(&sid))
+    });
     if !mine.await? {
-        bail!("止めたあとに、同じ会話がほかの所で始まった。起動し直していない");
+        bail!("同じ会話がほかの所で始まったので、始めていない");
     }
     let Ready { spawn, sock, skills } = ready;
     let spawned = async {
@@ -256,7 +398,7 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
                 Ok(())
             })
             .await?;
-            return Err(e.context(by_hand(was, conv)));
+            return Err(e.context(failed.to_string()));
         }
     };
     let rec = was.clone().again(pty.clone(), sock.to_string_lossy().into_owned(), conv.to_string(), skills);
@@ -275,7 +417,7 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
         Err(e) => {
             // 記録できないセッションは、誰も片付けられないので止める
             let _ = pty_request(core, &sock, PtyOp::Kill { id: pty }).await;
-            return Err(e.context("起動したセッションを記録できないので止めた").context(by_hand(was, conv)));
+            return Err(e.context("起動したセッションを記録できないので止めた").context(failed.to_string()));
         }
     };
     super::adopt::unhold(core, &id).await;

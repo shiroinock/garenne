@@ -841,7 +841,7 @@ pub fn lost_args(args: &[String]) -> Vec<String> {
 static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// ほかのプロセスが送ったシグナルを子に回す。端末が送ったもの(送り手の PID が 0)は、子も同じものを受けているので
-/// 回さない(Ctrl+C が子に2回届かないように)
+/// 回さない(Ctrl+C が子に2回届かないように)。端末が無くなったときの HUP は回す(Linux は、ラッパーにだけ送ることがある)
 extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
     let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
     let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
@@ -853,7 +853,7 @@ extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc
     let interrupt = sig == libc::SIGINT || sig == libc::SIGQUIT;
     let same_group =
         sender > 0 && unsafe { libc::getpgid(sender) == libc::getpgrp() || (interrupt && sender == libc::getppid()) };
-    if child > 0 && sender != 0 && sender != child && !same_group {
+    if child > 0 && (sender != 0 || sig == libc::SIGHUP) && sender != child && !same_group {
         unsafe {
             libc::kill(child, sig);
         }

@@ -704,6 +704,12 @@ impl Tasks {
         self.list.values().filter(|t| !t.closed && t.sessions.iter().any(|s| s == session)).collect()
     }
 
+    /// セッションが入っていたタスクが、もう全部終わっているなら、その1つ(worktree は、ほかのタスクが使っていることがある)
+    pub fn left_task(&self, session: &str) -> Option<&TaskRec> {
+        let was = |t: &&TaskRec| t.closed && t.sessions.iter().any(|s| s == session);
+        self.list.values().find(was).filter(|_| self.held(session).is_empty())
+    }
+
     /// セッションがフォルダ `dir` でしている仕事のタスク([`Tasks::pick`])
     pub fn here(&self, session: &str, dir: Option<&Path>) -> Result<Option<&TaskRec>> {
         self.pick(session, self.held(session), dir)

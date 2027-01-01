@@ -328,10 +328,12 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
 
 /// シェルのペインのエージェントのラッパーが、まだいるか。PID が無い記録(前の版)は、いるとみなす
 pub(super) fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
-    r.wrapper_pid.is_none_or(|p| {
-        let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
-        ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    })
+    // Mac の再起動のあとなどに、別のプロセスが同じ PID を使っていることがある
+    if r.wrapper_pid.zip(r.wrapper_start).is_some_and(|(pid, was)| process_start(pid).is_some_and(|now| now != was)) {
+        return false;
+    }
+    // ラッパーは、サーバーと同じユーザーで動く。シグナルを送る権限が無いものは、ほかのユーザーのプロセス
+    r.wrapper_pid.is_none_or(|p| unsafe { libc::kill(p as libc::pid_t, 0) } == 0)
 }
 
 /// 会話の ID に使えるか(Claude Code のセッションの ID、Codex のスレッドの ID)
@@ -351,4 +353,26 @@ pub(super) async fn hand(
         eprintln!("garenne: {t}");
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Agent, SessionRec};
+
+    /// Mac の再起動のあとなどに、別のプロセスが同じ PID を使っていても、ラッパーが生きているとはみなさない
+    #[test]
+    fn another_process_with_the_same_pid_is_not_the_wrapper() {
+        let pid = std::process::id();
+        let start = process_start(pid).unwrap();
+        let rec = |start| SessionRec {
+            wrapper_pid: Some(pid),
+            wrapper_start: start,
+            ..SessionRec::new("a".into(), Agent::Claude, "p".into(), "/s".into(), "/".into())
+        };
+        assert!(wrapper_alive(&rec(Some(start))) && wrapper_alive(&rec(None)));
+        assert!(!wrapper_alive(&rec(Some(start + 1))));
+        // ほかのユーザーのプロセスは、立った時刻が読めないことがある(macOS)
+        assert!(!wrapper_alive(&SessionRec { wrapper_pid: Some(1), ..rec(Some(1)) }));
+    }
 }
