@@ -17,6 +17,25 @@ const STILL: &str = "前のプロセスがまだ終わらないので、起動�
 const SLOW: &str =
     "起動し直したが、動き始めたことが、まだ届いていない。ペインを開いて、確かめの画面などで止まっていないかを見る";
 
+/// 続きから始めたセッションの受信箱に置く通知(人が 2027-01-02 に決めた:途中の仕事は、自分で再開する)
+const RESUMED: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
+- この Mac で動いていたビルド・テスト・サブエージェントは、もう動いていない。結果を待たず、要るものはもう一度始める。
+- 一時フォルダのファイルは、消えていることがある。
+- まず、作業フォルダの変更(git status)と、届いている通知(garenne inbox)を見る。
+- 途中の仕事があれば、そのまま続ける。無ければ、待つ。";
+
+/// メインエージェントと、ロールの無いものへの通知。人と話して動くものなので、自分からは続けない。終わっているあいだに、ほかの
+/// セッションがメインエージェントになって、ロールが外れたものも入る(前のロールの記録は消えるので、見分けられない)
+const RESUMED_WAIT: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
+- この Mac で動いていたビルド・テスト・サブエージェントは、もう動いていない。
+- 一時フォルダのファイルは、消えていることがある。
+- 途中の仕事は、話しかけられるまで続けない。続けるときは、まず、作業フォルダの変更(git status)と、届いている通知(garenne inbox)を見る。";
+
+/// 読むだけの道具で始めたもの(レビュー)への通知。コマンドを実行できないので、できることだけを書く
+const RESUMED_READ_ONLY: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
+- 前に読んだファイルは、変わっていることがある。要るものは読み直す。
+- 途中の仕事があれば、そのまま続ける。無ければ、待つ。";
+
 /// 起動するときに要る、頼んだ人の環境とターミナルの大きさ
 pub(super) struct Place {
     pub env: BTreeMap<String, String>,
@@ -144,6 +163,17 @@ pub(super) async fn resume_session(
         let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
+    // 伝えられなくても、始めたものは止めない
+    let text = match begun.role {
+        _ if begun.read_only => RESUMED_READ_ONLY,
+        None | Some(Role::Desk) => RESUMED_WAIT,
+        Some(_) => RESUMED,
+    };
+    let untold = core_notify(core, id.clone(), crate::proto::Kind::Info, text.into())
+        .await
+        .err()
+        .map(|e| format!("終わっていたことを、本人に伝えられなかった。ペインで伝える: {e:#}"));
+    let note = super::tickets::both(note, untold);
     let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }

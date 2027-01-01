@@ -591,6 +591,9 @@ fn a_stopped_desk_is_resumed_without_taking_the_role_from_the_new_desk() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("ロール:無し"), "{o:?}");
     assert_eq!((view(&l, &old)["state"].as_str(), view(&l, &old)["role"].as_str()), (Some("running"), None));
     assert_eq!(view(&l, &new)["role"], "desk");
+    // 同じ仕事を、2つのセッションで進めない
+    let got = ok(&cli(&l, None, &["inbox", "--peek", "--session", &old, "--json"]));
+    assert!(got.contains("話しかけられるまで続けない") && !got.contains("そのまま続ける"), "{got}");
 }
 
 /// シェルのペインで動いているものには、何もしない
@@ -713,6 +716,18 @@ fn a_pane_whose_socket_is_gone_still_blocks_a_resume_in_the_same_folder() {
     let other = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
     std::fs::remove_file(&pane.1).unwrap();
     refused(resume(&l, &id), &other);
+}
+
+/// 読むだけの道具で始めたものには、実行できないコマンドを勧めない
+#[test]
+fn a_resumed_read_only_session_is_not_told_to_run_commands() {
+    let l = Launcher::new();
+    let id = idle(&l, "review");
+    ready(&l, &id);
+    stop(&l, &id);
+    ok(&resume(&l, &id));
+    let got = ok(&cli(&l, None, &["inbox", "--peek", "--session", &id, "--json"]));
+    assert!(got.contains("続きから始めた") && !got.contains("git status") && !got.contains("garenne inbox"), "{got}");
 }
 
 /// ペインのエージェントを人が終わらせたか(自分から終わったか、ラッパーに HUP が届いたか)が、記録に残る
