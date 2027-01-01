@@ -114,6 +114,8 @@ struct State {
     vt: Option<std::path::PathBuf>,
     /// 立てている途中のセッションの印(子は立ったが、まだ sessions に載せていない)
     starting: std::collections::HashSet<String>,
+    /// 立てている途中のセッションの ID(子は立ったが、まだ sessions に載せていない)
+    unlisted: std::collections::HashSet<String>,
     listing: Listing,
 }
 
@@ -296,8 +298,9 @@ async fn handle(stream: UnixStream, state: Shared) -> Result<()> {
             reply(&mut wr, res.map(|_| Response::ok()).unwrap_or_else(|e| Response::err(format!("{e:#}")))).await
         }
         Op::SetToken { id, token, expect } => {
+            let found = find_started(&state, &id).await;
             let res = (|| -> Result<()> {
-                let s = find(&state, &id).with_context(|| format!("セッションが無い: {id}"))?;
+                let s = found.with_context(|| format!("セッションが無い: {id}"))?;
                 let st = state.lock().unwrap();
                 if let Some(t) = &token {
                     if t.is_empty() || t.len() > 128 || !t.bytes().all(|b| b.is_ascii_alphanumeric()) {
@@ -413,6 +416,37 @@ fn generation(state: &Shared) -> u64 {
 /// ID で探す
 fn find(state: &Shared, id: &str) -> Option<Arc<Session>> {
     find_locked(&state.lock().unwrap(), id)
+}
+
+/// `id` を、立てている途中の印に入れておく。無くなると外れる(載せたあとも、立てられなかったときも)
+struct Unlisted(Shared, String);
+
+impl Unlisted {
+    fn new(state: &Shared, id: &str) -> Self {
+        state.lock().unwrap().unlisted.insert(id.to_string());
+        Unlisted(state.clone(), id.to_string())
+    }
+}
+
+impl Drop for Unlisted {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().unlisted.remove(&self.1);
+    }
+}
+
+/// セッション `id`。立てている途中なら、載るまで待つ。子は、載せる前に動き始めて、自分のセッションのことを頼んでくることがある
+/// (シェルのペインの `garenne wrap` の登録。載っていないと断ると、garenne につながずにエージェントが始まる)
+async fn find_started(state: &Shared, id: &str) -> Option<Arc<Session>> {
+    loop {
+        {
+            let st = state.lock().unwrap();
+            let found = find_locked(&st, id);
+            if found.is_some() || !st.unlisted.contains(id) {
+                return found;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 fn find_locked(st: &State, id: &str) -> Option<Arc<Session>> {
@@ -569,6 +603,7 @@ fn start(
         st.next += 1;
         (st.next, format!("{}-{}", st.epoch, st.next))
     };
+    let _unlisted = Unlisted::new(state, &id);
     // 子には、自分のセッションの ID と持ち手のソケットを渡す(シェルのペインで立ったエージェントのラッパーが、
     // 本体に「このペインで立った」と届けるため)
     builder.env("GARENNE_PTY_SESSION", &id);
@@ -1067,5 +1102,25 @@ fn redraw(s: &Session) {
         unsafe {
             libc::killpg(pgid, libc::SIGWINCH);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 立てている途中のものは、断らずに待つ。立てられなければ、待ち続けない
+    #[test]
+    fn a_session_being_started_is_waited_for() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        rt.block_on(async {
+            let state = Shared::default();
+            assert!(find_started(&state, "a").await.is_none());
+            let starting = Unlisted::new(&state, "a");
+            let mut asked = Box::pin(find_started(&state, "a"));
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut asked).await.is_err());
+            drop(starting);
+            assert!(asked.await.is_none());
+        });
     }
 }
