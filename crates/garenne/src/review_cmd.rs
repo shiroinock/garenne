@@ -47,12 +47,8 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         bail!("コミットしていない変更がある。見せるのはコミットしたものなので、コミットしてから流す");
     }
     let since = ask.base.as_deref().map_or(Since::Main, Since::From);
-    let m = review::gather(&dir, &head, since, ask.tier, crate::policy::user_file().as_deref())?;
-    let profiles = crate::profile::load()?;
-    let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
-    let mut who = reviewer(profile, m.tier, &m.allowed, ask.agent);
-    let mut env = crate::auth::step_env(who.agent, &dir.to_string_lossy())?;
-    who.resolve(&env)?;
+    let choose = |p: Option<&Profile>, m: &review::Material| reviewer(p, m.tier, &m.allowed, ask.agent);
+    let review::Ready { material: m, mut who, mut env } = review::ready(&dir, &head, since, ask.tier, choose)?;
     garenne_pty::create_private_dir(data)?;
     // 見せた相手が、さらに codex を呼んだり窓を出したりしても、ほかのエージェントと同じに扱う
     let now = |k: &str| env.get(k).map(String::as_str);
