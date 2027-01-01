@@ -30,6 +30,22 @@ public struct Stock: Equatable, Sendable {
     }
 }
 
+/// 使う速さの1つ(期間の平均・直近24時間)から出した見込み
+public struct Speed: Sendable {
+    /// 速さを計算できたか
+    let known: Bool
+    /// リセットの前に使い切るか(もう使い切っていれば、速さが分からなくても true)
+    let out: Bool
+    /// リセットを使うと、いつまで持つか。使い切らなくなるか、速さが分からなければ nil
+    let until: Date?
+
+    public init(known: Bool, out: Bool, until: Date?) {
+        self.known = known
+        self.out = out
+        self.until = until
+    }
+}
+
 public enum Times {
     static func text(_ d: Date, _ format: String, _ zone: TimeZone) -> String {
         let f = DateFormatter()
@@ -50,10 +66,11 @@ public enum Times {
         return "\(from)〜\(text(last, days.isDate(first, inSameDayAs: last) ? "H時ごろ" : long, zone))"
     }
 
-    /// 使い切りそうなときに、リセットを使った場合の見込み。`until` は、使い切ると分かっている速さごとの、いつまで持つか
-    /// (使い切らなくなるなら nil)。そういう速さが無ければ(計算できないときも)、何も言わない
-    public static func withStock(_ until: [Date?], _ zone: TimeZone = .current) -> String? {
-        if until.isEmpty { return nil }
-        return span(until, zone).map { "リセットを使うと、\($0)まで使える" } ?? "リセットを使えば、使い切らない"
+    /// 使い切りそうなときに、リセットを使った場合の見込み。使い切ると分かっている速さだけで言う。無ければ(速さを計算できないときも)、
+    /// 何も言わない
+    public static func withStock(_ speeds: [Speed], _ zone: TimeZone = .current) -> String? {
+        let over = speeds.filter { $0.known && $0.out }
+        if over.isEmpty { return nil }
+        return span(over.map(\.until), zone).map { "リセットを使うと、\($0)まで使える" } ?? "リセットを使えば、使い切らない"
     }
 }

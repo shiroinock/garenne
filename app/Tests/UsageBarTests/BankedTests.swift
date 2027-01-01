@@ -37,9 +37,16 @@ struct BankedTests {
         #expect(Times.span([after(1), nil], utc) == "12/30(水) 13時ごろ")
         #expect(Times.span([after(3), after(1)], utc) == "12/30(水) 13時ごろ〜15時ごろ")
         #expect(Times.span([after(1), after(24)], utc) == "12/30(水) 13時ごろ〜12/31(木) 12時ごろ")
-        #expect(Times.withStock([after(1), after(1)], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
-        #expect(Times.withStock([nil, nil], utc) == "リセットを使えば、使い切らない")
-        // 使い切る速さが分からなければ、使い切らないとも言わない
-        #expect(Times.withStock([], utc) == nil)
+        let over = { (until: Date?) in Speed(known: true, out: true, until: until) }
+        #expect(Times.withStock([over(after(1)), over(after(1))], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
+        #expect(Times.withStock([over(nil), over(nil)], utc) == "リセットを使えば、使い切らない")
+        // 使い切らない速さは、見込みに入れない
+        let fine = Speed(known: true, out: false, until: nil)
+        #expect(Times.withStock([over(after(1)), fine], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
+        #expect(Times.withStock([fine, fine], utc) == nil)
+        // もう使い切っていても、速さが分からなければ、使い切らないとは言わない
+        let unknown = Speed(known: false, out: true, until: nil)
+        #expect(Times.withStock([unknown, unknown], utc) == nil)
+        #expect(Times.withStock([unknown, over(after(1))], utc) == "リセットを使うと、12/30(水) 13時ごろまで使える")
     }
 }

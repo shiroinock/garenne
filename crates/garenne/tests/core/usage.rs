@@ -100,7 +100,7 @@ fn a_reset_about_to_expire_unused_is_told() {
     let mut s = Screen::subscribed(&l.core.dir);
     let told = || {
         let text = ok(&l.cli(&["inbox", "--peek", "--session", &desk]));
-        text.matches("使わないままだと期限が切れる").count()
+        text.matches("に期限が切れる").count()
     };
     // まだ先のものは知らせない
     answer(serde_json::json!([credit("a", now + 30 * 86400)]));
@@ -122,6 +122,16 @@ fn a_reset_about_to_expire_unused_is_told() {
         assert!(Instant::now() < until, "増えた分を知らせない");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // 同じ期限のものや、先に期限の来るものが増えても、増えた分だけを知らせる
+    let more = [credit("b", now + 86400), credit("c", now + 90000), credit("d", now + 90000), credit("e", now + 80000)];
+    answer(serde_json::json!(more));
+    let until = Instant::now() + Duration::from_secs(20);
+    while told() < 4 {
+        assert!(Instant::now() < until, "同じ期限の分か、先の分を知らせない: {}", told());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(told(), 4);
     let asked = std::fs::read_to_string(l.core.dir.join("codex.asked")).unwrap();
     assert!(
         asked.contains("account/rateLimits/read") && !asked.contains("consume") && !asked.contains("redeem"),

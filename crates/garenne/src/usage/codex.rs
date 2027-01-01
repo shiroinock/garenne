@@ -38,7 +38,10 @@ const MAX_CREDITS: usize = 50;
 /// 一覧は、使える数より短いことがある)
 pub(super) fn banked(r: &Value) -> Option<Banked> {
     let b = &r["rateLimitResetCredits"];
-    let credits: Vec<Value> = b["credits"].as_array().into_iter().flatten().take(MAX_CREDITS).cloned().collect();
+    // 多すぎれば、使えないものから落とす
+    let mut credits: Vec<Value> = b["credits"].as_array().cloned().unwrap_or_default();
+    credits.sort_by_key(|c| c["status"] != "available");
+    credits.truncate(MAX_CREDITS);
     let count = u32::try_from(b["availableCount"].as_u64()?).unwrap_or(u32::MAX);
     Some(Banked { count, credits })
 }

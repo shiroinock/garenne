@@ -390,6 +390,14 @@ mod tests {
     }
 
     #[test]
+    fn used_resets_do_not_push_out_the_usable_ones() {
+        let mut all = vec![json!({ "status": "redeemed" }); 60];
+        all.push(json!({ "status": "available", "expiresAt": 1_799_000_000 }));
+        let b = codex::banked(&json!({ "rateLimitResetCredits": { "availableCount": 1, "credits": all } })).unwrap();
+        assert_eq!((b.credits.len(), b.view(Agent::Codex).expires_ms), (50, vec![1_799_000_000_000]));
+    }
+
+    #[test]
     fn zero_banked_resets_is_recorded_as_zero() {
         let none = json!({ "rateLimitResetCredits": { "availableCount": 0, "credits": [] } });
         let l = line_with(1, &none);

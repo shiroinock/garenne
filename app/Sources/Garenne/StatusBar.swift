@@ -295,8 +295,10 @@ extension UsagePace {
 
     /// ためてあるリセットを使った場合の見込み。使い切る速さのうち、1つでも足りなくなるなら、その時刻を書く
     var withStock: String? {
-        let speeds = [(outMeanMs, bankedMeanMs), (outRecentMs, bankedRecentMs)]
-        return Times.withStock(speeds.filter { $0.0 != nil }.map { date($0.1) })
+        Times.withStock([
+            Speed(known: endMean != nil, out: outMeanMs != nil, until: date(bankedMeanMs)),
+            Speed(known: endRecent != nil, out: outRecentMs != nil, until: date(bankedRecentMs)),
+        ])
     }
 
     /// 使い切りそうな時刻

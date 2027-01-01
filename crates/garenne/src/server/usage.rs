@@ -51,7 +51,7 @@ pub(super) async fn looks(
 
 pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
     let c = core.clone();
-    let done = tokio::task::spawn_blocking(move || -> Result<()> {
+    let done = tokio::task::spawn_blocking(move || -> Result<bool> {
         let env = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
         let mut env = crate::session::clean_env(&env.collect());
         env.insert("PWD".into(), c.data_dir.to_string_lossy().into_owned());
@@ -63,7 +63,7 @@ pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
         // 聞いているあいだに時計が大きく進んだら(Mac が寝て起きた、など)、いつの数字か分からないので捨てる。聞き始めた時刻のものとして
         // 入れると、進んだあとに聞いた新しい数字を古いものに戻し、記録にも、前の時刻に先の数字を残してしまう
         if now().saturating_sub(at) > crate::spare::FRESH {
-            return Ok(());
+            return Ok(false);
         }
         let res = match line {
             Some(line) if usage.take(line.clone()) => {
@@ -83,41 +83,50 @@ pub(super) async fn ask_usage(core: &Arc<Core>, agent: Agent) {
         *c.paces.lock().unwrap_or_else(|e| e.into_inner()) = paces;
         drop(usage);
         c.touch();
-        res.and(read)
+        res.and(read).map(|()| true)
     });
-    if let Err(e) = done.await.map_err(Into::into).flatten() {
+    // 捨てたときは、前の数字で知らせない(そのあいだに使ったかもしれない)。書けなかっただけなら、数字は新しい
+    let fresh = done.await.map_err(Into::into).flatten().unwrap_or_else(|e| {
         eprintln!("garenne: {} の使用量を残せない: {e:#}", agent.name());
+        true
+    });
+    if fresh {
+        tell_expiring(core, agent).await;
     }
-    tell_expiring(core, agent).await;
 }
 
-/// 期限が近いのに使っていないリセットを、メインエージェントに1度だけ知らせる(使うのは人なので、メインエージェントが人に伝える)
+/// 期限が近いのに使っていないリセットを、1回分につき1度だけ、メインエージェントに知らせる(使うのは人なので、メインエージェントが
+/// 人に伝える)
 async fn tell_expiring(core: &Arc<Core>, agent: Agent) {
     let all = core.usage.lock().unwrap_or_else(|e| e.into_inner()).all();
     let Some(banked) = all.into_iter().find(|u| u.agent == agent && u.why.is_none()).and_then(|u| u.banked) else {
         return;
     };
     let soon: Vec<u64> = banked.expiring(now()).collect();
-    let Some(&at) = soon.first() else { return };
+    if soon.is_empty() {
+        return;
+    }
     // 伝える相手がいなければ、いるようになってから
     let Ok(desk) = holder_of(core, crate::session::Role::Desk).await else { return };
     let (name, place) = (agent.name(), crate::usage::use_at(agent).unwrap_or("公式のアプリ"));
-    let minutes = at.saturating_sub(now()) / 60_000;
-    let left = if minutes < 60 { format!("{minutes} 分") } else { format!("{} 時間", minutes / 60) };
-    let body = format!(
-        "{name} の利用枠を 0% に戻せるリセットが {} 回分あり、そのうち {} 回分は、使わないままだと期限が切れる(早いものは、あと約 {left})。\
-         使うかは人が決める。使う操作は、{place}で人がする。garenne からは使わない。",
-        banked.count,
-        soon.len()
-    );
-    // 聞くたびには知らせない。期限の近いものが増えたら(いちばん遅い期限が変わる)、また知らせる
-    let once = Some(format!("reset-expiring:{}:{}", agent.name(), soon.last().unwrap_or(&at)));
-    let kind = crate::proto::Kind::Report;
-    let op = Op::Notify { to: desk, kind, body, answer: None, ticket: None, about: None, once };
-    let from = Some(crate::TASK_SENDER.into());
-    let req = Request { v: proto::VERSION, from, data: None, from_dir: None, via: Default::default(), op };
-    let c = core.clone();
-    if let Err(e) = tokio::task::spawn_blocking(move || answer(&c, req)).await.map_err(Into::into).flatten() {
-        eprintln!("garenne: リセットの期限を、メインエージェントに知らせられない: {e:#}");
+    for (i, &at) in soon.iter().enumerate() {
+        // あとで読んでも分かるように、残りの長さでなく、時刻で書く
+        let body = format!(
+            "{name} の利用枠を 0% に戻せるリセットが {} 回分あり、そのうち 1 回分は、使わないままだと {} に期限が切れる。\
+             使うかは人が決める。使う操作は、{place}で人がする。garenne からは使わない。",
+            banked.count,
+            crate::routine::clock(at)
+        );
+        // 同じ期限のものが増えたのも分かるように、同じ期限の中で何番目かも入れる
+        let nth = soon[..i].iter().filter(|x| **x == at).count();
+        let once = Some(format!("reset-expiring:{name}:{at}:{nth}"));
+        let kind = crate::proto::Kind::Report;
+        let op = Op::Notify { to: desk.clone(), kind, body, answer: None, ticket: None, about: None, once };
+        let from = Some(crate::TASK_SENDER.into());
+        let req = Request { v: proto::VERSION, from, data: None, from_dir: None, via: Default::default(), op };
+        let c = core.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || answer(&c, req)).await.map_err(Into::into).flatten() {
+            eprintln!("garenne: リセットの期限を、メインエージェントに知らせられない: {e:#}");
+        }
     }
 }
