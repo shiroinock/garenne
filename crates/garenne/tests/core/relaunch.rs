@@ -714,3 +714,15 @@ fn a_pane_whose_socket_is_gone_still_blocks_a_resume_in_the_same_folder() {
     std::fs::remove_file(&pane.1).unwrap();
     refused(resume(&l, &id), &other);
 }
+
+/// 読むだけの道具で始めたものには、実行できないコマンドを勧めない
+#[test]
+fn a_resumed_read_only_session_is_not_told_to_run_commands() {
+    let l = Launcher::new();
+    let id = idle(&l, "review");
+    ready(&l, &id);
+    stop(&l, &id);
+    ok(&resume(&l, &id));
+    let got = ok(&cli(&l, None, &["inbox", "--peek", "--session", &id, "--json"]));
+    assert!(got.contains("続きから始めた") && !got.contains("git status") && !got.contains("garenne inbox"), "{got}");
+}

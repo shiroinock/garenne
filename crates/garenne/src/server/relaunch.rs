@@ -24,6 +24,11 @@ const RESUMED: &str = "このセッションは、いちど終わっていた(Ma
 - まず、作業フォルダの変更(git status)と、届いている通知(garenne inbox)を見る。
 - 途中の仕事があれば、そのまま続ける。無ければ、待つ。";
 
+/// 読むだけの道具で始めたもの(レビュー)への通知。コマンドを実行できないので、できることだけを書く
+const RESUMED_READ_ONLY: &str = "このセッションは、いちど終わっていた(Mac の再起動など)。同じ会話の続きから始めた。
+- 前に読んだファイルは、変わっていることがある。要るものは読み直す。
+- 途中の仕事があれば、そのまま続ける。無ければ、待つ。";
+
 /// 起動するときに要る、頼んだ人の環境とターミナルの大きさ
 pub(super) struct Place {
     pub env: BTreeMap<String, String>,
@@ -152,7 +157,8 @@ pub(super) async fn resume_session(
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
     // 伝えられなくても、始めたものは止めない
-    let untold = core_notify(core, id.clone(), crate::proto::Kind::Info, RESUMED.into())
+    let text = if begun.read_only { RESUMED_READ_ONLY } else { RESUMED };
+    let untold = core_notify(core, id.clone(), crate::proto::Kind::Info, text.into())
         .await
         .err()
         .map(|e| format!("終わっていたことを、本人に伝えられなかった。ペインで伝える: {e:#}"));
