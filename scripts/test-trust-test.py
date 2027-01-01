@@ -214,6 +214,36 @@ class Trust(unittest.TestCase):
         finally:
             trust.gh = old
 
+    def docs_only_runs_are_counted_once_and_do_not_hide_failures(self):
+        marker = "2026-12-30T18:11:24.5592330Z garenne-ci-scope: docs\n"
+        listed = {
+            2: [job(21, "success"), job(22, "success", "nix(aarch64-linux)"), job(23, "success", "nix(aarch64-darwin)")]
+        }
+        main = [ran(1, "success", FIRST)]
+        pr = [ran(2, "success")]
+        report = self.fetched(main, pr, listed, lambda _: marker)
+        self.assertEqual(report["numbers"]["docs_only_runs"]["value"], 1)
+        self.assertEqual(report["numbers"]["unread_logs"]["value"], 0)
+        self.assertEqual(report["failures"], {})
+        self.assertIsNone(report["numbers"]["compared_tests"]["value"])
+
+        self.assertTrue(trust.read_log(marker, "success").why)
+        self.assertTrue(trust.read_log("echo " + marker, "success", pr=True).why)
+        self.assertTrue(trust.read_log(marker, "failure", pr=True).why)
+        self.assertTrue(trust.read_log(marker + "running 2 tests", "success", pr=True).why)
+        log = trust.read_log(marker + ci_log(a="FAILED"), "success", pr=True)
+        self.assertFalse(log.docs_only)
+        self.assertTrue(log.why)
+        listed[3] = [job(31, "failure")]
+        listed[4] = [job(41, "success")]
+        logs = {"31": ci_log(a="FAILED"), "41": ""}
+        report = self.fetched(
+            main, pr + [ran(3, "failure"), ran(4, "success")], listed, lambda path: logs.get(path.split("/")[-2], marker)
+        )
+        self.assertEqual(report["numbers"]["docs_only_runs"]["value"], 1)
+        self.assertEqual(report["numbers"]["unread_logs"]["value"], 1)
+        self.assertEqual(report["failures"], {"pr": {"jobs": 2, "test": 1}})
+
     def fetch_takes_every_finished_job(self):
         """やり直す前の失敗・止めた回の中の失敗・アプリのジョブ・2ページ目を取り落とさない"""
         again = ran(5, None) | {"run_attempt": 2}

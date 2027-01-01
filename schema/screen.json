@@ -53,6 +53,17 @@
             "null"
           ]
         },
+        "banked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BankedResets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "ためてあるリセット(答えに無ければ無し。0 件なら `count` が 0)"
+        },
         "why": {
           "description": "最後に聞いたときに取れなかったわけ(取れたなら無し)",
           "type": [
@@ -172,6 +183,29 @@
         "id",
         "question",
         "choices"
+      ],
+      "type": "object"
+    },
+    "BankedResets": {
+      "description": "ためてあるリセットの、数と期限",
+      "properties": {
+        "count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "expires_ms": {
+          "description": "期限の分かっているものの、期限(早いものから)",
+          "items": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "count"
       ],
       "type": "object"
     },

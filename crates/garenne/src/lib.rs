@@ -107,7 +107,7 @@
 //! - `far` — 別の Mac に検査を依頼する
 //! - `far_serve` — 別の Mac から依頼された検査を実行する
 //! - `load` — この Mac の負荷を測り、仕事ごとに記録する
-//! - `usage` — Claude と Codex の利用量を公式 CLI に問い合わせる
+//! - `usage` — Claude と Codex の利用量を公式 CLI に問い合わせる。製品ごとの取得方法は usage.rs を見る
 //! - `pace` — 週の利用枠を使う速度と週末の使用率を見積もる
 //! - `spare` — 定期作業に回せる利用枠が余りそうか判断する
 //! - `split` — 利用枠の余りに応じて仕事を渡す候補を選ぶ
@@ -389,6 +389,7 @@ mod tests {
             ("question.rs", include_str!("question.rs")),
             ("screen.rs", include_str!("screen.rs")),
             ("skill_pack.rs", include_str!("skill_pack.rs")),
+            ("usage.rs", include_str!("usage.rs")),
             ("windows.rs", include_str!("windows.rs")),
         ] {
             let names: Vec<_> = source

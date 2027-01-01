@@ -202,13 +202,20 @@
               ];
             };
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
-            nativeCheckInputs = [ pkgs.git ];
+            nativeCheckInputs = [
+              pkgs.git
+              pkgs.unixtools.ps
+            ];
             cargoExtraArgs = "--locked -p garenne -p garenne-pty -p garenne-vt";
             # garenne-pty と garenne-vt の試験は、garenne-pty のほうで流す
             # 持ち手は、上で組み立てた配る物のほうを使う
             checkPhaseCargoCommand = ''
-              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne
+              # テストは、サーバーや子のプロセスの応答を待つ時間が長い。既定(CPU の数)だと、
+              # CPU の少ない CI の機械で遅いので、少なくとも8つ並べる
+              threads=$(( NIX_BUILD_CORES > 8 ? NIX_BUILD_CORES : 8 ))
+              GARENNE_PTY_BIN="$PWD/target/release/garenne-pty" cargo test --profile ci --locked -p garenne -- --test-threads="$threads"
             '';
+            postCheck = "sh ${./scripts/left-procs.sh}";
             postInstall = ''
               mkdir -p $out/share/garenne/mods
               cp -r mods/garenne-claude $out/share/garenne/mods/
@@ -237,6 +244,8 @@
             };
             # 端末の状態を覚える子(garenne-vt)も、隣に置く
             cargoExtraArgs = "--locked -p garenne-pty -p garenne-vt";
+            nativeCheckInputs = [ pkgs.unixtools.ps ];
+            postCheck = "sh ${./scripts/left-procs.sh}";
             meta = {
               description = "garenne の PTY の持ち手";
               mainProgram = "garenne-pty";

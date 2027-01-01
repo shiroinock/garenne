@@ -63,16 +63,24 @@ extension SelfTest {
             shot("2-ask")
             // 質問の説明の文を押して選び、⌘⇧C で引用する(このワークスペースにエージェントのペインが無いので、入れる先が無いと断る)
             if let w = window() {
-                func mouse(_ t: NSEvent.EventType) -> NSEvent? {
-                    NSEvent.mouseEvent(with: t, location: NSPoint(x: 417, y: w.frame.height - 296), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                let phrase = "一覧が短くなる"
+                func mouse(_ t: NSEvent.EventType, _ down: CGFloat) -> NSEvent? {
+                    NSEvent.mouseEvent(with: t, location: NSPoint(x: 417, y: w.frame.height - down), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                        windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
                 }
-                // 文は、押すと離すまで中で待つので、離すほうを先に列に入れておく
-                let up = mouse(.leftMouseUp), down = mouse(.leftMouseDown)
-                up.map { NSApp.postEvent($0, atStart: false) }
-                down.map(w.sendEvent)
-                await rest(0.3)
-                (w.firstResponder as? NSText)?.selectAll(nil)
+                func text() -> NSText? { (w.firstResponder as? NSText).flatMap { $0.string.contains(phrase) ? $0 : nil } }
+                // 文の高さは、上に並ぶもので変わる。SwiftUI の文は場所を読めないので、上から順に押して、その文がキーを受けた所で止める
+                var at: CGFloat = 110
+                while text() == nil, at < 400 {
+                    // 文は、押すと離すまで中で待つので、離すほうを先に列に入れておく
+                    let up = mouse(.leftMouseUp, at), down = mouse(.leftMouseDown, at)
+                    up.map { NSApp.postEvent($0, atStart: false) }
+                    down.map(w.sendEvent)
+                    await rest(0.1)
+                    at += 8
+                }
+                check("quote-place at=\(Int(at) - 8)", text() != nil)
+                text()?.selectAll(nil)
                 await rest(0.2)
                 let picked = Quote.shared.picked
                 // 字から作ると「コピー」(⌘C)に当たるので、本物のキーと同じに、キーの番号から作る
@@ -81,7 +89,7 @@ extension SelfTest {
                     if NSEvent(cgEvent: c).map({ NSApp.mainMenu?.performKeyEquivalent(with: $0) ?? false }) != true { log("SELFTEST BAD quote-menu") }
                 }
                 await rest(0.5)
-                check("quote-text picked=\(picked?.count ?? 0) error=\(model.error ?? "-")", picked?.contains("一覧が短くなる") == true && model.error?.contains("引用を入れるエージェント") == true)
+                check("quote-text picked=\(picked?.count ?? 0) error=\(model.error ?? "-")", picked?.contains(phrase) == true && model.error?.contains("引用を入れるエージェント") == true)
                 model.error = nil
             }
             if let f = field() { window()?.makeFirstResponder(f) } else { check("no-field", false) }

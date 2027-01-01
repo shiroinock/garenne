@@ -158,14 +158,25 @@ fn the_end_of_a_step_keeps_what_a_running_test_may_still_start() {
     let old = slot.join("target/debug/deps/liba-0000000000000001.rlib");
     free_line(&l, 0);
     let bin = slot.join("target/debug/deps/a-test");
-    let test =
-        Kid(std::process::Command::new("sh").args(["-c", "sleep 600; :", bin.to_str().unwrap()]).spawn().unwrap());
+    // シェルの中で sleep を起動すると、シェルだけが止まり、sleep が残る。macOS の nix は、残ったものが出力を閉じるまで
+    // ビルドを終えない(10 分待つ)ので、シェルだけで待つ
+    let test = Kid(std::process::Command::new("sh")
+        .args(["-c", "read _; :", bin.to_str().unwrap()])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap());
 
     ok(&l.cli(&["task", "flow", "start", "mini", "--task", &id]));
     let at = |n: u64| crate::flows::wait_flow(&l, &id, |f| f["at"] == "impl" && f["status"]["run"] == n);
     at(1);
     ok(&l.cli(&["task", "flow", "done", "1", "--task", &id]));
     at(3);
+    // 空きが足りなければ、段や列とは別に、裏でも片付ける。それが済んでも残っているかを見る(済む前に止めると、遅れて動いた片付けが、
+    // もう使われていないとみて消す)
+    let tight = l.core.data().join("tight.jsonl");
+    wait_until(&l, "段のあとの片付けが済まない", || {
+        std::fs::read_to_string(&tight).is_ok_and(|t| t.ends_with('\n'))
+    });
     let kept = old.exists();
     drop(test);
     assert!(kept, "動かしているあいだに、古い世代を消した");
@@ -217,7 +228,7 @@ fn a_low_disk_tells_the_desk_once_and_empties_nothing() {
     let log = l.core.data().join("tight.jsonl");
     let lines = || std::fs::read_to_string(&log).unwrap_or_default().lines().count();
     let inbox = || ok(&l.cli(&["inbox", "--peek", "--session", &desk]));
-    wait_until(&l, "知らせが来ない", || inbox().contains("ディスクの空きが足りない"));
+    wait_until(&l, "通知が来ない", || inbox().contains("ディスクの空きが足りない"));
     let seen = lines();
     wait_until(&l, "次の回が来ない", || lines() > seen + 1);
     let text = inbox();

@@ -52,7 +52,7 @@ pub fn summarize(notices: &[Notice]) -> Option<String> {
     }
     let parts: Vec<String> = groups.iter().map(|(f, k, c)| format!("{f} から {} {c} 件", k.name())).collect();
     Some(format!(
-        "[garenne の本体が作った要約。人の言葉ではない] 済んでいない知らせが {} 件ある({})。本文は `garenne inbox` で読む。",
+        "[garenne の本体が作った要約。人の言葉ではない] 済んでいない通知が {} 件ある({})。本文は `garenne inbox` で読む。",
         notices.len(),
         parts.join("、")
     ))
@@ -563,6 +563,8 @@ pub enum Op {
     // 足しただけなので、番号は上げない(前のバージョンのサーバーは、この頼みを読めずにエラーを返す)
     /// 動いているセッションを止め、同じ ID・同じ会話・同じロールで起動し直す。手が空いているときだけ。人だけが頼める
     RelaunchSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
+    /// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める。動いているものには何もしない。人とメインエージェントが頼める
+    ResumeSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
     // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {

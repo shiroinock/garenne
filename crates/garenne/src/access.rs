@@ -412,6 +412,14 @@ pub fn relaunch(from: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// 終わったセッションを、会話の続きから始めてよいか(動いているものは止めないので、メインエージェントからも頼める)
+pub fn resume(c: &Caller) -> Result<()> {
+    if !c.human() && c.role() != Some(Role::Desk) {
+        bail!("終わったセッションを続きから始められるのは、人とメインエージェントだけ");
+    }
+    Ok(())
+}
+
 /// シェルのペインで立てたエージェントを届け出てよいか(届け出るのは、エージェントの外にいるラッパー)
 pub fn adopt(from: Option<&str>) -> Result<()> {
     if from.is_some() {
@@ -423,7 +431,7 @@ pub fn adopt(from: Option<&str>) -> Result<()> {
 /// 種類 `kind` の知らせを送ってよいか(報告と質問は、送ったセッションが分からないと扱えない)
 pub fn notify(from: Option<&str>, kind: Kind) -> Result<()> {
     if kind.needs_session() && from.is_none() {
-        bail!("{kind:?} の知らせは、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
+        bail!("{kind:?} の通知は、セッションからしか送れない({} が無い)", crate::SESSION_ENV);
     }
     Ok(())
 }
@@ -431,7 +439,7 @@ pub fn notify(from: Option<&str>, kind: Kind) -> Result<()> {
 /// `session` 宛ての知らせを、済んだとせずに見てよいか(エージェントどうしで読み合わない)
 pub fn peek(from: Option<&str>, session: &str) -> Result<()> {
     if from.is_some_and(|f| f != session) {
-        bail!("ほかのセッション宛ての知らせは、セッションからは見られない");
+        bail!("ほかのセッション宛ての通知は、セッションからは見られない");
     }
     Ok(())
 }

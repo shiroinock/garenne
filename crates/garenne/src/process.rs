@@ -574,7 +574,8 @@ pub(crate) mod tests {
         /// `name` という名前で、引数 `arg` を付けて立てたように見えるもの
         pub fn named(name: &str, arg: &str) -> Kid {
             use std::os::unix::process::CommandExt;
-            Kid::new(std::process::Command::new("sh").arg0(name).args(["-c", "sleep 60; :", "x", arg]))
+            // シェルの中で sleep を起動すると、手を放したときに、シェルだけが止まって sleep が残る。標準入力を、シェルだけで待つ
+            Kid::new(std::process::Command::new("sh").arg0(name).args(["-c", "read _; :", "x", arg]))
         }
     }
 

@@ -360,13 +360,14 @@ mod tests {
 
     fn line(at_ms: u64, used: u32, resets: u64) -> Line {
         let windows = vec![UsageWindow { name: WEEKLY.into(), used, resets_ms: Some(resets) }];
-        Line { at_ms, agent: Agent::Codex, windows, why: None }
+        Line { at_ms, agent: Agent::Codex, windows, why: None, banked: None, unread: Vec::new() }
     }
 
     /// 最後の行を、いまの数字として見る
     fn at(now: u64, lines: &[Line]) -> Result<Pace, String> {
         let l = lines.last().unwrap();
-        let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+        let u =
+            AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None, banked: None };
         pace(Agent::Codex, Some(&u), lines, now)
     }
 
@@ -402,7 +403,13 @@ mod tests {
     fn a_window_put_back_midway_has_room_until_it_is_used() {
         let at = |lines: &[Line], now: u64| {
             let l = lines.last().unwrap();
-            let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+            let u = AgentUsage {
+                agent: l.agent,
+                windows: l.windows.clone(),
+                at_ms: Some(l.at_ms),
+                why: None,
+                banked: None,
+            };
             look(Agent::Codex, Some(&u), lines, now)
         };
         let fresh = |l: Result<Look, String>| match l {
@@ -449,7 +456,7 @@ mod tests {
             w("週(Fable)", 3, None),
             w("謎", 1, Some(END)),
         ];
-        let u = AgentUsage { agent: Agent::Codex, windows, at_ms: Some(now), why: None };
+        let u = AgentUsage { agent: Agent::Codex, windows, at_ms: Some(now), why: None, banked: None };
         let got = paces(&u, &lines, now);
         let starts: Vec<_> = got.iter().map(|p| p.start_ms).collect();
         assert_eq!(starts, [Some(START), Some(now - 4 * HOUR), None, None]);
@@ -469,7 +476,13 @@ mod tests {
     fn the_screen_sees_what_was_used_before_a_window_was_put_back() {
         let one = |lines: &[Line]| {
             let l = lines.last().unwrap();
-            let u = AgentUsage { agent: l.agent, windows: l.windows.clone(), at_ms: Some(l.at_ms), why: None };
+            let u = AgentUsage {
+                agent: l.agent,
+                windows: l.windows.clone(),
+                at_ms: Some(l.at_ms),
+                why: None,
+                banked: None,
+            };
             paces(&u, lines, l.at_ms).remove(0)
         };
         let ends = |p: &UsagePace| -> Vec<_> {

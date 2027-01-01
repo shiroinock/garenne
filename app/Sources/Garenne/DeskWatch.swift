@@ -21,8 +21,8 @@ enum DeskTrouble: Equatable {
 
     func help(_ now: Date) -> String {
         switch self {
-        case .missing, .ended: "\(text(now))ので、届いた知らせが読まれない"
-        case .unread(let n, let at): "メインエージェントが読んでいない知らせが \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた。話しかけると読む"
+        case .missing, .ended: "\(text(now))ので、届いた通知が読まれない"
+        case .unread(let n, let at): "メインエージェントが読んでいない通知が \(n) 件ある。いちばん古いものは \(Self.minutes(at, now)) 分前に届いた。話しかけると読む"
         }
     }
 

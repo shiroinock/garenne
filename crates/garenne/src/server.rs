@@ -16,7 +16,7 @@
 //!
 //! # セッションと PTY
 //! - `start` — 認証や作業場所を確認してセッションを起動する
-//! - `relaunch` — 同じ ID、会話、ロールでセッションを再起動する
+//! - `relaunch` — 稼働中のセッションを再起動する。終了後は `resume_session` で同じ ID と会話を再開する
 //! - `adopt` — シェルから起動したエージェントを登録、解除、再起動する
 //! - `sessions` — 稼働中のセッションを探し、依頼を振り分ける
 //! - `roles` — セッションのロールを付ける、外す、移す
@@ -820,6 +820,7 @@ async fn handle_op(
         | Op::Release
         | Op::Relaunch
         | Op::RelaunchSession { .. }
+        | Op::ResumeSession { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
         | Op::Model { .. }

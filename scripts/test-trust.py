@@ -80,6 +80,7 @@ class Log:
     """1つのログ。why があれば、読めなかった(通ったとは数えない)"""
 
     def __init__(self):
+        self.docs_only = False
         self.tests = {}  # 名前 → pass / fail / ignored
         self.seconds = {}  # 名前 → 秒(--report-time を付けて流したときだけ)
         self.suites = {}  # テストの組 → 秒
@@ -113,7 +114,7 @@ def unbuilt(text):
     return out
 
 
-def read_log(text, conclusion):
+def read_log(text, conclusion, *, pr=False):
     log = Log()
     target, suites = {}, {}  # どちらも、パッケージごと
     cut, wrong = {}, []  # 途中で終わった組(パッケージ → 組)と、どんなときも読めたことにしない食い違い
@@ -128,6 +129,8 @@ def read_log(text, conclusion):
 
     for raw in text.splitlines():
         line = ANSI.sub("", STAMP.sub("", raw)).rstrip()
+        if pr and conclusion == "success" and line == "garenne-ci-scope: docs":
+            log.docs_only = True
         m = PACKAGE.match(line)
         package = m.group(1) if m else ""
         line = line[m.end() :] if m else line
@@ -178,6 +181,10 @@ def read_log(text, conclusion):
     for package in list(suites):
         close(package)
 
+    # A marker must never hide actual results or an incomplete suite.
+    if log.docs_only and not (log.tests or cut or wrong or target):
+        return log
+    log.docs_only = False
     failed = "fail" in log.tests.values()
     unmade = unbuilt(text)
     if conclusion != "success":
@@ -216,10 +223,11 @@ def load_runs(folders):
                 log.why = run["why"]
             else:
                 try:
-                    log = read_log((folder / run["log"]).read_text(errors="replace"), run.get("conclusion"))
+                    text = (folder / run["log"]).read_text(errors="replace")
+                    log = read_log(text, run.get("conclusion"), pr=run.get("kind") == "pr")
                 except (OSError, KeyError, TypeError):
                     log.why, log.failed_as = "ログが無い", "other" if red else None
-                if not run.get("tree") and not log.why:
+                if not run.get("tree") and not log.why and not log.docs_only:
                     log.why = "どの中身をテストしたか分からない"
             out.append((run, log))
     return out
@@ -334,6 +342,8 @@ def rate(part, whole):
 def measure(runs, mutants, escapes):
     """全部の数と、その内訳"""
     files, missed, mutants_why = mutants
+    docs = {r["id"].split("/")[0] for r, log in runs if log.docs_only}
+    runs = [(r, log) for r, log in runs if not log.docs_only]
     flaky, changed, compared, never = flakes(runs)
     unread = [{"id": r.get("id"), "why": log.why} for r, log in runs if log.why]
     why = "渡されていない" if not runs else f"読めないログが {len(unread)} 件ある" if unread else None
@@ -379,7 +389,8 @@ def measure(runs, mutants, escapes):
         "flaky_rate": number(rate(len(flaky), len(compared)), "割合", alone, rate(len(flaky), len(compared))),
         "compared_tests": number(len(compared), "件", why, len(compared)),
         "failed_after_change": number(len(changed), "件", why, len(changed)),
-        "unread_logs": number(len(unread), "件", None if runs else why),
+        "unread_logs": number(len(unread), "件", None if runs or docs else why),
+        "docs_only_runs": number(len(docs), "回", None if runs or docs else why),
         "never_ran": number(len(never), "件", why, len(never)),
         "main_failed_rate": number(rate(len(ci_failed), len(ci_ids)), "割合", None if ci else ci_why),
         "main_red_rate": number(rate(len(ci_red), len(ci_ids)), "割合", ci_why, rate(len(ci_red), len(ci_ids))),
@@ -461,6 +472,7 @@ TITLES = {
     "compared_tests": "同じ中身で2回以上流し、比べられたテスト",
     "failed_after_change": "落ちたが、同じ中身で通ったことは無いテスト(揺れとは言えない)",
     "unread_logs": "読めないログ",
+    "docs_only_runs": "説明書だけでテストを省いた PR の CI",
     "never_ran": "いつも飛ばされ、1度も流れていないテスト",
     "main_failed_rate": "main の CI が落ちた割合(わけを問わない。アプリのジョブも)",
     "main_red_rate": "main の CI が、Rust のテストで落ちた割合",

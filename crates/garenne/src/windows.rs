@@ -531,7 +531,7 @@ fn sim_gate(tool: &str, args: &[std::ffi::OsString], data: &Path) -> ! {
 }
 
 const SIM_REFUSED: &str = "garenne: シミュレーターを、ここから立てない(立ち上げるときに 100 を超えるプロセスが一度に動いて人の Mac が重くなり、\
-    中のものが落ちると、人の画面に知らせの窓が出る)。\n\
+    中のものが落ちると、人の画面にダイアログが出る)。\n\
     まず、シミュレーターの要らない試験か、人の端末で確かめられないかを考える。どうしても要るなら、先に人に聞く。`xcodebuild test` は、\
     人がよいと言ったら `garenne queue run -- xcodebuild …` で流す。garenne のリポジトリでは `scripts/ios.sh sim with` を使う。";
 

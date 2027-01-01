@@ -35,7 +35,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         let mine = session::codex_home(std::env::var("CODEX_HOME").ok(), std::env::var("HOME").ok())
             .map(|h| std::path::absolute(&h).map(|p| p.to_string_lossy().into_owned()).unwrap_or(h));
         if codex_home != mine {
-            bail!("CODEX_HOME が本体({mine:?})と違う({codex_home:?})。声かけが届かないので、garenne につながない");
+            bail!("CODEX_HOME が本体({mine:?})と違う({codex_home:?})。リマインドが届かないので、garenne につながない");
         }
     }
     // resume なら、その会話を最後に持っていた、止まったセッションの ID と、終わって外れた役を引き継ぐ
@@ -127,30 +127,17 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
     };
     let rec = SessionRec {
-        id: id.clone(),
-        agent,
-        pty: pty.clone(),
-        pty_sock,
-        cwd,
-        started_ms: crate::store::now_ms(),
-        stopped: false,
         pane: true,
         status_token: Some(token.clone()),
         wrapper_pid,
         wrapper_start: wrapper_pid.and_then(process_start),
         role: carried_role,
-        // 人がその画面で立てて見ているので、始まったかは問わない
-        stage: None,
         // 新しい ID を付けたときも、どの会話の続きかは覚えておく(会話の ID が届くのは、あとになることがある)
         talks: resume.iter().cloned().collect(),
         conversation: resume.filter(|_| resumed),
-        last_role: None,
         relaunchable: relaunch,
-        read_only: false,
-        skills: None,
-        pick: None,
-        model: None,
-        environment: None,
+        // 人がその画面で立てて見ているので、始まったか(`stage`)は問わない
+        ..SessionRec::new(id.clone(), agent, pty.clone(), pty_sock, cwd)
     };
     // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
     // 止まったものにする(持ち手の印は、もう無いと確かめてある)
@@ -341,10 +328,12 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
 
 /// シェルのペインのエージェントのラッパーが、まだいるか。PID が無い記録(前の版)は、いるとみなす
 pub(super) fn wrapper_alive(r: &crate::session::SessionRec) -> bool {
-    r.wrapper_pid.is_none_or(|p| {
-        let ok = unsafe { libc::kill(p as libc::pid_t, 0) } == 0;
-        ok || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-    })
+    // Mac の再起動のあとなどに、別のプロセスが同じ PID を使っていることがある
+    if r.wrapper_pid.zip(r.wrapper_start).is_some_and(|(pid, was)| process_start(pid).is_some_and(|now| now != was)) {
+        return false;
+    }
+    // ラッパーは、サーバーと同じユーザーで動く。シグナルを送る権限が無いものは、ほかのユーザーのプロセス
+    r.wrapper_pid.is_none_or(|p| unsafe { libc::kill(p as libc::pid_t, 0) } == 0)
 }
 
 /// 会話の ID に使えるか(Claude Code のセッションの ID、Codex のスレッドの ID)
@@ -364,4 +353,26 @@ pub(super) async fn hand(
         eprintln!("garenne: {t}");
     }
     h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Agent, SessionRec};
+
+    /// Mac の再起動のあとなどに、別のプロセスが同じ PID を使っていても、ラッパーが生きているとはみなさない
+    #[test]
+    fn another_process_with_the_same_pid_is_not_the_wrapper() {
+        let pid = std::process::id();
+        let start = process_start(pid).unwrap();
+        let rec = |start| SessionRec {
+            wrapper_pid: Some(pid),
+            wrapper_start: start,
+            ..SessionRec::new("a".into(), Agent::Claude, "p".into(), "/s".into(), "/".into())
+        };
+        assert!(wrapper_alive(&rec(Some(start))) && wrapper_alive(&rec(None)));
+        assert!(!wrapper_alive(&rec(Some(start + 1))));
+        // ほかのユーザーのプロセスは、立った時刻が読めないことがある(macOS)
+        assert!(!wrapper_alive(&SessionRec { wrapper_pid: Some(1), ..rec(Some(1)) }));
+    }
 }

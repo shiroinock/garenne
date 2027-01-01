@@ -182,7 +182,7 @@
           "type": "string"
         },
         "kind": {
-          "description": "info は返事の要らない知らせ、report は完了・マージできる報告、question は任せる範囲の相談",
+          "description": "info は返事の要らない通知、report は完了・マージできる報告、question は任せる範囲の相談",
           "enum": [
             "info",
             "report",
@@ -208,7 +208,7 @@
     "name": "notify_desk"
   },
   {
-    "description": "自分の未読の知らせを読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
+    "description": "自分の未読の通知を読む。返答末尾の next で続きを読み、ack で読んだ分を済みにする。",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,

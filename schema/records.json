@@ -4886,7 +4886,8 @@
         "started の model",
         "started の pick の sent",
         "started の pick の ran",
-        "started の pick の why の start"
+        "started の pick の why の start",
+        "started の skills"
       ],
       "line": 1,
       "name": "sessions.jsonl",
@@ -5489,7 +5490,7 @@
       "rewritten": false
     },
     {
-      "label": "知らせ",
+      "label": "通知",
       "light": [],
       "line": 1,
       "name": "inbox.jsonl",
@@ -7282,7 +7283,10 @@
     },
     {
       "label": "使用量",
-      "light": [],
+      "light": [
+        "banked",
+        "unread"
+      ],
       "line": 0,
       "name": "usage.jsonl",
       "on_unknown": "skip",
@@ -7294,6 +7298,23 @@
               "codex"
             ],
             "type": "string"
+          },
+          "Banked": {
+            "properties": {
+              "count": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "credits": {
+                "items": true,
+                "type": "array"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
           },
           "UsageWindow": {
             "properties": {
@@ -7329,6 +7350,22 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "banked": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Banked"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unread": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "why": {
             "type": [

@@ -116,6 +116,7 @@ pub(crate) fn read_as_written<T: JsonSchema>() -> Form {
 /// 番号が重なる・済んだことをもう一度する・止めたことや取り消したことが動く、など、新しい版に戻っても元どおりにならないので。
 /// 種類を足したときは、見えないだけで済むとわかっているものだけを、ここにも足す。答え(`answered` の `then`)の中に入る種類は、
 /// 読めないと答えごと消えるので、軽くない。軽くない種類に、使われなくても困らない欄を足したときは、`種類 の 欄` と書く
+/// (種類の無い記録なら、欄の名前だけ)
 const LIGHT: &[(&str, &[&str])] = &[
     // 短い呼び名(無ければ、付け直す)
     ("tickets.jsonl", &["named"]),
@@ -142,6 +143,8 @@ const LIGHT: &[(&str, &[&str])] = &[
             "started の pick の sent",
             "started の pick の ran",
             "started の pick の why の start",
+            // 渡した skill のバージョン。前のバージョンの skill で動いているセッションの一覧に出すためだけに使う
+            "started の skills",
         ],
     ),
     // 段を進めたものの、実際のモデルと、選んだわけ。見せるためと、集計だけに使う
@@ -159,6 +162,8 @@ const LIGHT: &[(&str, &[&str])] = &[
             "flow の flow の ended の verify の pick の why の start",
         ],
     ),
+    // ためてあるリセットと、読めなかった行。前の版では見えないだけで、次に聞いたときに、また書く
+    ("usage.jsonl", &["banked", "unread"]),
     // 索引。もとはタスクの記録で、本体が立ち上がるときに足し直す
     ("decisions.jsonl", &["*"]),
     // 同じことを重ねて書かないためと、集計だけに使う
@@ -192,7 +197,7 @@ pub fn shapes() -> Shapes {
         one("tickets.jsonl", "チケット", Skip, crate::ticket::shape()),
         one("questions.jsonl", "質問", Skip, crate::question::shape()),
         one("sessions.jsonl", "セッション", Skip, crate::session::shape()),
-        one("inbox.jsonl", "知らせ", Skip, crate::store::shape()),
+        one("inbox.jsonl", "通知", Skip, crate::store::shape()),
         one("queue.jsonl", "重い処理の列", Skip, crate::queue::shape()),
         one("routines.jsonl", "定期の作業", Skip, crate::routine::shape()),
         one("waits.jsonl", "タスクリードの待ち", Skip, crate::waits::shape()),
@@ -1118,6 +1123,15 @@ mod tests {
         };
         assert_eq!(old("events.jsonl", &field("pr_planned", "on")).verdict, Verdict::Loses);
         assert_eq!(old("tickets.jsonl", &field("named", "short")).verdict, Verdict::Hides);
+        // 渡した skill のバージョンは、起動し直しの一覧に使うだけ。どこで動いているか(作業環境)は、軽くない
+        let session = |f: &'static str| {
+            move |r: &mut Shape| {
+                let rec = r.reads.pointer_mut("/$defs/SessionRec/properties").unwrap();
+                rec.as_object_mut().unwrap().remove(f).unwrap();
+            }
+        };
+        assert_eq!(old("sessions.jsonl", &session("skills")).verdict, Verdict::Hides);
+        assert_eq!(old("sessions.jsonl", &session("environment")).verdict, Verdict::Loses);
         let mut noted = new.clone();
         noted.records.iter_mut().find(|r| r.name == "events.jsonl").unwrap().light.push("pr_planned の on".into());
         let mut before = new.clone();
@@ -1139,12 +1153,20 @@ mod tests {
         // 書いてある種類が、いまもあるか
         for r in new.records.iter().filter(|r| r.light != ["*"]) {
             for l in &r.light {
-                let kinds = r.reads["oneOf"].as_array().into_iter().flatten();
                 let kind = l.split(" の ").next().unwrap();
-                assert!(kinds.into_iter().any(|k| k["properties"]["t"]["const"] == kind), "{} の {l}", r.name);
+                // 種類の無い記録なら、欄の名前
+                let there = match r.reads["oneOf"].as_array() {
+                    Some(kinds) => kinds.iter().any(|k| k["properties"]["t"]["const"] == kind),
+                    None => !r.reads["properties"][kind].is_null(),
+                };
+                assert!(there, "{} の {l}", r.name);
             }
         }
         assert_eq!(old("tickets.jsonl", &without("named")).verdict, Verdict::Hides);
+        for (name, want) in [("banked", Verdict::Hides), ("why", Verdict::Loses)] {
+            let a = old("usage.jsonl", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove(name)));
+            assert_eq!(a.verdict, want, "{name}: {a:?}");
+        }
         // 丸ごと書き直すものは、知らない欄を消す
         let a = old("push.json", &|r| drop(r.reads["properties"].as_object_mut().unwrap().remove("open")));
         assert_eq!(a.verdict, Verdict::Loses, "{a:?}");

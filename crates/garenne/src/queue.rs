@@ -638,7 +638,7 @@ impl Queue {
     pub fn start_ready(&mut self, limits: Limits, sites: &[Site], room: impl FnOnce() -> bool) -> Vec<Job> {
         let room = std::cell::LazyCell::new(room);
         let mut started = Vec::new();
-        while let Some((i, aside, sent)) = self.next_ready(limits, sites, || *room) {
+        while let Some((i, aside, sent)) = self.next_ready(limits, sites, || *room, now_ms()) {
             let (mut job, tx) = self.waiting.remove(i);
             // もう待っていない
             if tx.is_closed() {
@@ -664,7 +664,7 @@ impl Queue {
         // 始まったことにしながら、次を見る。見終えたら、元に戻す
         let (now, before) = (now_ms(), self.running.len());
         let mut taken = Vec::new();
-        while let Some((i, aside, sent)) = self.next_ready(limits, sites, &room) {
+        while let Some((i, aside, sent)) = self.next_ready(limits, sites, &room, now_ms()) {
             let got = self.waiting.remove(i);
             self.running.push(Job { started_ms: Some(now), aside, sent, ..got.0.clone() });
             taken.push((i, got));
@@ -705,8 +705,8 @@ impl Queue {
         limits: Limits,
         sites: &[Site],
         room: impl Fn() -> bool,
+        now: u64,
     ) -> Option<(usize, bool, Option<places::Ran>)> {
-        let now = now_ms();
         let count = |f: &dyn Fn(&Job) -> bool| self.running.iter().filter(|j| f(j)).count();
         let heavy = count(&|j| j.takes_heavy(now)) < limits.heavy;
         let lights = count(&|j| j.is_here() && j.weight == Weight::Light);
