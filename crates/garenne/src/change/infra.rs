@@ -2,12 +2,32 @@
 use super::domain::{Fact, Kind, ResultOf};
 use crate::flow::{Consent, Flow, FlowStatus, RunResult};
 use crate::review::Severity;
-use crate::store::read_only;
 use crate::task::{self, PlannedPr, TaskRec};
 use crate::ticket::{Ticket, Tickets};
 use crate::workflow::{self, Builtin, Script, StepKind};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
+
+/// 既存の store::read_only は追記権限も要る。読み取り専用の記録でも、
+/// 本体と同様にリンクをたどらず、自分の普通のファイルだけを読む。
+fn read_only(path: &Path) -> Result<Option<Vec<u8>>> {
+    let opened = std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path);
+    let mut file = match opened {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        other => other.with_context(|| format!("記録を開けない: {}", path.display()))?,
+    };
+    let meta = file.metadata()?;
+    anyhow::ensure!(
+        meta.is_file() && meta.uid() == unsafe { libc::getuid() },
+        "記録が自分の普通のファイルでない: {}",
+        path.display()
+    );
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok(Some(buf))
+}
 
 pub(super) struct Records {
     tickets: Tickets,
