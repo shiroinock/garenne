@@ -1,9 +1,6 @@
 import Charts
 import SwiftUI
 import UsageBar
-#if DEBUG
-import Vision
-#endif
 
 // 窓のいちばん下の、1行のステータスバー。見ておくだけのもの(Claude と Codex の使用量・重い処理の列)と、
 // 窓口が知らせを受け取れていないときの印を置く。押して応えるもの(人を待っている・チケット)は、ツールバーに置く。
@@ -37,24 +34,13 @@ struct StatusBar: View {
 }
 
 extension UsageWindow {
-    /// もう戻ったはずの枠の数字は、当てにならない
-    func isOver(_ now: Date) -> Bool { resetsMs.map { Double($0) / 1000 <= now.timeIntervalSince1970 } ?? false }
+    var slot: Slot { Slot(name: name, used: Int(used), resetsMs: resetsMs) }
+
+    func isOver(_ now: Date) -> Bool { slot.isOver(now) }
 
     var tint: Color { used >= 90 ? .red : used >= 75 ? .orange : .accentColor }
 
-    /// 「1/1(金) 23:00」。今日のものは時刻だけ
-    func resets(_ now: Date) -> String? {
-        guard let resetsMs else { return nil }
-        let d = Date(timeIntervalSince1970: Double(resetsMs) / 1000)
-        return Self.label(d, now)
-    }
-
-    static func label(_ d: Date, _ now: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ja_JP")
-        f.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "H:mm" : "M/d(E) H:mm"
-        return f.string(from: d)
-    }
+    static func label(_ d: Date, _ now: Date) -> String { UsageBar.label(d, now) }
 }
 
 extension AgentUsage {
@@ -63,8 +49,7 @@ extension AgentUsage {
     /// バーに並べる利用枠。リセットされたはずのものは除く
     func live(_ now: Date) -> [UsageWindow] { windows.filter { !$0.isOver(now) } }
 
-    /// 名前と使用率だけにしたもの(並べ方は UsageBar が決める)
-    func slots(_ now: Date) -> [Slot] { live(now).map { Slot(name: $0.name, used: Int($0.used)) } }
+    func slots(_ now: Date) -> [Slot] { live(now).map(\.slot) }
 
     /// リセットの前に、この利用枠を使い切りそうか(もう使い切ったものも)。見込みがあるのは、週の利用枠だけ
     func over(_ w: UsageWindow, _ paces: [UsagePace], _ now: Date) -> Bool { pace(w, paces, now)?.over == true }
@@ -75,11 +60,6 @@ extension AgentUsage {
             "\(name) \(w.used)%" + (over(w, paces, now) ? w.used >= 100 ? "、使い切った" : "、使いすぎ気味" : "")
         }
         return all.isEmpty ? "不明" : all.joined(separator: "、") + (old(now).map { "、\($0)の数字" } ?? "")
-    }
-
-    /// いつ取った数字か(ポップオーバーに出す)
-    func fetched(_ now: Date) -> String? {
-        atMs.map { "\(UsageWindow.label(Date(timeIntervalSince1970: Double($0) / 1000), now)) に取った数字" }
     }
 
     /// 数字を取ってから長くたっているか、いま取れないなら、「40分前」(聞く間は5分)
@@ -159,26 +139,27 @@ private struct UsageMeter: View {
     private var warning: some View { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
 
     private var row: some View {
-        let live = usage.live(now), names = UsageBar.names(usage.slots(now)), over = live.map { usage.over($0, paces, now) }
+        let text = UsageBar.bar(agent: usage.name, slots: usage.windows.map(\.slot), now: now)
+        let live = usage.live(now), over = live.map { usage.over($0, paces, now) }
         return HStack(spacing: narrow ? 6 : 12) {
-            Text(usage.name).fontWeight(.medium)
+            Text(text.agent).fontWeight(.medium)
             ForEach(UsageBar.cells(kept: kept, over: over, warnings: !cut), id: \.self) { cell in
                 HStack(spacing: 4) {
                     switch cell {
                     case .full(let i):
-                        Text(names[i]).foregroundStyle(.secondary)
+                        Text(text.slots[i].name).foregroundStyle(.secondary)
                         if !narrow { SlimGauge(window: live[i]) }
                         // 名前を切っても、使用率は残す
-                        Text("\(live[i].used)%").monospacedDigit().fixedSize()
+                        Text(text.slots[i].percent).monospacedDigit().fixedSize()
                             .foregroundStyle(live[i].used >= 75 ? AnyShapeStyle(live[i].tint) : AnyShapeStyle(.primary))
                         if over[i] { warning }
                     case .warning(let i):
-                        Text(names[i]).foregroundStyle(.secondary)
+                        Text(text.slots[i].name).foregroundStyle(.secondary)
                         warning
                     }
                 }
             }
-            if live.isEmpty { Text("不明").foregroundStyle(.secondary) }
+            if let unknown = text.unknown { Text(unknown).foregroundStyle(.secondary) }
         }
         .lineLimit(1).fixedSize(horizontal: !cut, vertical: true)
         // 古い数字か、いま取れないときは、全体を薄くする(理由はポップオーバー)
@@ -228,31 +209,33 @@ private struct UsageDetail: View {
     let now: Date
 
     var body: some View {
+        let text = UsageBar.detail(agent: usage.name, atMs: usage.atMs, why: usage.why, now: now)
         VStack(alignment: .leading, spacing: 12) {
-            Text("\(usage.name) の使用量").font(.headline)
+            Text(text.heading).font(.headline)
             ForEach(usage.windows, id: \.name) { w in
+                let row = text.slot(w.slot)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(w.name)
+                        Text(row.name)
                         Spacer()
-                        Text(w.isOver(now) ? "不明" : "\(w.used)% 使った").monospacedDigit()
+                        Text(row.used).monospacedDigit()
                     }
                     if !w.isOver(now) { UsageGauge(window: w, past: usage.pace(w, paces, now)?.past(w, now)) }
-                    if let at = w.resets(now) {
-                        Text(w.isOver(now) ? "\(at) にリセットされたはず。次に取れるまで分からない" : "\(at) にリセット")
+                    if let reset = row.reset {
+                        Text(reset)
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     if let p = usage.pace(w, paces, now), w.name == UsagePace.week {
                         PaceDetail(window: w, pace: p, now: now)
                     } else if w.name == UsagePace.week, !w.isOver(now), usage.stale(now) {
-                        PaceUnknown(why: "使用量の数字が古いため")
+                        PaceUnknown(why: text.staleReason)
                     }
                 }
             }
-            if let why = usage.why {
-                Label("いまは取れない:\(why)", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+            if let reason = text.reason {
+                Label(reason, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
             }
-            if let at = usage.fetched(now) { Text(at).font(.callout).foregroundStyle(.secondary) }
+            if let at = text.fetched { Text(at).font(.callout).foregroundStyle(.secondary) }
         }
         .padding(16).frame(width: 380, alignment: .leading)
     }
@@ -504,28 +487,15 @@ extension SelfTest {
         }
         step(5.2) { SelfTest.front(main()) }
         step(5.4) {
-            // 並べる順と名前は、UsageBarTests で確かめる
+            // 並べる順と表示する文は、UsageBarTests で確かめる
             func check(_ name: String, _ ok: Bool) { log("SELFTEST \(ok ? "ok" : "BAD") \(name)") }
             let now = Date()
-            let u = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -40)
             let done = usage(.claude, [("5時間", 92, -5), ("週", 63, 5000)], at: -1)
             check("a_reset_window_is_left_out", done.live(now).map(\.name) == ["週"])
-            // 描いた画像から文字を読んで確かめる
             let over = week(.claude, used: 63, past: 0.5, mean: 126, recent: 130, out: [2000, 1900])
-            @MainActor func words(_ v: some View) -> String {
-                guard let image = NSBitmapImageRep(data: picture(v) ?? Data())?.cgImage else { return "" }
-                let ask = VNRecognizeTextRequest()
-                ask.recognitionLanguages = ["ja-JP", "en-US"]
-                try? VNImageRequestHandler(cgImage: image).perform([ask])
-                return (ask.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
-            }
             // 新しい数字でないと、使い切りそうな見込みが使われない
             let fresh = usage(.claude, [("5時間", 12, 80), ("週", 63, 5000), ("週(Fable)", 3, 5000)], at: -1)
             check("the_week_is_running_out", fresh.over(fresh.windows[1], [over], now))
-            let bar = [u, fresh].map { words(UsageMeters(all: [$0], paces: [over], now: now).padding(12)) }, more = words(UsageDetail(usage: u, paces: [over], now: now))
-            log("SELFTEST read \(bar) / \(more.debugDescription)")
-            check("the_bar_has_no_reset_time_or_age_text", bar.allSatisfy { b in b.contains("63%") && b.contains("Fable") && !["リセット", "分前", "気味", ":"].contains { b.contains($0) } })
-            check("the_popover_still_shows_reset_and_fetch_time", ["にリセット", "に取った"].allSatisfy { more.range(of: "\\d:\\d\\d\\s*\($0)", options: .regularExpression) != nil })
         }
         step(5.6) { log("SELFTEST key \(main()?.isKeyWindow ?? false)"); shot("1-tight", main()) }
         step(6) { size(700) }
