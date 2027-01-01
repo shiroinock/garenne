@@ -5,9 +5,6 @@ use super::*;
 /// 立て直しの頼みを、ほかの頼みより先に置いておく時間(ラッパーが取りに来ないまま残ったものを、これを過ぎたら上書きできる)
 pub(super) const RELAUNCH_HOLD_MS: u64 = 30_000;
 
-/// ペインの PTY ホストに印を付けるのを待つ長さ(ラッパーが登録をあきらめるのと同じ)
-const MARK_WAIT: Duration = Duration::from_secs(10);
-
 /// 頼まれた立て直し:立て直したあとに付ける役と、頼んだときの起動(あいだに立て直されたものに当てないように)
 pub(super) struct Relaunch {
     pub(super) role: Option<crate::session::Role>,
@@ -112,8 +109,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         )?;
         // 印の無いセッションにだけ付ける(同じペインで動いているエージェントや、本体が立てたセッションの印を奪わない)
         let set = || {
-            let op = PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None };
-            pty_request_within(core, &sock_path, op, MARK_WAIT)
+            pty_request(core, &sock_path, PtyOp::SetToken { id: pty.clone(), token: Some(token.clone()), expect: None })
         };
         if set().await.is_err() {
             // 前のエージェントのラッパーが殺されて(kill -9 など)印が残っていれば、片付けてからもう一度付ける
@@ -186,8 +182,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let carried_role = match recorded {
         Ok(r) => r,
         Err(e) => {
-            let op = PtyOp::SetToken { id: pty, token: None, expect: Some(token) };
-            let _ = pty_request_within(core, &sock_path, op, MARK_WAIT).await;
+            let _ = pty_request(core, &sock_path, PtyOp::SetToken { id: pty, token: None, expect: Some(token) }).await;
             return Err(e.context("届け出を記録できない"));
         }
     };

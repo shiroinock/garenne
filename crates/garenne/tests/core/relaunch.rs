@@ -703,33 +703,3 @@ fn a_pane_that_is_gone_does_not_block_a_resume_in_the_same_folder() {
     drop(pane);
     ok(&resume(&l, &id));
 }
-
-/// ペインの PTY ホストが答えず、登録できなかったら、その会話の予約を残さない
-#[test]
-fn a_registration_that_gets_no_answer_does_not_keep_the_conversation() {
-    let l = Launcher::new();
-    let id = ended_here(&l);
-    let pane = Pane::new(&l.core.dir);
-    let (pid, conv) = (pane.0.id().to_string(), format!("conv-{id}"));
-    let kill = |sig: &str| assert!(std::process::Command::new("kill").args([sig, &pid]).status().unwrap().success());
-    let op = Op::Adopt {
-        agent: garenne::session::Agent::Claude,
-        pty: "x".into(),
-        pty_sock: pane.1.to_string_lossy().into(),
-        cwd: l.core.dir.to_string_lossy().into(),
-        codex_home: None,
-        token: format!("{:032x}", 7),
-        wrapper_pid: Some(std::process::id()),
-        resume: Some(conv),
-        relaunch: false,
-    };
-    let v = garenne::proto::VERSION;
-    let req = Request { v, from: None, data: None, from_dir: None, via: Default::default(), op };
-    kill("-STOP");
-    let sock = l.core.sock();
-    std::thread::spawn(move || raw(&sock, &req));
-    std::thread::sleep(Duration::from_millis(500));
-    refused(resume(&l, &id), "ほかの所で始めている");
-    until("予約が残っている", || resume(&l, &id).status.success());
-    kill("-CONT");
-}

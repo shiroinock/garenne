@@ -30,18 +30,6 @@ pub(super) async fn pty_request(
     got
 }
 
-/// [`pty_request`] を、`wait` まで待つ。
-/// 時間で決めるわけ:固まった PTY ホストは、答えも切断も返さない。待ち続けると、会話の予約(`claim.rs`)が外れない
-pub(super) async fn pty_request_within(
-    core: &Arc<Core>,
-    sock: &Path,
-    op: garenne_pty::proto::Op,
-    wait: Duration,
-) -> Result<garenne_pty::proto::Response> {
-    let got = tokio::time::timeout(wait, pty_request(core, sock, op)).await;
-    Ok(got.map_err(|_| anyhow::anyhow!("PTY ホストが {} 秒待っても答えない", wait.as_secs()))??.0)
-}
-
 /// 持ち手が見張りを知らない(前の版)ときに、もう一度試すまでの間
 pub(super) const WATCH_RETRY_REFUSED: Duration = Duration::from_secs(10);
 /// 持ち手につなげない・見張りが切れたときに、もう一度試すまでの間

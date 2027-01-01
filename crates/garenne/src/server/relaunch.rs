@@ -13,9 +13,6 @@ use std::collections::BTreeMap;
 /// 時間で決めるわけ:始まったことが届かないまま待ち続けると、画面のボタンが戻らない。過ぎても失敗とはせず、分からないと伝える
 const BEGIN: Duration = Duration::from_secs(20);
 
-/// PTY ホストが、起動したと答えるのを待つ長さ。過ぎたあとに起動していても、次の resume が、プロセスを探して見つける([`over`])
-const SPAWN: Duration = Duration::from_secs(30);
-
 const STILL: &str = "前のプロセスがまだ終わらないので、起動し直せていない。ペインを開いて、様子を見る";
 const SLOW: &str =
     "起動し直したが、動き始めたことが、まだ届いていない。ペインを開いて、確かめの画面などで止まっていないかを見る";
@@ -408,7 +405,8 @@ pub(super) async fn again(
     }
     let Ready { spawn, sock, skills } = ready;
     let spawned = async {
-        let res = pty_request_within(core, &sock, spawn, SPAWN).await.context("PTY ホストが起動できなかった")?;
+        // 待つのを打ち切らない。打ち切って会話の予約を外すと、止まっていた PTY ホストが動き出したときに、同じ会話が2つ動きうる
+        let (res, _) = pty_request(core, &sock, spawn).await.context("PTY ホストが起動できなかった")?;
         res.id.context("PTY ホストが ID を返さなかった")
     };
     let pty = match spawned.await {
