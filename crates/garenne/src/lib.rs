@@ -11,6 +11,7 @@ pub mod ask_stop;
 pub mod ask_words;
 pub mod auth;
 pub mod blob;
+pub mod change;
 mod claude_tmp;
 pub mod client;
 pub mod cloud;
