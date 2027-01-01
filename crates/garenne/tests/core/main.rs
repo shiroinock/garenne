@@ -28,6 +28,7 @@ mod relaunch;
 mod remind;
 mod requests;
 mod resume_accept;
+mod resume_all_accept;
 mod resume_b_accept;
 mod resume_c_accept;
 mod roles;

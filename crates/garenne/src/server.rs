@@ -826,6 +826,8 @@ async fn handle_op(
         | Op::Relaunch
         | Op::RelaunchSession { .. }
         | Op::ResumeSession { .. }
+        | Op::EndedLeads
+        | Op::ResumeLead { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
         | Op::Model { .. }

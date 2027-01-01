@@ -276,6 +276,18 @@ pub fn judge(s: &Settings, n: &Numbers) -> Vec<Lack> {
     out
 }
 
+/// 終わったタスクリードを戻すときに、余裕の無いもの。前からある仕事に戻すだけなので、人の答えを待つ質問・開いた PR・前に始めて
+/// からの間は見ない。`busy` は、作業中のタスクリードと、これから作業を始めるものの数
+pub fn lacks_to_resume(look: &Look, max: u32, busy: u32) -> Vec<Lack> {
+    let mut out = look.lacks.clone();
+    out.retain(|l| !matches!(l.kind, Kind::People | Kind::Gap | Kind::Leads));
+    if busy >= max {
+        let text = format!("作業中か、これから作業を始めるタスクリードが {busy} 人いて、上限({max} 人)に達している");
+        out.push(Lack { kind: Kind::Leads, text });
+    }
+    out
+}
+
 /// メモリと CPU のうち、余裕の無いものを並べる
 fn judge_mac(l: &Limits, m: &Mac) -> Vec<Lack> {
     let mut out = Vec::new();
@@ -443,6 +455,18 @@ mod tests {
     fn calm() -> Numbers {
         let mac = Mac { cores: 8, load: 5.1, free: 38, pressure: 1, memory_mb: 16384, swap_mb: 3174 };
         Numbers { mac: Some(mac), heavy_running: 1, heavy_waiting: 1, week: Some(18), ..Default::default() }
+    }
+
+    #[test]
+    fn what_waits_for_people_does_not_keep_leads_from_coming_back() {
+        let lack = |kind| Lack { kind, text: String::new() };
+        let look =
+            |kinds: &[Kind]| Look { numbers: Numbers::default(), lacks: kinds.iter().copied().map(lack).collect() };
+        let kinds = |l: Vec<Lack>| l.iter().map(|l| l.kind).collect::<Vec<_>>();
+        assert!(lacks_to_resume(&look(&[Kind::People, Kind::Gap]), 8, 7).is_empty());
+        let short = [Kind::Memory, Kind::Cpu, Kind::Queue, Kind::Usage, Kind::Unknown];
+        assert_eq!(kinds(lacks_to_resume(&look(&short), 8, 0)), short);
+        assert_eq!(kinds(lacks_to_resume(&look(&[]), 8, 8)), [Kind::Leads]);
     }
 
     #[test]
