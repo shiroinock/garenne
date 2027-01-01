@@ -1025,7 +1025,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     swap(&dir, dir.join("gh-prs/pub"), "PUBLIC\n");
     swap(&dir, dir.join("gh-prs/priv"), "PRIVATE\n");
     let settings = dir.join("config/garenne/cloud.toml");
-    std::fs::write(&settings, "max = 1\n").unwrap();
+    swap(&dir, &settings, "max = 1\n");
     // Mac に余裕が無くても、クラウドに未依頼のものは知らせる
     fake_mac(&dir, 30.0);
     let (repo, private) = (repo.to_str().unwrap(), private.to_str().unwrap());
@@ -1092,7 +1092,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     refused(l.cli_as(desk_, &["ticket", "cloud", &d]), "公開のものしか渡せない");
 
     // 過ぎたら、1度だけ知らせ直し、doctor にも出す。本体を立て直しても、未依頼のまま残る
-    std::fs::write(&settings, "max = 1\nremind_minutes = 0\n").unwrap();
+    swap(&dir, &settings, "max = 1\nremind_minutes = 0\n");
     l.crash();
     l.restart_with(CLOUD);
     until(&l, "知らせ直さない", || wakes(&l).iter().any(|w| w.contains("過ぎている")));
@@ -1102,7 +1102,7 @@ fn work_for_the_cloud_waits_for_the_desk_and_not_for_a_lead() {
     assert!(turn(&l, &a));
     let r: Value = serde_json::from_str(&ok(&l.cli(&["doctor", "--json"]))).unwrap();
     assert_eq!((&r["cloud"][0]["ticket"], r["cloud"].as_array().unwrap().len()), (&a.as_str().into(), 1), "{r}");
-    std::fs::write(&settings, "max = 1\n").unwrap();
+    swap(&dir, &settings, "max = 1\n");
 
     // 書いたら、未依頼でなくなるが、手元には渡さず、上限にも数える。書けるのは人と窓口だけ
     let sent = ["ticket", "cloud", &a, "--sent", "session_1", "--branch", "o/x"];

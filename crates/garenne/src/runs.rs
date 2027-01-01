@@ -1,4 +1,5 @@
-//! GitHub Actions で決まった時刻に動くワークフロー(毎晩のテストなど)のうち、結果を見るものの設定と、どの回を伝えるかの判定。
+//! GitHub Actions で、決まった時刻か、ブランチへの push で動くワークフロー(毎晩のテスト・main の CI など)のうち、結果を見るものの設定と、
+//! どの回を伝えるかの判定。
 //! 見に行って伝えるのは `server/runs.rs`。
 
 use crate::routine::When;
@@ -48,20 +49,54 @@ pub struct Watched {
     pub repo: String,
     /// `.github/workflows/` の中のファイルの名前
     pub file: String,
-    /// 見に行く時刻(routine の `when` と同じ書き方。この Mac の時刻)
-    #[serde(default = "morning")]
-    pub when: When,
+    /// このブランチに push して動いた回を見る(無ければ、決まった時刻に動いた回)
+    #[serde(default)]
+    pub push: Option<String>,
+    /// 見に行く時刻(routine の `when` と同じ書き方。この Mac の時刻)。無ければ、毎日 6:00 か、`push` なら1時間ごと
+    #[serde(default)]
+    when: Option<When>,
 }
 
 fn morning() -> When {
     When::try_from("FREQ=DAILY;BYHOUR=6".to_string()).expect("読める書き方")
 }
 
+fn hourly() -> When {
+    let hours: Vec<String> = (0..24).map(|h| h.to_string()).collect();
+    When::try_from(format!("FREQ=DAILY;BYHOUR={}", hours.join(","))).expect("読める書き方")
+}
+
 impl Watched {
+    fn when(&self) -> When {
+        self.when.clone().unwrap_or_else(|| if self.push.is_some() { hourly() } else { morning() })
+    }
+
+    /// `runs-seen.json` の中の名前。同じファイルでも、見る回の種類が違えば、番号を分けて覚える
+    pub fn key(&self) -> String {
+        let push = self.push.as_ref().map(|b| format!(" push {b}")).unwrap_or_default();
+        format!("{} {}{push}", self.repo, self.file)
+    }
+
+    /// 見る回だけに絞る、`gh run list` の引数
+    pub fn filter(&self) -> Vec<String> {
+        match &self.push {
+            None => vec!["--event=schedule".into()],
+            Some(b) => vec!["--event=push".into(), format!("--branch={b}")],
+        }
+    }
+
+    /// 通知の書き出し
+    pub fn label(&self) -> String {
+        match &self.push {
+            None => format!("GitHub で決まった時刻に動く「{}」", self.name),
+            Some(b) => format!("{b} に push すると GitHub で動く「{}」", self.name),
+        }
+    }
+
     /// いま見に行くか。前に見たときより後に、見に行く時刻が来ていれば見る(Mac が寝ていて過ぎた分も。溜まっても1回)。
     /// まだ見たことが無ければ、すぐ見る(どこから後を伝えるかを決めるため)
     pub fn due(&self, last: Option<&Looked>, now: u64) -> bool {
-        last.is_none_or(|l| self.when.next_after(l.at_ms).is_some_and(|t| t <= now))
+        last.is_none_or(|l| self.when().next_after(l.at_ms).is_some_and(|t| t <= now))
     }
 }
 
@@ -88,6 +123,11 @@ fn parse(text: &str) -> Result<Vec<Watched>> {
         if !(w.file.ends_with(".yml") || w.file.ends_with(".yaml")) || !w.file.bytes().all(plain) {
             bail!("file は、.github/workflows/ の中のファイルの名前(app-trial.yml など)だけを書く: {:?}", w.file);
         }
+        // 引数は `--branch=` に続けて渡すので、git が受け付ける名前は、そのまま使える
+        let odd = |c: char| c.is_whitespace() || c.is_control();
+        if w.push.as_ref().is_some_and(|b| b.is_empty() || b.contains(odd)) {
+            bail!("push は、ブランチの名前(main など)を、空白を入れずに書く: {:?}", w.push);
+        }
         if let Some(rest) = w.repo.strip_prefix("~/") {
             let home = std::env::var("HOME").context("HOME が無いので、repo の ~ を読めない")?;
             w.repo = format!("{home}/{rest}");
@@ -99,7 +139,7 @@ fn parse(text: &str) -> Result<Vec<Watched>> {
     Ok(all)
 }
 
-/// 決まった時刻に動いた1回
+/// 動いた1回
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Run {
@@ -228,15 +268,17 @@ mod tests {
 
     #[test]
     fn looks_once_after_each_time_even_if_the_mac_was_asleep() {
-        let w = Watched { name: "x".into(), repo: "/r".into(), file: "a.yml".into(), when: morning() };
+        let w = Watched { name: "x".into(), repo: "/r".into(), file: "a.yml".into(), push: None, when: None };
         let day = 24 * 3600 * 1000;
-        let six = w.when.next_after(1_798_000_000_000).unwrap();
+        let six = w.when().next_after(1_798_000_000_000).unwrap();
         let at = |at_ms| Looked { at_ms, ..Looked::default() };
         assert!(w.due(None, six), "見たことが無い");
         assert!(!w.due(Some(&at(six - 1)), six - 1));
         assert!(w.due(Some(&at(six - 1)), six));
         assert!(!w.due(Some(&at(six)), six + day / 2), "同じ朝に、2度は見ない");
         assert!(w.due(Some(&at(six)), six + 3 * day), "寝ていて過ぎた分");
+        let push = Watched { push: Some("main".into()), ..w };
+        assert!(!push.due(Some(&at(six)), six + day / 24 - 1) && push.due(Some(&at(six)), six + day / 24), "1時間ごと");
     }
 
     #[test]
@@ -255,8 +297,29 @@ mod tests {
         assert!(one("r", "a.yml").is_err());
         assert!(one("/r", "../a.yml").is_err());
         assert!(one("/r", "a").is_err());
-        assert_eq!(one("/r", "a.yml").unwrap()[0].when.label(), "毎日 6:00");
+        assert_eq!(one("/r", "a.yml").unwrap()[0].when().label(), "毎日 6:00");
         assert!(parse("[[workflow]]\nname = \"\"\nrepo = \"/r\"\nfile = \"a.yml\"\n").is_err());
         assert_eq!(parse("").unwrap(), []);
+    }
+
+    #[test]
+    fn runs_of_a_push_are_told_apart_from_scheduled_ones() {
+        let one = |more: &str| {
+            parse(&format!("[[workflow]]\nname = \"CI\"\nrepo = \"/r\"\nfile = \"ci.yml\"\n{more}"))
+                .map(|mut w| w.remove(0))
+        };
+        let (night, push) = (one("").unwrap(), one("push = \"main\"\n").unwrap());
+        assert_eq!(night.filter(), ["--event=schedule"]);
+        assert_eq!(push.filter(), ["--event=push", "--branch=main"]);
+        // 前の版が残した名前を、変えない
+        assert_eq!((night.key().as_str(), push.key().as_str()), ("/r ci.yml", "/r ci.yml push main"));
+        assert!(push.label().starts_with("main に push すると") && night.label().contains("決まった時刻"));
+        assert_eq!(one("push = \"main\"\nwhen = \"FREQ=DAILY;BYHOUR=9\"\n").unwrap().when().label(), "毎日 9:00");
+        for good in ["o/x-1", "修正/通知", "release/1.0+fix"] {
+            assert!(one(&format!("push = {good:?}\n")).is_ok(), "{good}");
+        }
+        for bad in ["", " ", "a b"] {
+            assert!(one(&format!("push = {bad:?}\n")).is_err(), "{bad:?}");
+        }
     }
 }

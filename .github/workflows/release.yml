@@ -6,6 +6,8 @@ name: Release
 # the tagged commit, so for any other commit the checks below prove nothing. Whoever installs a release must see for
 # themselves that the commit in the attestation is on main.
 #
+# Nothing is built unless CI succeeded for that commit on main.
+#
 # Not too often: a candidate within 3 hours of the last one that was built, or a fifth one within 24 hours, ends here
 # without building. candidate-<commit>-urgent skips the 3 hours, not the 4 a day.
 #
@@ -51,6 +53,11 @@ jobs:
           esac
           status="$(gh api "repos/$GH_REPO/compare/main...$GITHUB_SHA" --jq .status)"
           case "$status" in identical | behind) ;; *) stop "the commit is not on main ($status)" ;; esac
+          # The checks that run only after the merge count here, so look at the run of the push to main, not at the one of
+          # the PR. No run at all stops this too. Re-running a failed CI run changes its result in place.
+          ci="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" \
+            --jq '.workflow_runs | max_by(.run_number) | if . == null then "no run" else .conclusion // .status end')"
+          [ "$ci" = success ] || stop "CI has not succeeded for this commit on main ($ci)"
           # When the builds of the last 24 hours started. A run that ended at this check, or was cancelled while waiting
           # for a Mac, does not count. One that is still at the check does: it may be about to build. A failed request
           # stops this step, and nothing is built.
