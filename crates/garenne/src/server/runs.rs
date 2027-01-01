@@ -1,4 +1,4 @@
-//! GitHub Actions で決まった時刻に動くワークフロー(`runs.toml` に書いたもの)が成功しなかったら、メインエージェントに知らせる。
+//! GitHub Actions で、決まった時刻か push で動くワークフロー(`runs.toml` に書いたもの)が成功しなかったら、メインエージェントに知らせる。
 //! 1回の失敗につき1度だけ。成功した回と、動かすものが無くて飛ばした回は、知らせない。
 //!
 //! 時間で決めるわけ:GitHub からこの Mac には知らせが届かないので、こちらから見に行くしかない。どの回まで見たかは、時刻でなく
@@ -28,7 +28,7 @@ pub(super) async fn watch(core: Arc<Core>, every: Duration) {
     loop {
         tokio::time::sleep(every).await;
         if let Err(e) = look(&core, first, &mut failing).await {
-            eprintln!("garenne: 決まった時刻に動くワークフローの結果を見られない: {e:#}");
+            eprintln!("garenne: GitHub のワークフローの結果を見られない: {e:#}");
         }
     }
 }
@@ -49,7 +49,7 @@ async fn look(core: &Arc<Core>, first: Duration, failing: &mut Failing) -> Resul
         Err(e) => return Err(e).with_context(|| format!("{} を読めない", file.display())),
     };
     for w in all {
-        let key = format!("{} {}", w.repo, w.file);
+        let key = w.key();
         let now = crate::store::now_ms();
         if !w.due(seen.get(&key), now) || failing.get(&key).is_some_and(|(_, again)| Instant::now() < *again) {
             continue;
@@ -77,8 +77,8 @@ async fn look_at(
     seen: &mut Seen,
     file: &std::path::Path,
 ) -> Result<()> {
-    let (dir, name) = (PathBuf::from(&w.repo), w.file.clone());
-    let (at, runs) = tokio::task::spawn_blocking(move || crate::github::scheduled_runs(&dir, &name)).await??;
+    let (dir, which) = (PathBuf::from(&w.repo), w.clone());
+    let (at, runs) = tokio::task::spawn_blocking(move || crate::github::runs(&dir, &which)).await??;
     let was = seen.get(key).map_or(0, |l| l.at_ms);
     let last = seen.get(key).filter(|l| l.repo == at.to_string());
     let (over, mut next) = fresh(runs, last, now);
@@ -88,9 +88,9 @@ async fn look_at(
         let (run, how) = left.remove(0);
         let url = format!("https://{at}/actions/runs/{}", run.database_id);
         let body = format!(
-            "GitHub で決まった時刻に動く「{}」が、{how}:{url}\n\
+            "{}が、{how}:{url}\n\
              原因を調べて、人に報告する。撮った画像などは早く消えることがあるので、先に取り出す。",
-            w.name
+            w.label()
         );
         // 宛て先は、GitHub の答えを待つあいだに替わることがあるので、ここで見る
         let desk = holder_of(core, crate::session::Role::Desk).await?;
