@@ -4,6 +4,8 @@ use garenne::proto::{Kind, MAX_BODY, Op};
 use garenne::{client, data_dir, server, socket_path, visible, visible_line};
 use std::io::Read;
 
+mod codex_cmd;
+mod inbox_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod ticket_cmd;
@@ -2171,8 +2173,6 @@ async fn attach_to(sock: &std::path::Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-mod codex_cmd;
-
 fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
     use garenne::skills;
     let exe = std::env::current_exe()?;
@@ -2231,8 +2231,6 @@ fn skill(data: &std::path::Path, act: Option<&SkillCmd>) -> Result<()> {
     }
     Ok(())
 }
-
-mod inbox_cmd;
 
 async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()> {
     match cmd {
