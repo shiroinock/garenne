@@ -439,7 +439,14 @@ enum Cmd {
     Relaunch { id: String },
     /// 終わったセッションを、同じ ID・同じ会話・同じロールのまま、続きから始める(Mac の再起動で終わったものなど)。動いているものには
     /// 何もしない。人とメインエージェントができる。Claude Code だけ
-    Resume { id: String },
+    Resume {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        /// 開いているタスクのタスクリードで、終わっているものを全部、1つずつ始める。Mac の空きが足りなくなったら、そこでやめる。
+        /// `garenne stop` で止めたものと、人がペインで終わらせたものは始めない
+        #[arg(long)]
+        all: bool,
+    },
     /// 画面用の口のソケットの場所を出す(画面が使う。本体が動いていなければ立てる)
     ScreenSocket,
     /// 本体が立てたセッションにつなぐ
@@ -2242,7 +2249,41 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Stop { id }).await?;
             Ok(())
         }
-        Cmd::Resume { id } => {
+        Cmd::Resume { id: None, .. } => {
+            let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
+            let (res, _) = client::request(&sock, Op::ResumeAll { env, cols, rows }).await?;
+            let leads = res.back.context("本体の答えが足りない")?;
+            if leads.is_empty() {
+                eprintln!("garenne: 終わっているタスクリードは無い");
+            }
+            use garenne::proto::Back;
+            for l in &leads {
+                let why = l.why.as_deref().unwrap_or_default();
+                let (id, title) = (&l.session, garenne::visible(&l.title));
+                let what = match l.done {
+                    Back::Started => format!("会話の続きから始めた。開くなら `garenne attach {id}`"),
+                    Back::Left => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
+                    Back::Failed => format!("始められなかった:{why}"),
+                    Back::Waiting => format!("空きが足りないので、始めていない({why})"),
+                };
+                eprintln!("garenne: 「{title}」のタスクリード {id}:{what}");
+                if l.done == Back::Started && !why.is_empty() {
+                    eprintln!("garenne: {why}");
+                }
+            }
+            let (failed, waiting) = (
+                leads.iter().filter(|l| l.done == Back::Failed).count(),
+                leads.iter().filter(|l| l.done == Back::Waiting).count(),
+            );
+            if waiting > 0 {
+                eprintln!("garenne: 空いてから、もう一度 `garenne resume --all` で頼む");
+            }
+            if failed + waiting > 0 {
+                bail!("始めていないタスクリードがある(始められなかった {failed}、空きを待つ {waiting})");
+            }
+            Ok(())
+        }
+        Cmd::Resume { id: Some(id), .. } => {
             let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
             let (res, _) = client::request(&sock, Op::ResumeSession { id: id.clone(), env, cols, rows }).await?;
             let role = res.role.map_or("無し", |r| r.name());

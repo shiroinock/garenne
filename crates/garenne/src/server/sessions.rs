@@ -258,6 +258,9 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
         Op::ResumeSession { id, env, cols, rows } => {
             relaunch::resume_session(core, id, relaunch::Place { env, cols, rows }, from, exe).await
         }
+        Op::ResumeAll { env, cols, rows } => {
+            relaunch::resume_all(core, relaunch::Place { env, cols, rows }, from, exe).await
+        }
         Op::Stop { id } => stop(core, id).await,
         Op::SetRole { id, role, relaunch } => set_role(core, id, role, relaunch, from).await,
         _ => unreachable!(),

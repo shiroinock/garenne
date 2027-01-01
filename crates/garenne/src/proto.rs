@@ -569,6 +569,8 @@ pub enum Op {
     RelaunchSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
     /// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める。動いているものには何もしない。人とメインエージェントが頼める
     ResumeSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
+    /// 開いているタスクのタスクリードで、終わっているものを、空きがあるあいだ、1つずつ続きから始める。人とメインエージェントが頼める
+    ResumeAll { env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
     // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {
@@ -722,6 +724,31 @@ pub struct Status {
     pub held: bool,
 }
 
+/// 終わっていたタスクリード1つを、どうしたか(`ResumeAll`)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct LeadBack {
+    pub session: String,
+    /// 持っているタスクの題
+    pub title: String,
+    pub done: Back,
+    /// 始めなかったわけか、始めたことに添える注意
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Back {
+    /// 続きから始めた
+    Started,
+    /// 人が止めたものなので、始めていない
+    Left,
+    /// 始められなかった
+    Failed,
+    /// 空きが足りないので、始めていない
+    Waiting,
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Response {
     pub ok: bool,
@@ -734,6 +761,9 @@ pub struct Response {
     pub notices: Option<Vec<Notice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// ResumeAll の答え:終わっていたタスクリードを、それぞれどうしたか
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Vec<LeadBack>>,
     /// 作業環境の一覧(Environments の答え)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments: Option<Vec<crate::environment::View>>,

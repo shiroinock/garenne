@@ -6,6 +6,7 @@
 
 use super::start::{Ready, Who, ready};
 use super::*;
+use crate::proto::{Back, LeadBack};
 use crate::session::{self, Role, SessionRec};
 use std::collections::BTreeMap;
 
@@ -37,6 +38,7 @@ const RESUMED_READ_ONLY: &str = "このセッションは、いちど終わっ�
 - 途中の仕事があれば、そのまま続ける。無ければ、待つ。";
 
 /// 起動するときに要る、頼んだ人の環境とターミナルの大きさ
+#[derive(Clone)]
 pub(super) struct Place {
     pub env: BTreeMap<String, String>,
     pub cols: u16,
@@ -176,6 +178,74 @@ pub(super) async fn resume_session(
     let note = super::tickets::both(note, untold);
     let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
+}
+
+/// まとめて戻すときに、戻さないもの(人が止めたもの)と、そのわけ
+fn left_out(r: &SessionRec) -> Option<&'static str> {
+    if r.role.or(r.last_role) != Some(Role::Lead) {
+        return Some("タスクリードのロールが外れている");
+    }
+    match (r.pane, r.stopped) {
+        (true, _) if r.quit => Some("人がペインで終わらせた"),
+        (false, true) => Some("`garenne stop` で止めたか、始めてすぐに終わった"),
+        _ => None,
+    }
+}
+
+/// 開いているタスクのタスクリードで、終わっているものを、空きがあるあいだ、1つずつ続きから始める
+pub(super) async fn resume_all(core: &Arc<Core>, at: Place, from: Option<String>, exe: PathBuf) -> Result<Response> {
+    access::resume(&caller(core, &from).await?)?;
+    let max = crate::room::Settings::load()?.max_leads;
+    let (mut leads, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
+    let (mut started, mut before, mut full) = (0, None, None);
+    for t in super::tickets::open_tasks(core).await? {
+        // タスクを2つ持つタスクリードも、1回だけ
+        let Some(id) = t.lead.clone().filter(|l| seen.insert(l.clone())) else { continue };
+        let mut tell = |done, why| leads.push(LeadBack { session: id.clone(), title: t.title.clone(), done, why });
+        let rec = match get(core, &id).await {
+            Ok(r) => r,
+            Err(e) => {
+                tell(Back::Failed, Some(format!("{e:#}")));
+                continue;
+            }
+        };
+        match agent_running(core, &rec).await {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(e) => {
+                tell(Back::Failed, Some(format!("{e:#}")));
+                continue;
+            }
+        }
+        if let Some(why) = left_out(&rec) {
+            tell(Back::Left, Some(why.into()));
+            continue;
+        }
+        if full.is_none() {
+            full = match super::room::look_to_start(core, rec.agent, None).await {
+                Ok(look) => {
+                    let busy = look.numbers.busy;
+                    let busy = busy.max(*before.get_or_insert(busy) + started);
+                    let lacks = crate::room::lacks_to_resume(&look, max, busy);
+                    let why = lacks.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("、");
+                    (!lacks.is_empty()).then_some(why)
+                }
+                Err(e) => Some(format!("空き具合が分からない:{e:#}")),
+            };
+        }
+        if let Some(why) = &full {
+            tell(Back::Waiting, Some(why.clone()));
+            continue;
+        }
+        match resume_session(core, id.clone(), at.clone(), from.clone(), exe.clone()).await {
+            Ok(r) => {
+                started += 1;
+                tell(Back::Started, r.hint);
+            }
+            Err(e) => tell(Back::Failed, Some(format!("{e:#}"))),
+        }
+    }
+    Ok(Response { ok: true, back: Some(leads), ..Default::default() })
 }
 
 /// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)
@@ -524,5 +594,25 @@ async fn begins(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
             return Ok(Some(SLOW.into()));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_person_ended_is_left_out_of_resuming_all() {
+        let new = || SessionRec {
+            last_role: Some(Role::Lead),
+            ..SessionRec::new("a".into(), session::Agent::Claude, "p".into(), "/s".into(), "/".into())
+        };
+        let out = |pane, stopped, quit| left_out(&SessionRec { pane, stopped, quit, ..new() }).is_some();
+        // サーバーが始めたもの:Mac の再起動で終わった・`garenne stop` で止めた
+        assert_eq!((out(false, false, false), out(false, true, false)), (false, true));
+        // ペインで始めたもの:再起動や、前のバージョンで終わった・人が終わらせた
+        assert_eq!((out(true, true, false), out(true, true, true)), (false, true));
+        // 人がロールを外した
+        assert!(left_out(&SessionRec { last_role: None, ..new() }).is_some());
     }
 }
