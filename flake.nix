@@ -293,7 +293,8 @@
           pkgs.linkFarm "garenne-before-merge" {
             garenne = self.packages.${system}.garenne-tested;
             accept-mcp = acceptMcp pkgs self.packages.${system}.garenne-tested;
-            inherit (checks) third-party-licenses test-trust spec;
+            # spec は、変わったときだけ、別に動かす(scripts/ci-spec-changed.sh)
+            inherit (checks) third-party-licenses test-trust;
           };
 
         # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、

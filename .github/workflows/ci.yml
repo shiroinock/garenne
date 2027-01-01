@@ -88,6 +88,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its parents: the first one is main, which the models are compared with.
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Test CI scope
@@ -132,6 +134,21 @@ jobs:
           fi
           nix flake check --no-build
           nix build .#before-merge --no-link --print-build-logs ${args[@]+"${args[@]}"}
+
+      # Same inputs, same result (the seeds are fixed), so the models run only when one of them changed. After the merge they
+      # always run. If the two cannot be compared, they run.
+      - name: Did the design models change
+        id: spec
+        if: env.DOCS_ONLY != 'true' && github.event_name == 'pull_request'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: scripts/ci-spec-changed.sh "$SYSTEM" HEAD^1 >> "$GITHUB_OUTPUT"
+
+      - name: Check the design models
+        if: env.DOCS_ONLY != 'true' && github.event_name == 'pull_request' && steps.spec.outputs.run != 'false'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: nix build ".#checks.$SYSTEM.spec" --no-link --print-build-logs
 
       - name: nix flake check
         if: env.DOCS_ONLY != 'true' && github.event_name != 'pull_request'

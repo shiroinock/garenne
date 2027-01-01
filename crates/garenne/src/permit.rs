@@ -134,6 +134,7 @@ const CALLED: &[&str] = &[
     "scripts/ci-cache.sh",
     "scripts/ci-scope-test.sh",
     "scripts/ci-scope.sh",
+    "scripts/ci-spec-changed.sh",
     "scripts/ghosttykit.sh",
     "scripts/ios-device-test.py",
     "scripts/ios-device.py",
