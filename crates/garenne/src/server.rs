@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 mod adopt;
 mod board;
 mod calls;
+mod claim;
 mod cleanup;
 mod cloud;
 mod codex_queue;
@@ -121,6 +122,8 @@ struct Core {
     relaunch: Mutex<std::collections::HashMap<String, Relaunch>>,
     /// 起動し直している途中のセッション
     again: Mutex<std::collections::BTreeSet<String>>,
+    /// 始めているところの会話
+    claims: Mutex<claim::Claims>,
     /// ラッパーが、起動し直す引数を取りに来たセッション(頼むときに外す)
     renewed: Mutex<std::collections::BTreeSet<String>>,
     /// タスクの記録
@@ -325,6 +328,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         summarized: Default::default(),
         relaunch: Default::default(),
         again: Default::default(),
+        claims: Default::default(),
         renewed: Default::default(),
         tasks: Mutex::new(tasks),
         questions: Mutex::new(questions),
