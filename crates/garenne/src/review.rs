@@ -462,6 +462,13 @@ impl Reviewer {
         Ok(())
     }
 
+    /// 作業フォルダ `dir` で流す環境を作り、渡すモデルを決める
+    pub(crate) fn env(&mut self, dir: &str) -> Result<std::collections::BTreeMap<String, String>> {
+        let env = crate::auth::step_env(self.agent, dir)?;
+        self.resolve(&env)?;
+        Ok(env)
+    }
+
     /// `--model` に渡す名前
     pub fn model_arg(&self) -> Option<&String> {
         self.sent.as_ref().or(self.model.as_ref())
@@ -534,6 +541,29 @@ pub fn last(
     let profile = p.name().to_string();
     let why = if c.moved { crate::pick::Why::Room { profile } } else { crate::pick::Why::First { profile } };
     Reviewer { rooms: c.rooms, ..Reviewer::of(c.to, why) }
+}
+
+/// レビューを流すのに要るもの
+pub(crate) struct Ready {
+    pub material: Material,
+    pub who: Reviewer,
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+/// 材料を集め([`gather`])、見せる相手を `choose` で決めて、流す環境を作る。`choose` には、既定のプロファイルと材料を渡す
+pub(crate) fn ready(
+    dir: &Path,
+    head: &str,
+    since: Since,
+    step: Tier,
+    choose: impl FnOnce(Option<&Profile>, &Material) -> Reviewer,
+) -> Result<Ready> {
+    let profiles = crate::profile::load()?;
+    let profile = crate::profile::default_of(profiles.as_ref())?;
+    let material = gather(dir, head, since, step, crate::policy::user_file().as_deref())?;
+    let mut who = choose(profile, &material);
+    let env = who.env(&dir.to_string_lossy())?;
+    Ok(Ready { material, who, env })
 }
 
 fn near<'a>(

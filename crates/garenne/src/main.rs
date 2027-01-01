@@ -7,11 +7,14 @@ use std::io::Read;
 mod codex_cmd;
 mod decision_cmd;
 mod inbox_cmd;
+mod policy_cmd;
+mod profile_cmd;
 mod report_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod task_cmd;
 mod ticket_cmd;
+mod workflow_cmd;
 
 /// garenne の本体と CLI
 #[derive(Parser)]
@@ -1162,55 +1165,6 @@ enum WorkflowCmd {
     Check { files: Vec<std::path::PathBuf> },
 }
 
-fn workflow(cmd: &WorkflowCmd) -> Result<()> {
-    use garenne::workflow::{list, load, read_file, user_dir};
-    let dir = user_dir();
-    let dir = dir.as_deref();
-    match cmd {
-        WorkflowCmd::List => {
-            for (name, src) in list(dir)? {
-                let what = load(dir, &name)
-                    .map_or_else(|_| "壊れている(garenne workflow check で見る)".into(), |w| w.1.description);
-                println!("{}\t{}\t{}", visible_line(&name), visible_line(&src.to_string()), visible_line(&what));
-            }
-        }
-        WorkflowCmd::Show { name } => {
-            let (src, wf) = load(dir, name)?;
-            println!("{}({}): {}", visible_line(name), visible_line(&src.to_string()), visible_line(&wf.description));
-            for (i, s) in wf.steps.iter().enumerate() {
-                println!("{}. {}: {}", i + 1, visible_line(&s.id), visible_line(&s.kind.to_string()));
-            }
-        }
-        WorkflowCmd::Check { files } => {
-            let results: Vec<(String, Result<()>)> = if files.is_empty() {
-                list(dir)?.into_iter().map(|(n, src)| (format!("{n}({src})"), load(dir, &n).map(drop))).collect()
-            } else {
-                files.iter().map(|f| (f.display().to_string(), read_file(f).map(drop))).collect()
-            };
-            let bad = results.iter().filter(|(_, r)| r.is_err()).count();
-            if bad > 0 {
-                garenne_pty::fail_if_stdout_closes();
-            }
-            for (what, r) in results {
-                let what = visible_line(&what);
-                match r {
-                    Ok(()) => println!("ok\t{what}"),
-                    Err(e) => {
-                        println!("だめ\t{what}");
-                        for l in e.root_cause().to_string().lines() {
-                            println!("  {}", visible(l));
-                        }
-                    }
-                }
-            }
-            if bad > 0 {
-                bail!("使えない定義が {bad} 個ある");
-            }
-        }
-    }
-    Ok(())
-}
-
 #[derive(Subcommand)]
 enum ProfileCmd {
     /// 段階ごとに、当たるエージェントとモデルを出す
@@ -1248,94 +1202,6 @@ fn check_environments(file: Option<&std::path::Path>) -> Result<()> {
         None => bail!("ファイルが無い: {}", p.display()),
     }
     Ok(())
-}
-
-fn profile(cmd: &ProfileCmd) -> Result<()> {
-    use clap::ValueEnum;
-    use garenne::profile::{load, read_file, user_file};
-    use garenne::session::Role;
-    use garenne::workflow::Tier;
-    match cmd {
-        ProfileCmd::Show { profile, role } => {
-            let all = load()?.with_context(no_profiles)?;
-            let (name, p) = all.pick(profile.as_deref())?;
-            println!("プロファイル {name}{}", if name == all.default { "(既定)" } else { "" });
-            // 系列の名前を garenne が解決するもの(Codex)には、いま始めるとどれになるかを添える
-            let now = |a: &garenne::profile::Assignment| match garenne::models::resolve(
-                a.agent,
-                &a.model,
-                &garenne::models::own_env,
-            ) {
-                Ok(Some(id)) => format!("{a}[いまは {}]", visible_line(&id)),
-                Ok(None) => a.to_string(),
-                Err(e) => format!("{a}[いまは始められない: {}]", visible_line(&format!("{e:#}"))),
-            };
-            let line = |t: Tier, r: Option<Role>| {
-                // 先頭でなく、`start --role` で立つものを頭に出す(レビューの役は、候補の中の Claude Code)
-                let first = p.to_start(r, t);
-                let others: Vec<_> = p.candidates(r, t).iter().filter(|a| *a != first).map(now).collect();
-                let others = if others.is_empty() {
-                    String::new()
-                } else {
-                    format!("、ほかの候補 {}", others.join("・"))
-                };
-                println!("{}\t{}{others}", t.name(), now(first));
-            };
-            for &t in Tier::value_variants() {
-                line(t, *role);
-            }
-            // 役を指さなければ、上書きも出す
-            for &r in Role::value_variants().iter().filter(|_| role.is_none()) {
-                for &t in Tier::value_variants().iter().filter(|&&t| p.overridden(r, t)) {
-                    print!("役 {} の ", r.name());
-                    line(t, Some(r));
-                }
-            }
-            for r in garenne::profile::STARTS.into_iter().filter(|r| role.is_none_or(|x| x == *r)) {
-                let set: Vec<_> = p.starts(r).iter().map(now).collect();
-                if !set.is_empty() {
-                    println!("役 {} を、モデルを指さずに始めるとき\t{}", r.name(), set.join("・"));
-                }
-            }
-            let others: Vec<_> = all.names().filter(|n| *n != name).collect();
-            if !others.is_empty() {
-                println!("ほかのプロファイル: {}", others.join("・"));
-            }
-            warn_reviews(name, p);
-        }
-        ProfileCmd::Check { file } => {
-            let p = file.clone().or_else(user_file).with_context(no_profiles)?;
-            match read_file(&p)? {
-                Some(all) => {
-                    let names: Vec<_> = all.names().collect();
-                    println!(
-                        "ok\t{}({}、既定は {})",
-                        visible_line(&p.display().to_string()),
-                        visible_line(&names.join("・")),
-                        visible_line(&all.default)
-                    );
-                    for n in names {
-                        warn_reviews(n, all.pick(Some(n))?.1);
-                    }
-                }
-                // 指さなかったものは、無くてもよい
-                None if file.is_none() => println!("無い\t{}", visible_line(&p.display().to_string())),
-                None => bail!("ファイルが無い: {}", p.display()),
-            }
-        }
-    }
-    Ok(())
-}
-
-/// レビューの役で立てられない段階を知らせる(間違いではない)
-fn warn_reviews(name: &str, p: &garenne::profile::Profile) {
-    let tiers: Vec<_> = p.unstartable_reviews().iter().map(|t| t.name()).collect();
-    if !tiers.is_empty() {
-        eprintln!(
-            "garenne: 注意:プロファイル {name} の {} は、--role review では立てられない(レビューの役は Claude Code だけ)",
-            tiers.join("・")
-        );
-    }
 }
 
 fn no_profiles() -> String {
@@ -1443,103 +1309,6 @@ enum PolicyCmd {
         /// `.garenne/policy.toml` で終わるものはリポジトリの方針、ほかは自分の既定として確かめる
         files: Vec<std::path::PathBuf>,
     },
-}
-
-fn policy(cmd: &PolicyCmd) -> Result<()> {
-    use garenne::policy::{Layer, REPO_FILE, load, read_file, user_file};
-    use garenne::worktree::{Repo, TipFrom, git};
-    let cwd = std::env::current_dir()?;
-    match cmd {
-        PolicyCmd::Show { json, offline, files } => {
-            let (tip, policy) = load(&Repo::find(&cwd)?, user_file().as_deref(), *offline)?;
-            let effects = files.iter().map(|f| policy.effect(f)).collect::<Result<Vec<_>>>()?;
-            if *json {
-                println!("{}", serde_json::json!({ "base": tip, "files": effects }));
-                return Ok(());
-            }
-            let from = match tip.from {
-                TipFrom::Origin => "origin に聞いた先端",
-                TipFrom::Offline => "origin に聞いていない。古いかもしれない",
-                TipFrom::Local => "origin が無いので、今のブランチ",
-            };
-            println!("リポジトリの方針の版: {} の {}({from})", visible_line(&tip.branch), tip.commit);
-            effects.iter().for_each(print_effect);
-        }
-        PolicyCmd::Check { files } => {
-            let targets = if files.is_empty() {
-                // 作業フォルダが分からないまま、リポジトリの方針を見ずに通さない
-                let top = git(&cwd, &["rev-parse", "--show-toplevel"]).with_context(|| {
-                    format!("作業フォルダが分からず、{REPO_FILE} を確かめられない(リポジトリの外では、ファイルを指す)")
-                })?;
-                user_file().into_iter().chain([std::path::Path::new(&top).join(REPO_FILE)]).collect()
-            } else {
-                files.clone()
-            };
-            let read = |f| read_file(f, if cwd.join(f).ends_with(REPO_FILE) { Layer::Repo } else { Layer::Default });
-            let results: Vec<_> = targets.iter().map(|f| (f, read(f))).collect();
-            // 指さなかったものは、無くてもよい
-            let fine = |r: &Result<Option<_>>| matches!(r, Ok(Some(_))) || matches!(r, Ok(None) if files.is_empty());
-            let bad = results.iter().filter(|(_, r)| !fine(r)).count();
-            if bad > 0 {
-                garenne_pty::fail_if_stdout_closes();
-            }
-            for (f, r) in results {
-                match r {
-                    Ok(Some(rules)) => {
-                        println!("ok\t{}(規則 {} 個)", visible_line(&f.display().to_string()), rules.len())
-                    }
-                    Ok(None) if files.is_empty() => println!("無い\t{}", visible_line(&f.display().to_string())),
-                    r => {
-                        println!("だめ\t{}", visible_line(&f.display().to_string()));
-                        let why = r.err().map_or("ファイルが無い".into(), |e| e.root_cause().to_string());
-                        why.lines().for_each(|l| println!("  {}", visible(l)));
-                    }
-                }
-            }
-            if bad > 0 {
-                bail!("使えない方針ファイルが {bad} 個ある");
-            }
-        }
-    }
-    Ok(())
-}
-
-fn print_effect(e: &garenne::policy::Effect) {
-    use garenne::policy::{Approval, Decided, RuleRef, TestMode, VerifyEffect};
-    let by = |rules: &[RuleRef]| rules.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("、");
-    let line =
-        |name: &str, value: &str, rules: &[RuleRef]| println!("  {name}: {} ← {}", visible(value), visible(&by(rules)));
-    let lines = |name: &str, all: &[Decided<String>]| all.iter().for_each(|d| line(name, &d.value, &d.by));
-    // 名前の中の改行で、ほかのファイルや項目の行に見せかけられないように
-    println!("\n{}", visible_line(&e.path));
-    if e.rules.is_empty() {
-        println!("  当たる規則が無い");
-        return;
-    }
-    if let Some(d) = &e.test {
-        let v = match d.value {
-            TestMode::Tdd => "tdd",
-            TestMode::Later => "later",
-            TestMode::None => "none",
-        };
-        line("test", v, &d.by);
-    }
-    lines("review", &e.review);
-    lines("checks", &e.checks);
-    lines("ci", &e.ci);
-    match &e.verify {
-        VerifyEffect::Steps { steps } => lines("verify", steps),
-        VerifyEffect::None { by } => line("verify", "none", by),
-        VerifyEffect::Unset => {}
-    }
-    lines("context", &e.context);
-    if let Some(d) = &e.approval {
-        line("approval", if d.value == Approval::User { "user" } else { "none" }, &d.by);
-    }
-    if let Some(d) = &e.models_review {
-        let allow: Vec<_> = d.value.allow.iter().map(|t| t.name()).collect();
-        line("models.review", &format!("{}(許す範囲: {})", d.value.default.name(), allow.join("・")), &d.by);
-    }
 }
 
 async fn run() -> Result<()> {
@@ -1662,9 +1431,9 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         // 定義のファイルを読むだけなので、本体を立てない
-        Cmd::Workflow { cmd } => return workflow(cmd),
-        Cmd::Policy { cmd } => return policy(cmd),
-        Cmd::Profile { cmd } => return profile(cmd),
+        Cmd::Workflow { cmd } => return workflow_cmd::workflow(cmd),
+        Cmd::Policy { cmd } => return policy_cmd::policy(cmd),
+        Cmd::Profile { cmd } => return profile_cmd::profile(cmd),
         Cmd::Env { cmd: EnvCmd::Check { file } } => return check_environments(file.as_deref()),
         Cmd::RestartStaleCore { newer_too } => {
             // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
