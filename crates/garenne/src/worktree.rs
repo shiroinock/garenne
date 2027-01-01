@@ -1128,7 +1128,8 @@ mod tests {
         run(&main, &["worktree", "add", "--quiet", "--detach", linked.to_str().unwrap()]);
         for (here, other) in [(&main, &linked), (&linked, &main)] {
             assert!(in_progress(here).is_empty());
-            for f in IN_PROGRESS {
+            // 一覧から消えたら失敗するように、名前を直に書く
+            for f in ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"] {
                 // 置く場所は、git に聞く
                 let at = run(here, &["rev-parse", "--path-format=absolute", "--git-path", f]);
                 std::fs::write(&at, "x").unwrap();
