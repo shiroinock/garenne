@@ -162,6 +162,12 @@ impl SessionRec {
             stage: None,
             skills,
             conversation: Some(conversation),
+            // シェルのペインで始めたものも、サーバーが始めたものになる
+            pane: false,
+            status_token: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+            relaunchable: false,
             ..self.renewed()
         }
     }

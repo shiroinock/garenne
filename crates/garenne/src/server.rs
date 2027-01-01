@@ -752,6 +752,7 @@ async fn handle_op(
         | Op::Release
         | Op::Relaunch
         | Op::RelaunchSession { .. }
+        | Op::ResumeSession { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
         | Op::Model { .. }

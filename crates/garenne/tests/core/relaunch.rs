@@ -547,3 +547,70 @@ fn sessions_on_an_older_skill_version_are_listed_and_others_are_not() {
     ok(&l.cli(&["skill", "remove"]));
     assert!(listed().is_empty());
 }
+
+/// 止めて、終わるのを待つ
+fn stop(l: &Launcher, id: &str) {
+    ok(&l.cli(&["stop", id]));
+    until("止まらない", || view(l, id)["state"] != "running");
+}
+
+fn resume(l: &Launcher, id: &str) -> std::process::Output {
+    cli(l, None, &["resume", id])
+}
+
+/// 続きから始めて、すぐ終わったら、わけと、自分で続ける方法が返る。繰り返さない
+#[test]
+fn a_failed_resume_is_told_and_is_not_repeated() {
+    let l = Launcher::new();
+    let id = idle(&l, "lead");
+    stop(&l, &id);
+    let tries = fail_to_resume(&l);
+    let o = resume(&l, &id);
+    refused(o.clone(), "続きから始められなかった");
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(err.contains(&format!("claude --resume conv-{id}")) && !err.contains("止めたが"), "{err}");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(std::fs::read_to_string(&tries).unwrap().lines().count(), 1);
+    assert_ne!(view(&l, &id)["state"], "running");
+}
+
+/// 人が止めたものも、ID を指せば戻る。そのあいだに決まったメインエージェントは、そのまま
+#[test]
+fn a_stopped_desk_is_resumed_without_taking_the_role_from_the_new_desk() {
+    let l = Launcher::new();
+    let old = idle(&l, "desk");
+    stop(&l, &old);
+    let new = idle(&l, "desk");
+    let o = resume(&l, &old);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ロール:無し"), "{o:?}");
+    assert_eq!((view(&l, &old)["state"].as_str(), view(&l, &old)["role"].as_str()), (Some("running"), None));
+    assert_eq!(view(&l, &new)["role"], "desk");
+}
+
+/// シェルのペインで動いているものには、何もしない
+#[test]
+fn a_session_alive_in_a_shell_pane_is_not_started_twice() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let pty = spawn(&l, &pane.1, &["wrap", "claude"]);
+    until("始まらない", || !l.sessions().is_empty());
+    let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let tries = fail_to_resume(&l);
+    refused(resume(&l, &id), "動いている");
+    let wrapper = held(&pane.1, &pty)["pid"].as_i64().unwrap();
+    assert!(alive(wrapper));
+    assert!(!tries.exists());
+}
+
+/// 会話が、ほかのセッションに引き継がれていたら、同じ会話を2つで動かさない
+#[test]
+fn a_session_whose_conversation_moved_to_another_is_not_resumed() {
+    let l = Launcher::new();
+    let (old, new) = (idle(&l, "lead"), idle(&l, "implement"));
+    stop(&l, &old);
+    ok(&l.cli_as(Some(&new), &["conversation", &format!("conv-{old}")]));
+    refused(resume(&l, &old), "会話の ID");
+    assert_ne!(view(&l, &old)["state"], "running");
+}

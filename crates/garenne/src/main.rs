@@ -437,6 +437,9 @@ enum Cmd {
     /// 動いているセッションを止め、同じ会話・同じロールのまま起動し直す(更新した skill を渡すときなど)。手が空いているときだけ。
     /// 人だけができる。Claude Code だけ
     Relaunch { id: String },
+    /// 終わったセッションを、同じ ID・同じ会話・同じロールのまま、続きから始める(Mac の再起動で終わったものなど)。動いているものには
+    /// 何もしない。人とメインエージェントができる。Claude Code だけ
+    Resume { id: String },
     /// 画面用の口のソケットの場所を出す(画面が使う。本体が動いていなければ立てる)
     ScreenSocket,
     /// 本体が立てたセッションにつなぐ
@@ -2364,10 +2367,18 @@ async fn run() -> Result<()> {
             client::request(&sock, Op::Stop { id }).await?;
             Ok(())
         }
+        Cmd::Resume { id } => {
+            let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
+            let (res, _) = client::request(&sock, Op::ResumeSession { id: id.clone(), env, cols, rows }).await?;
+            let role = res.role.map_or("無し", |r| r.name());
+            eprintln!("garenne: {id} を、会話の続きから始めた(ロール:{role})。開くなら `garenne attach {id}`");
+            if let Some(h) = res.hint {
+                eprintln!("garenne: {h}");
+            }
+            Ok(())
+        }
         Cmd::Relaunch { id } => {
-            let env =
-                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
-            let (cols, rows) = garenne_pty::client::terminal_size();
+            let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
             let (res, _) = client::request(&sock, Op::RelaunchSession { id: id.clone(), env, cols, rows }).await?;
             match res.relaunching {
                 true => eprintln!("garenne: {id} の起動し直しを、ペインのラッパーに頼んだ"),
@@ -2380,6 +2391,11 @@ async fn run() -> Result<()> {
         }
         Cmd::Attach { id } => attach_to(&sock, &id).await,
     }
+}
+
+/// この CLI の環境(UTF-8 で読めるもの)
+fn own_env() -> std::collections::BTreeMap<String, String> {
+    std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
 /// 本体が立てたセッションの持ち手につなぎ、離れるか終わるまで待つ。終わったら、その終了コードで終わる
