@@ -444,11 +444,13 @@ impl Pane {
     }
 
     fn resume(&self, l: &Launcher, conv: &str) -> serde_json::Value {
-        self.adopt(l, conv, Some(std::process::id()))
+        let v = self.adopt(l, Some(conv), Some(std::process::id()));
+        assert_eq!(v["ok"], true, "{v}");
+        v
     }
 
     /// `wrapper` は、ラッパーの PID(古いバージョンのラッパーは届けない)
-    fn adopt(&self, l: &Launcher, conv: &str, wrapper: Option<u32>) -> serde_json::Value {
+    fn adopt(&self, l: &Launcher, conv: Option<&str>, wrapper: Option<u32>) -> serde_json::Value {
         let dir = l.core.dir.to_string_lossy().into_owned();
         let spawn = garenne_pty::proto::Op::Spawn {
             cmd: vec!["sleep".into(), "600".into()],
@@ -467,14 +469,12 @@ impl Pane {
             codex_home: None,
             token: format!("{:032x}", 7),
             wrapper_pid: wrapper,
-            resume: Some(conv.into()),
+            resume: conv.map(String::from),
             relaunch: false,
         };
         let v = garenne::proto::VERSION;
         let req = Request { v, from: None, data: None, from_dir: None, via: Default::default(), op };
-        let v = raw(&l.core.sock(), &req);
-        assert_eq!(v["ok"], true, "{v}");
-        v
+        raw(&l.core.sock(), &req)
     }
 }
 
@@ -669,7 +669,7 @@ fn the_ended_pty_is_removed_even_when_the_resumed_one_ends_at_once() {
 fn a_stopped_pane_session_without_a_wrapper_pid_is_resumed_while_its_shell_is_alive() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    let id = pane.adopt(&l, "conv-x", None)["session"].as_str().unwrap().to_string();
+    let id = pane.adopt(&l, Some("conv-x"), None)["session"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&id), &["conversation", &format!("conv-{id}")]));
     let talks = l.core.dir.join("claude-home/projects/work");
     std::fs::create_dir_all(&talks).unwrap();
@@ -679,4 +679,38 @@ fn a_stopped_pane_session_without_a_wrapper_pid_is_resumed_while_its_shell_is_al
     assert_eq!(raw(&l.core.sock(), &req)["ok"], true);
     ok(&resume(&l, &id));
     assert_eq!(view(&l, &id)["state"], "running");
+}
+
+/// サーバーと同じ作業フォルダで始めて、終わった、会話の記録のあるセッション
+fn ended_here(l: &Launcher) -> String {
+    let env = env(l);
+    let env = env.each_ref().map(|(k, v)| (*k, v.as_str()));
+    let id = ok(&l.cli_at(&l.core.dir, None, &["start", "claude", "--role", "lead", "x"], &env)).trim().to_string();
+    ready(l, &id);
+    stop(l, &id);
+    id
+}
+
+/// 古いバージョンの記録(ラッパーの PID も会話も無い)が残っていても、そのペインがもう無ければ、戻せる
+#[test]
+fn a_pane_that_is_gone_does_not_block_a_resume_in_the_same_folder() {
+    let l = Launcher::new();
+    let id = ended_here(&l);
+    let pane = Pane::new(&l.core.dir);
+    let other = pane.adopt(&l, None, None)["session"].as_str().unwrap().to_string();
+    // 動いているあいだは、どの会話か分からないので、待つ
+    refused(resume(&l, &id), &other);
+    drop(pane);
+    ok(&resume(&l, &id));
+}
+
+/// ラッパーが生きているなら、PTY ホストのソケットだけが消えていても、ペインは動いているとみなす
+#[test]
+fn a_pane_whose_socket_is_gone_still_blocks_a_resume_in_the_same_folder() {
+    let l = Launcher::new();
+    let id = ended_here(&l);
+    let pane = Pane::new(&l.core.dir);
+    let other = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
+    std::fs::remove_file(&pane.1).unwrap();
+    refused(resume(&l, &id), &other);
 }

@@ -38,6 +38,11 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             bail!("CODEX_HOME が本体({mine:?})と違う({codex_home:?})。リマインドが届かないので、garenne につながない");
         }
     }
+    // `garenne resume` が、同じ会話を始めているところなら、登録しない
+    let _claim = match resume.as_deref().map(|c| claim::pane(core, agent, c)).transpose() {
+        Ok(c) => c,
+        Err(id) => return Ok(Response { ok: true, opening: Some(id), ..Default::default() }),
+    };
     // resume なら、その会話を最後に持っていた、止まったセッションの ID と、終わって外れた役を引き継ぐ
     // (済んでいない知らせは ID ごとに記録にあるので、そのまま届く)。動いているものは引き継がない
     let mut carried: Option<(SessionRec, Option<session::Role>)> = None;

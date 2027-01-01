@@ -117,6 +117,8 @@ pub(super) async fn resume_session(
     let role = rec.role.or(rec.last_role).filter(|r| *r != Role::Review || rec.read_only);
     let was = SessionRec { role, ..rec };
     let conv = resumable(&SessionRec { pane: false, ..was.clone() }, &at)?;
+    let _claim = claim::resume(core, &was, &conv)?;
+    alone(core, &was, &conv).await?;
     at.env.insert("PWD".into(), was.cwd.clone());
     at.env.remove("OLDPWD");
     super::start::check_auth(core, was.agent, &at.env, &was.cwd, &from).await?;
@@ -156,7 +158,7 @@ async fn in_progress(core: &Arc<Core>, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// 同じ会話を、ほかのセッションが動かしていないか(会話の ID がまだ届いていない、始まったばかりのものも見る)
+/// 同じ会話を、ほかのセッションが動かしていないか。会話の ID がまだ届いていない、始まったばかりのものも見る
 async fn alone(core: &Arc<Core>, rec: &SessionRec, conv: &str) -> Result<()> {
     let (id, talk) = (rec.id.clone(), conv.to_string());
     let others: Vec<SessionRec> = with_sessions(core, move |s, _| {
@@ -167,6 +169,28 @@ async fn alone(core: &Arc<Core>, rec: &SessionRec, conv: &str) -> Result<()> {
         // 聞けなければ、動いているとみなす
         if agent_running(core, &r).await.unwrap_or(true) {
             bail!("同じ会話を {} が使っているので、始めていない", r.id);
+        }
+    }
+    // 人がペインで `claude --continue` などで始めて、どの会話かがまだ分からないもの。開けるのは、同じ作業フォルダの会話だけ
+    let agent = rec.agent;
+    let unknown: Vec<SessionRec> = with_sessions(core, move |s, _| {
+        let new = |r: &&SessionRec| r.pane && !r.stopped && r.agent == agent && r.talks.is_empty();
+        Ok(s.all().filter(new).cloned().collect())
+    })
+    .await?;
+    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+    for r in unknown.iter().filter(|r| real(&r.cwd) == real(&rec.cwd)) {
+        // PID の無い古い記録だけは、PTY ホストに聞く(PID だけでは、いつまでも動いているとみなすので)
+        let going = match r.wrapper_pid {
+            Some(_) => wrapper_alive(r),
+            None => agent_running(core, r).await.unwrap_or(true),
+        };
+        if going {
+            bail!(
+                "同じ作業フォルダのペインで始まった {} が、どの会話を開いたか、まだ分からないので、始めていない。そのペインの確かめの画面を済ませるか、そこの {} を終わらせてから、頼み直す",
+                r.id,
+                r.agent.name()
+            );
         }
     }
     Ok(())
@@ -386,6 +410,7 @@ pub(super) async fn again(
     }
     let Ready { spawn, sock, skills } = ready;
     let spawned = async {
+        // 待つのを打ち切らない。打ち切って会話の予約を外すと、止まっていた PTY ホストが動き出したときに、同じ会話が2つ動きうる
         let (res, _) = pty_request(core, &sock, spawn).await.context("PTY ホストが起動できなかった")?;
         res.id.context("PTY ホストが ID を返さなかった")
     };

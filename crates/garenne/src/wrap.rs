@@ -438,7 +438,14 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     let resume = resume_target(agent, &lossy);
     let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data, resume.clone())));
     let (id, extra) = match adopted {
-        Ok(v) => v,
+        Ok(Adopted::Opening(id)) => {
+            restore_signals(&old);
+            eprintln!(
+                "garenne: その会話は、{id} で始めているところなので、ここでは始めない。`garenne attach {id}` で開ける"
+            );
+            std::process::exit(1);
+        }
+        Ok(Adopted::Joined(id, args)) => (id, args),
         Err(e) => {
             eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {}", shown(&e));
             // 本体が印を付けたあとに答えが途切れたときのために、持ち手から自分の印を外す(付いていなければ何もしない)
@@ -512,6 +519,14 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     std::process::exit(code);
 }
 
+/// 登録を頼んだ答え
+enum Adopted {
+    /// 登録した:セッションの ID と、エージェントに足す引数
+    Joined(String, Vec<String>),
+    /// その会話は、`garenne resume` が、このセッションで始めているところ
+    Opening(String),
+}
+
 async fn adopt(
     agent: Agent,
     pty: &str,
@@ -519,7 +534,7 @@ async fn adopt(
     sock: &Path,
     data: &Path,
     resume: Option<String>,
-) -> Result<(String, Vec<String>)> {
+) -> Result<Adopted> {
     let cwd = std::env::current_dir()?
         .into_os_string()
         .into_string()
@@ -548,6 +563,9 @@ async fn adopt(
         },
     )
     .await?;
+    if let Some(id) = res.opening {
+        return Ok(Adopted::Opening(id));
+    }
     // 前の ID を引き継いだら、人に知らせる(役と、済んでいない知らせが続くことが分かるように)
     if res.resumed
         && let Some(id) = &res.session
@@ -559,7 +577,7 @@ async fn adopt(
         eprintln!("garenne: {}", crate::visible(h));
     }
     match (res.session, res.args) {
-        (Some(id), Some(a)) => Ok((id, a)),
+        (Some(id), Some(a)) => Ok(Adopted::Joined(id, a)),
         _ => bail!("本体の答えが足りない"),
     }
 }
