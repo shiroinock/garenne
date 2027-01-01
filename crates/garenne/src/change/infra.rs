@@ -1,11 +1,13 @@
 //! 本体の load は記録の末尾を修復するため、ここではメモリ上でだけ復元する。
 use super::domain::{Fact, Kind, ResultOf};
+use crate::cloud::Did;
 use crate::flow::{Consent, Flow, FlowStatus, RunResult};
 use crate::review::Severity;
 use crate::task::{self, PlannedPr, TaskRec};
 use crate::ticket::{Ticket, Tickets};
 use crate::workflow::{self, Builtin, Script, StepKind};
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -31,11 +33,13 @@ fn read_only(path: &Path) -> Result<Option<Vec<u8>>> {
 
 pub(super) struct Records {
     tickets: Tickets,
+    cloud: BTreeMap<String, Vec<(u64, Did)>>,
     tasks: Vec<TaskRec>,
 }
 
 pub(super) fn read(data: &Path) -> Result<Records> {
-    let tickets = Tickets::parse(&read_only(&data.join("tickets.jsonl"))?.unwrap_or_default());
+    let raw = read_only(&data.join("tickets.jsonl"))?.unwrap_or_default();
+    let (tickets, cloud) = tickets_with_cloud(&raw);
     let mut tasks = Vec::new();
     let dir = data.join("tasks");
     if dir.try_exists()? {
@@ -55,12 +59,24 @@ pub(super) fn read(data: &Path) -> Result<Records> {
         }
     }
     tasks.sort_by(|a, b| (a.created_ms, &a.id).cmp(&(b.created_ms, &b.id)));
-    Ok(Records { tickets, tasks })
+    Ok(Records { tickets, tasks, cloud })
+}
+
+// Back で現在の cloud が消えても、スレッドとブランチは履歴に残す。
+fn tickets_with_cloud(raw: &[u8]) -> (Tickets, BTreeMap<String, Vec<(u64, Did)>>) {
+    let mut cloud = BTreeMap::<String, Vec<_>>::new();
+    let tickets = Tickets::parse_with_cloud(raw, |id, at, did| {
+        if matches!(did, Did::Handed { .. } | Did::Sent { .. } | Did::Back { .. }) {
+            cloud.entry(id.to_owned()).or_default().push((at, did.clone()));
+        }
+    });
+    (tickets, cloud)
 }
 
 #[derive(Default)]
 pub(super) struct Change<'a> {
     pub ticket: Option<&'a Ticket>,
+    pub cloud: &'a [(u64, Did)],
     pub tasks: Vec<&'a str>,
     pub plans: Vec<&'a PlannedPr>,
     pub flows: Vec<&'a Flow>,
@@ -69,17 +85,19 @@ pub(super) struct Change<'a> {
 
 impl Records {
     /// 1 枚を 1 件とし、複数のチケットを持つタスクでは PR ごとの紐付けを優先する。
-    pub(super) fn changes(&self) -> std::collections::BTreeMap<&str, Change<'_>> {
-        let mut all = std::collections::BTreeMap::new();
+    pub(super) fn changes(&self) -> BTreeMap<&str, Change<'_>> {
+        let mut all = BTreeMap::new();
         let tickets = self.tickets.all();
         for &t in &tickets {
-            all.insert(t.id.as_str(), Change { ticket: Some(t), ..Change::default() });
+            let cloud = self.cloud.get(&t.id).map_or(&[][..], Vec::as_slice);
+            all.insert(t.id.as_str(), Change { ticket: Some(t), cloud, ..Change::default() });
         }
         for task in &self.tasks {
             let mut ids: Vec<_> = tickets
                 .iter()
                 .filter(|t| {
-                    t.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == task.id))
+                    (t.repo == task.repo && t.cloud.as_ref().and_then(|c| c.branch.as_ref()) == Some(&task.branch))
+                        || t.moves.iter().any(|m| m.assignee.as_ref().is_some_and(|a| a.task == task.id))
                         || task.prs.iter().any(|p| p.is_for(&t.id))
                         || task.flow.as_ref().and_then(|f| f.ticket.as_ref()) == Some(&t.id)
                 })
@@ -92,7 +110,7 @@ impl Records {
             for &id in &ids {
                 let c = all.entry(id).or_default();
                 c.tasks.push(&task.id);
-                c.done = task.done && ids.len() == 1;
+                c.done |= task.done && (ids.len() == 1 || c.ticket.is_some_and(|t| t.made(&task.id)));
             }
             for p in &task.prs {
                 let mut owners: Vec<_> = ids.iter().copied().filter(|id| p.is_for(id)).collect();
@@ -215,13 +233,187 @@ mod tests {
             task::parse(id, Path::new("events.jsonl"), events.as_bytes(), |s| panic!("{s}")).unwrap().unwrap()
         };
         let tasks = vec![parse("t-1", &format!("{created}{rows}")), parse("t-2", created)];
-        let records = Records { tickets, tasks };
+        let records = Records { tickets, tasks, cloud: BTreeMap::new() };
         let all = records.changes();
         assert_eq!(all.len(), 3);
         let a = all["tk-a"].inspect("tk-a").row;
-        assert_eq!(a.stage, Stage::Merged);
-        assert_eq!(a.differences, ["ticket"]);
-        assert_eq!(all["tk-b"].inspect("tk-b").row.stage, Stage::Planned);
-        assert_eq!(all["t-2"].inspect("t-2").row.stage, Stage::Assigned);
+        assert_eq!(a.steps.stage, Stage::Merged);
+        assert_eq!(a.differences, ["open_but_all_prs_merged"]);
+        assert_eq!(all["tk-b"].inspect("tk-b").row.steps.stage, Stage::Planned);
+        assert_eq!(all["t-2"].inspect("t-2").row.steps.stage, Stage::Assigned);
+    }
+    use super::super::Check;
+    use serde_json::{Value, json};
+
+    fn records(moves: &[Value], events: &[Value]) -> Records {
+        let mut lines = vec![
+            json!({"v":1,"at_ms":1,"t":"created","ticket":{"id":"tk-a","state":"todo","repo":"r","title":"a"}})
+                .to_string(),
+        ];
+        for (n, event) in moves.iter().enumerate() {
+            let mut row = json!({"v":1,"at_ms":n+2,"id":"tk-a"});
+            if event.get("did").is_some() {
+                row["t"] = json!("edited");
+                row["edit"] = json!({});
+                row["cloud"] = event.clone();
+            } else {
+                row["t"] = json!("moved");
+                row["moved"] = event.clone();
+            }
+            lines.push(row.to_string());
+        }
+        let (tickets, cloud) = tickets_with_cloud(lines.join("\n").as_bytes());
+        let mut tasks = Vec::new();
+        if !events.is_empty() {
+            let mut rows = vec![
+                json!({"v":1,"at_ms":1,"t":"created","title":"x","repo":"r",
+                "base":"main","start":"main","branch":"cloud/a","worktree":"w"})
+                .to_string(),
+            ];
+            for (n, mut event) in events.iter().cloned().enumerate() {
+                event["v"] = json!(1);
+                event["at_ms"] = json!(n + 10);
+                rows.push(event.to_string());
+            }
+            let raw = rows.join("\n");
+            tasks.push(
+                task::parse("t-1", Path::new("events.jsonl"), raw.as_bytes(), |s| panic!("{s}")).unwrap().unwrap(),
+            );
+        }
+        Records { tickets, cloud, tasks }
+    }
+
+    fn assigned() -> Value {
+        json!({"to":"assigned","assignee":{"task":"t-1"}})
+    }
+    fn sent() -> Vec<Value> {
+        vec![
+            json!({"did":"turn","ran":{"at":"cloud","by":"human","why":"test"}}),
+            json!({"did":"handed"}),
+            json!({"did":"sent","session":"thread-1","branch":"cloud/a"}),
+        ]
+    }
+
+    #[test]
+    fn manual_done_does_not_supply_merge_evidence() {
+        let records = records(&[json!({"to":"done"})], &[]);
+        let all = records.changes();
+        let row = all["tk-a"].inspect("tk-a").row;
+        assert_eq!(row.steps.stage, Stage::Completed);
+        assert_eq!(row.steps.stage_by_events, Stage::Requested);
+        let report = Check::collect(vec![row]);
+        assert_eq!(report.by_kind["done_without_merged_pr"].ids, ["tk-a"]);
+        assert_eq!(report.mismatches, 1);
+    }
+
+    #[test]
+    fn explicit_task_done_means_no_pr_by_design() {
+        let records = records(&[assigned(), json!({"to":"done"})], &[json!({"t":"done"})]);
+        let all = records.changes();
+        let report = Check::collect(vec![all["tk-a"].inspect("tk-a").row]);
+        assert_eq!(report.by_kind["done_without_pr_by_design"].count, 1);
+        assert_eq!(report.by_kind["done_without_merged_pr"].count, 0);
+        assert_eq!(report.mismatches, 0);
+    }
+
+    #[test]
+    fn request_alone_is_not_a_mismatch() {
+        let records = records(&[], &[]);
+        let all = records.changes();
+        let report = Check::collect(vec![all["tk-a"].inspect("tk-a").row]);
+        assert_eq!(report.by_kind["no_facts"].ids, ["tk-a"]);
+        assert_eq!(report.mismatches, 0);
+    }
+
+    #[test]
+    fn assignment_survives_return_to_todo_and_categories_overlap() {
+        let records = records(
+            &[assigned(), json!({"to":"todo"})],
+            &[
+                json!({"t":"pr_planned","n":1,"title":"a","more":false}),
+                json!({"t":"pr_linked","n":1,"url":"a","state":"merged"}),
+            ],
+        );
+        let all = records.changes();
+        let report = Check::collect(vec![all["tk-a"].inspect("tk-a").row]);
+        assert_eq!(report.by_kind["assigned_but_todo"].ids, ["tk-a"]);
+        assert_eq!(report.by_kind["open_but_all_prs_merged"].ids, ["tk-a"]);
+        assert_eq!(report.mismatches, 1);
+    }
+
+    #[test]
+    fn cancelled_plan_is_visible_even_alongside_a_merge() {
+        let records = records(
+            &[assigned(), json!({"to":"done"})],
+            &[
+                json!({"t":"pr_planned","n":1,"title":"a"}),
+                json!({"t":"pr_settled","n":1,"state":"cancelled"}),
+                json!({"t":"pr_planned","n":2,"title":"b"}),
+                json!({"t":"pr_linked","n":2,"url":"b","state":"merged"}),
+            ],
+        );
+        let all = records.changes();
+        assert_eq!(all["tk-a"].inspect("tk-a").row.differences, ["cancelled_plan_on_done"]);
+    }
+
+    #[test]
+    fn cloud_branch_can_link_a_recorded_merge_but_more_keeps_it_open() {
+        for more in [true, false] {
+            let records = records(
+                &sent(),
+                &[
+                    json!({"t":"pr_planned","n":1,"title":"a","more":more}),
+                    json!({"t":"pr_linked","n":1,"url":"a","state":"merged"}),
+                ],
+            );
+            let all = records.changes();
+            assert_eq!(all.len(), 1);
+            let row = all["tk-a"].inspect("tk-a").row;
+            assert_eq!(row.differences.contains(&"open_but_all_prs_merged"), !more);
+        }
+    }
+
+    #[test]
+    fn cloud_branch_alone_is_not_a_merge() {
+        let records = records(&sent(), &[]);
+        let all = records.changes();
+        let s = all["tk-a"].inspect("tk-a");
+        assert_eq!(s.row.differences, ["cloud_merge_unknown"]);
+        assert_eq!(s.row.steps.stage_by_events, Stage::Assigned);
+    }
+
+    #[test]
+    fn cloud_return_preserves_the_thread_and_branch() {
+        let mut events = sent();
+        events.push(json!({"did":"back","session":"thread-1","keep":true,"why":"test"}));
+        let records = records(&events, &[]);
+        let all = records.changes();
+        let s = all["tk-a"].inspect("tk-a");
+        assert!(matches!(
+            s.facts.as_slice(),
+            [
+                Fact::Requested { .. },
+                Fact::CloudHanded,
+                Fact::CloudSent { thread: "thread-1", branch: "cloud/a" },
+                Fact::CloudBack { thread: Some("thread-1") }
+            ]
+        ));
+        assert_eq!(s.row.steps.stage_by_events, Stage::Requested);
+        assert!(s.row.differences.is_empty());
+    }
+
+    #[test]
+    fn ticket_merge_evidence_counts_and_manual_cancellation_is_separate() {
+        let merged = records(&[json!({"to":"done","by_pr":{"url":"a","was":"todo"}})], &[]);
+        let all = merged.changes();
+        let row = all["tk-a"].inspect("tk-a").row;
+        assert_eq!(row.steps.stage_by_events, Stage::Merged);
+        assert!(row.differences.is_empty());
+        let cancelled = records(&[assigned(), json!({"to":"cancelled"})], &[]);
+        let all = cancelled.changes();
+        let row = all["tk-a"].inspect("tk-a").row;
+        assert_eq!(row.steps.stage_by_events, Stage::Assigned);
+        assert_eq!(row.steps.stage, Stage::Cancelled);
+        assert_eq!(row.differences, ["stage_override"]);
     }
 }

@@ -6,16 +6,18 @@ use crate::flow::FlowStatus;
 use crate::task::PrState;
 use crate::ticket::State;
 use anyhow::Result;
-use domain::{Fact, Kind, Stage};
+use domain::{Fact, Hand, Kind, Stage, Steps};
 use infra::Change;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Serialize)]
 struct Row<'a> {
     id: &'a str,
     tasks: &'a [&'a str],
-    stage: Stage,
+    #[serde(flatten)]
+    steps: Steps,
     ticket_state: Option<State>,
     plans: Vec<(u32, PrState, Option<&'a str>)>,
     last_step: Option<(&'a str, Option<crate::flow::RunResult>)>,
@@ -27,7 +29,51 @@ struct Row<'a> {
 struct Check<'a> {
     total: usize,
     mismatches: usize,
+    by_kind: BTreeMap<&'static str, Group<'a>>,
     changes: Vec<Row<'a>>,
+}
+
+#[derive(Serialize)]
+struct Group<'a> {
+    count: usize,
+    ids: Vec<&'a str>,
+    description: &'static str,
+    mismatch: bool,
+}
+
+impl<'a> Check<'a> {
+    fn collect(changes: Vec<Row<'a>>) -> Self {
+        // 0 件の種類も表示し、比較材料の不足と実際の食い違いを分ける。
+        let kinds = [
+            ("done_without_merged_pr", "済みだがマージ記録なし。PR が必要な仕事か不明", true),
+            ("done_without_pr_by_design", "PR を出さずにタスクを完了", false),
+            ("open_but_all_prs_merged", "未完了だが予定の PR はすべてマージ済み", true),
+            ("assigned_but_todo", "タスクリードに渡した記録があるが未着手", true),
+            ("cancelled_plan_on_done", "済みのチケットに取りやめた予定が残る", true),
+            ("no_facts", "依頼以外に進み具合を示す出来事がない", false),
+            ("cloud_merge_unknown", "クラウドに依頼済み。記録からはマージの有無が不明", false),
+            ("stage_override", "手で付けた終了状態と出来事のステップが異なる", true),
+            ("ticket", "チケットの状態と出来事が一致しない", true),
+            ("pr", "PR の予定とステップが一致しない", true),
+            ("workflow", "ワークフローとステップが一致しない", true),
+        ];
+        let mut by_kind: BTreeMap<_, _> = kinds
+            .into_iter()
+            .map(|(name, description, mismatch)| (name, Group { count: 0, ids: Vec::new(), description, mismatch }))
+            .collect();
+        let mut mismatches = 0;
+        for row in &changes {
+            let mut different = false;
+            for kind in &row.differences {
+                let group = by_kind.get_mut(kind).expect("比較の種類");
+                group.ids.push(row.id);
+                group.count += 1;
+                different |= group.mismatch;
+            }
+            mismatches += usize::from(different);
+        }
+        Self { total: changes.len(), mismatches, by_kind, changes }
+    }
 }
 
 #[derive(Serialize)]
@@ -39,40 +85,113 @@ struct Show<'a> {
 }
 
 impl<'a> Change<'a> {
+    fn compare(&self, facts: &[Fact<'_>], steps: &Steps) -> Vec<&'static str> {
+        let Some(t) = self.ticket else { return Vec::new() };
+        let mut kinds = Vec::new();
+        if facts.iter().all(|f| matches!(f, Fact::Requested { .. })) {
+            kinds.push("no_facts");
+        }
+        let merged = self.plans.iter().any(|p| p.state == PrState::Merged)
+            || facts.iter().any(|f| {
+                matches!(f, Fact::Merged | Fact::Run { kind: Kind::Merge, result: domain::ResultOf::Passed, .. })
+            });
+        let active =
+            self.plans.iter().copied().filter(|p| !matches!(p.state, PrState::Cancelled | PrState::Superseded));
+        let all_merged = active.clone().next_back().is_some_and(|last| last.more != Some(true))
+            && active.clone().all(|p| p.state == PrState::Merged);
+        if t.state == State::Done {
+            if !merged {
+                kinds.push(if self.done { "done_without_pr_by_design" } else { "done_without_merged_pr" });
+            }
+            if self.plans.iter().any(|p| p.state == PrState::Cancelled) {
+                kinds.push("cancelled_plan_on_done");
+            }
+        } else if !t.state.closed() && all_merged {
+            kinds.push("open_but_all_prs_merged");
+        }
+        if t.state == State::Todo && facts.iter().any(|f| matches!(f, Fact::Assigned { .. })) {
+            kinds.push("assigned_but_todo");
+        }
+        if t.asked() && !merged && self.plans.is_empty() {
+            kinds.push("cloud_merge_unknown");
+        }
+        if steps.stage != steps.stage_by_events && t.state != State::Done {
+            kinds.push("stage_override");
+        }
+        // 上の具体的な名前が付かない食い違いも残す。
+        let fits = match t.state {
+            State::Candidate => steps.stage_by_events == Stage::Candidate,
+            State::Todo => {
+                steps.stage_by_events == Stage::Requested || (steps.stage_by_events == Stage::Assigned && t.asked())
+            }
+            State::Assigned => !matches!(
+                steps.stage_by_events,
+                Stage::Requested | Stage::Candidate | Stage::Completed | Stage::Cancelled | Stage::Merged
+            ),
+            State::Done | State::Cancelled => true,
+        };
+        if !fits && !kinds.contains(&"open_but_all_prs_merged") && !kinds.contains(&"assigned_but_todo") {
+            kinds.push("ticket");
+        }
+        kinds
+    }
+
     fn inspect(&'a self, id: &'a str) -> Show<'a> {
         let mut facts = Vec::new();
-        let mut end = None;
+        let ticket_state = self.ticket.map(|t| t.state);
+        let hand = match ticket_state {
+            Some(State::Done) => Some(Hand::Completed),
+            Some(State::Cancelled) => Some(Hand::Cancelled),
+            _ => None,
+        };
         let mut since = 0;
         if let Some(t) = self.ticket {
+            let mut history = Vec::new();
             facts.push(Fact::Requested { allowed: t.allowed() });
             for m in &t.moves {
-                end = None;
-                match m.to {
-                    State::Assigned => {
-                        since = m.at_ms;
-                        if let Some(a) = &m.assignee {
-                            facts.push(Fact::Assigned { task: &a.task });
-                        }
-                    }
-                    State::Candidate | State::Todo => {
-                        since = m.at_ms;
-                        facts.push(Fact::Requested { allowed: m.to == State::Todo });
-                    }
-                    State::Cancelled => end = Some(Fact::Cancelled),
-                    State::Done => {
-                        end =
-                            Some(if m.by_pr.is_some() || !m.merged.is_empty() { Fact::Merged } else { Fact::Completed })
-                    }
+                if let Some(a) = &m.assignee {
+                    since = m.at_ms;
+                    history.push((m.at_ms, Fact::Assigned { task: &a.task }));
+                }
+                if m.by_pr.is_some() || !m.merged.is_empty() {
+                    history.push((m.at_ms, Fact::Merged));
+                }
+                if matches!(m.to, State::Candidate | State::Todo) {
+                    since = m.at_ms;
+                    history.push((m.at_ms, Fact::Requested { allowed: m.to == State::Todo }));
                 }
             }
-            if t.asked() {
-                facts.push(Fact::Cloud);
+            for (at, did) in self.cloud {
+                use crate::cloud::Did;
+                let event = match did {
+                    Did::Handed { .. } => Fact::CloudHanded,
+                    Did::Sent { session, branch, .. } => Fact::CloudSent { thread: session, branch },
+                    Did::Back { session, .. } => Fact::CloudBack { thread: session.as_deref() },
+                    _ => continue,
+                };
+                history.push((*at, event));
+            }
+            history.sort_by_key(|(at, _)| *at);
+            facts.extend(history.into_iter().map(|(_, event)| event));
+            // 作成時点の記録だけに cloud がある場合も拾う。
+            if self.cloud.is_empty() {
+                if let Some(out) = &t.cloud {
+                    if out.handed_ms.is_some() {
+                        facts.push(Fact::CloudHanded);
+                    }
+                    if let Some(thread) = &out.ran.sent {
+                        facts.push(Fact::CloudSent { thread, branch: out.branch.as_deref().unwrap_or("") });
+                    }
+                }
+                if t.returned {
+                    facts.push(Fact::CloudBack { thread: None });
+                }
             }
         } else {
             facts.push(Fact::Assigned { task: id });
         }
 
-        // 未決の予定を先に見る。前の担当のマージで、戻した依頼を済みにしない。
+        // 未決の予定を先に見る。前のタスクリードのマージで、戻した依頼を済みにしない。
         let open =
             self.plans.iter().copied().filter(|p| !p.state.terminal()).min_by_key(|p| p.state == PrState::NotCreated);
         let plan = open.or_else(|| {
@@ -98,37 +217,16 @@ impl<'a> Change<'a> {
                     }
                 }
                 PrState::Closed => facts.push(Fact::Closed),
-                PrState::Cancelled | PrState::Superseded => facts.push(Fact::Cancelled),
+                PrState::Cancelled | PrState::Superseded => facts.push(Fact::PlanCancelled),
                 _ => {}
             }
         }
         if self.done {
-            facts.push(Fact::Completed);
+            facts.push(Fact::DoneWithoutPr);
         }
-        if let Some(last) = end {
-            facts.push(last);
-        }
-        let stage = domain::stage(&facts);
-        let ticket_state = self.ticket.map(|t| t.state);
-        // 対応する記録がある場合だけ比較する。食い違いが複数あっても件数は変更ごとに数える。
-        let mut differences = Vec::new();
-        if let Some(state) = ticket_state {
-            let fits = match state {
-                State::Candidate => stage == Stage::Candidate,
-                State::Todo => {
-                    stage == Stage::Requested || (stage == Stage::Assigned && self.ticket.is_some_and(|t| t.asked()))
-                }
-                State::Assigned => !matches!(
-                    stage,
-                    Stage::Requested | Stage::Candidate | Stage::Completed | Stage::Cancelled | Stage::Merged
-                ),
-                State::Done => matches!(stage, Stage::Completed | Stage::Merged),
-                State::Cancelled => stage == Stage::Cancelled,
-            };
-            if !fits {
-                differences.push("ticket");
-            }
-        }
+        let steps = domain::steps(&facts, hand);
+        let stage = steps.stage;
+        let mut differences = self.compare(&facts, &steps);
         if let Some(p) = plan {
             let fits = match p.state {
                 PrState::NotCreated => stage == Stage::Planned,
@@ -140,7 +238,7 @@ impl<'a> Change<'a> {
                 PrState::Closed => stage == Stage::Closed,
                 PrState::Cancelled | PrState::Superseded => stage == Stage::Cancelled,
             };
-            if !fits {
+            if !fits && !differences.contains(&"cancelled_plan_on_done") {
                 differences.push("pr");
             }
         }
@@ -178,7 +276,7 @@ impl<'a> Change<'a> {
             id,
             tasks: &self.tasks,
             ticket_state,
-            stage,
+            steps,
             plans: self.plans.iter().map(|p| (p.n, p.state, p.url.as_deref())).collect(),
             last_step: flow.and_then(|f| f.runs.last()).map(|r| (r.step.as_str(), r.result)),
             at: flow.map(|f| f.at.as_str()),
@@ -198,13 +296,19 @@ pub fn show(data: &Path, id: &str, json: bool) -> Result<()> {
         println!("{}", serde_json::to_string(&found)?);
     } else {
         for s in found {
-            println!("{}  現在 {:?}（{}）", crate::visible_line(s.row.id), s.row.stage, s.row.stage.reason());
+            println!(
+                "{}  出来事だけ {:?}  現在 {:?}（{}）",
+                crate::visible_line(s.row.id),
+                s.row.steps.stage_by_events,
+                s.row.steps.stage,
+                s.row.steps.stage.reason()
+            );
             for fact in s.facts {
                 println!("  {}", crate::visible_line(&describe(fact)));
             }
             println!("できる操作  {}", s.operations.allowed.first().copied().map(action).unwrap_or("なし"));
             let blocked: Vec<_> = s.operations.blocked.iter().map(|(op, _)| action(*op)).collect();
-            println!("できない操作 {}（{}）", blocked.join("・"), s.row.stage.reason());
+            println!("できない操作 {}（{}）", blocked.join("・"), s.row.steps.stage.reason());
         }
     }
     Ok(())
@@ -214,31 +318,17 @@ pub fn check(data: &Path, json: bool) -> Result<()> {
     let records = infra::read(data)?;
     let all = records.changes();
     let changes: Vec<_> = all.iter().map(|(id, c)| c.inspect(id).row).collect();
-    let mismatches = changes.iter().filter(|r| !r.differences.is_empty()).count();
-    let report = Check { total: changes.len(), mismatches, changes };
+    let report = Check::collect(changes);
     if json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
-        for r in report.changes {
-            let plans = r.plans.iter().map(|(n, state, _)| format!("{n} {state:?}")).collect::<Vec<_>>();
-            let last = r.last_step.map(|(step, result)| {
-                format!("{step} {}", result.map_or_else(|| "実行中".into(), |v| format!("{v:?}")))
-            });
-            println!(
-                "{}",
-                crate::visible_line(&format!(
-                    "{}  {:?}  チケット {}  PR [{}]  最後 {}  現在 {}  食い違い [{}]",
-                    r.id,
-                    r.stage,
-                    r.ticket_state.map_or("なし", State::label),
-                    plans.join("、"),
-                    last.as_deref().unwrap_or("なし"),
-                    r.at.unwrap_or("なし"),
-                    r.differences.join("、")
-                ))
-            );
+        println!("種類  件数  例（最大3件）");
+        for (kind, group) in report.by_kind {
+            let examples = group.ids.iter().take(3).copied().collect::<Vec<_>>().join("、");
+            let label = if group.mismatch { "食い違い" } else { "参考" };
+            println!("{kind}  {}  {}  [{label}] {}", group.count, crate::visible_line(&examples), group.description);
         }
-        println!("全部で {} 件、食い違い {} 件", report.total, mismatches);
+        println!("全部で {} 件、食い違い {} 件（重複を除く）", report.total, report.mismatches);
     }
     Ok(())
 }
@@ -247,14 +337,14 @@ fn action(a: domain::Action) -> &'static str {
     use domain::Action::*;
     match a {
         Select => "着手を許可",
-        Assign => "担当に渡す",
+        Assign => "タスクリードに渡す",
         Plan => "次の PR を計画",
         OpenPr => "PR を提出",
         CheckCi => "CI を確認",
         Fix => "修正",
         Judge => "指摘の採否を判断",
         Verify => "動作確認",
-        CheckGate => "関門を確認",
+        CheckGate => "マージ前の検査を行う",
         AskPermission => "マージ許可を求める",
         Merge => "マージ",
         Replace => "PR を置き換える",
@@ -266,8 +356,10 @@ fn describe(fact: Fact<'_>) -> String {
     use Fact::*;
     match fact {
         Requested { allowed } => if allowed { "依頼（着手可）" } else { "候補" }.into(),
-        Assigned { task } => format!("担当 {task}"),
-        Cloud => "クラウドに依頼".into(),
+        Assigned { task } => format!("タスクリード {task}"),
+        CloudHanded => "クラウドへの依頼文を渡した".into(),
+        CloudSent { thread, branch } => format!("クラウドに依頼  スレッド {thread}  ブランチ {branch}"),
+        CloudBack { thread } => format!("クラウドから戻した  {}", thread.unwrap_or("")),
         Planned { n, .. } => format!("PR の予定 {n}"),
         Opened { url, head } => format!("PR 提出 {url}  {}", head.unwrap_or("head 不明")),
         Run { step, head, result, note, .. } => format!("{step}  {head}  {result:?}  {}", note.unwrap_or("")),
@@ -286,7 +378,7 @@ fn describe(fact: Fact<'_>) -> String {
         More => "続きあり".into(),
         Closed => "PR を閉じた".into(),
         Merged => "マージ済み".into(),
-        Completed => "完了".into(),
-        Cancelled => "取りやめ".into(),
+        DoneWithoutPr => "PR を出さずに完了".into(),
+        PlanCancelled => "PR の予定を取りやめ".into(),
     }
 }

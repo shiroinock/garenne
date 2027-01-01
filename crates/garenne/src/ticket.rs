@@ -846,9 +846,17 @@ fn check_body(body: Option<String>) -> Result<Option<String>> {
 impl Tickets {
     /// 記録の中身だけから(ファイルには触らない。読めない行は黙って飛ばす。`garenne doctor` が使う)
     pub(crate) fn parse(buf: &[u8]) -> Self {
+        Self::parse_with_cloud(buf, |_, _, _| {})
+    }
+    pub(crate) fn parse_with_cloud(buf: &[u8], mut cloud: impl FnMut(&str, u64, &Did)) -> Self {
         let mut t = Self::default();
         let lines = buf.split(|&c| c == b'\n').filter_map(|raw| serde_json::from_slice::<Line>(raw).ok());
-        lines.filter(|l| l.v == LINE_VERSION).for_each(|l| t.apply(l.at_ms, l.ev));
+        for l in lines.filter(|l| l.v == LINE_VERSION) {
+            if let Event::Edited { id, cloud: Some(did), .. } = &l.ev {
+                cloud(id, l.at_ms, did);
+            }
+            t.apply(l.at_ms, l.ev);
+        }
         t
     }
 

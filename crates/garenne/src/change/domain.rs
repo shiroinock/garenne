@@ -34,13 +34,20 @@ pub enum Fact<'a> {
     Assigned {
         task: &'a str,
     },
-    Cloud,
+    CloudHanded,
+    CloudSent {
+        thread: &'a str,
+        branch: &'a str,
+    },
+    CloudBack {
+        thread: Option<&'a str>,
+    },
     More,
     MergePending {
         head: &'a str,
     },
-    Completed,
-    Cancelled,
+    DoneWithoutPr,
+    PlanCancelled,
     Planned {
         n: u32,
         more: Option<bool>,
@@ -138,15 +145,15 @@ impl Stage {
         match self {
             Self::MergePending => "マージを頼んだ結果が未確認",
             Self::Candidate => "着手の許可がない",
-            Self::Requested => "まだ担当がいない",
+            Self::Requested => "まだタスクリードがいない",
             Self::Assigned => "次の PR の予定がない",
             Self::Planned => "まだ PR を出していない",
-            Self::WaitingCi => "今の head で CI または関門を通った記録がない",
+            Self::WaitingCi => "今の head で CI またはマージ前の検査を通った記録がない",
             Self::CiFailed => "CI が失敗した",
             Self::Fix => "検査の失敗または採用した重い指摘が残っている",
             Self::Review => "レビューの重い指摘の判断が残っている",
             Self::Verify => "動作確認が終わっていない",
-            Self::Gate => "今の head で関門を通っていない",
+            Self::Gate => "今の head でマージ前の検査を通っていない",
             Self::Permission => "今の head のマージ許可がない",
             Self::Ready => "記録上はマージの条件がそろっている",
             Self::Closed => "マージせずに PR を閉じた",
@@ -156,6 +163,31 @@ impl Stage {
             Self::Cancelled => "取りやめ済み",
         }
     }
+}
+
+/// チケットに付けた終了状態。タスクの完了や PR の取りやめとは別に扱う。
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hand {
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Steps {
+    pub stage_by_events: Stage,
+    pub stage: Stage,
+    pub hand: Option<Hand>,
+}
+
+pub fn steps(events: &[Fact<'_>], hand: Option<Hand>) -> Steps {
+    let stage_by_events = stage(events);
+    let stage = match hand {
+        Some(Hand::Cancelled) => Stage::Cancelled,
+        Some(Hand::Completed) if stage_by_events != Stage::Merged => Stage::Completed,
+        _ => stage_by_events,
+    };
+    Steps { stage_by_events, stage, hand }
 }
 
 /// 一度に進める予定は一つ。同じ PR でも別の head の検査・許可は使わない。
@@ -186,7 +218,8 @@ pub fn stage(facts: &[Fact<'_>]) -> Stage {
     for &fact in &facts[start..] {
         match fact {
             Requested { allowed } => progress = if allowed { S::Requested } else { S::Candidate },
-            Assigned { .. } | Cloud => progress = S::Assigned,
+            Assigned { .. } | CloudHanded | CloudSent { .. } => progress = S::Assigned,
+            CloudBack { .. } => progress = S::Requested,
             Planned { .. } => progress = S::Planned,
             Opened { .. } => progress = S::WaitingCi,
             Run { kind: Kind::Merge, result: R::Passed, .. } | Merged => progress = S::Merged,
@@ -226,8 +259,8 @@ pub fn stage(facts: &[Fact<'_>]) -> Stage {
             Permitted { head: h } if Some(h) == head => permitted = true,
             Closed => progress = S::Closed,
             Stopped => progress = S::Stopped,
-            Completed if progress != S::Merged => progress = S::Completed,
-            Cancelled => progress = S::Cancelled,
+            DoneWithoutPr if progress != S::Merged => progress = S::Completed,
+            PlanCancelled => progress = S::Cancelled,
             _ => {}
         }
     }
@@ -285,7 +318,7 @@ mod tests {
             (&[pr, issue, gate, yes], S::Review, Some(Action::Judge)),
             (&[pr, gate, yes], S::Ready, Some(Action::Merge)),
             (&[pr, gate, yes, Merged], S::Merged, None),
-            (&[request, Cancelled], S::Cancelled, None),
+            (&[request, PlanCancelled], S::Cancelled, None),
             (&[pr, gate, Permitted { head: "b" }], S::Permission, Some(Action::AskPermission)),
             (&[pr, yes], S::WaitingCi, Some(Action::CheckCi)),
             (&[pr, gate, yes, Stopped], S::Stopped, Some(Action::Resume)),

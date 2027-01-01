@@ -52,7 +52,7 @@ enum ChangeCmd {
         #[arg(long)]
         json: bool,
     },
-    /// 記録の状態と計算した段を比べる
+    /// 記録の状態と計算したステップを比べ、食い違いを種類ごとに数える
     Check {
         #[arg(long)]
         json: bool,
