@@ -748,3 +748,32 @@ fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
     until("終わらない", || quit(&closed).is_some());
     assert_eq!(quit(&closed), Some(false));
 }
+
+/// PTY ホストが答えないあいだに終わっても、人が終わらせたことが、先に記録に残る
+#[test]
+fn how_an_agent_ended_is_recorded_before_the_pty_host_answers() {
+    struct Frozen(i32);
+    impl Drop for Frozen {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGCONT) };
+        }
+    }
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let id = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
+    let pid = pane.0.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    // 確かめに失敗しても、後片付けで待ち続けないように
+    let frozen = Frozen(pid);
+    let (v, from, sock) = (garenne::proto::VERSION, Some(id.clone()), l.core.sock());
+    let op = Op::Release { quit: true };
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op };
+    let asked = std::thread::spawn(move || raw(&sock, &req));
+    until("記録されない", || {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let mut lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.any(|v| v["t"] == "stopped" && v["id"] == *id && v["quit"] == true)
+    });
+    drop(frozen);
+    assert_eq!(asked.join().unwrap()["ok"], true);
+}

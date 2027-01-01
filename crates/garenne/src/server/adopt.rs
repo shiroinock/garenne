@@ -222,6 +222,10 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
     if !rec.pane {
         bail!("シェルのペインで立てたエージェントではない: {id}");
     }
+    // PTY ホストが答えないあいだに、ほかの所が先に「止まった」と記録して、終わり方が消えないよう、先に記録する
+    if !rec.stopped {
+        with_sessions(core, move |s, _| s.ended(&id, quit)).await?;
+    }
     // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
     let _ = pty_request(
         core,
@@ -229,9 +233,6 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
         PtyOp::SetToken { id: rec.pty, token: None, expect: rec.status_token },
     )
     .await;
-    if !rec.stopped {
-        with_sessions(core, move |s, _| s.ended(&id, quit)).await?;
-    }
     Ok(Response { ok: true, ..Default::default() })
 }
 
