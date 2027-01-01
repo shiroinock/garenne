@@ -3,6 +3,7 @@
 //! 「止める」と「同じ ID で始める([`again`])」に分ける。続きから始めるコマンドは、引数の並びと作業フォルダで持ち、シェルの文字列には
 //! しない(Program Resume Protocol 0.6 の決まり)。その引数は、エージェントごとの `agents/<エージェント>.toml` にだけ書く。
 
+use super::start::{Ready, Who, ready};
 use super::*;
 use crate::session::{self, Role, SessionRec};
 use std::collections::BTreeMap;
@@ -194,60 +195,36 @@ async fn idle(core: &Core, rec: &SessionRec) -> bool {
     !busy && state.is_some_and(|s| s.state == "idle")
 }
 
-/// 起動するもの(止める前に作る)
-pub(super) struct Ready {
-    spawn: garenne_pty::proto::Op,
-    sock: PathBuf,
-    skills: Option<String>,
-}
-
 /// 会話 `conv` を続きから始めるコマンドと環境を作り、PTY ホストが動いているようにする
 pub(super) async fn prepare(
     core: &Arc<Core>,
     rec: &SessionRec,
     conv: &str,
-    at: Place,
+    mut at: Place,
     handed: crate::skills::Handed,
     exe: &Path,
 ) -> Result<Ready> {
-    let (id, sock) = (rec.id.as_str(), garenne_pty::socket_path());
-    let token = session::status_token()?;
-    let rules = match rec.role {
-        Some(Role::Desk) => Some(format!("{}\n{}", scope_text(core).await?, crate::duties::long(&crate::duties::DESK))),
-        _ => None,
+    // 2つのタスクを持つタスクリードなら、作業フォルダのほう
+    let (sid, cwd) = (rec.id.clone(), PathBuf::from(&rec.cwd));
+    match with_tasks(core, move |t| Ok(t.here(&sid, Some(&cwd))?.map(|t| t.id.clone()))).await? {
+        Some(t) => at.env.insert(crate::task::TASK_ENV.into(), t),
+        None => at.env.remove(crate::task::TASK_ENV),
     };
-    let (pick, claude_mod) = (rec.pick.as_ref(), session::find_claude_mod(exe));
-    let cmd = session::argv(&session::Launch {
-        id,
+    let pick = rec.pick.as_ref();
+    let who = Who {
+        id: &rec.id,
         agent: rec.agent,
+        role: rec.role,
+        cwd: &rec.cwd,
         model: pick.and_then(|p| p.model_arg()),
         effort: pick.and_then(|p| p.effort.as_deref()),
         prompt: None,
         resume: Some(conv),
-        rules: rules.as_deref(),
-        exe,
-        claude_mod: claude_mod.as_deref(),
-        skills: &handed.args,
-        status: Some((sock.to_str().context("PTY ホストのソケットの場所が UTF-8 でない")?, &token)),
         read_only: rec.read_only,
-    })?;
-    let bin = session::garenne_bin_dir(&core.data_dir, exe)?;
-    let mut env = at.env;
-    // 2つのタスクを持つタスクリードなら、作業フォルダのほう
-    let (sid, cwd) = (id.to_string(), PathBuf::from(&rec.cwd));
-    match with_tasks(core, move |t| Ok(t.here(&sid, Some(&cwd))?.map(|t| t.id.clone()))).await? {
-        Some(t) => env.insert(crate::task::TASK_ENV.into(), t),
-        None => env.remove(crate::task::TASK_ENV),
+        environment: None,
     };
-    let mut env = session::env(&env, id, exe, &bin, &core.sock, &core.data_dir);
-    if rec.agent == session::Agent::Claude {
-        crate::claude_tmp::give(&mut env, id);
-    }
     let pty_bin = session::find_pty(exe).context("PTY ホスト(garenne-pty)が見つからない")?;
-    garenne_pty::client::ensure_server_with(&sock, &pty_bin).await?;
-    let (cwd, cols, rows) = (Some(rec.cwd.clone()), at.cols, at.rows);
-    let spawn = garenne_pty::proto::Op::Spawn { cmd, cwd, env: Some(env), cols, rows, status_token: Some(token) };
-    Ok(Ready { spawn, sock, skills: handed.version })
+    ready(core, who, at, &handed, exe, &pty_bin).await
 }
 
 /// 止まったセッション `was`(止める前の記録)を、同じ ID・同じ会話・同じロールで始めて、記録する。失敗しても繰り返さない
@@ -282,17 +259,7 @@ pub(super) async fn again(core: &Arc<Core>, was: &SessionRec, conv: &str, ready:
             return Err(e.context(by_hand(was, conv)));
         }
     };
-    let rec = SessionRec {
-        pty: pty.clone(),
-        pty_sock: sock.to_string_lossy().into_owned(),
-        started_ms: crate::store::now_ms().max(was.started_ms + 1),
-        stopped: false,
-        last_role: None,
-        stage: None,
-        skills,
-        conversation: Some(conv.to_string()),
-        ..was.clone().renewed()
-    };
+    let rec = was.clone().again(pty.clone(), sock.to_string_lossy().into_owned(), conv.to_string(), skills);
     let recorded = with_sessions(core, move |s, _| {
         let mut rec = rec;
         // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない

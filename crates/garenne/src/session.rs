@@ -123,6 +123,49 @@ pub struct SessionRec {
 }
 
 impl SessionRec {
+    /// これから始まるセッションの記録。ほかの項目は無しにして、始め方ごとに、要るものだけを足す
+    pub fn new(id: String, agent: Agent, pty: String, pty_sock: String, cwd: String) -> SessionRec {
+        SessionRec {
+            id,
+            agent,
+            pty,
+            pty_sock,
+            cwd,
+            started_ms: now_ms(),
+            stopped: false,
+            pane: false,
+            status_token: None,
+            wrapper_pid: None,
+            wrapper_start: None,
+            role: None,
+            conversation: None,
+            talks: Default::default(),
+            last_role: None,
+            relaunchable: false,
+            read_only: false,
+            skills: None,
+            pick: None,
+            model: None,
+            stage: None,
+            environment: None,
+        }
+    }
+
+    /// 同じ ID・同じ会話 `conversation` のまま、PTY ホスト `pty_sock` のセッション `pty` で始め直した記録
+    pub fn again(self, pty: String, pty_sock: String, conversation: String, skills: Option<String>) -> SessionRec {
+        SessionRec {
+            pty,
+            pty_sock,
+            started_ms: now_ms().max(self.started_ms + 1),
+            stopped: false,
+            last_role: None,
+            stage: None,
+            skills,
+            conversation: Some(conversation),
+            ..self.renewed()
+        }
+    }
+
     /// 同じ ID のまま、プロセスだけを始め直した記録。前のプロセスが使ったモデルを、新しいものの実際のモデルとしない
     /// (知らせてきてから入れる)
     pub fn renewed(self) -> SessionRec {

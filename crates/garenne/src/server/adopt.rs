@@ -127,30 +127,17 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         }
     };
     let rec = SessionRec {
-        id: id.clone(),
-        agent,
-        pty: pty.clone(),
-        pty_sock,
-        cwd,
-        started_ms: crate::store::now_ms(),
-        stopped: false,
         pane: true,
         status_token: Some(token.clone()),
         wrapper_pid,
         wrapper_start: wrapper_pid.and_then(process_start),
         role: carried_role,
-        // 人がその画面で立てて見ているので、始まったかは問わない
-        stage: None,
         // 新しい ID を付けたときも、どの会話の続きかは覚えておく(会話の ID が届くのは、あとになることがある)
         talks: resume.iter().cloned().collect(),
         conversation: resume.filter(|_| resumed),
-        last_role: None,
         relaunchable: relaunch,
-        read_only: false,
-        skills: None,
-        pick: None,
-        model: None,
-        environment: None,
+        // 人がその画面で立てて見ているので、始まったか(`stage`)は問わない
+        ..SessionRec::new(id.clone(), agent, pty.clone(), pty_sock, cwd)
     };
     // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
     // 止まったものにする(持ち手の印は、もう無いと確かめてある)

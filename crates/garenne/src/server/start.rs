@@ -1,5 +1,6 @@
 //! セッションを立てる。
 
+use super::relaunch::Place;
 use super::*;
 
 /// 作業環境を指して、セッションを立てる(`Op::StartIn`)
@@ -45,7 +46,7 @@ pub(super) async fn start_in(core: &Arc<Core>, op: Op, from: Option<String>, exe
 
 /// セッションを立てる(`Op::Start`)
 pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: PathBuf) -> Result<Response> {
-    use crate::session::{self, Launch, SessionRec};
+    use crate::session::{self, SessionRec};
     use garenne_pty::proto::Op as PtyOp;
     let Op::Start {
         agent,
@@ -190,7 +191,6 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         None => None,
     };
     let pty_bin = session::find_pty(&exe).context("PTY の持ち手(garenne-pty)が見つからない")?;
-    let claude_mod = session::find_claude_mod(&exe);
     // ID を決めて、記録するまで予約する(同時に立てる頼みと、同じ ID を選ばないように)
     let pty_sock = garenne_pty::socket_path();
     let pty_sock_s = pty_sock.to_str().context("持ち手のソケットの場所が UTF-8 でない")?.to_string();
@@ -204,18 +204,6 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     .await?;
     // リードのタスクに入れるのは、立てる前(立ち上がってすぐ上に送る報告が、リードに届くように)。片付けと
     // 重ならないよう、入れてから記録するまで枠の鍵を持つ(閉じたタスクのセッションが動き続けないように)
-    let token = match session::status_token() {
-        Ok(t) => t,
-        Err(e) => {
-            let id = id.clone();
-            with_sessions(core, move |s, _| {
-                s.release(&id);
-                Ok(())
-            })
-            .await?;
-            return Err(e);
-        }
-    };
     let _joining = match &join {
         Some(task) => {
             let guard = core.slots.lock().await;
@@ -258,50 +246,25 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             }
         }
     };
-    // 窓口には、任せる範囲の表を渡す(リードには、タスクの頼みに入れてある)
-    let rules = match role {
-        Some(session::Role::Desk) => {
-            Some(format!("{}\n{}", scope_text(core).await?, crate::duties::long(&crate::duties::DESK)))
-        }
-        _ => None,
-    };
     let handed = match connected {
         true => super::adopt::hand(core, agent, role).await,
         false => Default::default(),
     };
-    let l = Launch {
-        rules: rules.as_deref(),
+    let who = Who {
         id: &id,
         agent,
+        role,
+        cwd: &cwd,
         model: sent.as_deref().or(model.as_deref()),
         effort: effort.as_deref(),
         prompt: prompt.as_deref(),
         resume: None,
-        exe: &exe,
-        claude_mod: claude_mod.as_deref(),
-        skills: &handed.args,
-        status: Some((&pty_sock_s, &token)),
         read_only,
+        environment: environment.as_ref(),
     };
     let spawned = async {
-        let there = match &environment {
-            Some(e) => e.command(l.model, l.effort, l.prompt)?,
-            None => None,
-        };
-        let cmd = there.map_or_else(|| session::argv(&l), Ok)?;
-        let bin = session::garenne_bin_dir(&core.data_dir, &exe)?;
-        let mut env = session::env(&env, &id, &exe, &bin, &core.sock, &core.data_dir);
-        if agent == session::Agent::Claude {
-            crate::claude_tmp::give(&mut env, &id);
-        }
-        garenne_pty::client::ensure_server_with(&pty_sock, &pty_bin).await?;
-        pty_request(
-            core,
-            &pty_sock,
-            PtyOp::Spawn { cmd, cwd: Some(cwd.clone()), env: Some(env), cols, rows, status_token: Some(token.clone()) },
-        )
-        .await
-        .context("持ち手が立てられなかった")
+        let ready = ready(core, who, Place { env, cols, rows }, &handed, &exe, &pty_bin).await?;
+        pty_request(core, &ready.sock, ready.spawn).await.context("持ち手が立てられなかった")
     }
     .await;
     let (res, _) = match spawned {
@@ -334,29 +297,13 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let hint = super::tickets::both(super::tickets::both(hint, by_default), trust);
     let hint = super::tickets::both(hint, handed.note());
     let rec = SessionRec {
-        id: id.clone(),
-        agent,
-        pty: pty.clone(),
-        pty_sock: pty_sock_s.clone(),
-        cwd,
-        started_ms: crate::store::now_ms(),
-        stopped: false,
-        pane: false,
-        status_token: None,
-        wrapper_pid: None,
-        wrapper_start: None,
-        role: None,
-        conversation: None,
-        talks: Default::default(),
-        last_role: None,
-        relaunchable: false,
         read_only,
-        model: None,
         skills: handed.version,
         pick: Some(pick),
         // つながらないものは、始まったことが届かないので、付けない
         stage: connected.then_some(session::Stage::Spawned),
         environment: environment.as_ref().map(|e| e.mark()),
+        ..SessionRec::new(id.clone(), agent, pty.clone(), pty_sock_s.clone(), cwd)
     };
     // タスクのリードとして立てるものは、記録するのと同じ鍵の中でリードの役を付ける(立ち上がってすぐのリードが
     // 立てたセッションが、役の付く前に頼んで、タスクの外になってしまわないように)
@@ -427,6 +374,86 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     watch_pty(core, &pty_sock_s);
     requeue_left_desk(core, unassigned.clone().into_iter().collect()).await;
     Ok(Response { ok: true, session: Some(id), role, unassigned, hint, ..Default::default() })
+}
+
+/// 起動するもの(PTY ホストへの頼み)
+pub(super) struct Ready {
+    pub spawn: garenne_pty::proto::Op,
+    pub sock: PathBuf,
+    /// 渡す skill のバージョン
+    pub skills: Option<String>,
+}
+
+/// 起動するセッション
+pub(super) struct Who<'a> {
+    pub id: &'a str,
+    pub agent: crate::session::Agent,
+    pub role: Option<crate::session::Role>,
+    pub cwd: &'a str,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub prompt: Option<&'a str>,
+    /// 続きから始める会話
+    pub resume: Option<&'a str>,
+    pub read_only: bool,
+    /// 指した作業環境
+    pub environment: Option<&'a crate::environment::Environment>,
+}
+
+/// 起動するコマンドと環境を作り、PTY ホスト `pty_bin` が動いているようにする(新しく始めるときも、続きから始めるときも)
+pub(super) async fn ready(
+    core: &Arc<Core>,
+    who: Who<'_>,
+    at: Place,
+    handed: &crate::skills::Handed,
+    exe: &Path,
+    pty_bin: &Path,
+) -> Result<Ready> {
+    use crate::session;
+    let (sock, token) = (garenne_pty::socket_path(), session::status_token()?);
+    // メインエージェントには、任せる範囲の表を渡す(タスクリードには、タスクの頼みに入れてある)
+    let rules = match who.role {
+        Some(session::Role::Desk) => {
+            Some(format!("{}\n{}", scope_text(core).await?, crate::duties::long(&crate::duties::DESK)))
+        }
+        _ => None,
+    };
+    let there = match who.environment {
+        Some(e) => e.command(who.model, who.effort, who.prompt)?,
+        None => None,
+    };
+    let cmd = match there {
+        Some(cmd) => cmd,
+        None => session::argv(&session::Launch {
+            id: who.id,
+            agent: who.agent,
+            model: who.model,
+            effort: who.effort,
+            prompt: who.prompt,
+            resume: who.resume,
+            rules: rules.as_deref(),
+            exe,
+            claude_mod: session::find_claude_mod(exe).as_deref(),
+            skills: &handed.args,
+            status: Some((sock.to_str().context("PTY ホストのソケットの場所が UTF-8 でない")?, &token)),
+            read_only: who.read_only,
+        })?,
+    };
+    let bin = session::garenne_bin_dir(&core.data_dir, exe)?;
+    let mut env = session::env(&at.env, who.id, exe, &bin, &core.sock, &core.data_dir);
+    if who.agent == session::Agent::Claude {
+        crate::claude_tmp::give(&mut env, who.id);
+    }
+    garenne_pty::client::ensure_server_with(&sock, pty_bin).await?;
+    let spawn = garenne_pty::proto::Op::Spawn {
+        cmd,
+        cwd: Some(who.cwd.into()),
+        env: Some(env),
+        cols: at.cols,
+        rows: at.rows,
+        status_token: Some(token),
+    };
+    Ok(Ready { spawn, sock, skills: handed.version.clone() })
 }
 
 type First = (crate::session::Agent, Option<String>, Option<String>, crate::pick::Why);
