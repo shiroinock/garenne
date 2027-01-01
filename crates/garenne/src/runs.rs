@@ -123,9 +123,10 @@ fn parse(text: &str) -> Result<Vec<Watched>> {
         if !(w.file.ends_with(".yml") || w.file.ends_with(".yaml")) || !w.file.bytes().all(plain) {
             bail!("file は、.github/workflows/ の中のファイルの名前(app-trial.yml など)だけを書く: {:?}", w.file);
         }
-        let named = |b: u8| plain(b) || b == b'/';
-        if w.push.as_ref().is_some_and(|b| b.is_empty() || b.starts_with('-') || !b.bytes().all(named)) {
-            bail!("push は、ブランチの名前(main など)を書く: {:?}", w.push);
+        // 引数は `--branch=` に続けて渡すので、git が受け付ける名前は、そのまま使える
+        let odd = |c: char| c.is_whitespace() || c.is_control();
+        if w.push.as_ref().is_some_and(|b| b.is_empty() || b.contains(odd)) {
+            bail!("push は、ブランチの名前(main など)を、空白を入れずに書く: {:?}", w.push);
         }
         if let Some(rest) = w.repo.strip_prefix("~/") {
             let home = std::env::var("HOME").context("HOME が無いので、repo の ~ を読めない")?;
@@ -314,8 +315,10 @@ mod tests {
         assert_eq!((night.key().as_str(), push.key().as_str()), ("/r ci.yml", "/r ci.yml push main"));
         assert!(push.label().starts_with("main に push すると") && night.label().contains("決まった時刻"));
         assert_eq!(one("push = \"main\"\nwhen = \"FREQ=DAILY;BYHOUR=9\"\n").unwrap().when().label(), "毎日 9:00");
-        assert!(one("push = \"o/x-1\"\n").is_ok());
-        for bad in ["", "-x", "a b"] {
+        for good in ["o/x-1", "修正/通知", "release/1.0+fix"] {
+            assert!(one(&format!("push = {good:?}\n")).is_ok(), "{good}");
+        }
+        for bad in ["", " ", "a b"] {
             assert!(one(&format!("push = {bad:?}\n")).is_err(), "{bad:?}");
         }
     }
