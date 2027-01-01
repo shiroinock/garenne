@@ -78,7 +78,7 @@ pub(super) async fn ask_rules(core: &Arc<Core>, from: Option<String>) -> Result<
         Some(crate::session::Role::Desk) => waiting(core)
             .await?
             .into_iter()
-            .filter(|(q, f)| q.by == me && !expired(f))
+            .filter(|(q, f)| q.by == me && !expired(f, crate::store::now_ms()))
             .map(|(_, f)| f.whole())
             .collect(),
         _ => Vec::new(),
@@ -113,7 +113,7 @@ pub(super) async fn show(core: &Arc<Core>, ask: Option<String>, from: Option<Str
 
 /// 1つを、いまの様子で出し直す。古くなっていれば取り下げて、わけを返す
 async fn again(core: &Arc<Core>, q: &Question, mut f: Form) -> Result<Question> {
-    if expired(&f) {
+    if expired(&f, crate::store::now_ms()) {
         return Err(lapse(core, q, LATE).await);
     }
     if let Some(old) = f.pr() {
@@ -144,8 +144,8 @@ const MOVED: &str = "聞いたあとに、PR の中身が動いた(前の中身�
 const CLOSED: &str = "PR が、もう開いていない";
 const LATE: &str = "決めた時刻まで答えが無かった";
 
-fn expired(f: &Form) -> bool {
-    f.until_ms.is_some_and(|t| crate::store::now_ms() >= t)
+fn expired(f: &Form, now_ms: u64) -> bool {
+    f.until_ms.is_some_and(|t| now_ms >= t)
 }
 
 /// 取り下げて、聞いたセッションに知らせる。返すのは、答えた人や出し直した人に見せるわけ
@@ -185,7 +185,7 @@ async fn tell_lapsed(core: &Arc<Core>) {
 /// 答えを受ける前に見る。「いいよ」は、聞いたときの中身のままだと確かめられたときだけ受ける
 pub(super) async fn fresh(core: &Arc<Core>, q: &Question, choice: &str) -> Result<()> {
     let Some(f) = &q.permit else { return Ok(()) };
-    if expired(f) {
+    if expired(f, crate::store::now_ms()) {
         return Err(lapse(core, q, LATE).await);
     }
     let Some(pr) = f.pr().filter(|_| choice == YES) else { return Ok(()) };
@@ -194,7 +194,7 @@ pub(super) async fn fresh(core: &Arc<Core>, q: &Question, choice: &str) -> Resul
     let now = now.context("PR が聞いたときのままかを、GitHub に確かめられないので、「いいよ」をまだ受けられない。少し待って、もう一度答える")?;
     match now {
         // 聞いているあいだに、時刻が来たかもしれない
-        Some(_) if expired(f) => Err(lapse(core, q, LATE).await),
+        Some(_) if expired(f, crate::store::now_ms()) => Err(lapse(core, q, LATE).await),
         Some(h) if h == pr.head => Ok(()),
         Some(_) => Err(lapse(core, q, MOVED).await),
         None => Err(lapse(core, q, CLOSED).await),
@@ -211,7 +211,7 @@ pub(super) async fn watch(core: Arc<Core>, every: Duration) {
         n = n.wrapping_add(1);
         for (q, f) in waiting(&core).await.unwrap_or_default() {
             let why = match f.pr() {
-                _ if expired(&f) => LATE,
+                _ if expired(&f, crate::store::now_ms()) => LATE,
                 Some(pr) if n.is_multiple_of(5) => {
                     let (dir, url) = (core.data_dir.clone(), pr.url.clone());
                     // 聞けなければ、次に見る(答えるときにも、もう一度見る)
@@ -225,5 +225,30 @@ pub(super) async fn watch(core: Arc<Core>, every: Duration) {
             };
             lapse(&core, &q, why).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expires_at_the_deadline() {
+        let mut f = Form {
+            target: Target::Text { text: String::new() },
+            what: String::new(),
+            reasons: Vec::new(),
+            yes: String::new(),
+            no: String::new(),
+            until_ms: None,
+            change: String::new(),
+            harm: String::new(),
+            trouble: String::new(),
+        };
+        assert!(!expired(&f, u64::MAX));
+        f.until_ms = Some(100);
+        assert!(!expired(&f, 99));
+        assert!(expired(&f, 100));
+        assert!(expired(&f, 101));
     }
 }
