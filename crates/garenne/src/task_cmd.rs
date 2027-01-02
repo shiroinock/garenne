@@ -1,5 +1,5 @@
 use super::ask_cmd::print_asks;
-use super::cmd_common::attach_to;
+use super::session_cmd::attach_to;
 use super::task_request::{task_act, task_id, task_id_for};
 use super::text_arg::{description, text_of};
 use super::{FlowCmd, HoldCmd, PrCmd, TaskCmd};

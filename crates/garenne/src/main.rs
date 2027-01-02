@@ -4,7 +4,6 @@ use garenne::proto::{Kind, MAX_BODY, Op};
 use garenne::{client, data_dir, server, socket_path, visible, visible_line};
 
 mod ask_cmd;
-mod cmd_common;
 mod codex_cmd;
 mod decision_cmd;
 mod inbox_cmd;
