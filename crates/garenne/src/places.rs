@@ -276,6 +276,8 @@ fn read(name: &str, mut t: toml::Table) -> Result<Place> {
             (How::Has, toml::Value::Boolean(b)) => b.to_string(),
             (How::Same, toml::Value::String(s)) if !s.is_empty() => s,
             (How::Data, toml::Value::String(s)) if ["public", "private"].contains(&s.as_str()) => s,
+            // `0.0` も「無い」
+            (How::AtLeast, toml::Value::String(s)) if version(&s).is_some_and(|v| v.is_empty()) => "0".into(),
             (How::AtLeast, toml::Value::String(s)) if version(&s).is_some() => s,
             // 27.10 と 27.1 が同じになるので、小数では書かせない
             (How::AtLeast, toml::Value::Integer(n @ 0..)) => n.to_string(),
@@ -562,7 +564,10 @@ mod tests {
         // 無いと書いてあるか、無いと聞けていれば、無い
         assert!(!n.could(&none, false) && !n.could(&none, true));
         assert!(n.met(&none).unwrap_err().contains("Xcodeが無い"));
-        assert_eq!(parse("[place.a]\nconnect = \"handoff\"\nxcode = 0").unwrap()[1].written["xcode"], "0");
+        for zero in ["0", "\"0.0\""] {
+            let text = format!("[place.a]\nconnect = \"handoff\"\nxcode = {zero}");
+            assert_eq!(parse(&text).unwrap()[1].written["xcode"], "0");
+        }
         // 書いた版は、見つからないだけでは消えず、見つかった版には替わる
         let p = &parse("[place.a]\nconnect = \"handoff\"\nxcode = \"26.1\"").unwrap()[1];
         assert_eq!(p.facts(&none)["xcode"], "26.1");

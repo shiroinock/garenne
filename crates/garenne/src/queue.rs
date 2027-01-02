@@ -844,6 +844,13 @@ impl Queue {
                 let there: Vec<_> =
                     self.running.iter().filter(|r| r.sent.as_ref().is_some_and(|r| r.at == o.name)).collect();
                 let busy = there.len();
+                // Xcode の無い先でも、はっきり指されたか、この機械のほかに流せる先が無いと分かっていれば、`swift` を流す
+                // (コマンドラインツールだけで足りることもある)。版まで要るもの(`scripts/ios.sh check`)は流さない
+                let last =
+                    wish == Some(o.name.as_str()) || (o.name == HERE && !sites.iter().any(|s| self.could_run(j, s)));
+                if last && o.facts.get("xcode").is_some_and(|v| v == "0") {
+                    o.facts.insert("xcode".into(), "1".into());
+                }
                 if o.name == HERE {
                     if !free {
                         o.space = Space::Busy("枠が空くのを待っている".into());
@@ -855,11 +862,6 @@ impl Queue {
                     // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
                     let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
                     o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
-                    // ほかに流せる先が無いと分かっていれば、Xcode の無いこの機械でも `swift` を流す(コマンドラインツールだけで
-                    // 足りることもある)。版まで要るもの(`scripts/ios.sh check`)は流さない
-                    if o.facts.get("xcode").is_some_and(|v| v == "0") && !sites.iter().any(|s| self.could_run(j, s)) {
-                        o.facts.insert("xcode".into(), "1".into());
-                    }
                 } else if j.avoid.contains(&o.name) {
                     o.space = Space::Down("この中身を送れなかったか、ディスクの空きが足りなかった".into());
                 } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
@@ -1238,6 +1240,13 @@ mod tests {
             assert_eq!(swift("xcode >= 1", "0", &without, down, heard).as_deref(), Some(HERE));
             assert_eq!(swift("xcode >= 26", "0", &without, down, heard), None);
         }
+        // はっきり指した先なら、無くても流す
+        let named = |need: &str| {
+            let j = Job { needs: vec![need.parse().unwrap()], wish: Some("mini".into()), ..build("swift", 7) };
+            let all = [site(HERE, 1, &[("xcode", "26.1")]), site("mini", 1, &without)];
+            q.pick(&j, &all, true, &BTreeSet::new()).ok().map(|r| r.unwrap().at)
+        };
+        assert_eq!((named("xcode >= 1").as_deref(), named("xcode >= 26")), (Some("mini"), None));
         // この機械にあれば、ほかにあるかは関わらない
         assert_eq!(swift("xcode >= 26", "26.1", &[], true, false).as_deref(), Some(HERE));
         drop((a, b, e));
