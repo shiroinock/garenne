@@ -797,17 +797,18 @@ impl Queue {
         let last =
             || j.wish.as_ref() == Some(&o.name) || (o.name == HERE && !sites.iter().any(|s| self.could_run(j, s)));
         let any = |n: &Need| n.word == "xcode" && n.value == "1";
-        if o.facts.get("xcode").is_some_and(|v| v == "0") && j.needs.iter().any(any) && last() {
+        // 前の版の相手は、無いことを伝えず、何も言わない
+        if o.facts.get("xcode").map_or(s.heard, |v| v == "0") && j.needs.iter().any(any) && last() {
             o.facts.insert("xcode".into(), "1".into());
         }
         o
     }
 
-    /// この機械のほかの `s` が、つながれば `j` を流せるかもしれないか(つながらない先は、前に聞けたことで決める)
+    /// この機械のほかの `s` が、つながれば `j` を流せるかもしれないか(つながらない先は、前に聞けたことで決める)。中身を送れなかった先も
+    /// 数える(Xcode のある先で流せなかったからと、無いこの機械で流すと、失敗がコードの誤りに見える)
     fn could_run(&self, j: &Job, s: &Site) -> bool {
         s.offer.name != HERE
             && j.wish.as_ref().is_none_or(|w| *w == s.offer.name)
-            && !j.avoid.contains(&s.offer.name)
             && j.needs.iter().all(|n| n.could(&s.offer.facts, s.heard))
     }
 
@@ -1246,13 +1247,22 @@ mod tests {
             assert_eq!(swift("xcode >= 1", "0", &without, down, heard).as_deref(), Some(HERE));
             assert_eq!(swift("xcode >= 26", "0", &without, down, heard), None);
         }
+        // Xcode のある先に送れなかったからと、無いこの機械では流さない
+        let needs = vec!["xcode >= 1".parse().unwrap()];
+        let j = Job { needs, avoid: vec!["mini".into()], ..build("swift", 7) };
+        let all = [site(HERE, 1, &[("xcode", "0")]), site("mini", 1, &with)];
+        let hold = q.pick(&j, &all, true, &BTreeSet::new()).unwrap_err();
+        assert!(!hold.passing && hold.why.contains("送れなかった"), "{hold:?}");
         // はっきり指した先なら、無くても流す
-        let named = |need: &str| {
+        let named = |need: &str, without: &[(&str, &str)]| {
             let j = Job { needs: vec![need.parse().unwrap()], wish: Some("mini".into()), ..build("swift", 7) };
-            let all = [site(HERE, 1, &[("xcode", "26.1")]), site("mini", 1, &without)];
+            let all = [site(HERE, 1, &[("xcode", "26.1")]), site("mini", 1, without)];
             q.pick(&j, &all, true, &BTreeSet::new()).ok().map(|r| r.unwrap().at)
         };
-        assert_eq!((named("xcode >= 1").as_deref(), named("xcode >= 26")), (Some("mini"), None));
+        for none in [&without[..], &[]] {
+            assert_eq!(named("xcode >= 1", none).as_deref(), Some("mini"));
+            assert_eq!(named("xcode >= 26", none), None);
+        }
         // ほかと並べないものなら、指した先を空けておく(後ろのものに追い越され続けないように)
         let needs = vec!["xcode >= 1".parse().unwrap()];
         let j = Job { needs, wish: Some("mini".into()), alone: true, ..build("swift", 7) };
