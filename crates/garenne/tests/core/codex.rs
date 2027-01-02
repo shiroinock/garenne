@@ -1,7 +1,6 @@
 //! Codex のセッション
 
 use crate::harness::*;
-use std::io::Write;
 use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -119,7 +118,7 @@ fn codex_desk_gets_summary_in_hook_instead_of_queue() {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
-        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        feed(&mut child, input);
         child.wait_with_output().unwrap()
     };
     let submit = || -> String {
