@@ -549,6 +549,10 @@ pub struct Screen {
     pub next_id: u64,
     /// 答えを待つあいだに届いた一覧
     pub snaps: std::collections::VecDeque<serde_json::Value>,
+    /// 読めなかったときに出すもの:待っているもの・届いた行の数・最後に届いた時刻
+    waits_for: String,
+    lines: usize,
+    last: Instant,
 }
 
 impl Screen {
@@ -558,11 +562,29 @@ impl Screen {
         wait_sock(&path);
         let s = UnixStream::connect(path).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
-        Screen { rd: BufReader::new(s.try_clone().unwrap()), wr: s, next_id: 1, snaps: Default::default() }
+        Screen {
+            rd: BufReader::new(s.try_clone().unwrap()),
+            wr: s,
+            next_id: 1,
+            snaps: Default::default(),
+            waits_for: "次の一覧".into(),
+            lines: 0,
+            last: Instant::now(),
+        }
     }
     pub fn line(&mut self) -> serde_json::Value {
         let mut l = String::new();
-        assert!(self.rd.read_line(&mut l).unwrap() > 0, "画面用の口が閉じた");
+        let got = self.rd.read_line(&mut l);
+        if !matches!(got, Ok(n) if n > 0) {
+            panic!(
+                "画面用のソケットから読めない({got:?})。待っていたもの:{}、届いた行:{}、最後の行から:{:?}、途中まで届いた分:{} バイト",
+                self.waits_for,
+                self.lines,
+                self.last.elapsed(),
+                l.len()
+            );
+        }
+        (self.lines, self.last) = (self.lines + 1, Instant::now());
         serde_json::from_str(&l).unwrap()
     }
     /// 頼みを送り、答えを返す
@@ -571,10 +593,14 @@ impl Screen {
         self.next_id += 1;
         req["id"] = id.into();
         writeln!(self.wr, "{req}").unwrap();
+        self.waits_for = format!("{} への答え(番号 {id})", req["op"]);
         loop {
             let m = self.line();
             match m["t"].as_str() {
-                Some("reply") if m["id"] == id => return m,
+                Some("reply") if m["id"] == id => {
+                    self.waits_for = "次の一覧".into();
+                    return m;
+                }
                 Some("snapshot") => self.snaps.push_back(m),
                 _ => panic!("思わない行: {m}"),
             }
@@ -602,6 +628,7 @@ impl Screen {
         what: &str,
         pred: impl Fn(&[serde_json::Value]) -> bool,
     ) -> Vec<serde_json::Value> {
+        self.waits_for = what.into();
         loop {
             let m = match self.snaps.pop_front() {
                 Some(m) => m,
@@ -620,6 +647,7 @@ impl Screen {
         what: &str,
         pred: impl Fn(&[serde_json::Value]) -> bool,
     ) -> Vec<serde_json::Value> {
+        self.waits_for = what.into();
         loop {
             let m = match self.snaps.pop_front() {
                 Some(m) => m,
