@@ -1,18 +1,25 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use garenne::proto::{Kind, MAX_BODY, Op};
-use garenne::{client, data_dir, server, socket_path, visible, visible_line};
+use garenne::{client, data_dir, server, socket_path, visible};
 
 mod ask_cmd;
+mod auth_cmd;
 mod codex_cmd;
 mod decision_cmd;
+mod env_cmd;
+mod far_cmd;
 mod inbox_cmd;
 mod policy_cmd;
 mod profile_cmd;
+mod queue_cmd;
 mod report_cmd;
+mod restart_stale_core_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod session_cmd;
+mod shell_setup_cmd;
+mod since_cmd;
 mod task_cmd;
 mod task_request;
 mod text_arg;
@@ -1119,29 +1126,6 @@ enum EnvCmd {
     Check { file: Option<std::path::PathBuf> },
 }
 
-fn check_environments(file: Option<&std::path::Path>) -> Result<()> {
-    use garenne::environment::{read_file, user_file};
-    let p = file.map(Into::into).or_else(user_file).context("設定のフォルダが分からない(HOME が無い)")?;
-    let at = visible_line(&p.display().to_string());
-    match read_file(&p)? {
-        Some(all) => {
-            let names: Vec<_> = all.all().iter().map(|e| e.name.as_str()).collect();
-            println!("ok\t{at}({})", names.join("・"));
-        }
-        // 指さなかったものは、無くてもよい
-        None if file.is_none() => println!("無い\t{at}"),
-        None => bail!("ファイルが無い: {}", p.display()),
-    }
-    Ok(())
-}
-
-fn no_profiles() -> String {
-    match garenne::profile::user_file() {
-        Some(p) => format!("プロファイルが無い({} に書く)", p.display()),
-        None => "プロファイルの置き場が決まらない(HOME か XDG_CONFIG_HOME が要る)".into(),
-    }
-}
-
 #[derive(Subcommand)]
 enum PolicyCmd {
     /// ファイルごとに、効く方針と、それを決めた規則を出す。リポジトリの方針は、作業フォルダでなく、既定ブランチの
@@ -1183,19 +1167,7 @@ async fn run() -> Result<()> {
         Cmd::Mcp => return garenne::mcp::serve(&sock).await,
         Cmd::Serve => return server::serve(&sock, data).await,
         // 手元だけで済むので、本体を立てない
-        Cmd::Auth { cmd: AuthCmd::Check { agent, cwd } } => {
-            let (agent, cwd) = (*agent, cwd.clone());
-            let cwd = std::path::absolute(cwd.unwrap_or_else(|| ".".into()))?;
-            let env =
-                std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
-            let mut env = garenne::session::clean_env(&env);
-            env.insert("PWD".into(), cwd.to_string_lossy().into_owned());
-            if let Some(why) = garenne::auth::check(agent, &env, &cwd).refusal(agent) {
-                anyhow::bail!("{why}");
-            }
-            println!("{}: サブスクリプション", agent.name());
-            return Ok(());
-        }
+        Cmd::Auth { cmd } => return auth_cmd::run(cmd),
         Cmd::PtyServe => return garenne_pty::server::serve(&garenne_pty::socket_path()).await,
         Cmd::StepRun { output, input, answer, shrink, argv } => {
             let files =
@@ -1220,103 +1192,18 @@ async fn run() -> Result<()> {
                 purpose: purpose.into_iter().filter(|p| !p.trim().is_empty()).collect(),
                 timeout: std::time::Duration::from_secs(timeout.saturating_mul(60)),
             };
-            let (cwd, data) = (std::env::current_dir()?, data.clone());
-            let r = tokio::task::spawn_blocking(move || garenne::review_cmd::run(&cwd, &data, ask)).await??;
-            if *json {
-                println!("{}", serde_json::to_string_pretty(&r)?);
-            } else {
-                print!("{}", r.text());
-            }
-            return Ok(());
+            return garenne::review_cmd::run_and_show(&data, ask, *json).await;
         }
-        Cmd::Far { cmd } => {
-            use garenne::{far, far_serve};
-            match cmd {
-                FarCmd::Serve { root } => {
-                    far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?)?;
-                }
-                FarCmd::Work { root, job } => far_serve::work(root, job)?,
-                FarCmd::Check { at } => {
-                    let facts = far::hello(&garenne::places::ssh(at, false)?)?;
-                    println!("使える: {}", visible(at));
-                    facts.iter().for_each(|(k, v)| println!("  {} = {}", visible(k), visible(v)));
-                }
-                FarCmd::Run { at, argv } => far::finish(match garenne::places::ssh(at, true) {
-                    Ok(h) => far::run(&h, &std::env::current_dir()?, argv, |_| {}),
-                    Err(e) => far::Outcome::NotStarted(format!("{e:#}")),
-                }),
-            }
-            return Ok(());
-        }
+        Cmd::Far { cmd } => return far_cmd::run(cmd),
         // 本体を使えなくても流す
-        Cmd::Queue { cmd: Some(QueueCmd::Run { weight, priority, alone, at, argv }), .. } => {
-            if *alone && *weight == garenne::queue::Weight::Light {
-                bail!("--alone は、重いもの(--weight heavy)にだけ付けられる");
-            }
-            // 読めない設定のわけは、列に並んでから `garenne queue` に出す
-            if let (Some(at), Ok(all)) = (at, garenne::places::load()) {
-                match all.iter().find(|p| p.name == *at).map(|p| &p.connect) {
-                    None => bail!("{} という実行先は、places.toml に無い", visible(at)),
-                    Some(garenne::places::Connect::Handoff) => {
-                        bail!("{} では、コマンドを流せない(仕事だけを任せる先)", visible(at))
-                    }
-                    _ => {}
-                }
-            }
-            let ask = garenne::queue::Ask {
-                argv: argv.clone(),
-                weight: *weight,
-                priority: *priority,
-                alone: *alone,
-                at: at.clone(),
-            };
-            return garenne::queue::run(&sock, &data, ask).await;
-        }
-        Cmd::ShellSetup { current } => {
-            let exe = std::env::current_exe()?;
-            // 今のものにできなくても、ペインのラッパーは用意する(画面は、失敗するとシェルに何も足さないので)
-            if *current && let Err(e) = garenne::session::claim_garenne(&data, &exe) {
-                eprintln!("garenne: この garenne を今のものにできない: {}", visible(&format!("{e:#}")));
-            }
-            let env = garenne::wrap::setup(&data, &exe)?;
-            println!("{}", serde_json::to_string(&env)?);
-            return Ok(());
-        }
+        Cmd::Queue { cmd: Some(cmd), .. } => return queue_cmd::run(&sock, &data, cmd).await,
+        Cmd::ShellSetup { current } => return shell_setup_cmd::run(&data, *current),
+        Cmd::RestartStaleCore { newer_too } => return restart_stale_core_cmd::run(&sock, &data, *newer_too).await,
         // 定義のファイルを読むだけなので、本体を立てない
         Cmd::Workflow { cmd } => return workflow_cmd::workflow(cmd),
         Cmd::Policy { cmd } => return policy_cmd::policy(cmd),
         Cmd::Profile { cmd } => return profile_cmd::profile(cmd),
-        Cmd::Env { cmd: EnvCmd::Check { file } } => return check_environments(file.as_deref()),
-        Cmd::RestartStaleCore { newer_too } => {
-            // 画面は裏で呼んで答えを見ないので、失敗したら本体の記録(`<ソケット>.log`)にも書き残す
-            let done = client::restart_stale_server(&sock, &data, *newer_too).await;
-            // 前の版に戻すときは、黙って何もしないで終わると、戻したつもりで元の本体が動き続ける
-            let done = match done {
-                Ok(false) if *newer_too => client::runs_current(&sock, &data).await.map(|_| false),
-                d => d,
-            };
-            return match done {
-                Ok(true) => {
-                    println!("立て直した");
-                    Ok(())
-                }
-                Ok(false) => Ok(()),
-                Err(e) => {
-                    use std::io::Write;
-                    use std::os::unix::fs::OpenOptionsExt;
-                    let mut log = sock.as_os_str().to_owned();
-                    log.push(".log");
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .append(true)
-                        .custom_flags(libc::O_NOFOLLOW)
-                        .open(std::path::PathBuf::from(log))
-                    {
-                        let _ = writeln!(f, "garenne: 前の版の本体を入れ替えられなかった: {e:#}");
-                    }
-                    Err(e)
-                }
-            };
-        }
+        Cmd::Env { cmd: EnvCmd::Check { file } } => return env_cmd::check_environments(file.as_deref()),
         Cmd::Status { .. } | Cmd::Codex { .. } | Cmd::Remind | Cmd::Model | Cmd::AskStop => {
             return codex_cmd::run(&sock, &data, &cli.cmd).await;
         }
@@ -1373,61 +1260,13 @@ async fn run() -> Result<()> {
         Cmd::Ticket { cmd } => ticket_cmd::run(&sock, cmd).await,
         Cmd::Scope { json, cmd } => scope_cmd::run(&sock, json, cmd).await,
         Cmd::Routine { json, cmd } => routine_cmd::run(&sock, json, cmd).await,
-        Cmd::Queue { json, .. } => {
-            let (res, _) = client::request(&sock, Op::Queue).await?;
-            let q = res.queue.context("本体が列の様子を返さなかった")?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&q)?);
-            } else {
-                garenne::queue::print(&q);
-            }
-            Ok(())
-        }
+        Cmd::Queue { json, .. } => queue_cmd::show(&sock, json).await,
         Cmd::Asks { .. } | Cmd::Ask { .. } | Cmd::RequestReview { .. } | Cmd::Answer { .. } => {
             ask_cmd::run(&sock, cli.cmd).await
         }
         Cmd::Decision { cmd } => decision_cmd::decision_cmd(&sock, cmd).await,
-        Cmd::Since { task, open, read, read_to, unread_from, count, json } => {
-            use garenne::since::{self, MarkAct, Since};
-            let ask = async |act| -> Result<Since> {
-                let (res, _) = client::request(&sock, Op::Since { act, task: task.clone() }).await?;
-                res.since.context("本体が、読んでいない出来事を返さなかった")
-            };
-            let act = match (read_to, unread_from, read) {
-                (_, Some(key), _) => Some(MarkAct::UnreadFrom { key }),
-                (Some(to), ..) => Some(MarkAct::Rows { names: vec![to], upto: true }),
-                // いま出ているものの全部(頼むあいだに起きたものは、残る)
-                (.., Some(names)) if names.is_empty() => {
-                    Some(MarkAct::Read { keys: ask(None).await?.unread.into_iter().map(|e| e.key).collect() })
-                }
-                (.., Some(names)) => Some(MarkAct::Rows { names, upto: false }),
-                _ => None,
-            };
-            let s = ask(act).await?;
-            if let Some(k) = &s.undo {
-                eprintln!(
-                    "garenne: 読んだとした。戻すなら `garenne since --unread-from {k}`(その出来事から後の全部が、読んでいないことに戻る)"
-                );
-            }
-            if count {
-                s.unknown
-                    .iter()
-                    .for_each(|u| eprintln!("garenne: 読めない記録(数に入っていない): {}", garenne::visible_line(u)));
-                println!("{}", s.unread.len());
-            } else if json {
-                println!("{}", serde_json::to_string_pretty(&s)?);
-            } else {
-                since::print(&s, task.as_deref(), open);
-            }
-            Ok(())
-        }
-        Cmd::Env { cmd: EnvCmd::List } => {
-            let (res, _) = client::request(&sock, Op::Environments).await?;
-            for e in res.environments.context("本体が一覧を返さなかった")? {
-                println!("{}\t{}\t{}", e.name, e.kind, e.repo.as_deref().unwrap_or("-"));
-            }
-            Ok(())
-        }
+        Cmd::Since { .. } => since_cmd::run(&sock, cli.cmd).await,
+        Cmd::Env { cmd: EnvCmd::List } => env_cmd::list(&sock).await,
     }
 }
 
