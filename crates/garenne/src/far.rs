@@ -93,7 +93,7 @@ pub fn setup() -> Feature {
                 "user",
                 "検査専用の利用者",
                 "向こうの Mac の「システム設定」→「ユーザとグループ」",
-                "ログアウトさせてから、ホームフォルダごと消す(受け口の鍵の行と、置き場の `~/garenne-far` も一緒に消える)。",
+                "`scripts/far-mac.sh` で用意したなら、先に向こうの Mac で `~/garenne-far-setup/undo.sh` を流す(この一覧のうち、向こうの Mac のものは、手ですることとして出たもののほかは済む)。手で用意したなら、ログアウトさせてから、ホームフォルダごと消す(置き場の `~/garenne-far` も一緒に消える)。",
             ),
             made(
                 "ssh-key",
@@ -110,8 +110,8 @@ pub fn setup() -> Feature {
             made(
                 "sshd",
                 "SSH を鍵だけにする設定",
-                "向こうの Mac の `/etc/ssh/sshd_config.d/000-garenne.conf`",
-                "`sudo rm` で消す(パスワードでも入れるように戻る。鍵だけのままがよければ、残してよい)。",
+                "向こうの Mac の `/etc/ssh/sshd_config.d/000-garenne.conf` と `/etc/ssh/garenne-check.keys`",
+                "`sudo rm` で両方消す(パスワードでも入れるように戻る)。鍵だけのままがよければ、設定のファイルは残し、`AllowUsers` と `AuthorizedKeysFile` の行だけを消す(残すと、ほかの人が SSH で入れない)。",
             ),
             made(
                 "sleep",
@@ -123,7 +123,7 @@ pub fn setup() -> Feature {
                 "nix",
                 "Nix と、`/etc/nix/nix.conf` に足した行",
                 "向こうの Mac",
-                "ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行だけを消す。",
+                "ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行と、`/nix/var/nix/profiles/garenne`(後ろに番号の付いたものも)だけを消す。",
             ),
             made("xcode", "Xcode と Metal の部品", "向こうの Mac", "ほかで使わないなら、アプリを消す。"),
             made(
@@ -140,7 +140,16 @@ pub fn setup() -> Feature {
 pub const STEPS: &[Step] = &[
     Step {
         makes: &["user"],
-        how: "向こうの Mac に、検査専用の、管理者でない利用者を作り、1度ログインしておく。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。",
+        how: "向こうの Mac に、検査専用の、管理者でない利用者を用意する。手で作るなら、名前は `check` にし(下の設定の例と同じ名前)、ログインシェルは `/bin/sh` にする(標準の zsh は、受けるコマンドより先に、送ったコードが書き換えられる `~/.zshenv` を読む)。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
+
+向こうの Mac でする用意は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてする(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と鍵のファイル)。**スクリプトを使うなら、利用者を先に作らない。下の 2〜5 は、次に「手ですること」として挙げたものだけをする。** 先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。
+
+リモートログインが入っていれば、先に切っておく(済んでから入れる)。スクリプトのほかに、手ですることは次だけ:SSH の鍵を作る・リモートログインを入れる・終わりに出る指紋と照らし合わせて、向こうのホストの鍵を、この Mac の `~/.ssh/known_hosts` に足す(検査のときは聞かずに断るので、先に1度つないでおく)・`/etc/nix/nix.conf` に `min-free` と `max-free` があれば消す(終わりに出る)・Xcode を入れる(入れたあとに `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える)・Tailscale・この Mac の `places.toml`。スクリプトの作る利用者の名前は `check` なので、`places.toml` の `host` は `check@<向こうの Mac の名前>` になる。
+
+```sh
+bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない
+bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す。検査が終わったときに 20 GB を超えた作業場所は、空きがあっても消す
+```",
     },
     Step {
         makes: &["login", "sshd"],
@@ -149,19 +158,22 @@ pub const STEPS: &[Step] = &[
 ```text
 PasswordAuthentication no
 KbdInteractiveAuthentication no
+AllowUsers check
+AuthenticationMethods publickey
+AuthorizedKeysFile /etc/ssh/garenne-check.keys
 ```",
     },
     Step {
         makes: &["xcode", "nix"],
-        how: "向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。",
+        how: "向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free` と `max-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。",
     },
     Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {
         makes: &["ssh-key"],
-        how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
+        how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの `/etc/ssh/garenne-check.keys` に、この口だけを許す形で書く(送ったコードは向こうの利用者として動くので、その利用者が書き換えられる `~/.ssh` には置かない)。シェルは開けず、転送もできない。garenne も、先に管理者で `sudo -H nix profile add --profile /nix/var/nix/profiles/garenne github:shiroinock/garenne#garenne` として入れておき、その場所(`/nix/var/nix/profiles/garenne/bin/garenne`)を書く。
 
 ```text
-restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
+restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
 ```
 
 ディスクの空きが 60 GB より少ないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに次を足すと、自動で消す。\n\n- `--clean-slots`:garenne が作った作業場所。始めるときに空きが足りなければ、全部を消す。終わったときに 20 GB を超えているか、空きが足りなければ、その検査の作業場所を消す。\n- `--clean-nix /nix/var/nix/profiles/default/bin/nix`:Nix の、どこからも使われていないもの。空きが足りないときだけ。",
@@ -177,7 +189,7 @@ restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed
 ```toml
 [place.studio]
 connect = \"ssh\"
-host = \"ci@studio\"
+host = \"check@studio\"
 key = \"<SSH の鍵のファイル>\"
 data = \"private\" # 検査は、いつも非公開のものとして送る。書かないと、送る先に選ばれない
 ```",

@@ -10,6 +10,7 @@ mod disk;
 mod doctor;
 mod environment;
 mod far;
+mod far_mac;
 mod flows;
 mod harness;
 mod inbox;
