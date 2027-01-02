@@ -20,23 +20,19 @@ impl Drop for Core {
     }
 }
 
-/// `dir` をデータの置き場にしているもの(PTY ホスト・エージェントの振り・hook など)を、全部止める。garenne の CLI は、サーバーが
-/// いなければ自分で始めるので、残すと、だれも止めないサーバーができる
+/// `dir` を使っているもの(PTY ホスト・エージェントの振り・hook など)を、全部止める。garenne の CLI は、サーバーがいなければ
+/// 自分で始めるので、残すと、だれも止めないサーバーができる
 fn stop_all(dir: &Path) {
     // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)
     let log = dir.join("core.sock.log");
     let _ = std::fs::remove_file(&log);
     let _ = std::fs::create_dir(&log);
+    // 一覧を取るあいだに起動したものを見落とさないように、続けて2回、何も無くなるまで見る。
     // 時間で決めるわけ:止められないもの(OS の中で待っているものなど)を、いつまでも待たない。残れば、CI の left-procs.sh が失敗させる
     let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        let left = garenne::pids_pointing_into("GARENNE_DATA_DIR", dir);
-        if left.is_empty() || Instant::now() > until {
-            return;
-        }
-        for pid in left {
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-        }
+    let mut none = 0;
+    while none < 2 && Instant::now() < until {
+        none = if garenne::kill_using_test_dir("GARENNE_DATA_DIR", dir) == 0 { none + 1 } else { 0 };
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -45,22 +41,31 @@ fn stop_all(dir: &Path) {
 fn nothing_a_test_started_is_left_behind() {
     let l = Launcher::new();
     let dir = l.core.dir.clone();
-    // ペインが閉じても終わらず、garenne を呼び続けるもの
-    let script = format!("trap '' HUP TERM; while :; do '{}' asks; sleep 0.05; done", env!("CARGO_BIN_EXE_garenne"));
-    let mut c = clean("sh");
-    c.args(["-c", &script]).stdout(Stdio::null()).stderr(Stdio::null());
+    // ペインが閉じても終わらず、garenne を呼び続けるもの。macOS の /bin/sh は、環境が読めない
+    let (script, called) = (dir.join("caller"), dir.join("called"));
+    let body = format!(
+        "trap '' HUP TERM\nwhile :; do '{}' asks; : > '{}'; sleep 0.05; done\n",
+        env!("CARGO_BIN_EXE_garenne"),
+        called.display()
+    );
+    std::fs::write(&script, body).unwrap();
+    let mut c = clean("/bin/sh");
+    c.arg(&script).stdout(Stdio::null()).stderr(Stdio::null());
     c.env("GARENNE_CORE_SOCK", dir.join("core.sock")).env("GARENNE_DATA_DIR", dir.join("data"));
     let mut caller = c.spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(300));
+    while !called.exists() {
+        assert!(caller.try_wait().unwrap().is_none(), "呼び続けるものが終わった");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(l);
-    let left = garenne::pids_pointing_into("GARENNE_DATA_DIR", &dir);
-    let made_again = dir.exists();
+    let (stopped, made_again) = (caller.try_wait().unwrap().is_some(), dir.exists());
     // 失敗したときも、ここで残さない
     let _ = caller.kill();
     let _ = caller.wait();
     stop_all(&dir);
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(left.is_empty() && !made_again, "{left:?} {made_again}");
+    assert!(stopped, "garenne を呼び続けるものが残った");
+    assert!(!made_again, "消したフォルダが、また作られた");
 }
 
 impl Core {

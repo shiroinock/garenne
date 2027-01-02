@@ -168,7 +168,7 @@ pub mod pick;
 pub mod places;
 pub mod policy;
 #[doc(hidden)]
-pub use process::pids_pointing_into;
+pub use process::kill_using_test_dir;
 mod process;
 pub mod profile;
 pub mod proto;
