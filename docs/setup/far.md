@@ -16,7 +16,7 @@
    ```text
    experimental-features = nix-command flakes
    ```
-4. `swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなければ、要るものは送られない。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える。
+4. `swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなくても `swift` は送られて失敗するので、そのときは、この Mac の `swift` を `--at here` で流す(`scripts/ios.sh check` は送られない)。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える。
 5. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
 6. この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
 

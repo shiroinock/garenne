@@ -158,7 +158,7 @@ experimental-features = nix-command flakes
     },
     Step {
         makes: &["xcode"],
-        how: "`swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなければ、要るものは送られない。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える。",
+        how: "`swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなくても `swift` は送られて失敗するので、そのときは、この Mac の `swift` を `--at here` で流す(`scripts/ios.sh check` は送られない)。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える。",
     },
     Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {

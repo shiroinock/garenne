@@ -387,10 +387,13 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
 
 /// 流し終わった作業場所が上限を超えているか、空きが足りなければ消し(消してよいときだけ)、前後の空きを記録する
 fn trim(root: &Path, at: &Path, job: &str, before: u64, tidy: &Tidy) -> Result<()> {
-    let slot = crate::disk::size_of(at);
+    let (slot, unread) = crate::disk::size_of(at);
     let free = crate::disk::free(root).context("ディスクの空きが分からない")?;
-    let kept = tidy.keeps(slot, free);
+    // 数えきれなければ、上限を超えているかもしれない
+    let kept = tidy.keeps(if unread > 0 { u64::MAX } else { slot }, free);
     if !kept {
+        // 流していたものが、もう使っていないと確かめてから消す
+        clear_left(&at.with_extension("group"))?;
         drop_slot(root, at)?;
     }
     let after = crate::disk::free(root).context("ディスクの空きが分からない")?;
@@ -405,6 +408,10 @@ fn drop_slot(root: &Path, at: &Path) -> Result<()> {
         return Ok(());
     }
     discard::own(root, at, Own::FarSlot).context("前の作業場所を消せない")
+}
+
+fn short(now: u64, need: u64, done: &str) -> String {
+    format!("向こうのディスクの空きが足りない({}。{} 要る。{done})", gb(now), gb(need))
 }
 
 /// ディスクの空きが足りない
@@ -436,6 +443,11 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
         if stopped(dir).is_some() {
             return Ok(None);
         }
+        // 消してよいものが無ければ、ほかの頼みの片付けも待たない
+        let now = crate::disk::free(root).context("ディスクの空きが分からない")?;
+        if !may_clean && now < need {
+            return Err(Full(short(now, need, "片付けは許されていない")).into());
+        }
         if turn.is_none() {
             turn = lock(&root.join("turn.lock"), false)?;
         }
@@ -460,7 +472,7 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 }
             };
             let mut now = free()?;
-            if now < need && (held.len() == SLOTS || !may_clean) {
+            if now < need && may_clean && held.len() == SLOTS {
                 let mut done = Vec::new();
                 let mut clean = || -> Result<()> {
                     // 流す側だけが落ちて残ったものは、ロックを持っていない。何かを消す前に落とす
@@ -481,7 +493,7 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                     Ok(())
                 };
                 // 片付けに失敗しても、空きが足りないことに変わりはない
-                if may_clean && let Err(e) = clean() {
+                if let Err(e) = clean() {
                     done.push(format!("片付けは失敗した: {e:#}"));
                 }
                 if stopped(dir).is_some() {
@@ -489,10 +501,7 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 }
                 now = free()?;
                 if now < need {
-                    let done =
-                        if done.is_empty() { "片付けは許されていない".into() } else { done.join("。") };
-                    let why = format!("向こうのディスクの空きが足りない({}。{} 要る。{done})", gb(now), gb(need));
-                    return Err(Full(why).into());
+                    return Err(Full(short(now, need, &done.join("。"))).into());
                 }
             }
             if now >= need {
@@ -501,7 +510,14 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 let all = held.len() == SLOTS;
                 for (f, at) in held {
                     match clear_left(&at.with_extension("group")) {
-                        Ok(()) => return Ok(Some((f, at, now))),
+                        Ok(()) => {
+                            // ここから立てるもの(git など)は、みな自分と同じ組にいる。自分だけが落ちても、次のものが見つけて
+                            // 止められるように、使い始める前に残す
+                            let start = crate::process::my_start().context("自分の始まった時刻が分からない")?;
+                            std::fs::write(at.with_extension("group"), format!("{} {start}\n", std::process::id()))
+                                .context("使っているものの番号を残せない")?;
+                            return Ok(Some((f, at, now)));
+                        }
                         Err(e) => stuck = Some(e),
                     }
                 }
@@ -606,18 +622,20 @@ fn clear_left(mark: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).context("前に流したものの記録が読めない"),
     };
-    let mut n = text.split(' ').filter_map(|v| v.parse::<u64>().ok());
-    if let (Some(group), Some(start)) = (n.next(), n.next()) {
+    for line in text.lines() {
+        let mut n = line.split(' ').filter_map(|v| v.parse::<u64>().ok());
+        let (Some(group), Some(start)) = (n.next(), n.next()) else { continue };
         // その番号のプロセスが別のものに替わっていれば、前の組はもう無い(組が残っているあいだ、番号は使い回されない)
         let other = crate::process::process_start(group as u32).is_some_and(|s| s != start);
-        if group > 1 && !other {
-            let until = Instant::now() + STOP_WAIT;
-            while unsafe { libc::killpg(group as i32, libc::SIGKILL) } == 0 {
-                if Instant::now() > until {
-                    bail!("前に流したもの(プロセスグループ {group})が、止めても終わらない");
-                }
-                std::thread::sleep(LOOK);
+        if group <= 1 || group == std::process::id() as u64 || other {
+            continue;
+        }
+        let until = Instant::now() + STOP_WAIT;
+        while unsafe { libc::killpg(group as i32, libc::SIGKILL) } == 0 && crate::process::group_runs(group as u32) {
+            if Instant::now() > until {
+                bail!("前に流したもの(プロセスグループ {group})が、止めても終わらない");
             }
+            std::thread::sleep(LOOK);
         }
     }
     let _ = discard::file(mark);
@@ -636,14 +654,15 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     // 流すものが自分で、動き始める前に番号を残す。こちらが立てたあとに書くと、その間にこちらが落ちたとき、残ったものを
     // 見つけられない([`clear_left`])。書けなければ、流さない
-    let mark = File::create(at.with_extension("group")).context("流すものの番号を残せない")?;
+    let mark = OpenOptions::new().append(true).open(at.with_extension("group")).context("流すものの番号を残せない")?;
+    let before = mark.metadata()?.len();
     let (mut note, me) = (mark.try_clone()?, std::process::id() as i32);
     // ほかのスレッドがあるうちに fork するので、ここではメモリを取らない
     let note = move || {
         let gone = || std::io::Error::from_raw_os_error(libc::ESRCH);
         let mut b = [0u8; 64];
         let mut left = &mut b[..];
-        write!(left, "{} {}", std::process::id(), crate::process::my_start().ok_or_else(gone)?)?;
+        write!(left, "{} {}\n", std::process::id(), crate::process::my_start().ok_or_else(gone)?)?;
         let n = 64 - left.len();
         note.write_all(&b[..n])?;
         // 書く前にこちらが落ちていれば、もう次のものが場所を使っているかもしれない
@@ -653,7 +672,7 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
     let mut child = match c.spawn() {
         Ok(c) => c,
         // 番号を書けずに終わった。コマンドは動いていない
-        Err(e) if mark.metadata()?.len() == 0 => return Err(e).context("流すものの番号を残せない"),
+        Err(e) if mark.metadata()?.len() == before => return Err(e).context("流すものの番号を残せない"),
         // 手元で流したときと同じ終了コードにする
         Err(e) => {
             let why = format!("garenne: {} を流せない: {e}\n", crate::visible_line(&s.argv[0]));
@@ -720,5 +739,23 @@ mod tests {
         assert!(t(true).keeps(bytes(20), bytes(60)));
         assert!(!t(true).keeps(bytes(21), bytes(60)) && !t(true).keeps(0, bytes(59)));
         assert!(t(false).keeps(bytes(21), 0));
+    }
+
+    #[test]
+    fn everything_left_in_a_slot_is_stopped_before_it_is_used_again() {
+        let mark = std::env::temp_dir().join(format!("garenne-far-left-{}.group", std::process::id()));
+        let all: Vec<_> = (0..2)
+            .map(|_| Command::new("sh").args(["-c", "sleep 60 & wait"]).process_group(0).spawn().unwrap())
+            .collect();
+        let line = |id: u32| format!("{id} {}\n", crate::process::process_start(id).unwrap());
+        // 自分は止めない
+        let text: String = all.iter().map(|c| line(c.id())).chain([line(std::process::id())]).collect();
+        std::fs::write(&mark, text).unwrap();
+        let waits: Vec<_> = all.into_iter().map(|mut c| std::thread::spawn(move || c.wait().unwrap())).collect();
+        clear_left(&mark).unwrap();
+        for w in waits {
+            assert_eq!(w.join().unwrap().signal(), Some(libc::SIGKILL));
+        }
+        assert!(!mark.exists());
     }
 }
