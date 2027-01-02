@@ -1,6 +1,13 @@
-use super::{ProfileCmd, no_profiles};
+use super::ProfileCmd;
 use anyhow::{Context, Result, bail};
 use garenne::visible_line;
+
+pub(crate) fn no_profiles() -> String {
+    match garenne::profile::user_file() {
+        Some(p) => format!("プロファイルが無い({} に書く)", p.display()),
+        None => "プロファイルの置き場が決まらない(HOME か XDG_CONFIG_HOME が要る)".into(),
+    }
+}
 
 pub(crate) fn profile(cmd: &ProfileCmd) -> Result<()> {
     use clap::ValueEnum;

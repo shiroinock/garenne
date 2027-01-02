@@ -120,6 +120,18 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     Ok(who.record(m.tier, aspects, report, review::usage(who.agent, &out, &log)))
 }
 
+/// いまのフォルダの変更をレビューさせ、結果を出す(`json` なら JSON で)
+pub async fn run_and_show(data: &Path, ask: Ask, json: bool) -> Result<()> {
+    let (cwd, data) = (std::env::current_dir()?, data.to_path_buf());
+    let r = tokio::task::spawn_blocking(move || run(&cwd, &data, ask)).await??;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r)?);
+    } else {
+        print!("{}", r.text());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
