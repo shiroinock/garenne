@@ -14,8 +14,10 @@ case "$name" in
   uname) echo Darwin;;
   id) [ $# = 1 ] && echo 501 && exit; [ -e "$R/user" ];;
   dseditgroup) [ ! -e "$R/unknown" ] || exit 64; [ -e "$R/admin" ] || exit 67;;
-  dscl) case "$4" in RealName) echo "RealName: $(sed -n 2p "$R/user")";; *) echo "GeneratedUID: $(sed -n 1p "$R/user")";; esac;;
+  dscl) case "$4" in UserShell) echo "UserShell: $(cat "$R/shell" 2>/dev/null || echo /bin/sh)";; RealName) echo "RealName: $(sed -n 2p "$R/user")";; *) echo "GeneratedUID: $(sed -n 1p "$R/user")";; esac;;
   nc) [ -e "$R/remote" ];;
+  pgrep) [ -e "$R/busy" ];;
+  pkill) rm "$R/busy";;
   pmset) case "$1" in
       -g) printf 'AC Power:\n sleep %s\n displaysleep 5\n' "$(cat "$R/sleep")"
         [ ! -s "$R/ups" ] || printf 'UPS Power:\n sleep %s\n' "$(cat "$R/ups")";;
@@ -70,6 +72,8 @@ impl Mac {
             "usr/bin/uname",
             "usr/bin/nc",
             "usr/bin/dscl",
+            "usr/bin/pgrep",
+            "usr/bin/pkill",
             "usr/bin/pmset",
             "usr/bin/xcode-select",
             "usr/bin/curl",
@@ -145,6 +149,7 @@ impl Mac {
         let reads = [
             "nc ",
             "dscl ",
+            "pgrep ",
             "pmset -g",
             "xcode-select -p",
             "dseditgroup",
@@ -265,8 +270,10 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 40\nUPS 5\n");
     // 名前の似た、人のプロファイルは消さない
     m.write("nix/var/nix/profiles/garenne-dev-1-link", "");
+    // 検査が動いたままなら、止めてからユーザーを消す
+    m.write("busy", "");
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
-    assert!(m.0.join("nix/var/nix/profiles/garenne-dev-1-link").exists());
+    assert!(m.0.join("nix/var/nix/profiles/garenne-dev-1-link").exists() && !m.0.join("busy").exists());
     assert!(!m.0.join("nix/var/nix/profiles/garenne-1-link").is_symlink());
     m.write("ups", "5\n");
 
@@ -351,6 +358,16 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     let o = m.run(&["k.pub"], "y\n");
     assert!(!o.status.success() && said(&o).contains("このスクリプトが作ったものでない"), "{}", said(&o));
     std::fs::remove_file(m.0.join("user")).unwrap();
+    // 最初の設定を書いたすぐあとに止まって、記録が1つも無くても、戻せる
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    assert!(m.run(&["--undo"], "y\nn\n").status.success());
+    m.write("refuse", "");
+    std::fs::remove_file(m.0.join("user")).unwrap();
+    std::fs::remove_dir_all(m.0.join("Users/check")).unwrap();
+    assert!(!m.run(&["k.pub"], "y\n").status.success());
+    std::fs::remove_file(m.0.join("refuse")).unwrap();
+    m.write("Users/me/garenne-far-setup/changed", "");
+    assert!(m.run(&["--undo"], "y\n").status.success() && !m.0.join(conf).exists());
     // ユーザーだけが消えてホームが残っていれば、別の人の持ち物のまま使わない
     m.write("Users/check/left", "");
     let o = m.run(&["k.pub"], "y\n");
@@ -358,9 +375,9 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     std::fs::remove_dir_all(m.0.join("Users/check")).unwrap();
     assert!(m.run(&["k.pub"], "y\n").status.success());
 
-    // Nix のインストールが途中で止まった
+    // Nix のインストールが途中で止まった(始めた記録だけがある)
     let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
-    m.write("Users/me/garenne-far-setup/changed", &changed.replace("nix-done\n", ""));
+    m.write("Users/me/garenne-far-setup/changed", &format!("{changed}nix\n"));
     // 人が自分で入れ直して動いているなら、進む
     assert!(m.run(&["k.pub"], "y\n").status.success());
     m.write("broken", "");
@@ -459,6 +476,15 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     assert!(!o.status.success() && said(&o).contains("Nix が古い") && m.changes().is_empty());
     m.write("nixver", "2.35.6");
     // 管理者になっているユーザーは、使わない
+    m.write("shell", "/bin/zsh\n");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("ログインシェルが /bin/sh でない"), "{}", said(&o));
+    std::fs::remove_file(m.0.join("shell")).unwrap();
+    std::fs::set_permissions(m.0.join("etc/nix/nix.conf"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    m.changes();
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("nix.conf を読めない") && m.changes().is_empty(), "{}", said(&o));
+    std::fs::set_permissions(m.0.join("etc/nix/nix.conf"), std::fs::Permissions::from_mode(0o644)).unwrap();
     m.write("unknown", "");
     let o = m.run(&["k.pub"], "y\n");
     assert!(

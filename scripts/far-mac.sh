@@ -40,9 +40,9 @@ say() { printf '\n== %s\n' "$*"; }
 root() { "${R}/usr/bin/sudo" "$@"; }
 # 途中で止まっても、半分だけ書いたファイルが読まれないように、脇に書いてから置き換える(sshd_config.d の中は、何でも読まれる)
 put() {
-  root "${R}/usr/bin/tee" "${R}/etc/ssh/garenne.new" >/dev/null
-  root "${R}/bin/chmod" 644 "${R}/etc/ssh/garenne.new"
-  root "${R}/bin/mv" -f "${R}/etc/ssh/garenne.new" "$1"
+  root "${R}/usr/bin/tee" "${keys}.far-mac-new" >/dev/null
+  root "${R}/bin/chmod" 644 "${keys}.far-mac-new"
+  root "${R}/bin/mv" -f "${keys}.far-mac-new" "$1"
 }
 ask() {
   local a
@@ -261,6 +261,9 @@ setup() {
   if [ -x "${nix}" ] && ! nix_ok; then
     die "前の回に、Nix のインストールが途中で止まっている。公式の手順で消してから、もう一度実行する: ${nix_remove}"
   fi
+  # 管理者が読めないなら、検査のユーザーも読めず、flakes が有効にならない
+  [ ! -e "${nix_conf}" ] || [ -r "${nix_conf}" ] ||
+    die "${nix_conf} を読めない。だれでも読めるようにしてから、もう一度実行する(トークンが書いてあるなら、先に、root だけが読める別のファイルへ移して !include で読む)"
   if [ -L "${nix_conf}" ] && ! flakes; then
     die "${nix_conf} がリンクになっている(nix-darwin など)。その設定のほうで flakes を有効にしてから実行する"
   fi
@@ -336,6 +339,8 @@ setup() {
   fi
   if half_made; then own_user; fi
   ours || die "ユーザー ${who} が、聞いているあいだに作られた。このスクリプトが作ったものでないので、使わない"
+  [ "$("${R}/usr/bin/dscl" . -read "/Users/${who}" UserShell | awk '{print $2}')" = /bin/sh ] ||
+    die "ユーザー ${who} のログインシェルが /bin/sh でない(作っている途中で止まったか、あとで変わった)。${kept}/undo.sh で消してから、もう一度実行する"
   root "${R}/usr/sbin/createhomedir" -c -u "${who}" >/dev/null
 
   if ! "${R}/usr/bin/xcode-select" -p >/dev/null 2>&1; then
@@ -420,7 +425,7 @@ finish() {
 }
 
 undo() {
-  [ -s "${kept}/changed" ] || die "戻すものの記録が無い: ${kept}/changed"
+  [ -s "${kept}/changed" ] || wrote sshd "${sshd_conf}" || die "戻すものの記録が無い: ${kept}/changed"
   # 設定を先に消すと、手で切るまでのあいだ、だれでもパスワードで SSH に入れるようになる
   if wrote sshd "${sshd_conf}" && remote_login; then
     die "先に「システム設定」→「一般」→「共有」→「リモートログイン」を切ってから、もう一度実行する。まだ何も戻していない"
@@ -430,7 +435,7 @@ undo() {
   if wrote sshd "${sshd_conf}"; then echo "  - ${sshd_conf} を消す(${who} のほかのユーザーも、パスワードでも、SSH で入れるように戻る)"; fi
   if changed sleep; then echo "  - スリープまでの時間を前の値に戻す($(tr '\n' ' ' < "${kept}/sleep.before"))"; fi
   if changed nix-conf; then echo "  - ${nix_conf} から「${nix_line}」を消す"; fi
-  if wrote garenne "${profile}"; then echo "  - ${profile} の garenne を外す"; fi
+  if wrote garenne "${profile}"; then echo "  - ${profile} を、あとから足したパッケージも含めて消す"; fi
   if ours || half_made; then echo "  - ユーザー ${who} と、そのホームを消す(別に、もう一度聞く)"; fi
   ask "進める?" || die "何も戻さずに終わった"
 
@@ -438,7 +443,15 @@ undo() {
   # 手で消したあとの記録。同じ名前の別のユーザーがいても、触らない
   if changed user && ! ours; then forget user; fi
   if ours; then
-    if ask "ユーザー ${who} と、そのホーム(${home})を消す? 元に戻せない"; then
+    if ask "ユーザー ${who} と、そのホーム(${home})を消す? 動いている検査も止める。元に戻せない"; then
+      # リモートログインを切っても、始まっていた検査は動き続ける
+      local try
+      for try in 1 2 3 4 5; do
+        "${R}/usr/bin/pgrep" -u "${who}" >/dev/null || break
+        [ "${try}" != 5 ] || die "ユーザー ${who} のプロセスを止められない。この Mac を再起動してから、もう一度実行する"
+        root "${R}/usr/bin/pkill" -KILL -u "${who}" || true
+        sleep 1
+      done
       root "${R}/usr/sbin/sysadminctl" -deleteUser "${who}"
       ! has_user || die "ユーザー ${who} を消せていない。「システム設定」→「ユーザとグループ」で消す"
       forget user
