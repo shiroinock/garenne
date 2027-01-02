@@ -797,7 +797,7 @@ impl Queue {
         let last =
             || j.wish.as_ref() == Some(&o.name) || (o.name == HERE && !sites.iter().any(|s| self.could_run(j, s)));
         let any = |n: &Need| n.word == "xcode" && n.value == "1";
-        // 前の版の相手は、無いことを伝えず、何も言わない
+        // 何も言っていないのは、調べられなかったか、前の版の相手
         if o.facts.get("xcode").map_or(s.heard, |v| v == "0") && j.needs.iter().any(any) && last() {
             o.facts.insert("xcode".into(), "1".into());
         }

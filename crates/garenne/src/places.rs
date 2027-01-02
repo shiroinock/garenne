@@ -132,9 +132,12 @@ impl std::fmt::Display for Need {
 
 impl Need {
     /// 先の様子を聞けていなくても(`heard` が偽)、満たすかもしれないか。聞けているか、聞いても分からないことなら、満たすと
-    /// 分かっているときだけ
+    /// 分かっているときだけ。Xcode は、無ければ無いと言うので、聞けていても何も言っていなければ、向こうで調べられなかっただけ
     pub fn could(&self, facts: &Facts, heard: bool) -> bool {
-        self.met(facts).is_ok() || (!heard && ASKED.contains(&self.word.as_str()) && !facts.contains_key(&self.word))
+        self.met(facts).is_ok()
+            || ((!heard || self.word == "xcode")
+                && ASKED.contains(&self.word.as_str())
+                && !facts.contains_key(&self.word))
     }
 
     /// `facts` で満たすと分かっているか。だめなら、そのわけ
@@ -345,18 +348,25 @@ pub fn ssh(name: &str, private: bool) -> Result<crate::far::Host> {
     }
 }
 
-/// 選んである Xcode の版。`xcodebuild -version` は、初めて動かすときに何十秒もかかることがあるので、書いてあるファイルを読む
+/// 選んである Xcode の版。無ければ `0`、調べられなければ None。`xcodebuild -version` は、初めて動かすときに何十秒もかかることが
+/// あるので、書いてあるファイルを読む
 fn xcode() -> Option<String> {
-    let out = |c: &mut std::process::Command| {
-        let o = c.stdin(std::process::Stdio::null()).output().ok().filter(|o| o.status.success())?;
-        Some(String::from_utf8(o.stdout).ok()?.trim().to_string())
-    };
+    let out = |c: &mut std::process::Command| c.stdin(std::process::Stdio::null()).output().ok();
+    let text = |o: std::process::Output| Some(String::from_utf8(o.stdout).ok()?.trim().to_string());
     // Nix の開発環境は、DEVELOPER_DIR を自分の SDK に向けている
     let dir = out(std::process::Command::new("/usr/bin/xcode-select").arg("-p").env_remove("DEVELOPER_DIR"))?;
+    if !dir.status.success() {
+        // 2 は、コマンドラインツールも無い
+        return (dir.status.code() == Some(2)).then(|| "0".into());
+    }
     // `<Xcode>/Contents/Developer` の隣。コマンドラインの道具だけなら無い
-    let plist = std::path::Path::new(&dir).parent()?.join("version.plist");
+    let plist = std::path::Path::new(&text(dir)?).parent()?.join("version.plist");
+    if !plist.try_exists().ok()? {
+        return Some("0".into());
+    }
     let mut read = std::process::Command::new("/usr/bin/plutil");
-    out(read.args(["-extract", "CFBundleShortVersionString", "raw"]).arg(plist))
+    let o = out(read.args(["-extract", "CFBundleShortVersionString", "raw"]).arg(plist))?;
+    text(o).filter(|v| version(v).is_some())
 }
 
 /// [`facts_here`] で分かること
@@ -369,9 +379,9 @@ pub fn facts_here() -> Facts {
         ("arch".into(), std::env::consts::ARCH.into()),
         ("build".into(), "true".into()),
     ]);
-    // 無いことも伝える(まだ聞けていないのと見分けるため)。places.toml にも `xcode = 0` と書ける
-    if cfg!(target_os = "macos") {
-        f.insert("xcode".into(), xcode().filter(|v| version(v).is_some()).unwrap_or_else(|| "0".into()));
+    // 無いことも伝える(まだ聞けていないのや、調べられなかったのと見分けるため)。places.toml にも `xcode = 0` と書ける
+    if let Some(v) = cfg!(target_os = "macos").then(xcode).flatten() {
+        f.insert("xcode".into(), v);
     }
     for tool in ["nix", "cargo"] {
         if let Some(v) = tool_version(tool) {
@@ -553,7 +563,8 @@ mod tests {
     fn a_place_not_heard_from_may_have_it() {
         let n = &needs(&["xcode >= 1"])[0];
         let none = facts(&[("xcode", "0")]);
-        assert!(n.could(&Facts::new(), false) && !n.could(&Facts::new(), true));
+        assert!(n.could(&Facts::new(), false) && n.could(&Facts::new(), true));
+        assert!(needs(&["build"])[0].could(&Facts::new(), false) && !needs(&["build"])[0].could(&Facts::new(), true));
         // 聞いても分からないことは、書いていなければ無い
         for w in ["human-files", "display", "data = private", "tool.zig >= 1"] {
             assert!(!needs(&[w])[0].could(&Facts::new(), false), "{w}");
