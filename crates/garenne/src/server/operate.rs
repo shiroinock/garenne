@@ -100,7 +100,11 @@ pub(super) struct Start {
 }
 
 /// WebSocket に切り替えてよい頼みなら、切り替えの答えと、始まりを返す
-pub(super) fn accept(req: super::phone::Req, device: Device, at: &str) -> Result<(Res, Start), &'static str> {
+pub(super) fn accept(
+    req: &mut hyper::Request<hyper::body::Incoming>,
+    device: Device,
+    at: &str,
+) -> Result<(Res, Start), &'static str> {
     let has = |k: header::HeaderName, want: &str| {
         let v = req.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or_default();
         v.split(',').any(|v| v.trim().eq_ignore_ascii_case(want))

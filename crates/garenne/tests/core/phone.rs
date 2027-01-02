@@ -45,7 +45,7 @@ impl Tailnet {
         });
         Tailnet { peer }
     }
-    pub fn is(&self, who: Value) {
+    fn is(&self, who: Value) {
         *self.peer.lock().unwrap() = who;
     }
 }
