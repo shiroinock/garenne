@@ -170,6 +170,8 @@ pub mod phone;
 pub mod pick;
 pub mod places;
 pub mod policy;
+#[cfg(feature = "test-support")]
+pub use process::test_support;
 mod process;
 pub mod profile;
 pub mod proto;
