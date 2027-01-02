@@ -45,10 +45,10 @@ pub(super) struct Place {
 }
 
 /// 起動し直している印。同じセッションを、2つ同時に起動し直さない
-struct Hold<'a>(&'a Core, String);
+pub(super) struct Hold<'a>(&'a Core, String);
 
 impl<'a> Hold<'a> {
-    fn new(core: &'a Core, id: &str) -> Result<Self> {
+    pub(super) fn new(core: &'a Core, id: &str) -> Result<Self> {
         if !core.again.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
             bail!("もう起動し直している");
         }
@@ -73,6 +73,7 @@ pub(super) async fn relaunch_session(
 ) -> Result<Response> {
     access::relaunch(from.as_deref())?;
     let _one = Hold::new(core, &id)?;
+    unpaused(core, &id).await?;
     let rec = get(core, &id).await?;
     // 止める前に、始められることを全部確かめ、起動するコマンドまで作っておく
     let conv = resumable(&rec, &at)?;
@@ -98,6 +99,7 @@ pub(super) async fn relaunch_session(
     let ready = prepare(core, &rec, &conv, at, handed, &exe).await?;
     // 止めてから記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
+    unpaused(core, &id).await?;
     let now = unchanged(core, &rec).await?;
     if let Err(e) = stop(core, id.clone()).await {
         // 止まったのに、記録に書けなかっただけのこともある
@@ -124,9 +126,21 @@ pub(super) async fn resume_session(
     from: Option<String>,
     exe: PathBuf,
     seen: Option<bool>,
+    said: Option<String>,
 ) -> Result<Response> {
-    access::resume(&caller(core, &from).await?)?;
+    let who = caller(core, &from).await?;
+    access::resume(&who)?;
     let _one = Hold::new(core, &id)?;
+    // 人が中断すると決めたタスクを、メインエージェントが、人の言葉無しで始めない。まとめて戻すとき(`seen`)は、だれが頼んでも始めない
+    if let Some(t) = pause::of_lead(core, &id).await?.first() {
+        if seen.is_some() {
+            bail!("用意しているあいだに、タスク {t} が中断されたので、始めていない");
+        }
+        access::ticket_by_human(&who, said.as_deref(), "中断しているタスクを続ける")
+            .with_context(|| format!("タスク {t} を中断している。始めるなら `garenne task resume {t}`"))?;
+    } else {
+        unpaused(core, &id).await?;
+    }
     let rec = get(core, &id).await?;
     let ended = seen.unwrap_or(rec.stopped);
     over(&rec).await?;
@@ -155,7 +169,10 @@ pub(super) async fn resume_session(
     // 始めて記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
     leftover::after_stop(core, vec![id.clone()]).await;
-    // 用意しているあいだに、変わっていないか
+    // 用意しているあいだに、変わっていないか。タスクリードは、`_one` があるので中断されない
+    if pause::of_lead(core, &id).await?.is_empty() {
+        unpaused(core, &id).await?;
+    }
     in_progress(core, &id).await?;
     over(&get(core, &id).await?).await?;
     alone(core, &was, &conv).await?;
@@ -167,6 +184,11 @@ pub(super) async fn resume_session(
         let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
+    // 始まれば、このタスクリードの持つタスクは、どれも続く
+    let lifted = match pause::of_lead(core, &id).await {
+        Ok(ids) => pause::lift(core, ids, from, said).await,
+        Err(e) => Err(e),
+    };
     // 伝えられなくても、始めたものは止めない
     let text = match begun.role {
         _ if begun.read_only => RESUMED_READ_ONLY,
@@ -178,6 +200,7 @@ pub(super) async fn resume_session(
         .err()
         .map(|e| format!("終わっていたことを、本人に伝えられなかった。ペインで伝える: {e:#}"));
     let note = super::tickets::both(note, untold);
+    lifted.context("始めたが、タスクの中断を解いたことを記録できなかった。もう一度 `garenne task resume` で解く")?;
     let hint = super::tickets::both(super::tickets::both(lost(&was, &begun), slow), note);
     Ok(Response { ok: true, session: Some(id), role: begun.role, hint, resumed: true, ..Default::default() })
 }
@@ -232,6 +255,11 @@ pub(super) async fn resume_lead(
     if agent_running(core, &rec).await? {
         return told(Back::Running, None);
     }
+    if let Some(t) = pause::of_lead(core, &id).await?.into_iter().next() {
+        // `paused` を知らない前のバージョンの CLI には、わけだけが出る
+        let why = Some("タスクを中断している".into());
+        return Ok(Response { ok: true, back: Some(Back::Left), hint: why, paused: Some(t), ..Default::default() });
+    }
     if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));
     }
@@ -245,7 +273,7 @@ pub(super) async fn resume_lead(
     if let Some(why) = kept_out(&rec).await? {
         return told(Back::Left, Some(why.into()));
     }
-    let res = resume_session(core, id, at, from, exe, Some(rec.stopped)).await?;
+    let res = resume_session(core, id, at, from, exe, Some(rec.stopped), None).await?;
     Ok(Response { back: Some(Back::Started), ..res })
 }
 
@@ -267,6 +295,16 @@ async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
         }
     }
     Ok(left_out(rec, exit))
+}
+
+/// 入っているタスクを中断していれば、エラーにする。`slots` を取ってから見れば、始めて記録するまで、中断されない
+async fn unpaused(core: &Arc<Core>, id: &str) -> Result<()> {
+    if let Some(t) = pause::of_member(core, id).await? {
+        bail!(
+            "タスク {t} を中断しているので、始めることも起動し直すこともできない。続けるなら、先に `garenne task resume {t}`"
+        );
+    }
+    Ok(())
 }
 
 /// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)
@@ -377,7 +415,7 @@ async fn unchanged(core: &Arc<Core>, rec: &SessionRec) -> Result<SessionRec> {
     Ok(now)
 }
 
-async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
+pub(super) async fn get(core: &Arc<Core>, id: &str) -> Result<SessionRec> {
     let id = id.to_string();
     with_sessions(core, move |s, _| s.get(&id).cloned().with_context(|| format!("サーバーが知らないセッション: {id}")))
         .await

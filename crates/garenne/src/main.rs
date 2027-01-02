@@ -769,6 +769,30 @@ enum TaskCmd {
         /// タスクの ID(既定は、いまいるフォルダのタスク)
         id: Option<String>,
     },
+    /// 中断する:中断したことを記録して、タスクリードと、そのタスクのほかのエージェントを止める。ワークフローも進まない。`garenne resume --all` では始まらなくなる。タスクと worktree は
+    /// 残る。人が決める(メインエージェントは、人の言葉を --human に添える)
+    Pause {
+        /// タスクの ID
+        id: String,
+        /// 中断するわけ
+        #[arg(long)]
+        reason: Option<String>,
+        /// 人に言われたこと
+        #[arg(long)]
+        human: Option<String>,
+    },
+    /// 中断を解いて、タスクリードを会話の続きから始める。始められなければ、中断したまま。人が決める(メインエージェントは、
+    /// 人の言葉を --human に添える)
+    Resume {
+        /// タスクの ID
+        id: String,
+        /// 中断を解くだけで、タスクリードを始めない(会話が残っていなくて、始められないときなど)。止めていたワークフローは進む
+        #[arg(long)]
+        no_start: bool,
+        /// 人に言われたこと
+        #[arg(long)]
+        human: Option<String>,
+    },
     /// 片付ける:出す予定の PR がどれもマージ済み・置き換えた・取りやめのどれかなら(PR を出さないタスクは完了と
     /// 決めてあれば)、タスクのセッションを止め、ブランチを消して、worktree を枠として空ける(無視しているファイルは
     /// 残す)。マージされていない変更が残っていれば、捨ててよいと人が答えるまで片付けない
@@ -1625,14 +1649,15 @@ async fn run() -> Result<()> {
                 let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
                 let id = l.session.clone();
                 let got = client::request(&sock, Op::ResumeLead { id: id.clone(), env, cols, rows }).await;
-                let (back, why) = match got {
-                    Ok((res, _)) => (res.back, garenne::visible(&res.hint.unwrap_or_default())),
-                    Err(e) => (None, garenne::visible(&format!("{e:#}"))),
+                let (back, paused, why) = match got {
+                    Ok((res, _)) => (res.back, res.paused, garenne::visible(&res.hint.unwrap_or_default())),
+                    Err(e) => (None, None, garenne::visible(&format!("{e:#}"))),
                 };
+                let how = paused.map_or(format!("garenne resume {id}"), |t| format!("garenne task resume {t}"));
                 let what = match back {
                     Some(Back::Started) => format!("会話の続きから始めた。開くなら `garenne attach {id}`"),
                     Some(Back::Running) => "もう動いている".to_string(),
-                    Some(Back::Left) => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
+                    Some(Back::Left) => format!("始めていない({why})。始めるなら `{how}`"),
                     Some(Back::Waiting) => format!("空きが足りないので、始めていない({why})"),
                     None => format!("始められなかった:{why}"),
                 };
