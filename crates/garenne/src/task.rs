@@ -866,7 +866,7 @@ impl Tasks {
         // 前のタスクリードも見る
         let led = self.held(old).into_iter().filter(|t| t.lead.as_deref() == Some(old));
         let kin: BTreeSet<&String> = led.flat_map(|t| &t.sessions).collect();
-        self.held(new).iter().all(|t| t.sessions.iter().any(|s| kin.contains(s)))
+        !kin.is_empty() && self.held(new).iter().all(|t| t.sessions.iter().any(|s| kin.contains(s)))
     }
 
     /// タスクリード `old` の開いているタスクを、全部 `new` に持たせる
@@ -2211,6 +2211,8 @@ mod tests {
             let lead = |id: &String| t.get(id).unwrap().lead.clone().unwrap();
             assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
         }
+        // 開いているタスクが残っていなければ、渡すものは無い
+        assert!(!t.can_hand_over("old", "free"));
         // 1つめだけを替えたところで止まり、そのあいだに会話がさらに移っても、両方を替える
         t.record(&a, Event::Joined { session: "next".into(), lead: true }).unwrap();
         assert_eq!(t.hand_over("new", "last").unwrap().len(), 1);
