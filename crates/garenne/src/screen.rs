@@ -489,6 +489,12 @@ pub struct TaskView {
     /// 出す予定の PR(予定が無ければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prs: Option<PrsView>,
+    /// どのリポジトリの仕事か(名前だけ。版 39 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// いま受け持っているチケットの題(版 39 から)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
     /// 人が中断した(版 39 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<PausedView>,
@@ -661,6 +667,8 @@ impl TaskView {
             closed: t.closed,
             flow,
             prs,
+            repo: std::path::Path::new(&t.repo).file_name().and_then(|n| Some(n.to_str()?.to_string())),
+            tickets: Vec::new(),
             paused: t.paused.as_ref().map(|p| PausedView { at_ms: p.at_ms, reason: p.reason.clone() }),
             stamp: Some(stamp(t)),
         }

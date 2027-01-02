@@ -516,7 +516,17 @@ pub(super) async fn task_views(
     })
     .await?;
     v.sort_by_key(|(at, _)| *at);
-    Ok(v.into_iter().map(|(_, t)| t).collect())
+    let mut v: Vec<_> = v.into_iter().map(|(_, t)| t).collect();
+    super::tickets::with_tickets(core, move |all| {
+        for k in all.all() {
+            let Some(to) = k.assignee() else { continue };
+            if let Some(t) = v.iter_mut().find(|t| !t.closed && t.id == to.task) {
+                t.tickets.push(k.title.clone());
+            }
+        }
+        Ok(v)
+    })
+    .await
 }
 
 /// 人が画面で、聞いたこと `ask` に答える

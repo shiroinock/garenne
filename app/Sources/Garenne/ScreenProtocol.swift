@@ -1674,10 +1674,14 @@ struct TaskView: Codable, Equatable, Sendable {
     var paused: PausedView?
     /// 出す予定の PR(予定が無ければ無し)
     var prs: PrsView?
+    /// どのリポジトリの仕事か(名前だけ。版 39 から)
+    var repo: String?
     /// タスクリードも含めた、タスクのセッション
     var sessions: [String]
     /// 記録が変わると変わる印(版 13 から)
     var stamp: UInt32?
+    /// いま受け持っているチケットの題(版 39 から)
+    var tickets: [String]?
     var title: String
 }
 

@@ -3678,6 +3678,13 @@
           ],
           "description": "出す予定の PR(予定が無ければ無し)"
         },
+        "repo": {
+          "description": "どのリポジトリの仕事か(名前だけ。版 39 から)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "sessions": {
           "description": "タスクリードも含めた、タスクのセッション",
           "items": {
@@ -3693,6 +3700,13 @@
             "integer",
             "null"
           ]
+        },
+        "tickets": {
+          "description": "いま受け持っているチケットの題(版 39 から)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "title": {
           "type": "string"
