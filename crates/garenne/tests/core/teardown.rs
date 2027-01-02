@@ -65,38 +65,41 @@ impl Started<'_> {
                 && (p.cwd.as_deref().is_some_and(here) || p.argv.iter().any(|a| here(Path::new(a)))))
     }
 
-    /// 終わったものを忘れ、増えたものを足す。増えたものを返す
-    fn look(&mut self) -> Vec<(u32, u64)> {
+    /// 終わったものを忘れ、増えたものを足す。起動してから別のコマンドに替わる(exec)ことがあるので、分類は毎回やり直す
+    fn look(&mut self) {
         let all = processes();
         let now: HashMap<u32, &Proc> = all.iter().map(|p| (p.pid, p)).collect();
         self.seen.retain(|(pid, start), _| now.get(pid).is_some_and(|p| p.start == *start));
-        let mut new = Vec::new();
+        // 親の分類が決まると子の分類も変わるので、変わらなくなるまで見る
         loop {
-            let before = new.len();
+            let mut changed = false;
             for p in &all {
-                if self.seen.contains_key(&(p.pid, p.start)) {
-                    continue;
-                }
+                let id = (p.pid, p.start);
                 let parent = now.get(&p.parent).filter(|up| up.start <= p.start);
                 let above = parent.and_then(|up| self.seen.get(&(up.pid, up.start)));
-                if above.is_none() && !self.root(p) {
+                let before = self.seen.get(&id);
+                if before.is_none() && above.is_none() && !self.root(p) {
                     continue;
                 }
-                // ワークフローの段のコマンドは、見張り役(step-run)が子孫ごと止める
-                let step = parent.is_some_and(|up| sub(up) == Some("step-run")) || above.is_some_and(|k| k.step);
+                // ワークフローの段のコマンドは、見張り役(step-run)が子孫ごと止める。親が先に終わっても、前に見た分類か、環境の印で分かる
+                let step = before.is_some_and(|k| k.step)
+                    || above.is_some_and(|k| k.step)
+                    || parent.is_some_and(|up| sub(up) == Some("step-run"))
+                    || p.env("GARENNE_STEP_MARK").is_some();
+                let product = step || own(p);
                 let up = parent.map_or("もういない".to_string(), |up| up.argv.join(" "));
                 let what = format!("- PID {} {}\n  親:{} {up}", p.pid, p.argv.join(" "), p.parent);
-                self.seen.insert((p.pid, p.start), Kin { what, name: base(p), step, product: step || own(p) });
-                new.push((p.pid, p.start));
+                changed |= before.is_none_or(|k| (k.step, k.product) != (step, product));
+                self.seen.insert(id, Kin { what, name: base(p), step, product });
             }
-            if new.len() == before {
-                return new;
+            if !changed {
+                return;
             }
         }
     }
 
-    fn product_left(&self) -> Vec<String> {
-        self.seen.values().filter(|k| k.product).map(|k| k.what.clone()).collect()
+    fn product(&self) -> impl Iterator<Item = ((u32, u64), String)> {
+        self.seen.iter().filter(|(_, k)| k.product).map(|(id, k)| (*id, k.what.clone()))
     }
 }
 
@@ -122,7 +125,10 @@ pub fn stop(core: &mut Child, dir: &Path, grace: Duration) -> Left {
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
     let mut all = Started { dir, real, seen: HashMap::new() };
     all.look();
-    no_new_server(dir);
+    let mut left = Left::default();
+    if !no_new_server(dir) {
+        left.product.push("- 新しいサーバーを始めさせないようにできなかった".into());
+    }
     let _ = core.kill();
     let _ = core.wait();
     // PTY ホストは、サーバーが終わっても残る作りなので、ここで止める
@@ -132,44 +138,49 @@ pub fn stop(core: &mut Child, dir: &Path, grace: Duration) -> Left {
     }
     let until = Instant::now() + grace;
     all.look();
-    while !all.product_left().is_empty() && Instant::now() < until {
+    while all.product().next().is_some() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
         all.look();
     }
-    let mut left = Left { product: all.product_left(), ..Default::default() };
     for k in all.seen.values().filter(|k| !k.product) {
         *left.dummies.entry(k.name.clone()).or_default() += 1;
     }
     // 先に全部を一時停止し、新しい子が見つからなくなってから止める。親を先に止めると、一覧のあとに生まれた子をたどれない
-    let (mut paused, mut none) = (HashSet::new(), 0);
+    let (mut paused, mut none, mut product) = (HashSet::new(), 0, HashMap::new());
     let until = Instant::now() + Duration::from_secs(10);
     while none < 2 {
-        if Instant::now() > until {
-            left.product.extend(all.seen.values().map(|k| format!("{}\n  (止められない)", k.what)));
-            break;
-        }
         all.look();
+        // ここで初めて現れたものも、残ったものとして出す
+        product.extend(all.product());
         none = if all.seen.is_empty() { none + 1 } else { 0 };
+        let late = Instant::now() > until;
         let new: Vec<(u32, u64)> = all.seen.keys().copied().filter(|p| paused.insert(*p)).collect();
-        new.iter().for_each(|(pid, start)| signal(*pid, *start, libc::SIGSTOP));
-        if new.is_empty() {
+        if new.is_empty() || late {
             all.seen.keys().for_each(|(pid, start)| signal(*pid, *start, libc::SIGKILL));
             std::thread::sleep(Duration::from_millis(5));
+        } else {
+            new.iter().for_each(|(pid, start)| signal(*pid, *start, libc::SIGSTOP));
+        }
+        if late {
+            left.product.extend(all.seen.values().map(|k| format!("{}\n  (10 秒かけても止め切れない)", k.what)));
+            break;
         }
     }
+    left.product.extend(product.into_values());
     left
 }
 
 /// 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)。ちょうど始めようとしている
 /// ものが、ファイルを作り直すことがあるので、フォルダにできるまで、何度か試す
-fn no_new_server(dir: &Path) {
+fn no_new_server(dir: &Path) -> bool {
     let log = dir.join("core.sock.log");
     for _ in 0..100 {
         if std::fs::create_dir(&log).is_ok() || log.is_dir() {
-            return;
+            return true;
         }
         let _ = std::fs::remove_file(&log);
     }
+    false
 }
 
 mod tests {
@@ -198,12 +209,19 @@ mod tests {
         }
         let started = std::fs::read_to_string(&pids).unwrap();
         let left = stop(&mut l.core.child, &dir, Duration::from_secs(10));
-        // `queue run` は、渡したコマンドに替わる。終わっていれば回収して、動いていないとみなされるようにする
-        let _ = queue.try_wait();
-        let alive = started.split_whitespace().filter(|p| alive(p.parse().unwrap())).count();
+        // 止めたものが回収されるまで待つ(`queue run` は渡したコマンドに替わるので、その回収は、ここでする)
+        let until = Instant::now() + Duration::from_secs(10);
+        let all_dead = loop {
+            let _ = queue.try_wait();
+            let dead = started.split_whitespace().all(|p| !alive(p.parse().unwrap()));
+            if dead || Instant::now() > until {
+                break dead;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let _ = queue.kill();
         let _ = queue.wait();
-        assert_eq!((alive, &left.product), (0, &Vec::new()));
+        assert!(all_dead && left.product.is_empty(), "{left:?}");
         assert!(left.dummies.get("sh").is_some_and(|n| *n >= 1), "{left:?}");
     }
 
@@ -215,9 +233,22 @@ mod tests {
         let mut second = spawn_core(&other);
         wait_sock(&other.join("core.sock"));
         let left = stop(&mut c.child, &c.dir, Duration::from_millis(300));
+        let _ = second.kill();
         let _ = second.wait();
         let [what] = &left.product[..] else { panic!("{left:?}") };
         assert!(what.contains(&format!("PID {} ", second.id())) && what.contains("garenne serve"), "{what}");
         assert!(what.contains(&format!("親:{}", std::process::id())), "{what}");
+    }
+
+    #[test]
+    fn what_a_step_left_is_told_even_after_its_parent_is_gone() {
+        let mut c = start();
+        // 親が先に終わり、段の印だけが残ったもの
+        let mut sh = clean("sh");
+        sh.args(["-c", "sleep 60 & :"]).env("GARENNE_DATA_DIR", c.data()).env("GARENNE_STEP_MARK", "x-0");
+        assert!(sh.status().unwrap().success());
+        let left = stop(&mut c.child, &c.dir, Duration::from_millis(300));
+        let [what] = &left.product[..] else { panic!("{left:?}") };
+        assert!(what.contains("sleep 60") && left.dummies.is_empty(), "{left:?}");
     }
 }
