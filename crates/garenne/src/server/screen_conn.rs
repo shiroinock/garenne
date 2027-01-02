@@ -215,6 +215,10 @@ pub(super) async fn screen_conn(stream: UnixStream, core: Arc<Core>) -> Result<(
             ScreenOp::Relaunch { session, env, cols, rows } => {
                 Ask::Op(Op::RelaunchSession { id: session, env, cols, rows })
             }
+            ScreenOp::TaskPause { task, reason } => Ask::Op(Op::PauseTask { id: task, reason, human: None }),
+            ScreenOp::TaskResume { task, env, cols, rows } => {
+                Ask::Op(Op::ResumeTask { id: task, only: false, human: None, env, cols, rows })
+            }
             ScreenOp::SetRole { session, role } => Ask::Op(Op::SetRole { id: session, role, relaunch: false }),
             ScreenOp::Peek { session } => Ask::Op(Op::Peek { session }),
             ScreenOp::Recent { session, limit } => Ask::Recent { session, limit },
