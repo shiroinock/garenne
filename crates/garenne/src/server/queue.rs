@@ -58,16 +58,16 @@ pub(super) struct Sites {
 /// 決めたことを、読めないあいだに始めないように)。聞きに行くのは裏でして、待たせない
 async fn sites(core: &Arc<Core>) -> Vec<Site> {
     use crate::places::{self, Connect, HERE};
-    let down = |name: &str, why: String| Site {
-        offer: Offer { name: name.into(), facts: Facts::new(), space: Space::Down(why) },
+    let down = |name: &str, facts: Facts, why: String| Site {
+        offer: Offer { name: name.into(), facts, space: Space::Down(why) },
         slots: 1,
         host: None,
         lifted: Facts::new(),
     };
     let all = match tokio::task::spawn_blocking(places::load).await {
         Ok(Ok(all)) => all,
-        Ok(Err(e)) => return vec![down("places.toml", crate::visible_line(&format!("{e:#}")))],
-        Err(_) => return vec![down("places.toml", "読めない".into())],
+        Ok(Err(e)) => return vec![down("places.toml", Facts::new(), crate::visible_line(&format!("{e:#}")))],
+        Err(_) => return vec![down("places.toml", Facts::new(), "読めない".into())],
     };
     if places::plain(&all) {
         return Vec::new();
@@ -108,7 +108,7 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
                     lifted,
                 }
             }
-            Err(why) => down(&p.name, why),
+            Err(why) => down(&p.name, p.facts(&Facts::new()), why),
         });
     }
     out

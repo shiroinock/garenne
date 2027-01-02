@@ -199,7 +199,10 @@ fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
     f.write("tidy", "--room-gb 0 --slot-gb 0 --clean-slots");
     ok(&f.run("true"));
     let seen = text(&f.command(&["check", "studio"]).output().unwrap()).0;
-    assert!(!slot.exists() && seen.contains("上限を超えたので消した") && seen.contains("disk.free = "), "{seen}");
+    assert!(
+        !slot.exists() && seen.contains("上限を超えたか、空きが足りないので消した") && seen.contains("disk.free = "),
+        "{seen}"
+    );
 
     // Nix の片付けが失敗したら、片付けたとは言わない
     f.write("nix", "#!/bin/sh\nexit 1\n");

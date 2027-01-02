@@ -118,7 +118,7 @@ fn facts(root: &Path) -> crate::places::Facts {
     }
     let past = std::fs::read_to_string(root.join("disk.jsonl")).unwrap_or_default();
     if let Some(u) = past.lines().last().and_then(|l| serde_json::from_str::<Used>(l).ok()) {
-        let kept = if u.kept { "残した" } else { "上限を超えたので消した" };
+        let kept = if u.kept { "残した" } else { "上限を超えたか、空きが足りないので消した" };
         let text = format!("空き {} → {}、作業場所 {}({kept})", gb(u.before), gb(u.after), gb(u.slot));
         f.insert("disk.last".into(), text);
     }
@@ -636,19 +636,24 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     // 流すものが自分で、動き始める前に番号を残す。こちらが立てたあとに書くと、その間にこちらが落ちたとき、残ったものを
     // 見つけられない([`clear_left`])。書けなければ、流さない
-    let (mark, me) = (at.with_extension("group"), std::process::id() as i32);
+    let mark = File::create(at.with_extension("group")).context("流すものの番号を残せない")?;
+    let (mut note, me) = (mark.try_clone()?, std::process::id() as i32);
+    // ほかのスレッドがあるうちに fork するので、ここではメモリを取らない
     let note = move || {
-        let id = std::process::id();
-        let start =
-            crate::process::process_start(id).ok_or_else(|| std::io::Error::other("始まった時刻が分からない"))?;
-        std::fs::write(&mark, format!("{id} {start}"))?;
+        let gone = || std::io::Error::from_raw_os_error(libc::ESRCH);
+        let mut b = [0u8; 64];
+        let mut left = &mut b[..];
+        write!(left, "{} {}", std::process::id(), crate::process::my_start().ok_or_else(gone)?)?;
+        let n = 64 - left.len();
+        note.write_all(&b[..n])?;
         // 書く前にこちらが落ちていれば、もう次のものが場所を使っているかもしれない
-        if unsafe { libc::getppid() } == me { Ok(()) } else { Err(std::io::Error::other("流す側が居ない")) }
+        if unsafe { libc::getppid() } == me { Ok(()) } else { Err(gone()) }
     };
-    // ここまでにほかのスレッドを立てていないので、fork のあとでもメモリを取ってよい
     unsafe { c.pre_exec(note) };
     let mut child = match c.spawn() {
         Ok(c) => c,
+        // 番号を書けずに終わった。コマンドは動いていない
+        Err(e) if mark.metadata()?.len() == 0 => return Err(e).context("流すものの番号を残せない"),
         // 手元で流したときと同じ終了コードにする
         Err(e) => {
             let why = format!("garenne: {} を流せない: {e}\n", crate::visible_line(&s.argv[0]));

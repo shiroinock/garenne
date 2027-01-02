@@ -132,6 +132,11 @@ impl std::fmt::Display for Need {
 
 impl Need {
     /// `facts` で満たすと分かっているか。だめなら、そのわけ
+    /// まだ聞けていない先が、満たすかもしれないか。`facts` は、いま分かっていること
+    pub fn could(&self, facts: &Facts) -> bool {
+        !facts.contains_key(&self.word) || self.met(facts).is_ok()
+    }
+
     fn met(&self, facts: &Facts) -> Result<(), String> {
         let (how, label) = word(&self.word).map_err(|e| e.to_string())?;
         let Some(has) = facts.get(&self.word) else { return Err(format!("{label}が分からない")) };
