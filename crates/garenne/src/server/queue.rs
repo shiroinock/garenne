@@ -50,6 +50,8 @@ const NESTED_WAIT: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct Sites {
     known: std::collections::HashMap<crate::places::Connect, (Option<std::time::Instant>, Result<Facts, String>)>,
+    /// 最後に聞けた事実(つながらなくなっても残す)
+    heard: std::collections::HashMap<crate::places::Connect, Facts>,
     /// 前に設定を読んだときの、名前とつなぎ先
     at: std::collections::HashMap<String, crate::places::Connect>,
 }
@@ -57,10 +59,11 @@ pub(super) struct Sites {
 /// 実行先の、いまの様子(選びたい順)。分けていなければ空。設定が読めなければ、どこでも流せないものとする(ここではさせないと
 /// 決めたことを、読めないあいだに始めないように)。聞きに行くのは裏でして、待たせない
 async fn sites(core: &Arc<Core>) -> Vec<Site> {
-    use crate::places::{self, Connect, HERE};
+    use crate::places::{self, Connect};
     let down = |name: &str, why: String| Site {
         offer: Offer { name: name.into(), facts: Facts::new(), space: Space::Down(why) },
         slots: 1,
+        heard: false,
         host: None,
         lifted: Facts::new(),
     };
@@ -78,7 +81,7 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
         if p.connect == Connect::Handoff {
             continue;
         }
-        let known = {
+        let (known, heard) = {
             let mut s = core.sites.lock().unwrap_or_else(|e| e.into_inner());
             s.at.insert(p.name.clone(), p.connect.clone());
             let new = || (None, Err("まだ聞いていない".to_string()));
@@ -90,28 +93,34 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
                 *at = Some(std::time::Instant::now());
                 ask_site(core, p.connect.clone());
             }
-            got
+            (got, s.heard.get(&p.connect).cloned())
         };
-        out.push(match known {
-            Ok(mut found) => {
-                if p.name == HERE {
-                    found.extend(["display", "human-files"].map(|w| (w.to_string(), "true".to_string())));
-                }
-                let lifted = p.except.iter().filter_map(|w| Some((w.clone(), found.get(w)?.clone()))).collect();
-                Site {
-                    offer: Offer { name: p.name.clone(), facts: p.facts(&found), space: Space::Free },
-                    slots: p.slots,
-                    host: match &p.connect {
-                        Connect::Ssh { host, key } => Some(crate::far::Host { host: host.clone(), key: key.clone() }),
-                        _ => None,
-                    },
-                    lifted,
-                }
-            }
-            Err(why) => down(&p.name, why),
-        });
+        out.push(site(&p, known, heard));
     }
     out
+}
+
+/// 設定に書いた `p` の、いまの様子。`known` は、いま分かっていること(使えなければ、わけ)。`heard` は、最後に聞けた事実
+fn site(p: &crate::places::Place, known: Result<Facts, String>, heard: Option<Facts>) -> Site {
+    use crate::places::{Connect, HERE};
+    let ok = known.is_ok();
+    let (mut found, space) = match known {
+        Ok(found) => (found, Space::Free),
+        Err(why) => (heard.clone().unwrap_or_default(), Space::Down(why)),
+    };
+    if ok && p.name == HERE {
+        found.extend(["display", "human-files"].map(|w| (w.to_string(), "true".to_string())));
+    }
+    Site {
+        offer: Offer { name: p.name.clone(), facts: p.facts(&found), space },
+        slots: p.slots,
+        heard: ok || heard.is_some(),
+        host: match &p.connect {
+            Connect::Ssh { host, key } if ok => Some(crate::far::Host { host: host.clone(), key: key.clone() }),
+            _ => None,
+        },
+        lifted: p.except.iter().filter_map(|w| Some((w.clone(), found.get(w)?.clone()))).collect(),
+    }
 }
 
 /// `top` を落とす前に、その中(自分も含めて)の、ほかの実行先で流しているものの呼び手に、止めるよう頼み、向こうに伝えて終わるのを待つ
@@ -160,6 +169,9 @@ fn ask_site(core: &Arc<Core>, at: crate::places::Connect) {
         };
         {
             let mut s = core.sites.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(facts) = &got {
+                s.heard.insert(at.clone(), facts.clone());
+            }
             s.known.insert(at, (Some(std::time::Instant::now()), got));
         }
         // 使えるようになっていれば、待っていたものを始める
@@ -603,5 +615,28 @@ pub(super) async fn step_turn(
         if !tokio::task::spawn_blocking(keep.clone()).await? {
             return Ok(None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::places::{Connect, Place};
+
+    #[test]
+    fn what_a_place_told_last_is_kept_while_it_is_down() {
+        let written = Facts::from([("data".to_string(), "private".to_string())]);
+        let connect = Connect::Ssh { host: "check@mini".into(), key: None };
+        let p = Place { name: "mini".into(), connect, slots: 2, written, except: vec![] };
+        let told = Facts::from([("xcode".to_string(), "26.1".to_string())]);
+        let up = site(&p, Ok(told.clone()), Some(told.clone()));
+        assert!(up.heard && up.host.is_some() && up.offer.space == Space::Free);
+        // 事実は残るが、送る先には選ばれない
+        let down = site(&p, Err("つながらない".into()), Some(told));
+        assert!(down.heard && down.host.is_none() && down.offer.space == Space::Down("つながらない".into()));
+        assert_eq!(down.offer.facts, up.offer.facts);
+        // まだ聞いていなければ、書いてあることだけ
+        let new = site(&p, Err("まだ聞いていない".into()), None);
+        assert!(!new.heard && !new.offer.facts.contains_key("xcode") && new.offer.facts["data"] == "private");
     }
 }

@@ -131,6 +131,11 @@ impl std::fmt::Display for Need {
 }
 
 impl Need {
+    /// 先の様子を聞けていなくても(`heard` が偽)、満たすかもしれないか。聞けていれば、満たすと分かっているときだけ
+    pub fn could(&self, facts: &Facts, heard: bool) -> bool {
+        self.met(facts).is_ok() || (!heard && !facts.contains_key(&self.word))
+    }
+
     /// `facts` で満たすと分かっているか。だめなら、そのわけ
     fn met(&self, facts: &Facts) -> Result<(), String> {
         let (how, label) = word(&self.word).map_err(|e| e.to_string())?;
@@ -145,6 +150,7 @@ impl Need {
             (true, _) => Ok(()),
             (_, How::Has) => Err(format!("{label}ができない")),
             (_, How::Data) => Err("公開のものしか渡せない".into()),
+            (_, How::AtLeast) if version(has).is_some_and(|v| v.is_empty()) => Err(format!("{label}が無い")),
             (_, How::AtLeast) => Err(format!("{label}が {has}({} 以上が要る)", self.value)),
             (_, How::Same) => Err(format!("{label}が {has}({} が要る)", self.value)),
         }
@@ -357,8 +363,9 @@ pub fn facts_here() -> Facts {
         ("arch".into(), std::env::consts::ARCH.into()),
         ("build".into(), "true".into()),
     ]);
-    if let Some(v) = xcode().filter(|v| version(v).is_some()) {
-        f.insert("xcode".into(), v);
+    // 無いことも伝える(まだ聞けていないのと見分けるため)。places.toml にも `xcode = 0` と書ける
+    if cfg!(target_os = "macos") {
+        f.insert("xcode".into(), xcode().filter(|v| version(v).is_some()).unwrap_or_else(|| "0".into()));
     }
     for tool in ["nix", "cargo"] {
         if let Some(v) = tool_version(tool) {
@@ -534,6 +541,17 @@ mod tests {
         ] {
             assert!(!met(n), "{n}");
         }
+    }
+
+    #[test]
+    fn a_place_not_heard_from_may_have_it() {
+        let n = &needs(&["xcode >= 1"])[0];
+        let none = facts(&[("xcode", "0")]);
+        assert!(n.could(&Facts::new(), false) && !n.could(&Facts::new(), true));
+        // 無いと書いてあるか、無いと聞けていれば、無い
+        assert!(!n.could(&none, false) && !n.could(&none, true));
+        assert!(n.met(&none).unwrap_err().contains("Xcodeが無い"));
+        assert_eq!(parse("[place.a]\nconnect = \"handoff\"\nxcode = 0").unwrap()[1].written["xcode"], "0");
     }
 
     #[test]

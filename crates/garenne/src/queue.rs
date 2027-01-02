@@ -790,6 +790,14 @@ impl Queue {
             && places::choose(&j.needs, std::slice::from_ref(&s.offer), None).is_ok()
     }
 
+    /// この機械のほかの `s` が、つながれば `j` を流せるかもしれないか(つながらない先は、前に聞けたことで決める)
+    fn could_run(&self, j: &Job, s: &Site) -> bool {
+        s.offer.name != HERE
+            && j.wish.as_ref().is_none_or(|w| *w == s.offer.name)
+            && !j.avoid.contains(&s.offer.name)
+            && j.needs.iter().all(|n| n.could(&s.offer.facts, s.heard))
+    }
+
     /// 待っているもの `id` を、いまは流せる先が無いわけ(空くのを待っているだけなら None)
     pub fn stuck(&self, id: u64, sites: &[Site]) -> Option<String> {
         let (j, _) = self.waiting.iter().find(|(j, _)| j.id == id)?;
@@ -847,6 +855,11 @@ impl Queue {
                     // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
                     let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
                     o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
+                    // ほかに流せる先が無いと分かっていれば、Xcode の無いこの機械でも `swift` を流す(コマンドラインツールだけで
+                    // 足りることもある)。版まで要るもの(`scripts/ios.sh check`)は流さない
+                    if o.facts.get("xcode").is_some_and(|v| v == "0") && !sites.iter().any(|s| self.could_run(j, s)) {
+                        o.facts.insert("xcode".into(), "1".into());
+                    }
                 } else if j.avoid.contains(&o.name) {
                     o.space = Space::Down("この中身を送れなかったか、ディスクの空きが足りなかった".into());
                 } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
@@ -1117,6 +1130,8 @@ pub fn length(ms: u64) -> String {
 pub struct Site {
     pub offer: Offer,
     pub slots: usize,
+    /// 様子を、1度でも聞けているか
+    pub heard: bool,
     /// 送る相手(SSH のとき)
     pub host: Option<crate::far::Host>,
     /// はっきり指されたときに、元へ戻すもの(設定の `except` で外した事実)
@@ -1173,6 +1188,7 @@ mod tests {
                 space: Space::Free,
             },
             slots,
+            heard: true,
             host: None,
             lifted: Default::default(),
         };
@@ -1204,6 +1220,26 @@ mod tests {
         // どこも満たさないものは、わけが分かる
         let f = q.add(Job { needs: vec!["display".parse().unwrap()], ..build("no", 6) });
         assert!(q.stuck(f.0, &sites).is_some());
+        // `swift` は、Xcode のある先で流す。つながらなくても、あると聞けていたか、まだ聞けていなければ、待つ
+        let swift = |need: &str, here: &str, mini: &[(&str, &str)], down: bool, heard: bool| {
+            let mut mini = Site { heard, ..site("mini", 1, mini) };
+            if down {
+                mini.offer.space = Space::Down("つながらない".into());
+            }
+            let j = Job { needs: vec![need.parse().unwrap()], ..build("swift", 7) };
+            q.pick(&j, &[site(HERE, 1, &[("xcode", here)]), mini], true, &BTreeSet::new()).ok().map(|r| r.unwrap().at)
+        };
+        let (with, without) = ([("xcode", "26.1")], [("xcode", "0")]);
+        assert_eq!(swift("xcode >= 1", "0", &with, false, true).as_deref(), Some("mini"));
+        assert_eq!(swift("xcode >= 1", "0", &with, true, true), None);
+        assert_eq!(swift("xcode >= 1", "0", &[], true, false), None);
+        // どこにも無いと分かっていれば、この機械で流す。版の要るものは流さない
+        for (down, heard) in [(false, true), (true, true), (true, false)] {
+            assert_eq!(swift("xcode >= 1", "0", &without, down, heard).as_deref(), Some(HERE));
+            assert_eq!(swift("xcode >= 26", "0", &without, down, heard), None);
+        }
+        // この機械にあれば、ほかにあるかは関わらない
+        assert_eq!(swift("xcode >= 26", "26.1", &[], true, false).as_deref(), Some(HERE));
         drop((a, b, e));
         std::fs::remove_dir_all(dir).unwrap();
     }
