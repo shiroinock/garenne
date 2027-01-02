@@ -131,12 +131,12 @@ impl std::fmt::Display for Need {
 }
 
 impl Need {
-    /// `facts` で満たすと分かっているか。だめなら、そのわけ
     /// まだ聞けていない先が、満たすかもしれないか。`facts` は、いま分かっていること
     pub fn could(&self, facts: &Facts) -> bool {
         !facts.contains_key(&self.word) || self.met(facts).is_ok()
     }
 
+    /// `facts` で満たすと分かっているか。だめなら、そのわけ
     fn met(&self, facts: &Facts) -> Result<(), String> {
         let (how, label) = word(&self.word).map_err(|e| e.to_string())?;
         let Some(has) = facts.get(&self.word) else { return Err(format!("{label}が分からない")) };
@@ -297,6 +297,12 @@ fn read(name: &str, mut t: toml::Table) -> Result<Place> {
 }
 
 impl Place {
+    /// 聞かなくても決まっていること。ほかは、書いてあっても、聞けば変わりうる([`Place::facts`])
+    pub fn settled(&self) -> Facts {
+        let fixed = |w: &str| ["data", "os", "arch"].contains(&w) || self.except.iter().any(|e| e == w);
+        self.facts(&Facts::new()).into_iter().filter(|(w, _)| fixed(w)).collect()
+    }
+
     /// 調べた事実 `found` と、書いたものを合わせる。事実は調べたほうを、決めごと(渡してよいデータ)は書いたものだけを使う。
     /// 書いていなければ、この機械のほかには、公開のものしか渡さない
     pub fn facts(&self, found: &Facts) -> Facts {
@@ -588,6 +594,20 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn only_what_asking_cannot_change_rules_a_place_out() {
+        let p = Place {
+            name: "mini".into(),
+            connect: Connect::Ssh { host: "ci@mini".into(), key: None },
+            slots: 1,
+            written: facts(&[("build", "false"), ("tool.nix", "2.20"), ("os", "linux")]),
+            except: vec!["display".into()],
+        };
+        let could = |n: &str| needs(&[n])[0].could(&p.settled());
+        assert!(could("build") && could("tool.nix >= 2.24") && could("xcode >= 1"));
+        assert!(!could("os = macos") && !could("display") && !could("data = private"));
     }
 
     #[test]

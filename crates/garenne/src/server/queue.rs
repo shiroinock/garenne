@@ -108,7 +108,7 @@ async fn sites(core: &Arc<Core>) -> Vec<Site> {
                     lifted,
                 }
             }
-            Err(why) => down(&p.name, p.facts(&Facts::new()), why),
+            Err(why) => down(&p.name, p.settled(), why),
         });
     }
     out
