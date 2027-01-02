@@ -35,11 +35,14 @@ impl Far {
             &format!(
                 "#!/bin/sh\nd='{d}'\n[ -e \"$d/down\" ] && exit 255\n\
                  while [ $# -gt 0 ]; do case \"$1\" in -o|-i|-p) shift 2;; -*) shift;; *) break;; esac; done\n\
-                 [ \"$1\" = ci@mini ] || exit 254\nshift\necho \"$*\" >> \"$d/calls\"\n\
+                 [ \"$1\" = ci@mini ] || exit 254\nshift\n\
+                 echo \"$*\" >> \"$d/calls\"\n\
+                 case \"$*\" in git-receive-pack*) [ -e \"$d/full\" ] && {{ echo 'Error: {full}空きが足りない' >&2; exit 1; }};; esac\n\
                  export SSH_ORIGINAL_COMMAND=\"$*\" HOME=\"$d/home\"\n\
                  if [ -e \"$d/cut\" ]; then ( sleep \"$(cat \"$d/cut\")\"; kill $$ ) >/dev/null 2>&1 </dev/null & fi\n\
                  exec '{g}' far serve $(cat \"$d/tidy\")\n",
                 d = f.dir.display(),
+                full = garenne::far::FULL,
                 g = env!("CARGO_BIN_EXE_garenne")
             ),
         );
@@ -213,6 +216,18 @@ fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
     f.write("tidy", "--room-gb 0");
     std::os::unix::fs::symlink(f.dir.join("nai"), &slot).unwrap();
     ok(&f.run("true"));
+    // 行き先があっても、先のものには触らずに、リンクだけを外す。片付けも止まらない
+    let link = || {
+        std::fs::remove_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink(f.dir.join("home"), &slot).unwrap();
+    };
+    link();
+    f.write("home/mine", "x");
+    assert!(text(&f.run("pwd -P")).0.trim_end().ends_with("slots/0"));
+    link();
+    f.write("tidy", &format!("{lots} --clean-slots"));
+    assert!(text(&f.run("true")).1.contains("作業場所を片付けた"));
+    assert!(std::fs::symlink_metadata(&slot).is_err() && f.dir.join("home/mine").exists());
 }
 
 #[test]
@@ -587,6 +602,15 @@ fn the_queue_sends_what_cannot_run_here() {
     assert_eq!(out(run(&[], "false && cargo test; pwd -P")), (Some(0), format!("{}\n", here.display())));
     assert_eq!(f.jobs().len(), had + 2);
     std::fs::write(config.join("garenne/places.toml"), places).unwrap();
+    // 中身を受け取れないほど足りないときも、同じ
+    f.write("full", "");
+    let calls = || std::fs::read_to_string(f.dir.join("calls")).unwrap().matches("git-receive-pack").count();
+    let was = calls();
+    let o = within(run(&["--at", "studio"], "false && cargo test"));
+    assert!(o.status.code() == Some(125) && text(&o).1.contains("空きが足りない"), "{}", text(&o).1);
+    // 1度しか頼まない
+    assert_eq!(calls(), was + 1);
+    std::fs::remove_file(f.dir.join("full")).unwrap();
     f.write("tidy", "--room-gb 0");
 
     // どこで、どの中身を流したかが残る

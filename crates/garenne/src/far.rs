@@ -41,6 +41,9 @@ pub const FAILED: i32 = 125;
 /// 向こうの作業場所に、流し終わっても残すもの(組み立ての途中のもの。ほかの .gitignore のものは、流す前に消す)
 pub const KEEP: &[&str] = &["/target", "/app/.build", "/app/Frameworks"];
 
+/// 中身を受け取れないほど空きが足りないと、受ける側が標準エラーに書く印。後ろにわけが続く(git の受け取りの中では、ほかに伝えようがない)
+pub const FULL: &str = "garenne-far-full: ";
+
 /// SSH の相手([`crate::places`] の、つなぎ方 `ssh`)
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Host {
@@ -535,7 +538,12 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> 
     };
     if let Err(e) = push(h, cwd, &s.commit, &job) {
         // 送ってよいかは、もう確かめてある。通信のせいかもしれないので、出し直せるものとする
-        return Outcome::Offline(format!("中身を送れない: {e:#}"));
+        let why = format!("{e:#}");
+        // 受け取る側が、空きが足りなくて断った
+        return match why.split_once(FULL) {
+            Some((_, full)) => Outcome::Full(crate::visible_line(full.lines().next().unwrap_or_default())),
+            None => Outcome::Offline(format!("中身を送れない: {why}")),
+        };
     }
     let keep = KEEP.iter().map(|k| k.to_string()).collect();
     let start = Start { job, commit: s.commit, tree: s.tree, dir: s.dir, argv: argv.to_vec(), keep };

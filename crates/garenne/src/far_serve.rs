@@ -8,7 +8,7 @@
 //! (`jobs/<番号>`)がある。頼みごとの記録の `log` に、出力と終わりを、番号つきの行で残す。
 
 use crate::discard::{self, Own};
-use crate::far::{BEAT, Line, Op, Request, Start, VERSION, WORD};
+use crate::far::{BEAT, FULL, Line, Op, Request, Start, VERSION, WORD};
 use crate::process::Family;
 use crate::worktree::git;
 use anyhow::{Context, Result, bail};
@@ -99,6 +99,10 @@ pub fn serve(root: &Path, tidy: &Tidy) -> Result<()> {
         // 一杯のディスクでは、中身も頼みも書けず、流す側の片付け([`slot`])まで進めない
         if let Err(e) = make_room(root, tidy, TO_RECEIVE, &|| hung_up(0)) {
             eprintln!("garenne: 受け取る前の片付けができない: {e:#}");
+        }
+        let (now, need) = (free(root)?, TO_RECEIVE.min(bytes(tidy.room_gb)));
+        if now < need {
+            bail!("{FULL}{}", short(now, need, "中身を受け取れない"));
         }
         return Err(Command::new("git").arg("receive-pack").arg(repo).env("PATH", path()).exec().into());
     }
@@ -552,9 +556,9 @@ fn only_folder(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 標準入力などの相手が居なくなったか
+/// 標準入力などの相手が居なくなったか(macOS は、`events` に書かないと知らせない)
 fn hung_up(fd: i32) -> bool {
-    let mut p = libc::pollfd { fd, events: 0, revents: 0 };
+    let mut p = libc::pollfd { fd, events: libc::POLLHUP, revents: 0 };
     unsafe { libc::poll(&raw mut p, 1, 0) > 0 && p.revents & (libc::POLLHUP | libc::POLLERR) != 0 }
 }
 
@@ -626,6 +630,10 @@ fn place(root: &Path, at: &Path, s: &Start) -> Result<()> {
         bail!("届いた中身の番号が、頼みと違う");
     }
     // 途中で止まった git の鍵や、前に流したものが変えた印などが残っていると、直らない。そのときは、作業場所ごと作り直す
+    // リンクに替えられていれば、先のものに触らないように、先に外す
+    if std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink()) {
+        drop_slot(root, at)?;
+    }
     fill(root, &repo, at, s).or_else(|_| {
         drop_slot(root, at)?;
         fill(root, &repo, at, s)
@@ -687,27 +695,23 @@ fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
 /// いれば、落とす(同じ場所に、あとから書かれないように)。別の組に移ったもののように、落とせないものが残っていれば、失敗にする
 fn clear_left(at: &Path) -> Result<File> {
     let (mark, users) = (at.with_extension("group"), at.with_extension("users"));
-    let text = match std::fs::read_to_string(&mark) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e).context("前に流したものの記録が読めない"),
-    };
-    let mut n = text.split(' ');
-    let mut number = || n.next().and_then(|v| v.parse::<u64>().ok());
-    if let (Some(group), Some(start)) = (number(), number()) {
-        // 親から離れて別の組に移ったものも、分かるものは止める
-        crate::runner::stop_left(Some((group as u32, start)), &[], n.next(), true);
-    }
     let until = Instant::now() + STOP_WAIT;
+    let mut asked = false;
     loop {
-        // ロックを閉じてから離れたものは、作業フォルダや引数で見つける
+        // ロックを閉じてから離れたものは、作業フォルダや引数で見つける。リンクに替えられていれば、その先は作業場所ではない
+        let folder = std::fs::symlink_metadata(at).is_ok_and(|m| m.is_dir());
         if let Some(f) = lock(&users, false)?
-            && !(at.exists() && crate::process::Now::look()?.uses(at))
+            && !(folder && crate::process::Now::look()?.uses(at))
         {
             if mark.exists() {
                 discard::file(&mark)?;
             }
             return Ok(f);
+        }
+        // だれかが使っているときだけ止める。終わった検査の記録は残るので、いつも止めると、番号を使い回した別のものに当たりうる
+        if !asked {
+            asked = true;
+            stop_marked(&mark)?;
         }
         if Instant::now() > until {
             bail!(
@@ -717,6 +721,21 @@ fn clear_left(at: &Path) -> Result<File> {
         }
         std::thread::sleep(LOOK * 4);
     }
+}
+
+/// 記録にある検査と、そこから離れて別の組に移ったものを止める
+fn stop_marked(mark: &Path) -> Result<()> {
+    let text = match std::fs::read_to_string(mark) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("前に流したものの記録が読めない"),
+    };
+    let mut n = text.split(' ');
+    let mut number = || n.next().and_then(|v| v.parse::<u64>().ok());
+    if let (Some(group), Some(start)) = (number(), number()) {
+        crate::runner::stop_left(Some((group as u32, start)), &[], n.next(), true);
+    }
+    Ok(())
 }
 
 fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std::process::ExitStatus> {
@@ -826,6 +845,19 @@ mod tests {
         assert!(t(true).keeps(bytes(20), bytes(60)));
         assert!(!t(true).keeps(bytes(21), bytes(60)) && !t(true).keeps(0, bytes(59)));
         assert!(t(false).keeps(bytes(21), 0));
+    }
+
+    #[test]
+    fn the_other_side_going_away_is_noticed() {
+        let (here, there) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (read, write) = std::io::pipe().unwrap();
+        assert!(!hung_up(here.as_raw_fd()) && !hung_up(read.as_raw_fd()));
+        drop((there, write));
+        // 並んで動く別のテストの子が、exec するまでの一瞬、引き継いでいることがある
+        let end = Instant::now() + Duration::from_secs(60);
+        while !hung_up(here.as_raw_fd()) || !hung_up(read.as_raw_fd()) {
+            assert!(Instant::now() < end, "気付かない");
+        }
     }
 
     #[test]
