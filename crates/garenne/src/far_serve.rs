@@ -32,8 +32,47 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 
 const LOOK: Duration = Duration::from_millis(50);
 
+/// ディスクの決まり。`authorized_keys` に書くコマンドの引数で受ける。消すものは、書いてあるものだけ(何も書かなければ、足りないと
+/// 知らせるだけで、何も消さない)。消すのに使う Nix の場所も、ここでは決めずに受け取る(試すつもりで、本物を動かさないように)
+#[derive(clap::Args, Clone, Debug)]
+pub struct Tidy {
+    /// 空きがこれより少なければ、検査を始めない。Nix が自分で片付け始める空き(用意の手順の `min-free`)より大きくし、検査の途中で
+    /// 片付けが始まりにくいようにする
+    #[arg(long, default_value_t = 60)]
+    pub room_gb: u64,
+    /// 作業場所1つの上限
+    #[arg(long, default_value_t = 20)]
+    pub slot_gb: u64,
+    /// 空きが足りないときと、上限を超えたときに、作業場所を消してよい
+    #[arg(long)]
+    pub clean_slots: bool,
+    /// 空きが足りないときに、この `nix`(絶対パス)で、どこからも使われていないものを消してよい
+    #[arg(long, value_name = "nix の場所")]
+    pub clean_nix: Option<PathBuf>,
+}
+
+impl Tidy {
+    /// 流す側に、同じ決まりを渡す
+    fn args(&self) -> Vec<std::ffi::OsString> {
+        let mut v: Vec<std::ffi::OsString> =
+            vec![format!("--room-gb={}", self.room_gb).into(), format!("--slot-gb={}", self.slot_gb).into()];
+        v.extend(self.clean_slots.then(|| "--clean-slots".into()));
+        if let Some(n) = &self.clean_nix {
+            v.extend(["--clean-nix".into(), n.into()]);
+        }
+        v
+    }
+}
+
+fn bytes(gb: u64) -> u64 {
+    gb.saturating_mul(1 << 30)
+}
+
 /// `garenne far serve`:SSH から頼まれたものだけを受ける
-pub fn serve(root: &Path) -> Result<()> {
+pub fn serve(root: &Path, tidy: &Tidy) -> Result<()> {
+    if tidy.clean_nix.as_ref().is_some_and(|n| !n.is_absolute()) {
+        bail!("--clean-nix には、nix の絶対パスを書く");
+    }
     // 道具を探すところを、流すコマンドと同じにする
     unsafe { std::env::set_var("PATH", path()) };
     let asked = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
@@ -52,17 +91,47 @@ pub fn serve(root: &Path) -> Result<()> {
         Ok(r) if r.v != VERSION => Err(anyhow::anyhow!("口の版が違う(向こう {VERSION}、手元 {})", r.v)),
         Ok(r) => match r.op {
             Op::Hello => {
-                return repo(root)
-                    .and_then(|_| say(&Line::Here { facts: crate::places::facts_here() }))
-                    .or_else(refuse);
+                return repo(root).and_then(|_| say(&Line::Here { facts: facts(root) })).or_else(refuse);
             }
-            Op::Start(s) => start(root, &s),
+            Op::Start(s) => start(root, &s, tidy),
             Op::Stop { job, sig } => stop(root, &job, sig),
             Op::Read { job, from } => return job_dir(root, &job).and_then(|d| read(&d, from)).or_else(refuse),
         },
         Err(e) => Err(e).context("頼みが読めない"),
     };
     answer.and_then(|()| say(&Line::Ok)).or_else(refuse)
+}
+
+/// 受ける側の事実に、ディスクの空きと、前に流したときの前後を足す(突き合わせには使わず、`garenne far check` で人が見る)
+fn facts(root: &Path) -> crate::places::Facts {
+    let mut f = crate::places::facts_here();
+    if let Some(n) = crate::disk::free(root) {
+        f.insert("disk.free".into(), gb(n));
+    }
+    let past = std::fs::read_to_string(root.join("disk.jsonl")).unwrap_or_default();
+    if let Some(u) = past.lines().last().and_then(|l| serde_json::from_str::<Used>(l).ok()) {
+        let kept = if u.kept { "残した" } else { "上限を超えたので消した" };
+        let text = format!("空き {} → {}、作業場所 {}({kept})", gb(u.before), gb(u.after), gb(u.slot));
+        f.insert("disk.last".into(), text);
+    }
+    f
+}
+
+fn gb(n: u64) -> String {
+    format!("{:.1} GB", n as f64 / (1u64 << 30) as f64)
+}
+
+/// 1つの頼みの前後の、ディスクの記録(`disk.jsonl` の1行)
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Used {
+    at_ms: u64,
+    job: String,
+    /// 流す前と、片付けまで終えたあとの空き
+    before: u64,
+    after: u64,
+    /// 流し終わったときの、作業場所の大きさ
+    slot: u64,
+    kept: bool,
 }
 
 fn refuse(e: anyhow::Error) -> Result<()> {
@@ -138,7 +207,7 @@ fn lock(at: &Path, wait: bool) -> Result<Option<File>> {
 }
 
 /// 頼みを受け、流す側を切り離して立てる。同じ番号がもう届いていれば、何もしない
-fn start(root: &Path, s: &Start) -> Result<()> {
+fn start(root: &Path, s: &Start, tidy: &Tidy) -> Result<()> {
     let id = |s: &str| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit());
     if !valid(&s.job) || !id(&s.commit) || !id(&s.tree) || s.argv.is_empty() {
         bail!("頼みの形が違う");
@@ -160,7 +229,7 @@ fn start(root: &Path, s: &Start) -> Result<()> {
     // 生きている印:流す側が持ち続け、居なくなると外れる
     let alive = lock(&dir.join("alive"), false)?.context("その番号は、もう流している")?;
     let mut c = Command::new(std::env::current_exe()?);
-    c.args(["far", "work", "--root"]).arg(root).arg(&s.job);
+    c.args(["far", "work", "--root"]).arg(root).args(tidy.args()).arg(&s.job);
     c.current_dir(root).stdin(Stdio::null()).stdout(Stdio::null());
     c.stderr(File::create(dir.join("work.err"))?);
     let fd = alive.as_raw_fd();
@@ -272,7 +341,7 @@ impl Log {
 }
 
 /// `garenne far work`:1つの頼みを流す([`start`] だけが立てる)
-pub fn work(root: &Path, job: &str) -> Result<()> {
+pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     // 生きている印を、流すコマンドには渡さない(残ったプロセスが持ち続けると、居なくなったと分からない)
     let fd: i32 = std::env::var("GARENNE_FAR_ALIVE").ok().and_then(|v| v.parse().ok()).context("じかには使わない")?;
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
@@ -283,37 +352,130 @@ pub fn work(root: &Path, job: &str) -> Result<()> {
     std::fs::write(dir.join("pid"), std::process::id().to_string())?;
     let log = OpenOptions::new().create_new(true).append(true).open(dir.join("log"))?;
     let log = Arc::new(Mutex::new(Log(log, 0)));
-    let done = slot(root, &dir).and_then(|slot| match slot {
-        Some((_held, at)) => {
+    // 作業場所は、終わりを伝えたあとの片付けが済むまで、持ち続ける
+    let mut used = None;
+    let done = slot(root, &dir, tidy).and_then(|slot| match slot {
+        Some((held, at, before)) => {
+            let at = &used.insert((held, at, before)).1;
             clear_left(&at.with_extension("group"));
-            place(root, &at, &s)?;
-            launch(&at, &dir, &s, &log).map(Some)
+            place(root, at, &s)?;
+            launch(at, &dir, &s, &log).map(Some)
         }
         // 場所を待っているあいだに止められた
         None => Ok(None),
     });
     let mut log = log.lock().unwrap();
-    match done {
+    let told = match done {
         Ok(Some(st)) => log.add(|n| Line::End { n, code: st.code(), signal: st.signal() }),
         Ok(None) => log.add(|n| Line::End { n, code: None, signal: Some(stopped(&dir).unwrap_or(libc::SIGINT)) }),
         Err(e) => log.add(|n| Line::Failed { n, why: format!("{e:#}") }),
+    };
+    drop(log);
+    if let Some((_held, at, before)) = used {
+        trim(root, &at, job, before, tidy)?;
     }
+    told
 }
 
-/// 空いている作業場所を待つ
-fn slot(root: &Path, dir: &Path) -> Result<Option<(File, PathBuf)>> {
+/// 流し終わった作業場所が上限を超えていれば消し(消してよいときだけ)、前後の空きを記録する
+fn trim(root: &Path, at: &Path, job: &str, before: u64, tidy: &Tidy) -> Result<()> {
+    let slot = crate::disk::size_of(at);
+    let kept = !tidy.clean_slots || slot <= bytes(tidy.slot_gb);
+    if !kept {
+        drop_slot(root, at)?;
+    }
+    let after = crate::disk::free(root).context("ディスクの空きが分からない")?;
+    let line = Used { at_ms: crate::store::now_ms(), job: job.into(), before, after, slot, kept };
+    let mut f = OpenOptions::new().create(true).append(true).open(root.join("disk.jsonl"))?;
+    Ok(f.write_all((serde_json::to_string(&line)? + "\n").as_bytes())?)
+}
+
+fn drop_slot(root: &Path, at: &Path) -> Result<()> {
+    if !at.exists() {
+        return Ok(());
+    }
+    // 書けないフォルダが残っていても、消せるように
+    let _ = Command::new("chmod").args(["-R", "u+rwX"]).arg(at).output();
+    discard::own(root, at, Own::FarSlot).context("前の作業場所を消せない")
+}
+
+/// 空いている作業場所を待つ。返すのは、ロック・場所・いまのディスクの空き
+///
+/// 空きが足りなければ、ほかに流しているものが無くなるのを待ってから片付ける(使っている最中の作業場所や Nix のものを消さない
+/// ように)。片付けるのは、消してよいものだけ。それでも足りなければ、始めずに失敗にする
+fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u64)>> {
+    let need = bytes(tidy.room_gb);
+    // 待つのは1つずつ。作業場所を持ったまま待つものが並ぶと、互いに終わりを待って進まない
+    let mut turn = None;
     loop {
         if stopped(dir).is_some() {
             return Ok(None);
         }
-        for i in 0..SLOTS {
-            let at = root.join("slots").join(i.to_string());
-            if let Some(f) = lock(&at.with_extension("lock"), false)? {
-                return Ok(Some((f, at)));
+        if turn.is_none() {
+            turn = lock(&root.join("turn.lock"), false)?;
+        }
+        if turn.is_some() {
+            let mut held = Vec::new();
+            for i in 0..SLOTS {
+                let at = root.join("slots").join(i.to_string());
+                if let Some(f) = lock(&at.with_extension("lock"), false)? {
+                    held.push((f, at));
+                }
+            }
+            let free = || crate::disk::free(root).context("ディスクの空きが分からない");
+            let mut now = free()?;
+            if now < need && held.len() == SLOTS {
+                for (_, at) in held.iter().filter(|_| tidy.clean_slots) {
+                    clear_left(&at.with_extension("group"));
+                    drop_slot(root, at)?;
+                }
+                now = free()?;
+                if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need) {
+                    // 次のたびに片付けなくてよいように、多めに空ける
+                    nix_gc(nix, dir, (need - now).saturating_add(need))?;
+                    now = free()?;
+                }
+                if stopped(dir).is_some() {
+                    return Ok(None);
+                }
+                if now < need {
+                    let done = match (tidy.clean_slots, &tidy.clean_nix) {
+                        (true, Some(_)) => "作業場所と Nix を片付けた",
+                        (true, None) => "作業場所だけを片付けた",
+                        (false, Some(_)) => "Nix だけを片付けた",
+                        (false, None) => "片付けは許されていない",
+                    };
+                    bail!("向こうのディスクの空きが足りない({}。{} 要る。{done})", gb(now), gb(need));
+                }
+            }
+            if now >= need && !held.is_empty() {
+                let (f, at) = held.swap_remove(0);
+                return Ok(Some((f, at, now)));
             }
         }
         std::thread::sleep(LOOK * 4);
     }
+}
+
+/// Nix の、どこからも使われていないものを `max` バイトまで消す
+fn nix_gc(nix: &Path, dir: &Path, max: u64) -> Result<()> {
+    let mut c = Command::new(nix);
+    c.args(["--extra-experimental-features", "nix-command", "store", "gc", "--max", &max.to_string()]);
+    c.env("PATH", path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = match c.spawn() {
+        Ok(c) => c,
+        Err(e) => return Err(e).context("Nix の片付けを始められない"),
+    };
+    // 失敗しても、空きを量り直して決めるので、終わり方は見ない
+    while child.try_wait()?.is_none() {
+        if stopped(dir).is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(LOOK);
+    }
+    Ok(())
 }
 
 /// 作業場所を、送られてきた中身とちょうど同じにする(`keep` だけは、前に流したときのものを残す)
@@ -324,9 +486,7 @@ fn place(root: &Path, at: &Path, s: &Start) -> Result<()> {
     }
     // 途中で止まった git の鍵や、前に流したものが変えた印などが残っていると、直らない。そのときは、作業場所ごと作り直す
     fill(root, &repo, at, s).or_else(|_| {
-        // 書けないフォルダが残っていても、消せるように
-        let _ = Command::new("chmod").args(["-R", "u+rwX"]).arg(at).output();
-        discard::own(root, at, Own::FarSlot).context("前の作業場所を消せない")?;
+        drop_slot(root, at)?;
         fill(root, &repo, at, s)
     })
 }

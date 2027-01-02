@@ -1106,7 +1106,9 @@ pub fn needs_of(cmd: &str) -> Vec<Need> {
         format!("arch = {}", std::env::consts::ARCH),
     ];
     needs.extend((k.build || seems_to_build(cmd)).then(|| "build".into()));
-    needs.extend(k.xcode.then(|| "xcode >= 26".into()));
+    // Mac では、コマンドラインツールだけの `swift` にはテストのライブラリが無い
+    let swift = if cfg!(target_os = "macos") { "xcode >= 26" } else { "tool.swift >= 5" };
+    needs.extend(k.xcode.then(|| "xcode >= 26".into()).or(k.swift.then(|| swift.into())));
     needs.extend(k.nix.then(|| "tool.nix >= 2".into()));
     needs.extend(k.cargo.then(|| "tool.cargo >= 1".into()));
     needs.extend(known.is_none().then(|| "human-files".into()));
@@ -1160,6 +1162,7 @@ struct Known {
     build: bool,
     cargo: bool,
     nix: bool,
+    swift: bool,
     xcode: bool,
 }
 
@@ -1172,6 +1175,7 @@ impl Known {
             all.build |= k.build;
             all.cargo |= k.cargo;
             all.nix |= k.nix;
+            all.swift |= k.swift;
             all.xcode |= k.xcode;
         }
         Some(all)
@@ -1233,7 +1237,7 @@ impl Known {
                 ["flake", "check", ..] | ["build", ..] => Some(Known { nix: true, ..build }),
                 _ => None,
             },
-            "swift" if matches!(args, ["build" | "test", ..]) => Some(build),
+            "swift" if matches!(args, ["build" | "test", ..]) => Some(Known { swift: true, ..build }),
             "scripts/ios.sh" | "./scripts/ios.sh" if args == ["check"] => Some(Known { xcode: true, ..build }),
             // 読むだけのもの
             "echo" | "printf" | "pwd" | "true" | "false" | "cat" | "ls" | "exit" | "cd" | "set" | "test" | "head"
@@ -1832,7 +1836,9 @@ mod tests {
         }
         assert!(has("make test", "build") && has("cargo build", "build") && !has("rg cargo", "build"));
         assert!(has("cargo test", "tool.cargo") && !has("nix develop -c cargo test", "tool.cargo"));
-        assert!(has("scripts/ios.sh check", "xcode") && !has("swift test", "xcode"));
+        assert!(has("scripts/ios.sh check", "xcode") && !has("cargo test", "xcode"));
+        let swift = if cfg!(target_os = "macos") { "xcode" } else { "tool.swift" };
+        assert!(has("swift test", swift) && has("swift build --package-path app", swift));
     }
 
     #[test]

@@ -11,15 +11,24 @@
    PasswordAuthentication no
    KbdInteractiveAuthentication no
    ```
-3. 向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。
-4. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
-5. この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
+3. 向こうの Mac に、コマンドラインツール(`xcode-select --install`。git が入る)と Nix を入れる。`/etc/nix/nix.conf` に次の行を足し、再起動する。下の2行は、ビルドの途中で空きが 50 GB を切ったら、使っていないものを空きが 100 GB になるまで消す設定。
+
+   ```text
+   experimental-features = nix-command flakes
+   min-free = 53687091200
+   max-free = 107374182400
+   ```
+4. `swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなければ、要るものは送られない。
+5. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
+6. この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
 
    ```text
    restrict,from="100.64.0.0/10",command="<garenne の場所> far serve" ssh-ed25519 …
    ```
-6. Tailscale の決まりを、この Mac から向こうの Mac へはつなげて、向こうの Mac からほかの端末へはつなぎ始められない形にする(送ったコードが、向こうからほかの端末に入れないように)。**変える前の中身を全部控えてから**変え、向こうの Mac に札(tag)を付ける。
-7. この Mac の `~/.config/garenne/places.toml` に、実行先を足す。
+
+   ディスクの空きが足りないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに `--clean-slots` を足すと garenne が作った作業場所を、`--clean-nix /nix/var/nix/profiles/default/bin/nix` を足すと Nix のどこからも使われていないものを、自動で消す。
+7. Tailscale の決まりを、この Mac から向こうの Mac へはつなげて、向こうの Mac からほかの端末へはつなぎ始められない形にする(送ったコードが、向こうからほかの端末に入れないように)。**変える前の中身を全部控えてから**変え、向こうの Mac に札(tag)を付ける。
+8. この Mac の `~/.config/garenne/places.toml` に、実行先を足す。
 
    ```toml
    [place.studio]

@@ -52,6 +52,12 @@ const ALLOWED: &[(&str, &str, usize, &str)] = &[
     ("garenne/far_serve.rs", "\"clean\"", 2, "頼まれた仕事を流す、管理下の作業場所だけ(slots/<番号>)"),
     ("garenne/far_serve.rs", "\"reset\"", 1, "頼まれた仕事を流す、管理下の作業場所だけ(slots/<番号>)"),
     ("garenne/far_serve.rs", "\"update-ref\"", 1, "受け取った側の置き場の、古い頼みの印(refs/far/…)だけ"),
+    (
+        "garenne/far_serve.rs",
+        "\"gc\"",
+        1,
+        "Nix の、どこからも使われていないもの。人が `--clean-nix` で nix の場所を書いたときだけ、その nix で消す",
+    ),
     ("garenne/git_gate.rs", "\"remove\"", 1, "消すのでなく、設定を書き換えるコマンドを見分ける言葉"),
     ("garenne/git_gate.rs", "\"rm\"", 1, "消すのでなく、設定を書き換えるコマンドを見分ける言葉"),
     ("garenne/server/watch.rs", "\"clean\"", 1, "消すのでなく、通知の種類の名前"),

@@ -38,12 +38,17 @@ impl Far {
                  [ \"$1\" = ci@mini ] || exit 254\nshift\necho \"$*\" >> \"$d/calls\"\n\
                  export SSH_ORIGINAL_COMMAND=\"$*\" HOME=\"$d/home\"\n\
                  if [ -e \"$d/cut\" ]; then ( sleep \"$(cat \"$d/cut\")\"; kill $$ ) >/dev/null 2>&1 </dev/null & fi\n\
-                 exec '{g}' far serve\n",
+                 exec '{g}' far serve $(cat \"$d/tidy\")\n",
                 d = f.dir.display(),
                 g = env!("CARGO_BIN_EXE_garenne")
             ),
         );
-        std::fs::set_permissions(f.dir.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // テストを動かす機械の空きには左右されないように
+        f.write("tidy", "--room-gb 0");
+        f.write("nix", &format!("#!/bin/sh\necho \"$*\" >> '{}/gc'\n", f.dir.display()));
+        for x in ["ssh", "nix"] {
+            std::fs::set_permissions(f.dir.join(x), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         git_in(&f.repo(), &["init", "-q", "-b", "main"]);
         f.write("repo/.gitignore", "/target\n/junk\n");
         f.write("repo/a.txt", "one\n");
@@ -141,6 +146,65 @@ fn what_is_here_now_runs_there_and_looks_the_same() {
     assert_eq!(f.run("kill -TERM $$").status.signal(), Some(libc::SIGTERM));
     let o = f.command(&["run", "studio", "--", "/nai/command"]).output().unwrap();
     assert_eq!(o.status.code(), Some(127));
+}
+
+#[test]
+fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
+    let f = Far::new("disk");
+    let (slot, gc) = (f.dir.join("home/garenne-far/slots/0"), f.dir.join("gc"));
+    // 空きがあれば、作業場所は残り、Nix には触らない
+    ok(&f.run("mkdir target; echo t > target/t"));
+    assert!(slot.join("target/t").exists() && !gc.exists());
+
+    // 許されていなければ、足りなくても、上限を超えても、何も消さない
+    let d = f.dir.display();
+    let lots = format!("--room-gb {}", u64::MAX);
+    f.write("tidy", &format!("{lots} --slot-gb 0"));
+    let o = f.run(&format!("touch '{d}/ran'"));
+    let err = text(&o).1;
+    assert!(o.status.code() == Some(125) && err.contains("片付けは許されていない"), "{err}");
+    f.write("tidy", "--room-gb 0 --slot-gb 0");
+    ok(&f.run("true"));
+    assert!(slot.join("target/t").exists() && !gc.exists() && !f.dir.join("ran").exists());
+    // `nix` は、探さずに、書かれた場所のものだけを使う
+    f.write("tidy", "--clean-nix nix");
+    assert_ne!(f.run("true").status.code(), Some(0));
+    f.write("tidy", "--room-gb 0");
+
+    // 流しているものがあるあいだは、足りなくても何も消さない
+    let had = f.jobs().len();
+    let first = f.spawn(&format!("touch '{d}/began'; while [ ! -e '{d}/go' ]; do sleep 0.05; done; cat target/t"));
+    f.wait("began");
+    f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
+    let second = f.spawn(&format!("touch '{d}/ran'"));
+    let end = Instant::now() + Duration::from_secs(30);
+    while f.jobs().len() < had + 2 {
+        assert!(Instant::now() < end, "2つめが届かない");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(slot.join("target/t").exists() && !gc.exists());
+    f.write("go", "");
+    let o = first.wait_with_output().unwrap();
+    assert_eq!((o.status.code(), text(&o).0.as_str()), (Some(0), "t\n"));
+
+    // 終われば片付ける。それでも足りなければ、流さずに、わけを言って失敗にする
+    let o = second.wait_with_output().unwrap();
+    let err = text(&o).1;
+    assert!(o.status.code() == Some(125) && err.contains("ディスクの空きが足りない"), "{err}");
+    assert!(!f.dir.join("ran").exists() && !slot.exists());
+    assert!(std::fs::read_to_string(&gc).unwrap().contains("store gc --max "));
+
+    // 上限を超えた作業場所は、次に残さない。前後の空きは、残る
+    f.write("tidy", "--room-gb 0 --slot-gb 0 --clean-slots");
+    ok(&f.run("true"));
+    let end = Instant::now() + Duration::from_secs(30);
+    let seen = || text(&f.command(&["check", "studio"]).output().unwrap()).0;
+    while !seen().contains("上限を超えたので消した") {
+        assert!(Instant::now() < end, "{}", seen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!slot.exists() && seen().contains("disk.free = "));
 }
 
 #[test]
@@ -276,7 +340,7 @@ fn the_door_takes_only_what_it_should() {
     let f = Far::new("door");
     let serve = |word: &str, ask: &str| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_garenne"));
-        c.args(["far", "serve"]).env("HOME", f.dir.join("home")).env("SSH_ORIGINAL_COMMAND", word);
+        c.args(["far", "serve", "--room-gb", "0"]).env("HOME", f.dir.join("home")).env("SSH_ORIGINAL_COMMAND", word);
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut c = c.spawn().unwrap();
         let _ = std::io::Write::write_all(&mut c.stdin.take().unwrap(), ask.as_bytes());

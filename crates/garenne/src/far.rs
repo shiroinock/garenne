@@ -148,7 +148,20 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 ```",
     },
-    Step { makes: &["xcode", "nix"], how: "向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。" },
+    Step {
+        makes: &["nix"],
+        how: "向こうの Mac に、コマンドラインツール(`xcode-select --install`。git が入る)と Nix を入れる。`/etc/nix/nix.conf` に次の行を足し、再起動する。下の2行は、ビルドの途中で空きが 50 GB を切ったら、使っていないものを空きが 100 GB になるまで消す設定。
+
+```text
+experimental-features = nix-command flakes
+min-free = 53687091200
+max-free = 107374182400
+```",
+    },
+    Step {
+        makes: &["xcode"],
+        how: "`swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなければ、要るものは送られない。",
+    },
     Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {
         makes: &["ssh-key"],
@@ -156,7 +169,9 @@ KbdInteractiveAuthentication no
 
 ```text
 restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
-```",
+```
+
+ディスクの空きが足りないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに `--clean-slots` を足すと garenne が作った作業場所を、`--clean-nix /nix/var/nix/profiles/default/bin/nix` を足すと Nix のどこからも使われていないものを、自動で消す。",
     },
     Step {
         makes: &["tailscale"],

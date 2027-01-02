@@ -532,12 +532,16 @@ enum FarCmd {
     Serve {
         #[arg(long)]
         root: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        tidy: garenne::far_serve::Tidy,
     },
     /// 受ける側で、1つの頼みを流す
     #[command(hide = true)]
     Work {
         #[arg(long)]
         root: std::path::PathBuf,
+        #[command(flatten)]
+        tidy: garenne::far_serve::Tidy,
         job: String,
     },
 }
@@ -1296,10 +1300,10 @@ async fn run() -> Result<()> {
         Cmd::Far { cmd } => {
             use garenne::{far, far_serve};
             match cmd {
-                FarCmd::Serve { root } => {
-                    far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?)?;
+                FarCmd::Serve { root, tidy } => {
+                    far_serve::serve(&root.clone().map_or_else(far_serve::default_root, Ok)?, tidy)?;
                 }
-                FarCmd::Work { root, job } => far_serve::work(root, job)?,
+                FarCmd::Work { root, tidy, job } => far_serve::work(root, job, tidy)?,
                 FarCmd::Check { at } => {
                     let facts = far::hello(&garenne::places::ssh(at, false)?)?;
                     println!("使える: {}", visible(at));
