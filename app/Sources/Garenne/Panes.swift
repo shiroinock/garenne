@@ -597,6 +597,18 @@ final class Workspace: ObservableObject {
         while let hit = allPanes.first(where: { $0.pane.content == .session(id) }) { close(pane: hit.pane.id) }
     }
 
+    /// 終わったセッションを開いたままのペインを、始め直したものにつなぎ直す(場所と手前のペインは変えない)
+    func reattach(_ id: String) {
+        for hit in allPanes where hit.pane.content == .session(id) {
+            let fresh = Pane(content: .session(id))
+            guard let i = spaces.firstIndex(where: { $0.id == hit.space }),
+                  let next = spaces[i].root.mapLeaf(hit.pane.id, { _ in .leaf(fresh) }) else { continue }
+            TerminalStore.shared.drop(hit.pane.id)
+            spaces[i].root = next
+            if spaces[i].focused == hit.pane.id { spaces[i].focused = fresh.id }
+        }
+    }
+
     func focus(space: UUID, pane: UUID) {
         current = space
         setFocused(pane)

@@ -466,6 +466,7 @@ struct TaskRow: View {
             .help("\(task.title)(\(task.id))")
             .contextMenu {
                 if task.paused != nil { Button(StopLead.resume) { model.resume(task: task.id) }.disabled(model.resuming.contains(task.id)) }
+                if model.hasRest(task) { Button(StopLead.stopRest) { Task { _ = await model.pause([task.id], reason: nil) } }.disabled(model.resuming.contains(task.id)) }
                 Button("ID をコピー") { copyID(task.id) }
             }
             if let p = task.paused {

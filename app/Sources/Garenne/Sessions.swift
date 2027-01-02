@@ -177,6 +177,12 @@ final class SessionsModel: ObservableObject {
         sessions.removeAll { $0.id == id }
     }
 
+    /// 始め直したものを、画面の一覧に戻し、開いたままのペインをつなぎ直す
+    fileprivate func back(_ id: String) {
+        if hidden.remove(id) != nil { UserDefaults.standard.set(Array(hidden), forKey: "hiddenSessions") }
+        Workspace.shared.reattach(id)
+    }
+
     private let screen = ScreenClient()
     /// 本体につながっていて、質問の一覧も届いているか
     @Published private(set) var linked = false
@@ -538,13 +544,22 @@ extension SessionsModel {
         return ok
     }
 
+    /// 中断したのに、止められずに残ったエージェントがいるか
+    func hasRest(_ task: TaskView) -> Bool {
+        StopLead.hasRest(paused: task.paused != nil, all.filter { task.sessions.contains($0.id) }.map { .init(ended: $0.isEnded, pane: $0.isPane) })
+    }
+
     /// 中断を解いて、タスクリードを会話の続きから始める
     func resume(task id: String) {
         guard !resuming.contains(id) else { return }
         resuming.insert(id)
+        let task = tasks.first { $0.id == id }
+        // もう動いているものは、中断が解けるだけ
+        let ended = task.flatMap { leadRuns($0) ? nil : $0.lead }
         Task {
             do {
                 error = try await screen.ask(.taskResume(ScreenRequestTaskResume(cols: 80, env: GarenneCLI.env, rows: 24, task: id)), timeout: 90).hint
+                if let ended { back(ended) }
             } catch {
                 self.error = error.localizedDescription
             }

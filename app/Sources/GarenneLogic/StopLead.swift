@@ -19,6 +19,7 @@ public struct StopLead: Equatable, Sendable {
     public static let stopOnly = "止めるだけ"
     public static let cancel = "キャンセル"
     public static let resume = "続きから始める"
+    public static let stopRest = "まだ動いているエージェントを止める"
     /// 1つのタスクで、名前を並べるチケットの数
     static let most = 4
 
@@ -54,6 +55,20 @@ public struct StopLead: Equatable, Sendable {
         let one = s.split(whereSeparator: \.isNewline).joined(separator: " ")
         let words = one.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
         return words.isEmpty ? nil : words
+    }
+
+    /// 中断したタスクのエージェント
+    public struct Member: Equatable, Sendable {
+        public let ended: Bool
+        /// シェルのペインで動いているか(サーバーは止めない)
+        public let pane: Bool
+
+        public init(ended: Bool, pane: Bool) { (self.ended, self.pane) = (ended, pane) }
+    }
+
+    /// 中断したのに、サーバーが止められなかったものが残っているか(もう一度頼める)
+    public static func hasRest(paused: Bool, _ members: [Member]) -> Bool {
+        paused && members.contains { !$0.ended && !$0.pane }
     }
 
     /// タスクの行に出す、中断中の印の文

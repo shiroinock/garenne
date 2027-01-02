@@ -42,6 +42,11 @@ enum PauseTest {
         press(StopLead.stopOnly)
         await until("stop-only") { stopped == 1 && task(id)?.paused == nil }
         await wait(500)
+        // 開いたままのペインが、始め直したあとにつなぎ直るように、先に開いておく
+        m.show(lead)
+        await wait(2000)
+        func pane() -> UUID? { Workspace.shared.panes.first { $0.content == .session(lead.id) }?.id }
+        let before = pane()
         // わけを添えて中断する
         ask.stop(lead) { stopped += 1 }
         await until("asks-to-pause") { window()?.attachedSheet != nil }
@@ -57,7 +62,14 @@ enum PauseTest {
         m.resume(task: id)
         await until("resumed") { task(id)?.paused == nil && m.leadRuns(task(id)!) && m.resuming.isEmpty }
         await wait(1000)
+        SelfTest.log("SELFTEST \(before != nil && pane() != nil && pane() != before ? "ok" : "BAD") pane-is-connected-again")
         SelfTest.shoot(window(), "\(shots)/4-resumed.png")
+        // 一覧から外したあとに始めたものは、一覧に戻る
+        _ = await m.pause([id], reason: nil)
+        await until("paused-again") { task(id)?.paused != nil && !m.leadRuns(task(id)!) }
+        m.hide(lead.id)
+        m.resume(task: id)
+        await until("listed-again") { m.resuming.isEmpty && m.sessions.contains { $0.id == lead.id && !$0.isEnded } }
         SelfTest.log("SELFTEST done")
     }
 }

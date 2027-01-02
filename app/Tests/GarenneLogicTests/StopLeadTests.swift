@@ -38,4 +38,14 @@ struct StopLeadTests {
         #expect(StopLead.mark(reason: nil) == "中断中")
         #expect(StopLead.mark(reason: "急ぎを先に") == "中断中:急ぎを先に")
     }
+
+    @Test func asksAgainOnlyForWhatTheServerCanStop() {
+        let ended = StopLead.Member(ended: true, pane: false)
+        let live = StopLead.Member(ended: false, pane: false)
+        let inPane = StopLead.Member(ended: false, pane: true)
+        #expect(StopLead.hasRest(paused: true, [ended, live]))
+        #expect(!StopLead.hasRest(paused: true, [ended, inPane]))
+        #expect(!StopLead.hasRest(paused: true, [ended]))
+        #expect(!StopLead.hasRest(paused: false, [live]))
+    }
 }
