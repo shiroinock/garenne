@@ -1,4 +1,5 @@
 import AppKit
+import GarenneLogic
 import SwiftUI
 
 // 切り替えの画面(設計の文書(非公開)の「5. 画面」の「普段は窓口だけ」)。作業の窓には普段ペインだけを出し、
@@ -449,6 +450,7 @@ struct SubagentRow: View {
 
 /// 木の、タスクの行:題と、その下に工程の並び(FlowStrip.swift)。選べない(移る先は、下のセッション)
 struct TaskRow: View {
+    @ObservedObject private var model = SessionsModel.shared
     let task: TaskView
     let asks: [Ask]
     let leadRuns: Bool
@@ -462,7 +464,15 @@ struct TaskRow: View {
             }
             .contentShape(Rectangle())
             .help("\(task.title)(\(task.id))")
-            .contextMenu { Button("ID をコピー") { copyID(task.id) } }
+            .contextMenu {
+                if task.paused != nil { Button(StopLead.resume) { model.resume(task: task.id) }.disabled(model.resuming.contains(task.id)) }
+                Button("ID をコピー") { copyID(task.id) }
+            }
+            if let p = task.paused {
+                Label(model.resuming.contains(task.id) ? "始めている…" : StopLead.mark(reason: p.reason), systemImage: "pause.circle")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 22)
+                    .help(Date(timeIntervalSince1970: Double(p.atMs) / 1000).formatted(date: .abbreviated, time: .shortened) + " に中断した")
+            }
             if task.flow != nil || task.prs != nil || !asks.isEmpty {
                 TaskProgress(task: task, asks: asks, leadRuns: leadRuns).padding(.leading, 22)
             }
@@ -501,7 +511,7 @@ struct SessionMenu: View {
         if s.isPane, let pane = Workspace.shared.pane(ofShell: s.pty) {
             Button("シェルごと止めて閉じる") { StopAsk.shared.pane(pane) }
         }
-        if !s.isPane { Button("止める") { model.stop(s.id) } }
+        if !s.isPane { Button("止める") { PauseAsk.shared.stop(s) { model.stop(s.id) } } }
         // デタッチしたものは、止めるペインが無いので、ここからシェルごと止める
         if let key = Workspace.shared.detachedShell(of: s) {
             Button("シェルごと止める") { StopAsk.shared.detached(key) }
@@ -555,6 +565,7 @@ final class StopAsk: ObservableObject {
 
     /// 切り替えの画面の右クリックから、デタッチしたシェル
     func detached(_ key: String) {
+        if let s = agent(key), PauseAsk.shared.asks(s, stop: { Workspace.shared.stopDetached(key) }) { return }
         look([Pane(content: .shell(key))]) { [self] lines, idle in
             if idle { return Workspace.shared.stopDetached(key) }
             (title, self.lines, quick, panes, space, shell) = ("シェルごと止める", lines, true, [], nil, key)
@@ -565,6 +576,12 @@ final class StopAsk: ObservableObject {
     func pane(_ id: UUID) {
         let ws = Workspace.shared
         guard let p = ws.spaces.flatMap(\.root.panes).first(where: { $0.id == id }) else { return }
+        let inside: SessionView? = switch p.content {
+        case .session(let id): SessionsModel.shared.sessions.first { $0.id == id }
+        case .shell(let key): agent(key)
+        case .viewer, .ask: nil
+        }
+        if let s = inside, PauseAsk.shared.asks(s, stop: { ws.stopPane(p.id) }) { return }
         look([p]) { [self] lines, idle in
             if lines.isEmpty || idle { return ws.stopPane(p.id) }
             (title, self.lines, quick, panes, space, shell) = ("中のものを止めて、ペインを閉じる", lines, true, [p.id], nil, nil)
@@ -596,6 +613,11 @@ final class StopAsk: ObservableObject {
         ws.stopSpace(space)
     }
 
+    /// シェルの中で動いているエージェント
+    private func agent(_ key: String) -> SessionView? {
+        SessionsModel.shared.sessions.first { $0.isPane && !$0.isEnded && $0.pty == Launch.shellPty(key) }
+    }
+
     /// 止まるものの行と、シェルが待っているだけか(確かめられなければ false)
     private func look(_ list: [Pane], _ answer: @escaping @MainActor ([String], Bool) -> Void) {
         let keys = list.compactMap { p in if case .shell(let k) = p.content { k } else { nil } }
@@ -614,6 +636,40 @@ final class StopAsk: ObservableObject {
             answer(lines, keys.count == lines.count && keys.allSatisfy { infos[$0]?.unused == true })
         }
     }
+}
+
+/// タスクリードを止めるときに、タスクを中断するかを聞く
+@MainActor
+final class PauseAsk: ObservableObject {
+    static let shared = PauseAsk()
+    @Published var isOpen = false
+    @Published var reason = ""
+    private(set) var ask: StopLead?
+    /// 止める操作。`closes` なら、中断したあとにもする(ペインを閉じる・シェルごと止める)
+    private var stop: () -> Void = {}, closes = false
+
+    /// 右クリックの「止める」。聞くことが無ければ、そのまま止める
+    func stop(_ s: SessionView, _ stop: @escaping () -> Void) {
+        if !open(s, closes: false, stop) { stop() }
+    }
+
+    /// 止めて閉じるとき。聞くことが無ければ false
+    func asks(_ s: SessionView, stop: @escaping () -> Void) -> Bool { open(s, closes: true, stop) }
+
+    private func open(_ s: SessionView, closes: Bool, _ stop: @escaping () -> Void) -> Bool {
+        guard let a = SessionsModel.shared.pausing(s) else { return false }
+        (ask, self.stop, self.closes, reason) = (a, stop, closes, "")
+        isOpen = true
+        return true
+    }
+
+    func pause() {
+        guard let ask else { return }
+        let (reason, stop, closes) = (StopLead.line(reason), stop, closes)
+        Task { if await SessionsModel.shared.pause(ask.ids, reason: reason), closes { stop() } }
+    }
+
+    func stopOnly() { stop() }
 }
 
 /// ツールバーのワークスペースのメニュー:切り替え・新しく作る・名前を変える・閉じる
@@ -653,10 +709,19 @@ struct WorkspaceAlerts: View {
     @ObservedObject private var rename = RenameSpace.shared
     @ObservedObject private var stop = StopAsk.shared
     @ObservedObject private var switcher = SwitcherState.shared
+    @ObservedObject private var pause = PauseAsk.shared
 
     var body: some View {
         let ws = Workspace.shared
         Color.clear
+        .alert(StopLead.title, isPresented: $pause.isOpen) {
+            TextField(StopLead.reason, text: $pause.reason)
+            Button(StopLead.pause) { pause.pause() }.keyboardShortcut(.defaultAction)
+            Button(StopLead.stopOnly, role: .destructive) { pause.stopOnly() }
+            Button(StopLead.cancel, role: .cancel) {}
+        } message: {
+            Text(pause.ask?.message ?? "")
+        }
         .alert("使っていないターミナルを \(switcher.stopping.count) 個止める", isPresented: Binding(get: { !switcher.stopping.isEmpty }, set: { if !$0 { switcher.stopping = [] } })) {
             Button("止める", role: .destructive) { switcher.stopUnused() }
             Button("やめる", role: .cancel) {}

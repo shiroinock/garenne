@@ -129,6 +129,8 @@ final class SessionsModel: ObservableObject {
     func show(answered: [AnsweredAsk]) { self.answered = answered }
     #endif
     @Published var error: String?
+    /// 中断を解いて始めているところのタスク
+    @Published var resuming: Set<String> = []
     /// ペインに開いているセッション
     var watched: Set<String> = [] {
         didSet {
@@ -507,6 +509,46 @@ final class SessionsModel: ObservableObject {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+extension SessionsModel {
+    /// `session` を止めるときに、中断するかを聞くこと(タスクリードでないか、中断するタスクが無ければ nil)
+    func pausing(_ session: SessionView) -> StopLead? {
+        guard session.role == .lead, !session.isEnded else { return nil }
+        return StopLead(openTasks(of: session.id).filter { $0.lead == session.id }.map {
+            .init(id: $0.id, title: $0.title, repo: $0.repo, tickets: $0.tickets ?? [], paused: $0.paused != nil)
+        })
+    }
+
+    /// タスクを中断する。全部できたら true(できなければ、わけを出す)
+    func pause(_ ids: [String], reason: String?) async -> Bool {
+        do {
+            var hints: [String] = []
+            for id in ids {
+                // エージェントを1つずつ止め、終わるのを待つので、期限は長めにする
+                if let h = try await screen.ask(.taskPause(ScreenRequestTaskPause(reason: reason, task: id)), timeout: 90).hint { hints.append(h) }
+            }
+            error = hints.isEmpty ? nil : hints.joined(separator: "\n")
+            return true
+        } catch {
+            self.error = error.localizedDescription
+            return false
+        }
+    }
+
+    /// 中断を解いて、タスクリードを会話の続きから始める
+    func resume(task id: String) {
+        guard !resuming.contains(id) else { return }
+        resuming.insert(id)
+        Task {
+            do {
+                error = try await screen.ask(.taskResume(ScreenRequestTaskResume(cols: 80, env: GarenneCLI.env, rows: 24, task: id)), timeout: 90).hint
+            } catch {
+                self.error = error.localizedDescription
+            }
+            resuming.remove(id)
         }
     }
 }

@@ -1209,6 +1209,10 @@ enum SelfTest {
             PaletteTest.views()
             return
         }
+        if mode == "pause" {
+            PauseTest.run()
+            return
+        }
         if mode == "detach" {
             detach()
             return
