@@ -34,7 +34,7 @@ public struct StopLead: Equatable, Sendable {
         message = """
         \(going.map(Self.lines).joined(separator: "\n"))
 
-        「\(Self.pause)」:実装やレビューをしているエージェントも全部止まる。Mac を再起動しても、まとめて戻すときに始まらない。続けるときは、セッションの一覧でタスクの行を右クリックして「\(Self.resume)」を選ぶ。
+        「\(Self.pause)」:実装やレビューをしているエージェントも全部止まる(シェルのペインで動いているものは、自分で終わらせる)。Mac を再起動しても、まとめて戻すときに始まらない。続けるときは、セッションの一覧でタスクの行を右クリックして「\(Self.resume)」を選ぶ。
 
         「\(Self.stopOnly)」:タスクリードだけが止まる。ほかのエージェントは動き続け、中断したことは残らない。
         """

@@ -522,20 +522,20 @@ extension SessionsModel {
         })
     }
 
-    /// タスクを中断する。全部できたら true(できなければ、わけを出す)
+    /// タスクを中断する。1つできなくても、残りも頼む(タスクリードが止まると、もう一度は頼めないので)。全部できたら true
     func pause(_ ids: [String], reason: String?) async -> Bool {
-        do {
-            var hints: [String] = []
-            for id in ids {
+        var told: [String] = [], ok = true
+        for id in ids {
+            do {
                 // エージェントを1つずつ止め、終わるのを待つので、期限は長めにする
-                if let h = try await screen.ask(.taskPause(ScreenRequestTaskPause(reason: reason, task: id)), timeout: 90).hint { hints.append(h) }
+                if let h = try await screen.ask(.taskPause(ScreenRequestTaskPause(reason: reason, task: id)), timeout: 90).hint { told.append(h) }
+            } catch {
+                ok = false
+                told.append(error.localizedDescription)
             }
-            error = hints.isEmpty ? nil : hints.joined(separator: "\n")
-            return true
-        } catch {
-            self.error = error.localizedDescription
-            return false
         }
+        error = told.isEmpty ? nil : told.joined(separator: "\n")
+        return ok
     }
 
     /// 中断を解いて、タスクリードを会話の続きから始める
