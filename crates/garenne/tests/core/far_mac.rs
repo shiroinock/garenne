@@ -25,10 +25,15 @@ case "$name" in
   curl) echo installer > "$3";;
   shasum) echo "$(cat "$R/sha")  -";;
   sh) d="$R/nix/var/nix/profiles/default/bin"; mkdir -p "$d" "$R/etc/nix"; cp "$0" "$d/nix"; printf 'build-users-group = nixbld' > "$R/etc/nix/nix.conf";;
-  nix) d="$R/Users/check/.nix-profile/bin"; mkdir -p "$d"; cp "$0" "$d/garenne";;
+  nix) case "$*" in *"config show"*) grep -q '^extra-.*flakes' "$R/etc/nix/nix.conf" && echo "flakes nix-command"; exit 0;; esac
+    d="$R/Users/check/.nix-profile/bin"; mkdir -p "$d"; cp "$0" "$d/garenne";;
   garenne) echo "  --clean-slots";;
-  ssh-keygen) echo "256 SHA256:host (ED25519)";;
-  tee|cat|mkdir|chmod|rm) exec "$name" "$@";;
+  ssh-keygen) [ "$1" = -A ] && touch "$R/etc/ssh/ssh_host_ed25519_key.pub" || echo "256 SHA256:host (ED25519)";;
+  sshd) [ -e "$R/etc/ssh/ssh_host_ed25519_key.pub" ] || { echo "no hostkeys available" >&2; exit 1; }
+    [ "$1" = -t ] && exit
+    [ ! -e "$R/etc/ssh/sshd_config.d/other" ] || echo "allowusers admin"
+    awk '/^[A-Z]/{$1=tolower($1); print}' "$R/etc/ssh/sshd_config.d/000-garenne.conf";;
+  sed|tee|cat|mkdir|chmod|rm) exec "$name" "$@";;
 esac
 "#;
 
@@ -57,6 +62,7 @@ impl Mac {
             "usr/bin/curl",
             "usr/bin/shasum",
             "usr/bin/tee",
+            "usr/bin/sed",
             "usr/bin/ssh-keygen",
             "usr/sbin/dseditgroup",
             "usr/sbin/sysadminctl",
@@ -78,7 +84,6 @@ impl Mac {
         }
         m.write("sleep", "10\n");
         m.write("sha", &m.pinned());
-        m.write("etc/ssh/ssh_host_ed25519_key.pub", "x");
         m.write("Users/me/k.pub", &format!("{KEY} me@example.com\n"));
         m
     }
@@ -103,7 +108,10 @@ impl Mac {
     }
 
     fn run(&self, args: &[&str], say: &str) -> Output {
-        let mut c = Command::new("bash");
+        // 使う人と同じ bash(macOS は 3.2)と、日本語の環境で流す
+        let mac = cfg!(target_os = "macos");
+        let mut c = Command::new(if mac { "/bin/bash" } else { "bash" });
+        c.env("LC_ALL", if mac { "ja_JP.UTF-8" } else { "C.UTF-8" });
         c.arg(Self::script()).args(args).current_dir(self.0.join("Users/me"));
         c.env("FAR_MAC_ROOT", &self.0).env("HOME", self.0.join("Users/me"));
         c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -123,7 +131,9 @@ impl Mac {
             "dseditgroup",
             "cat ",
             "garenne ",
-            "ssh-keygen",
+            "ssh-keygen -l",
+            "nix --extra-experimental-features nix-command config show",
+            "sshd ",
             "df ",
             "createhomedir",
         ];
@@ -160,7 +170,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(m.read("sleep").unwrap(), "0\n");
     assert!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap().contains("PasswordAuthentication no\n"));
     let door = format!(
-        "restrict,from=\"100.64.0.0/10\",command=\"{r}/Users/check/.nix-profile/bin/garenne far serve --clean-slots \
+        "restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"{r}/Users/check/.nix-profile/bin/garenne far serve --clean-slots \
          --clean-nix {r}/nix/var/nix/profiles/default/bin/nix\" {KEY} garenne-check\n"
     );
     assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap(), door);
@@ -169,7 +179,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     // もう1度でも、何も変わらない。控えた前の値も、変えたあとの値で上書きしない
     let o = m.run(&args, "y\n");
     assert!(o.status.success() && m.changes().is_empty(), "{}", said(&o));
-    assert_eq!(m.read("Users/me/garenne-far-setup/sleep").unwrap(), "AC 10\n");
+    assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 10\n");
     // 消してよいものを減らすと、その行だけが変わる
     assert!(m.run(&["k.pub"], "y\n").status.success());
     assert!(
@@ -188,6 +198,15 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
             && !m.0.join("Users/check/.ssh/authorized_keys").exists()
     );
     assert!(m.0.join("Users/check").exists());
+    // 人が変えてから、もう1度用意して戻すと、そのときの値に戻る。前からある公開鍵も戻す
+    m.write("sleep", "30\n");
+    m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# mine\n");
+    m.write("Users/check/.ssh/authorized_keys", "ssh-ed25519 mine\n");
+    assert!(m.run(&args, "y\n").status.success());
+    assert!(m.run(&["--undo"], "y\nn\n").status.success());
+    assert_eq!(m.read("sleep").unwrap(), "30\n");
+    assert_eq!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap(), "# mine\n");
+    assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap(), "ssh-ed25519 mine\n");
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
 }
 
@@ -206,6 +225,14 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("SHA-256 が違う"), "{}", said(&o));
     assert!(!m.changes().iter().any(|l| l.starts_with("sh ")));
+    // ほかのユーザーも SSH で入れる設定が残っていれば、やり直しても、済んだと言わない
+    m.write("sha", &m.pinned());
+    m.write("etc/ssh/sshd_config.d/other", "");
+    for _ in 0..2 {
+        let o = m.run(&["k.pub"], "y\ny\n");
+        assert!(!o.status.success() && said(&o).contains("ほかにも、SSH で入れるユーザー"), "{}", said(&o));
+    }
+    m.changes();
     // 管理者になっているユーザーは、使わない
     m.write("admin", "");
     let o = m.run(&["k.pub"], "y\n");

@@ -143,7 +143,7 @@ pub const STEPS: &[Step] = &[
 
 ```sh
 bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない
-bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す
+bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す。20 GB を超えた作業場所は、いつも消す
 ```",
     },
     Step {
@@ -173,7 +173,7 @@ experimental-features = nix-command flakes
         how: "この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
 
 ```text
-restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
+restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
 ```
 
 ディスクの空きが足りないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに `--clean-slots` を足すと garenne が作った作業場所を、`--clean-nix /nix/var/nix/profiles/default/bin/nix` を足すと Nix のどこからも使われていないものを、自動で消す。",
