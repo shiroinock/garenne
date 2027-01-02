@@ -1,5 +1,6 @@
 //! タスクリードの会話が、別の ID のセッションに移ったら、タスクのタスクリードもそちらに替える。
 
+use super::relaunch::Hold;
 use super::*;
 use crate::session::{Role, SessionRec};
 use crate::task::Tasks;
@@ -18,6 +19,8 @@ pub(super) async fn watch(core: Arc<Core>) {
 
 /// 終わっているタスクリードの、最後の会話を持つセッションがあれば、そちらをタスクリードにする
 pub(super) async fn follow(core: &Arc<Core>) {
+    // ほかで付け替えている途中なら、済むのを待つ(呼んだほうが、付け替わったあとを見られるように)
+    let _one = core.following.lock().await;
     let leads = |t: &mut Tasks| Ok(t.all().filter(|t| !t.closed).filter_map(|t| t.lead.clone()).collect());
     let leads: std::collections::BTreeSet<String> = match with_tasks(core, leads).await {
         Ok(l) => l,
@@ -35,8 +38,8 @@ pub(super) async fn follow(core: &Arc<Core>) {
 }
 
 async fn hand_over(core: &Arc<Core>, old: &SessionRec, new: &str) -> Result<()> {
-    // 中断か再開をしている途中なら、替えない(終わると知らされるので、また見る)
-    let Some(_one) = super::relaunch::Hold::quiet(core, &old.id) else { return Ok(()) };
+    // どちらかを中断か再開している途中なら、替えない(終わると知らされるので、また見る)
+    let (Some(_old), Some(_new)) = (Hold::quiet(core, &old.id), Hold::quiet(core, new)) else { return Ok(()) };
     // PTY ホストに聞けないあいだは、動いているとみなす(次に何かが変わったときに、また見る)
     if agent_running(core, old).await.unwrap_or(true) {
         return Ok(());

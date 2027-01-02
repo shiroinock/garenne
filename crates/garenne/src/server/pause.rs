@@ -16,7 +16,7 @@ const BUSY: &str = "タスクリードを始めている途中か、止めてい
 async fn hold_lead<'a>(core: &'a Arc<Core>, id: &str) -> Result<Option<(String, Hold<'a>)>> {
     super::follow::follow(core).await;
     let Some(lead) = open_task(core, id).await?.lead else { return Ok(None) };
-    let one = Hold::new(core, &lead).context(BUSY)?;
+    let one = Hold::new(core, &lead).await.context(BUSY)?;
     // 予約するまでに付け替わったか(予約しているあいだは、付け替わらない)
     if open_task(core, id).await?.lead.as_ref() != Some(&lead) {
         bail!(BUSY);
@@ -112,7 +112,7 @@ async fn halt_member(core: &Arc<Core>, id: &str) -> Result<Option<String>> {
     let Some(rec) = with_sessions(core, move |t, _| Ok(t.get(&s).filter(|r| !r.stopped).cloned())).await? else {
         return Ok(None);
     };
-    let _one = Hold::new(core, id)?;
+    let _one = Hold::new(core, id).await?;
     match agent_running(core, &rec).await? {
         true => halt(core, &rec).await,
         false => Ok(None),

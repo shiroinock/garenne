@@ -862,7 +862,11 @@ impl Tasks {
 
     /// タスクリード `old` の開いているタスクを、`new` に持たせられるか(別の開いているタスクに入っているものには、持たせない)
     pub fn can_hand_over(&self, old: &str, new: &str) -> bool {
-        self.held(new).iter().all(|t| t.sessions.iter().any(|s| s == old))
+        // 2つのうち1つだけを替えたところで止まり、会話がさらに移っていても、同じタスクリードが持っていたものと分かるように、
+        // 前のタスクリードも見る
+        let led = self.held(old).into_iter().filter(|t| t.lead.as_deref() == Some(old));
+        let kin: BTreeSet<&String> = led.flat_map(|t| &t.sessions).collect();
+        self.held(new).iter().all(|t| t.sessions.iter().any(|s| kin.contains(s)))
     }
 
     /// タスクリード `old` の開いているタスクを、全部 `new` に持たせる
@@ -2207,6 +2211,11 @@ mod tests {
             let lead = |id: &String| t.get(id).unwrap().lead.clone().unwrap();
             assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
         }
+        // 1つめだけを替えたところで止まり、そのあいだに会話がさらに移っても、両方を替える
+        t.record(&a, Event::Joined { session: "next".into(), lead: true }).unwrap();
+        assert_eq!(t.hand_over("new", "last").unwrap().len(), 1);
+        assert_eq!(t.hand_over("next", "last").unwrap().len(), 1);
+        assert_eq!([&a, &b].map(|id| t.get(id).unwrap().lead.clone().unwrap()), ["last", "last"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 
