@@ -117,7 +117,7 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
     })
     .await
     .unwrap_or_default();
-    let (mut over, mut gone) = (Vec::new(), Vec::new());
+    let mut over = Vec::new();
     for r in recs {
         match pty_state(&r, Some(list)).0 {
             // シェルのペインは、エージェントが終わっても動いている。ラッパーの PID が無い記録(前の版)は、届け出るまで分からない
@@ -126,26 +126,8 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
             }
             // ラッパーだけが消えたものは、Codex が動き続けていることがあるので、終わったとしない
             "exited" => over.push(r),
-            "gone" if core.queue.saw(&r.id, r.started_ms) || core.queue.is_new(&r.id, r.started_ms) => gone.push(r),
+            // 一覧に無いだけでは、終わったとは言えない(ソケットだけが消えた・別の持ち手に替わった、など)。聞けなかったときと同じ
             _ => {}
-        }
-    }
-    // 一覧に無いものは、写しが起動する前のものかもしれないので、持ち手に直に聞き直す。それでも無ければ、別の持ち手に替わっただけで
-    // ないかを、プロセスの印で見る([`pty_forgot`] と同じ)
-    if !gone.is_empty()
-        && let Some(now) = ask_pty(sock).await
-    {
-        let (exited, rest): (Vec<_>, Vec<_>) = gone.into_iter().partition(|r| pty_state(r, Some(&now)).0 == "exited");
-        over.extend(exited);
-        let rest: Vec<_> = rest.into_iter().filter(|r| pty_state(r, Some(&now)).0 == "gone").collect();
-        if !rest.is_empty()
-            && let Ok(procs) = tokio::task::spawn_blocking(crate::leftover::look).await
-        {
-            let left = |r: &crate::session::SessionRec| {
-                let mark = Some(Some((r.id.clone(), r.pty.clone())));
-                procs.iter().any(|p| p.origin == mark)
-            };
-            over.extend(rest.into_iter().filter(|r| !left(r)));
         }
     }
     for r in over {
@@ -169,15 +151,6 @@ pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
     if !core.queue.runs(id, started_ms) {
         return;
     }
-    let me = id.to_string();
-    // 覚える前に終わっていたら、終わったときの片付けは、もう済んだあと。ここで片付ける
-    let over = with_sessions(core, move |s, _| {
-        Ok(s.get(&me).is_some_and(|r| r.started_ms == started_ms && ended_for_sure(r)))
-    });
-    if over.await.unwrap_or(false) {
-        clear_nudges(core, id, started_ms).await;
-        return;
-    }
     // 会話が替わったあと、前の会話の分を消す前に本体が止まっていることがある
     if let Some(before) = before {
         core.queue.tidy(id.to_string(), before);
@@ -187,7 +160,7 @@ pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
     }
 }
 
-/// 起動 `started_ms` のセッション `id` が終わった。Codex のもので、動いているのをこの本体が見ていれば、Codex のキューに残った
+/// 起動 `started_ms` のセッション `id` が、終わったと確かめられた。Codex のもので、動いているのをこの本体が見ていれば、Codex のキューに残った
 /// 声かけを消す
 pub(super) async fn clear_nudges(core: &Arc<Core>, id: &str, started_ms: u64) {
     if !core.queue.saw(id, started_ms) {
