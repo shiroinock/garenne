@@ -565,7 +565,7 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
         }
         let Some(to) = contact(core, &t).await else { return false };
         // 伝えた本人(窓口が人の言葉を伝えた、など)には送り返さない
-        if a.told.as_ref().is_some_and(|told| told.to == to) {
+        if a.told.as_ref().is_some_and(|told| t.reaches(&told.to, &to)) {
             continue;
         }
         if a.by.as_ref() == Some(&to) {

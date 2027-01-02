@@ -1451,6 +1451,11 @@ pub struct Concern {
 }
 
 impl TaskRec {
+    /// `told` に知らせたことは、`to` にも届くか。同じセッションか、`told` が前のタスクリードで、通知が `to` に移るもの
+    pub fn reaches(&self, told: &str, to: &str) -> bool {
+        told == to || self.lead.as_deref() == Some(to) && self.past_leads.iter().any(|s| s == told)
+    }
+
     /// 進めてよいか(終わっても、中断してもいない)
     pub fn goes_on(&self) -> bool {
         !self.closed && self.paused.is_none()
@@ -2222,6 +2227,8 @@ mod tests {
             assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
             assert_eq!([&a, &b, &done].map(|id| t.get(id).unwrap().past_leads.concat()), ["old", "old", ""]);
         }
+        let of = |told, to| t.get(&a).unwrap().reaches(told, to);
+        assert!(of("old", "new") && of("new", "new") && !of("new", "old") && !of("busy", "new") && !of("old", "desk"));
         // 開いているタスクが残っていなければ、渡すものは無い
         assert!(!t.can_hand_over("old", "free"));
         // 1つめだけを替えたところで止まり、そのあいだに会話がさらに移っても、両方を替える
