@@ -141,21 +141,20 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
     // 止まったものにする(持ち手の印は、もう無いと確かめてある)
-    let stale: Vec<(String, u64)> = with_sessions(core, {
+    let stale: Vec<String> = with_sessions(core, {
         let (pty, sock) = (rec.pty.clone(), rec.pty_sock.clone());
         move |s, _| {
             Ok(s.all()
                 .filter(|r| r.pane && !r.stopped && r.pty == pty && r.pty_sock == sock)
-                .map(|r| (r.id.clone(), r.started_ms))
+                .map(|r| r.id.clone())
                 .collect())
         }
     })
     .await
     .unwrap_or_default();
-    for (old, at) in stale {
-        let gone = old.clone();
+    // Codex のキューの声かけは消さない(ラッパーだけが消えて、Codex は動き続けていることがある)
+    for old in stale {
         let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
-        clear_nudges(core, &gone, at).await;
     }
     // 戻す窓口は、記録するのと同じ鍵の中で決める(待つあいだに人がほかに窓口を付けていたら、戻さない)
     let recorded = with_sessions(core, move |s, _| {

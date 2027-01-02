@@ -232,7 +232,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// 記録で、終わったと言えるか。シェルのペインのものは、ラッパーだけが消えて Codex は動いていることがあるので、言えない
-fn over(r: &crate::session::SessionRec) -> bool {
+pub(super) fn ended_for_sure(r: &crate::session::SessionRec) -> bool {
     r.stopped && !r.pane
 }
 
@@ -297,9 +297,9 @@ impl Worker {
             let st = store.status(session)?;
             (st.arrived > st.read, store.codex_thread(session)?.as_deref() == Some(thread))
         };
-        let rec = lock(&self.sessions)
-            .get(session)
-            .map(|r| (r.role == Some(crate::session::Role::Desk), r.started_ms, over(r).then_some(Life::EndedBefore)));
+        let rec = lock(&self.sessions).get(session).map(|r| {
+            (r.role == Some(crate::session::Role::Desk), r.started_ms, ended_for_sure(r).then_some(Life::EndedBefore))
+        });
         let (desk, at, recorded) = rec.unwrap_or_default();
         let life = lock(state).runs.get(session).filter(|r| r.started_ms == at).map(|r| r.life).or(recorded);
         Ok(Seen { unread, current, desk, known: rec.is_some(), life, read: why.read })
@@ -612,5 +612,22 @@ done
         q.lock().waiting.insert(old.clone(), ADD);
         w.run(&q.state, &old);
         assert!(q.failed("a", "t") && !q.failed("a", "t0"));
+    }
+
+    #[test]
+    fn a_stopped_pane_is_not_taken_as_ended() {
+        let rec = |pane, stopped| crate::session::SessionRec {
+            pane,
+            stopped,
+            ..crate::session::SessionRec::new(
+                "a".into(),
+                crate::session::Agent::Codex,
+                "p".into(),
+                "/s".into(),
+                "/".into(),
+            )
+        };
+        assert!(ended_for_sure(&rec(false, true)));
+        assert!(!ended_for_sure(&rec(true, true)) && !ended_for_sure(&rec(false, false)));
     }
 }

@@ -511,6 +511,42 @@ fn a_nudge_is_deleted_when_notices_are_acked_or_the_conversation_changes() {
     d.until("deleted", &["t-1", "t-1", "t-1"]);
 }
 
+/// セッション `id` の Codex として、会話 `thread` を届け出る
+fn register(l: &Launcher, id: &str, thread: &str) {
+    let mut c = garenne();
+    c.args(["codex", "session-start"]).env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
+    c.env("GARENNE_SESSION_ID", id).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    feed(&mut child, &serde_json::json!({ "session_id": thread, "source": "startup" }).to_string());
+    ok(&child.wait_with_output().unwrap());
+}
+
+/// 持ち手につながらず、止められなかったセッションは、Codex が動いているあいだ、声かけを消さない
+#[test]
+fn a_codex_that_could_not_be_stopped_keeps_its_nudge() {
+    let d = Listing::new("unreachable");
+    let l = Launcher::with_env(&[("GARENNE_CODEX_BIN", d.bin().to_str().unwrap())]);
+    let id = ok(&l.cli(&["start", "codex", "--role", "lead", "最初の頼み"])).trim().to_string();
+    l.out_of("codex", &id);
+    register(&l, &id, "t-1");
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "one"]));
+    d.until("queued", &["queue"]);
+    d.holds(&l, &id);
+    // ソケットだけが消えて、持ち手と Codex は動いている
+    let (sock, away) = (l.core.dir.join("pty.sock"), l.core.dir.join("pty.away"));
+    std::fs::rename(&sock, &away).unwrap();
+    let stopped = l.cli(&["stop", &id]);
+    std::thread::sleep(Duration::from_secs(1));
+    let deleted = d.read("deleted");
+    // 片付けられるように戻す
+    std::fs::rename(&away, &sock).unwrap();
+    ok(&stopped);
+    assert!(deleted.is_empty(), "動いている Codex の声かけを消した: {deleted:?}");
+    // 持ち手に頼めて止まれば、消す
+    ok(&l.cli(&["stop", &id]));
+    d.until("deleted", &["t-1"]);
+}
+
 /// ペインのラッパーだけが強制終了して、Codex が動き続けているとき、声かけを消さず、そのあと届いた通知でも積む
 #[test]
 fn a_codex_that_outlives_its_wrapper_keeps_its_nudge() {
@@ -545,17 +581,7 @@ fn a_codex_that_outlives_its_wrapper_keeps_its_nudge() {
     let v = view().unwrap();
     let (id, wrapper) = (v["id"].as_str().unwrap().to_string(), v["wrapper_pid"].as_u64().unwrap());
     l.out_of("codex", &id);
-    let register = |thread: &str| {
-        let mut c = garenne();
-        c.args(["codex", "session-start"])
-            .env("GARENNE_CORE_SOCK", l.core.sock())
-            .env("GARENNE_DATA_DIR", l.core.data());
-        c.env("GARENNE_SESSION_ID", &id).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        feed(&mut child, &serde_json::json!({ "session_id": thread, "source": "startup" }).to_string());
-        ok(&child.wait_with_output().unwrap());
-    };
-    register("t-1");
+    register(&l, &id, "t-1");
     ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "one"]));
     d.until("queued", &["queue"]);
     d.holds(&l, &id);

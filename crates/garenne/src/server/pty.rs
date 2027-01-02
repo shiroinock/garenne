@@ -171,7 +171,9 @@ pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
     }
     let me = id.to_string();
     // 覚える前に終わっていたら、終わったときの片付けは、もう済んだあと。ここで片付ける
-    let over = with_sessions(core, move |s, _| Ok(s.get(&me).is_some_and(|r| r.started_ms == started_ms && r.stopped)));
+    let over = with_sessions(core, move |s, _| {
+        Ok(s.get(&me).is_some_and(|r| r.started_ms == started_ms && ended_for_sure(r)))
+    });
     if over.await.unwrap_or(false) {
         clear_nudges(core, id, started_ms).await;
         return;
