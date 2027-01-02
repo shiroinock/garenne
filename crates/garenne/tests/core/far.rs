@@ -284,6 +284,8 @@ fn cleaning_there_never_runs_beside_a_check() {
         f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
         let err = text(&f.run("true")).1;
         assert!(err.contains("まだ使っている") && slot.exists() && !f.dir.join("gc").exists(), "{err}");
+        // 使っていない作業場所は、消す
+        assert!(!slot.with_file_name("1").exists());
         f.write("tidy", "--room-gb 0");
         assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/1"));
     };
@@ -317,7 +319,7 @@ fn cleaning_there_never_runs_beside_a_check() {
     // 片付けが始められなくても、空きが足りないことは伝わる
     f.write("tidy", &format!("{lots} --clean-nix {d}/nai"));
     let err = text(&f.run("true")).1;
-    assert!(err.contains("空きが足りない") && err.contains("片付けは失敗した"), "{err}");
+    assert!(err.contains("空きが足りない") && err.contains("Nix の片付けは失敗した: "), "{err}");
 
     // 作業場所を消したあとに止められたら、Nix の片付けは始めない
     std::fs::remove_file(f.dir.join("cleaning")).unwrap();

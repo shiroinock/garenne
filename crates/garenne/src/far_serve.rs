@@ -551,7 +551,8 @@ fn make_room(root: &Path, tidy: &Tidy, floor: u64, halt: &dyn Fn() -> bool) -> R
     while tidy.may_clean() && !enough()? && !halt() {
         if let Some(turn) = lock(&root.join("turn.lock"), false)? {
             let held = free_slots(root)?;
-            if held.len() == SLOTS {
+            // 待っているあいだに、ほかが空けたかもしれない
+            if held.len() == SLOTS && !enough()? {
                 eprintln!("garenne: {}", clean(root, &held, &turn, tidy, halt).join("。"));
                 break;
             }
@@ -591,28 +592,34 @@ fn clean(root: &Path, held: &[(File, PathBuf)], turn: &File, tidy: &Tidy, halt: 
         }
     };
     let mut done = Vec::new();
-    let mut all = || -> Result<()> {
-        // 何かを消す前に、流す側だけが落ちて残ったものが、1つも使っていないことを確かめる
-        let _free = held.iter().map(|(_, at)| clear_left(at)).collect::<Result<Vec<_>>>()?;
-        if tidy.clean_slots && !halt() {
-            for (_, at) in held.iter().take_while(|_| !halt()) {
-                drop_slot(root, at)?;
-            }
-            done.push("作業場所を片付けた".to_string());
+    // 何かを消す前に、流す側だけが落ちて残ったものが、使っていないことを確かめる。だめな場所があっても、ほかは片付ける
+    let mut empty = Vec::new();
+    for (_, at) in held {
+        match clear_left(at) {
+            Ok(users) => empty.push((users, at)),
+            Err(e) => done.push(format!("{e:#}")),
         }
-        let now = settled()?;
-        if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need && !halt()) {
-            // 次のたびに片付けなくてよいように、多めに空ける
-            let ok = nix_gc(nix, turn, (need - now).saturating_add(need), halt)?;
-            done.push(if ok { "Nix を片付けた" } else { "Nix の片付けは失敗した" }.to_string());
-            settled()?;
-        }
-        Ok(())
-    };
-    // 片付けに失敗しても、空きが足りないことに変わりはない
-    if let Err(e) = all() {
-        done.push(format!("片付けは失敗した: {e:#}"));
     }
+    if tidy.clean_slots && !empty.is_empty() && !halt() {
+        for (_, at) in empty.iter().take_while(|_| !halt()) {
+            if let Err(e) = drop_slot(root, at) {
+                done.push(format!("{e:#}"));
+            }
+        }
+        done.push("作業場所を片付けた".to_string());
+    }
+    // Nix のものは、どの作業場所の検査が使っているか分からないので、全部が空いているときだけ
+    if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| empty.len() == held.len()) {
+        // 次のたびに片付けなくてよいように、多めに空ける
+        let gc = |now: u64| nix_gc(nix, turn, (need - now).saturating_add(need), halt).map(Some);
+        match settled().and_then(|now| if now < need && !halt() { gc(now) } else { Ok(None) }) {
+            Ok(None) => {}
+            Ok(Some(true)) => done.push("Nix を片付けた".to_string()),
+            Ok(Some(false)) => done.push("Nix の片付けは失敗した".to_string()),
+            Err(e) => done.push(format!("Nix の片付けは失敗した: {e:#}")),
+        }
+    }
+    let _ = settled();
     done
 }
 
@@ -709,7 +716,7 @@ fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
 fn clear_left(at: &Path) -> Result<File> {
     let (mark, users) = (at.with_extension("group"), at.with_extension("users"));
     // 記録は、ふつうに終われば消えている。残っているのは、流す側が落ちたか、止め切れなかったとき
-    stop_marked(&mark)?;
+    stop_marked(&mark, &users)?;
     let until = Instant::now() + STOP_WAIT;
     loop {
         // ロックを閉じてから離れたものは、作業フォルダや引数で見つける。リンクに替えられていれば、その先は作業場所ではない
@@ -733,7 +740,7 @@ fn clear_left(at: &Path) -> Result<File> {
 }
 
 /// 記録にある検査と、そこから離れて別の組に移ったものを止める
-fn stop_marked(mark: &Path) -> Result<()> {
+fn stop_marked(mark: &Path, users: &Path) -> Result<()> {
     let text = match std::fs::read_to_string(mark) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -742,7 +749,13 @@ fn stop_marked(mark: &Path) -> Result<()> {
     let mut n = text.split(' ');
     let mut number = || n.next().and_then(|v| v.parse::<u64>().ok());
     if let (Some(group), Some(start)) = (number(), number()) {
-        crate::runner::stop_left(Some((group as u32, start)), &[], n.next(), true);
+        // 先頭がもう居ないグループは、番号を使い回した別のものかもしれない。残ったものが作業場所を使っているときだけ、止める
+        let busy = lock(users, false)?.is_none();
+        let left = crate::runner::stop_left(Some((group as u32, start)), &[], n.next(), busy);
+        if !left.is_empty() {
+            let pids: Vec<String> = left.iter().map(|(pid, _)| pid.to_string()).collect();
+            bail!("前に流したものが、止めても終わらない(PID {})", pids.join("・"));
+        }
     }
     Ok(())
 }
