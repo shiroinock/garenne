@@ -206,6 +206,11 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
+    // 会話の移った、前のタスクリードにも積まない(通知を移したときに、いまのタスクリードに積む)
+    let moved = match &req.op {
+        Op::Notify { to, .. } => core.tasks.lock().unwrap_or_else(|e| e.into_inner()).was_lead(to),
+        _ => false,
+    };
     // 読めないセッションに置くと、読まれないまま残るので断る
     if let Op::Notify { to, .. } = &req.op
         && let Some(name) = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(to).and_then(|r| r.cut_off())
@@ -236,7 +241,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
-            if !desk && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
+            if !desk && !moved && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
                 queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
             }
             (st, None)

@@ -232,16 +232,24 @@ impl Store {
     /// `old` の読まれていない通知を、`new` に移す。移したものがあれば、`new` の状態と、Codex に読むよう促すか。途中で止まっても、
     /// もう一度呼べば、移し終えたものを除いて続く
     pub fn hand_over(&mut self, old: &str, new: &str) -> Result<Option<(Status, bool)>> {
-        let (left, was) = self.peek_unread(old)?;
-        let Some(first) = self.status(new).ok().filter(|_| !left.is_empty()) else { return Ok(None) };
-        for n in self.inbox(old)?.unread() {
-            let once = n.once.clone().unwrap_or_else(|| format!("moved:{old}:{}", n.seq));
-            if !self.has_once(new, &once)? {
-                self.put(new, Notice { once: Some(once), ..n })?;
+        let upto = self.status(old)?.arrived;
+        let mut left = self.inbox(old)?.unread();
+        if left.is_empty() {
+            return Ok(None);
+        }
+        for n in &mut left {
+            n.once.get_or_insert_with(|| format!("moved:{old}:{}", n.seq));
+        }
+        // 途中まで移して止まったときは、まだ促していないので、移した分は「もう読まれていないものがある」に数えない
+        let moving = |n: &Notice| left.iter().any(|l| l.once == n.once);
+        let nudge = self.inbox(new)?.unread().iter().all(moving);
+        for n in left {
+            if !self.has_once(new, n.once.as_deref().unwrap_or_default())? {
+                self.put(new, n)?;
             }
         }
-        self.ack(old, was.arrived)?;
-        Ok(Some((self.status(new)?, first.arrived == first.read)))
+        self.ack(old, upto)?;
+        Ok(Some((self.status(new)?, nudge)))
     }
 
     fn put(&mut self, to: &str, n: Notice) -> Result<Status> {
@@ -305,6 +313,9 @@ impl Store {
                 Err(e) => eprintln!("garenne: 報告を探せない: {e:#}"),
             }
         }
+        // 前のタスクリードから移したもの([`Store::hand_over`])は、両方の受信箱にある
+        let mut seen = BTreeSet::new();
+        out.retain(|n| seen.insert((n.at_ms, n.from.clone(), n.body.clone())));
         out.sort_by_key(|n| std::cmp::Reverse(n.at_ms));
         Ok(out)
     }
@@ -756,8 +767,10 @@ mod tests {
         let first = s.peek_unread("old").unwrap().0.remove(0);
         s.put("new", Notice { once: Some("moved:old:1".into()), ..first }).unwrap();
         let (status, nudge) = s.hand_over("old", "new").unwrap().unwrap();
-        // もう読まれていないものがあるので、重ねて促さない
-        assert_eq!((status.arrived, status.read, nudge), (2, 0, false));
+        // 止まる前には促していないので、促す
+        assert_eq!((status.arrived, status.read, nudge), (2, 0, true));
+        // 前の受信箱にも行は残るが、報告としては1つ
+        assert_eq!(s.reports_by(&["x".to_string()]).unwrap().iter().filter(|n| n.body == "一").count(), 1);
         assert!(s.hand_over("old", "new").unwrap().is_none());
         let mut s = Store::new(dir.clone()).unwrap();
         assert!(s.peek_unread("old").unwrap().0.is_empty());
@@ -769,6 +782,9 @@ mod tests {
         send(&mut s, "三");
         let (status, nudge) = s.hand_over("old", "new").unwrap().unwrap();
         assert_eq!((status.arrived, status.read, nudge), (3, 2, true));
+        // ほかに読まれていないものがあれば、重ねて促さない
+        send(&mut s, "四");
+        assert!(!s.hand_over("old", "new").unwrap().unwrap().1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

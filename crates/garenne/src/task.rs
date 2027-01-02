@@ -863,6 +863,11 @@ impl Tasks {
         self.record(id, Event::Joined { session: session.to_string(), lead })
     }
 
+    /// 開いているタスクの、前のタスクリードか(宛てた通知は、いまのタスクリードに移る)
+    pub fn was_lead(&self, session: &str) -> bool {
+        self.list.values().any(|t| !t.closed && t.past_leads.iter().any(|s| s == session))
+    }
+
     /// タスクリード `old` の開いているタスクを、`new` に持たせられるか(別の開いているタスクに入っているものには、持たせない)
     pub fn can_hand_over(&self, old: &str, new: &str) -> bool {
         // 2つのうち1つだけを替えたところで止まり、会話がさらに移っていても、同じタスクリードが持っていたものと分かるように、
