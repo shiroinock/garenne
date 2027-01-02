@@ -58,6 +58,8 @@ MET, NOT_MET = "満たす", "満たさない"
 # 色の印。GitHub の macOS のログでは、頭の ESC が落ちて「ok(B」になっている
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b?\(B(?=\W|$)")
 STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+# リリース用のビルドをしないパッケージ(flake.nix。PR の CI は、これだけを流す)
+TESTS_ONLY = {"garenne-tested"}
 # nix flake check は、流しているパッケージの名前を行の頭に付ける
 PACKAGE = re.compile(r"^([\w-]+)> ?")
 RUNNING = re.compile(r"^\s*Running (?:unittests )?(\S+) \(\S*?([^/\s]+)-[0-9a-f]+\)")
@@ -141,7 +143,8 @@ def read_log(text, conclusion, *, pr=False):
             released.add(package)
         elif not broke and NOT_BUILT.match(line):
             # パッケージの名前が付かないのは、cargo test を直に流したとき
-            broke = ("test_build" if package in released or not package else "release_build", package)
+            tests_only = not package or package in TESTS_ONLY
+            broke = ("test_build" if tests_only or package in released else "release_build", package)
         if m := RUNNING.match(line):
             close(package)
             # 同じ src/lib.rs でも crate で分ける。tests/ は、どのパッケージから流しても同じ名前にする
