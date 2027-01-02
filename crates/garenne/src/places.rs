@@ -131,9 +131,10 @@ impl std::fmt::Display for Need {
 }
 
 impl Need {
-    /// まだ聞けていない先が、満たすかもしれないか。`facts` は、いま分かっていること
-    pub fn could(&self, facts: &Facts) -> bool {
-        !facts.contains_key(&self.word) || self.met(facts).is_ok()
+    /// まだ聞けていない先が、満たすかもしれないか。`settled` は、聞かなくても決まっていること([`Place::settled`])。聞いて分かる
+    /// ものでなければ、そこに無いものは、聞いても分からないまま
+    pub fn could(&self, settled: &Facts) -> bool {
+        self.met(settled).is_ok() || (ASKED.contains(&self.word.as_str()) && !settled.contains_key(&self.word))
     }
 
     /// `facts` で満たすと分かっているか。だめなら、そのわけ
@@ -299,7 +300,8 @@ fn read(name: &str, mut t: toml::Table) -> Result<Place> {
 impl Place {
     /// 聞かなくても決まっていること。ほかは、書いてあっても、聞けば変わりうる([`Place::facts`])
     pub fn settled(&self) -> Facts {
-        let fixed = |w: &str| ["data", "os", "arch"].contains(&w) || self.except.iter().any(|e| e == w);
+        // OS と CPU は、聞いて分かるものだが、変わらない
+        let fixed = |w: &str| !ASKED.contains(&w) || ["os", "arch"].contains(&w) || self.except.iter().any(|e| e == w);
         self.facts(&Facts::new()).into_iter().filter(|(w, _)| fixed(w)).collect()
     }
 
@@ -360,6 +362,9 @@ fn xcode() -> Option<String> {
     let mut read = std::process::Command::new("/usr/bin/plutil");
     out(read.args(["-extract", "CFBundleShortVersionString", "raw"]).arg(plist))
 }
+
+/// [`facts_here`] で分かるもの
+const ASKED: [&str; 6] = ["os", "arch", "build", "xcode", "tool.nix", "tool.cargo"];
 
 /// この機械の事実。道具は、あるものだけを入れる(無いものは「分からない」になり、満たさない)
 pub fn facts_here() -> Facts {
@@ -602,12 +607,16 @@ mod tests {
             name: "mini".into(),
             connect: Connect::Ssh { host: "ci@mini".into(), key: None },
             slots: 1,
-            written: facts(&[("build", "false"), ("tool.nix", "2.20"), ("os", "linux")]),
+            written: facts(&[("build", "false"), ("tool.nix", "2.20"), ("os", "linux"), ("tool.zig", "0.14")]),
             except: vec!["display".into()],
         };
         let could = |n: &str| needs(&[n])[0].could(&p.settled());
         assert!(could("build") && could("tool.nix >= 2.24") && could("xcode >= 1"));
         assert!(!could("os = macos") && !could("display") && !could("data = private"));
+        // 聞いても分からないもの
+        assert!(!could("tool.zig >= 0.15") && !could("human-files"));
+        // 一覧にないものを調べるようになったら、一覧に足す
+        assert!(facts_here().keys().all(|k| ASKED.contains(&k.as_str())));
     }
 
     #[test]
