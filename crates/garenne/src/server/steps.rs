@@ -143,7 +143,7 @@ impl<'a> StepCtx<'a> {
         n: u32,
         head: &str,
         run: Run,
-        before: Option<&mut Option<Option<crate::shared::Shared>>>,
+        before: Option<&mut Option<Option<crate::git_drift::Shared>>>,
         read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
     ) -> Result<(Result<Ended>, T)> {
         // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたか、worktree が
@@ -865,10 +865,10 @@ impl StepCtx<'_> {
     /// worktree で共用しているものの、いまの様子(分からなければ、比べない)。`since` は、比べる前の様子(一緒に返す)
     async fn shared(
         &self,
-        since: Option<crate::shared::Shared>,
-    ) -> Option<(crate::shared::Shared, Option<crate::shared::Shared>)> {
+        since: Option<crate::git_drift::Shared>,
+    ) -> Option<(crate::git_drift::Shared, Option<crate::git_drift::Shared>)> {
         let d = self.dir();
-        let look = move || crate::shared::Shared::look(&d, since.as_ref()).map(|now| (now, since));
+        let look = move || crate::git_drift::Shared::look(&d, since.as_ref()).map(|now| (now, since));
         tokio::task::spawn_blocking(look)
             .await
             .map_err(anyhow::Error::from)
@@ -878,7 +878,7 @@ impl StepCtx<'_> {
     }
 
     /// `before` から変わったもの(変わっていないか、流していなければ None)
-    async fn shared_changed(&self, before: Option<Option<crate::shared::Shared>>) -> Option<Vec<String>> {
+    async fn shared_changed(&self, before: Option<Option<crate::git_drift::Shared>>) -> Option<Vec<String>> {
         let Some(before) = before? else {
             return Some(vec!["分からない(流す前の共用の設定を読めなかった)".into()]);
         };
@@ -895,7 +895,7 @@ impl StepCtx<'_> {
         let why = format!("流しているあいだに、worktree で共用しているものが変わった:{}", what.join("・"));
         // だれにも届かなくても、本体の記録には残す
         eprintln!("garenne: タスク {} の段 {}: {why}", self.t.id, self.f.at);
-        let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
+        let body = crate::git_drift::told(&self.t.id, &self.f.at, &self.t.repo, what);
         let desk = holder_of(self.core, crate::session::Role::Desk)
             .await
             .ok()

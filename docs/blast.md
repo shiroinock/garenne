@@ -42,7 +42,7 @@
 | 4 | `lib.rs` | 一時ファイルをほかの利用者が読める |
 | 3 | `screen.rs`・`screen/swift.rs`・`subagents.rs` | セッションの状態や画面からの操作を取り違える |
 | 4 | `windows.rs`・`windows/garenne-headless.cjs` | エージェントに許していない操作が通る |
-| 4 | `access.rs`・`ask_cmd.rs`・`ask_stop.rs`・`auth.rs`・`auth_cmd.rs`・`codex_gate.rs`・`git_gate.rs`・`permission.rs`・`scope.rs`・`scope_cmd.rs`・`shared.rs` | 依頼元や人の返事を取り違え、許可していない操作を通す |
+| 4 | `access.rs`・`ask_cmd.rs`・`ask_stop.rs`・`auth.rs`・`auth_cmd.rs`・`codex_gate.rs`・`git_drift.rs`・`git_gate.rs`・`permission.rs`・`scope.rs`・`scope_cmd.rs` | 依頼元や人の返事を取り違え、許可していない操作を通す |
 | 4 | `gate.rs`・`merge.rs`・`permit.rs`・`policy.rs`・`recall.rs` | 承認や検査が足りないままマージできる |
 | 4 | `cloud.rs`・`far.rs`・`far_cmd.rs`・`far_serve.rs`・`github.rs`・`naming.rs`・`operate.rs`・`phone.rs`・`places.rs`・`policy_cmd.rs`・`push.rs`・`review.rs`・`review_cmd.rs`・`runs.rs`・`tailscale.rs`・`usage.rs` | 外部サービスや別の端末に作業内容が渡る |
 | 4 | `adapter.rs`・`codex.rs`・`codex_cmd.rs`・`duties.rs`・`mcp.rs`・`report_cmd.rs`・`skill_pack.rs`・`skill_pack/claude.rs`・`skills.rs`・`wrap.rs` | エージェントに渡す指示や使える道具が変わる |

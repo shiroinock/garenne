@@ -67,7 +67,7 @@
 //! # Git と GitHub
 //! - `worktree` — タスクの作業場所を用意し、git で差分や履歴を調べる
 //! - `git_gate` — エージェントによる Git の共用設定への書き込みを防ぐ
-//! - `shared` — 工程の前後で共用設定や既定ブランチの位置を比べる
+//! - `git_drift` — 工程の前後で共用設定や既定ブランチの位置を比べる
 //! - `github` — gh で PR を作成し、状態やチェック結果を取得する
 //! - `runs` — 定刻またはブランチへの push で動く GitHub Actions のうち、通知する回を選ぶ
 //!
@@ -149,6 +149,7 @@ pub mod far;
 pub mod far_serve;
 pub mod flow;
 pub mod gate;
+mod git_drift;
 pub mod git_gate;
 pub mod github;
 mod leftover;
@@ -187,7 +188,6 @@ pub mod screen;
 pub mod server;
 pub mod session;
 pub mod setup;
-mod shared;
 pub mod since;
 mod skill_pack;
 pub mod skills;
@@ -430,6 +430,32 @@ mod tests {
             }
         }
         assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    /// ファイルとフォルダの名前は、中身を表すものにする。「だれが使うか」や「寄せ集め」の名前だと、別々の責務が集まる
+    #[test]
+    fn module_names_say_what_is_inside() {
+        const VAGUE: [&str; 10] =
+            ["common", "util", "utils", "misc", "helper", "helpers", "shared", "support", "general", "stuff"];
+        let vague = |name: &str| name.trim_end_matches(".rs").split('_').any(|word| VAGUE.contains(&word));
+        assert!(vague("cmd_common") && vague("utils") && !vague("text_arg") && !vague("commonplace"));
+
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut dirs = ["garenne", "garenne-pty", "garenne-vt"].map(|c| crates.join(c).join("src")).to_vec();
+        let mut found = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if vague(path.file_name().unwrap().to_str().unwrap()) {
+                    found.push(path.display().to_string());
+                }
+                if path.is_dir() {
+                    dirs.push(path);
+                }
+            }
+        }
+        let found = found.join("\n");
+        assert!(found.is_empty(), "中身を表す名前にするか、持ち主のモジュールに移す:\n{found}");
     }
 
     #[test]
