@@ -167,7 +167,7 @@ AuthorizedKeysFile /etc/ssh/garenne-check.keys
         makes: &["xcode", "nix"],
         how: "向こうの Mac に Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free` と `max-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
 
-Xcode は、Mac の `swift build`・`swift test` と `scripts/ios.sh check` も送るときだけ入れる(iOS と Metal の部品も)。ディスクを多く使うので、Nix と cargo の検査だけを送るなら、入れなくてよい。入れなければ、コマンドラインツールだけを入れておく(git が要る)。`swift` と iOS の検査は、Xcode の無い Mac へは自動では送られず、この Mac で動く(`places.toml` で、この Mac でのビルドを止めていれば、始まらずに待つ)。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える(選んでいなければ、無いとみなす)。",
+Xcode は、Mac の `swift build`・`swift test` と `scripts/ios.sh check` も送るときだけ入れる(iOS と Metal の部品も)。ディスクを多く使うので、Nix と cargo の検査だけを送るなら、入れなくてよい。cargo は向こうに入れないので、`nix develop -c cargo test` のように、Nix の開発環境の中で動かすものだけが送られる。入れなければ、コマンドラインツールだけを入れておく(git が要る)。`swift` と iOS の検査は、Xcode の無い Mac へは自動では送られず、この Mac で動く(iOS の検査には、この Mac に Xcode 26 以上が要る。`places.toml` で、この Mac でのビルドを止めていれば、どちらも始まらずに待つ)。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える(選んでいなければ、無いとみなす)。",
     },
     Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {
