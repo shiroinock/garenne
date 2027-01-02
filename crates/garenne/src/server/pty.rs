@@ -63,6 +63,7 @@ pub(super) fn watch_pty(core: &Arc<Core>, sock: &str) {
                             m.generation = ev.generation;
                         }
                         core.touch();
+                        note_runs(&core, &sock, &ev.sessions).await;
                         settle_ended(&core, &sock, ev.sessions).await;
                     }
                     WATCH_RETRY
@@ -71,6 +72,9 @@ pub(super) fn watch_pty(core: &Arc<Core>, sock: &str) {
                 Ok(Err(e))
                     if ["頼みごとが読めない", "口の版が合わない"].iter().any(|p| e.to_string().starts_with(p)) =>
                 {
+                    if let Some(list) = ask_pty(&sock).await {
+                        note_runs(&core, &sock, &list).await;
+                    }
                     WATCH_RETRY_REFUSED
                 }
                 _ => WATCH_RETRY,
@@ -98,6 +102,75 @@ pub(super) fn pty_state(
             Some(i) if i.exit.is_some() || i.pid.is_none() => ("exited", i.exit),
             Some(_) => ("running", None),
         },
+    }
+}
+
+/// 持ち手 `sock` の一覧から、動いている Codex のセッションを覚え、覚えたものが終わっていたら、Codex のキューに残った声かけを消す。
+/// 動いているのをこの本体が見ていないもの(本体が止まっているあいだに終わったもの)には触らない(前から残っている文を消すかは、
+/// 人が決める)。前の一覧と比べずに覚えておくので、見張りが切れているあいだに終わったものも分かる
+pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty::proto::SessionInfo]) {
+    let sock_s = sock.to_string();
+    // 止まったと記録するところは、それぞれで片付ける([`clear_nudges`])
+    let recs = with_sessions(core, move |s, _| {
+        let codex = |r: &&crate::session::SessionRec| r.agent == crate::session::Agent::Codex;
+        Ok(s.all().filter(codex).filter(|r| !r.stopped && r.pty_sock == sock_s).cloned().collect::<Vec<_>>())
+    })
+    .await
+    .unwrap_or_default();
+    let mut over = Vec::new();
+    for r in recs {
+        match pty_state(&r, Some(list)).0 {
+            // シェルのペインは、エージェントが終わっても動いている。ラッパーの PID が無い記録(前の版)は、届け出るまで分からない
+            "running" if !r.pane || (r.wrapper_pid.is_some() && wrapper_alive(&r)) => {
+                see_run(core, &r.id, r.started_ms).await
+            }
+            // ラッパーだけが消えたものは、Codex が動き続けていることがあるので、終わったとしない
+            "exited" => over.push(r),
+            // 一覧に無いだけでは、終わったとは言えない(ソケットだけが消えた・別の持ち手に替わった、など)。聞けなかったときと同じ
+            _ => {}
+        }
+    }
+    for r in over {
+        clear_nudges(core, &r.id, r.started_ms).await;
+    }
+}
+
+/// 起動 `started_ms` のセッション `id` が動いているのを見た。初めて見た Codex のものなら、キューにある声かけを、済んでいない通知が
+/// あるかに合わせる(始め直したとき・本体が途中で止まって合っていないときのため)
+pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
+    if !core.queue.is_new(id, started_ms) {
+        return;
+    }
+    let (c, me) = (core.clone(), id.to_string());
+    let (thread, before) =
+        match tokio::task::spawn_blocking(move || c.lock().codex_threads(&me)).await.map_err(Into::into).flatten() {
+            Ok(t) => t,
+            // 見たことにしない(次の一覧で、また試す)
+            Err(e) => return eprintln!("garenne: 動いているセッションの、Codex のキューを合わせられない({id}): {e:#}"),
+        };
+    if !core.queue.runs(id, started_ms) {
+        return;
+    }
+    // 会話が替わったあと、前の会話の分を消す前に本体が止まっていることがある
+    if let Some(before) = before {
+        core.queue.tidy(id.to_string(), before);
+    }
+    if let Some(thread) = thread {
+        core.queue.push(id.to_string(), thread);
+    }
+}
+
+/// 起動 `started_ms` のセッション `id` が、終わったと確かめられた。Codex のもので、動いているのをこの本体が見ていれば、Codex のキューに残った
+/// 声かけを消す
+pub(super) async fn clear_nudges(core: &Arc<Core>, id: &str, started_ms: u64) {
+    if !core.queue.saw(id, started_ms) {
+        return core.queue.ended_before(id, started_ms);
+    }
+    let (c, me) = (core.clone(), id.to_string());
+    match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {
+        Ok(Some(thread)) => core.queue.ended(id.to_string(), started_ms, thread),
+        Ok(None) => {}
+        Err(e) => eprintln!("garenne: 終わったセッションの、Codex のキューに残った声かけを消せない({id}): {e:#}"),
     }
 }
 

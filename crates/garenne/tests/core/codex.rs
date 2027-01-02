@@ -1,7 +1,8 @@
 //! Codex のセッション
 
 use crate::harness::*;
-use std::process::{Output, Stdio};
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -420,4 +421,186 @@ fn the_core_never_writes_the_codex_trust() {
     assert_eq!(std::fs::read_to_string(t.home.join("config.toml")).unwrap(), config);
     let files: Vec<_> = std::fs::read_dir(&t.home).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["config.toml"]);
+}
+
+/// キューの一覧と削除に答える codex の振り。どの会話のキューにも、いつも `nudge` のファイルの文が1つあると答える(無ければ空)。
+/// 消した会話の ID を `deleted` に、`codex queue` が呼ばれた回数だけ `queued` に1行を残す
+struct Listing(PathBuf);
+
+impl Listing {
+    fn new(name: &str) -> Listing {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("gcd-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = r#"#!/bin/sh
+cd '@D@'
+[ "$1" != queue ] || echo queue >> queued
+[ "$1" = app-server ] || exit 0
+while read -r l; do
+  id=$(printf '%s' "$l" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')
+  data=
+  [ ! -e nudge ] || data='{"id":"q","input":[{"type":"text","text":"'"$(cat nudge)"'"}]}'
+  case "$l" in
+  *thread/queue/list*) printf '%s\n' '{"id":'"$id"',"result":{"data":['"$data"'],"nextCursor":null}}';;
+  *thread/queue/delete*) printf '%s\n' "$l" | sed 's/.*"threadId":"\([^"]*\)".*/\1/' >> deleted; echo '{"id":'"$id"',"result":{"deleted":true}}';;
+  esac
+done
+"#;
+        std::fs::write(dir.join("codex"), script.replace("@D@", dir.to_str().unwrap())).unwrap();
+        std::fs::set_permissions(dir.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        Listing(dir)
+    }
+
+    fn bin(&self) -> PathBuf {
+        self.0.join("codex")
+    }
+
+    /// セッション `id` あての、この本体の声かけが、キューにあることにする
+    fn holds(&self, l: &Launcher, id: &str) {
+        let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_garenne")).unwrap();
+        let text = format!(
+            "本体から通知が届いた。`GARENNE_SESSION_ID={id} GARENNE_CORE_SOCK='{}' GARENNE_DATA_DIR='{}' '{}' inbox` で読む。",
+            l.core.sock().display(),
+            l.core.data().display(),
+            exe.display()
+        );
+        std::fs::write(self.0.join("nudge"), text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> Vec<String> {
+        let text = std::fs::read_to_string(self.0.join(name)).unwrap_or_default();
+        text.lines().map(String::from).collect()
+    }
+
+    #[track_caller]
+    fn until(&self, name: &str, want: &[&str]) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while self.read(name) != want {
+            assert!(Instant::now() < end, "{name}: {:?}、期待: {want:?}", self.read(name));
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// 声かけを積んだあと、`inbox --ack` で全部を済ませる・別の会話を届け出ると、前の会話のキューから声かけを消す
+#[test]
+fn a_nudge_is_deleted_when_notices_are_acked_or_the_conversation_changes() {
+    let d = Listing::new("ack");
+    let l = Launcher::with_env(&[("GARENNE_CODEX_BIN", d.bin().to_str().unwrap())]);
+    d.holds(&l, "impl-x");
+    ok(&codex_hook(&l.core.dir, &d.bin(), r#"{"session_id":"t-1","source":"startup"}"#));
+    // 読むものが無いのに残っていたもの(読んだあと、消す前に本体が止まった、など)は、届け出たときに消す
+    d.until("deleted", &["t-1"]);
+    for n in ["one", "two"] {
+        ok(&l.core.cli(Some("lead"), &["notify", "--to", "impl-x", n]));
+    }
+    // 途中までなら、まだ読むものがあるので消さない
+    ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "1"]));
+    std::thread::sleep(Duration::from_millis(300));
+    d.until("deleted", &["t-1"]);
+    ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "2"]));
+    d.until("deleted", &["t-1", "t-1"]);
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", "impl-x", "three"]));
+    ok(&codex_hook(&l.core.dir, &d.bin(), r#"{"session_id":"t-2","source":"clear"}"#));
+    d.until("deleted", &["t-1", "t-1", "t-1"]);
+}
+
+/// セッション `id` の Codex として、会話 `thread` を届け出る
+fn register(l: &Launcher, id: &str, thread: &str) {
+    let mut c = garenne();
+    c.args(["codex", "session-start"]).env("GARENNE_CORE_SOCK", l.core.sock()).env("GARENNE_DATA_DIR", l.core.data());
+    c.env("GARENNE_SESSION_ID", id).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    feed(&mut child, &serde_json::json!({ "session_id": thread, "source": "startup" }).to_string());
+    ok(&child.wait_with_output().unwrap());
+}
+
+/// 持ち手につながらず、止められなかったセッションは、Codex が動いているあいだ、声かけを消さない
+#[test]
+fn a_codex_that_could_not_be_stopped_keeps_its_nudge() {
+    let d = Listing::new("unreachable");
+    let l = Launcher::with_env(&[("GARENNE_CODEX_BIN", d.bin().to_str().unwrap())]);
+    let id = ok(&l.cli(&["start", "codex", "--role", "lead", "最初の頼み"])).trim().to_string();
+    l.out_of("codex", &id);
+    register(&l, &id, "t-1");
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "one"]));
+    d.until("queued", &["queue"]);
+    d.holds(&l, &id);
+    // ソケットだけが消えて、持ち手と Codex は動いている
+    let (sock, away) = (l.core.dir.join("pty.sock"), l.core.dir.join("pty.away"));
+    std::fs::rename(&sock, &away).unwrap();
+    let stopped = l.cli(&["stop", &id]);
+    std::thread::sleep(Duration::from_secs(1));
+    let deleted = d.read("deleted");
+    // 片付けられるように戻す
+    std::fs::rename(&away, &sock).unwrap();
+    ok(&stopped);
+    assert!(deleted.is_empty(), "動いている Codex の声かけを消した: {deleted:?}");
+    // 持ち手に頼めて止まれば、消す
+    ok(&l.cli(&["stop", &id]));
+    d.until("deleted", &["t-1"]);
+}
+
+/// ペインのラッパーだけが強制終了して、Codex が動き続けているとき、声かけを消さず、そのあと届いた通知でも積む
+#[test]
+fn a_codex_that_outlives_its_wrapper_keeps_its_nudge() {
+    let d = Listing::new("orphan");
+    let l = Launcher::with_env(&[("GARENNE_CODEX_BIN", d.bin().to_str().unwrap())]);
+    let sock = l.core.dir.join("pane.sock");
+    // 途中で失敗しても、持ち手を残さない
+    struct Host(std::process::Child);
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let _host = Host(
+        garenne()
+            .arg("pty-serve")
+            .env("GARENNE_PTY_SOCK", &sock)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_sock(&sock);
+    let pty = spawn_in_pane_at(&l, &sock, "/nonexistent", true, &["wrap", "codex", "最初の頼み"]);
+    let view = || l.sessions().into_iter().find(|s| s["pty"] == *pty);
+    let end = Instant::now() + Duration::from_secs(30);
+    while view().is_none_or(|v| v["state"] != "running") {
+        assert!(Instant::now() < end, "ペインで始まらない: {:?}", view());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let v = view().unwrap();
+    let (id, wrapper) = (v["id"].as_str().unwrap().to_string(), v["wrapper_pid"].as_u64().unwrap());
+    l.out_of("codex", &id);
+    register(&l, &id, "t-1");
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "one"]));
+    d.until("queued", &["queue"]);
+    d.holds(&l, &id);
+    assert!(Command::new("kill").args(["-KILL", &wrapper.to_string()]).status().unwrap().success());
+    wait_dead_within(wrapper as i64, Duration::from_secs(10));
+    // ペインは、シェルが残っているので動いている(サーバーの一覧では、ラッパーのいない記録は終わったものになる)
+    let list = garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op: garenne_pty::proto::Op::List };
+    let held = raw(&sock, &list)["sessions"].as_array().unwrap().iter().find(|s| s["id"] == *pty).cloned().unwrap();
+    assert!(held["exit"].is_null() && !held["pid"].is_null(), "テストの用意:ペインごと終わった: {held}");
+    // 一覧を作るたびに、ラッパーのいない記録を片付ける
+    for _ in 0..10 {
+        l.sessions();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(d.read("deleted").is_empty(), "動いている Codex の声かけを消した: {:?}", d.read("deleted"));
+    // 読んだあとに届いた通知でも、また積む
+    ok(&l.core.cli(Some(&id), &["inbox"]));
+    d.until("deleted", &["t-1"]);
+    std::fs::remove_file(d.0.join("nudge")).unwrap();
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", &id, "two"]));
+    d.until("queued", &["queue", "queue"]);
 }

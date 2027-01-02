@@ -176,7 +176,7 @@ pub fn inbox_json(c: &Core, me: &str) -> Vec<serde_json::Value> {
     serde_json::from_str(&ok(&c.cli(Some(me), &["inbox", "--json"]))).unwrap()
 }
 
-/// Codex の振り:呼ばれた引数を1行ずつファイルに書く。fail-once のファイルがあれば、それを消して1回だけ失敗する
+/// Codex の振り:呼ばれた引数を1行ずつファイルに書く(キューの一覧を聞く app-server は、書かずに失敗する)。fail-once のファイルがあれば、それを消して1回だけ失敗する
 pub fn fake_codex(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("fake-codex");
@@ -185,7 +185,7 @@ pub fn fake_codex(dir: &Path) -> PathBuf {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\nif [ -e '{f}' ]; then rm '{f}'; exit 1; fi\nprintf '%s\\n' \"$*\" >> '{l}'\n",
+            "#!/bin/sh\nif [ \"$1\" = app-server ]; then exit 1; fi\nif [ -e '{f}' ]; then rm '{f}'; exit 1; fi\nprintf '%s\\n' \"$*\" >> '{l}'\n",
             f = fail.display(),
             l = log.display()
         ),
@@ -235,19 +235,25 @@ const WRAP_ERR: &str = "wrap.err";
 /// PTY ホスト `sock` に、`garenne <cmd>` を動かすセッションを作る(シェルのペインの代わり)。標準エラーはファイルに残し、テストが失敗した
 /// ときに出す(登録できないとラッパーはつながずに始めるので、一覧からは、わけが分からない)
 pub fn spawn_in_pane(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
+    spawn_in_pane_at(l, sock, &std::env::var("HOME").unwrap_or_default(), false, cmd)
+}
+
+/// 同じく、HOME を `home` にして動かす(Codex のラッパーは、`CODEX_HOME` がサーバーと違うと garenne につながない)。`shell` なら、人の
+/// シェルのペインと同じく、`garenne` が終わってもペインは残る
+pub fn spawn_in_pane_at(l: &Launcher, sock: &Path, home: &str, shell: bool, cmd: &[&str]) -> String {
     let dir = &l.core.dir;
     let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
-    let home = std::env::var("HOME").unwrap_or_default();
     let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
     let env = [
         ("PATH", path.as_str()),
-        ("HOME", home.as_str()),
+        ("HOME", home),
         ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
         ("GARENNE_DATA_DIR", data.to_str().unwrap()),
         ("GARENNE_FAKE_IDLE", "1"),
         ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
     ];
-    let script = format!("exec \"$0\" \"$@\" 2>> '{}'", dir.join(WRAP_ERR).display());
+    let (run, rest) = if shell { ("", "; exec sleep 600") } else { ("exec ", "") };
+    let script = format!("{run}\"$0\" \"$@\" 2>> '{}'{rest}", dir.join(WRAP_ERR).display());
     let op = garenne_pty::proto::Op::Spawn {
         cmd: [&["/bin/sh", "-c", &script, env!("CARGO_BIN_EXE_garenne")], cmd]
             .concat()

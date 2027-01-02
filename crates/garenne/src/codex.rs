@@ -8,6 +8,10 @@
 //! `hook_hash`(codex-rs/hooks/src/engine/discovery.rs)と `version_for_toml`(codex-rs/config/src/fingerprint.rs)
 //! に合わせる:整えた hook の設定を JSON にし、キーを並べ、空白なしで SHA-256。garenne の hook だけが信頼され、
 //! ほかの hook の信頼(`--dangerously-bypass-hook-trust` のような全部を信頼する道)には触らない。
+//!
+//! - `app_server` — `codex app-server` とのやり取り(キューの一覧と削除・使用量)
+
+pub mod app_server;
 
 use anyhow::Result;
 use serde_json::json;
@@ -80,14 +84,31 @@ pub fn untrusted<'a>(home: &Path, dirs: &[&'a Path]) -> Option<&'a Path> {
 /// 読めるように)。garenne も絶対パスで書く(Codex のシェルはログインシェルで PATH を作り直すので、
 /// 本体が子の PATH の頭に置いた garenne が消える)。ほかのセッションが書いた文は入れない
 pub fn nudge(session: &str, sock: &str, data: &str, exe: &str) -> String {
-    let q = |v: &str| format!("'{}'", v.replace('\'', r"'\''"));
     format!(
         "本体から通知が届いた。`{}={session} GARENNE_CORE_SOCK={} GARENNE_DATA_DIR={} {} inbox` で読む。",
         crate::SESSION_ENV,
-        q(sock),
-        q(data),
-        q(exe)
+        quote(sock),
+        quote(data),
+        quote(exe)
     )
+}
+
+/// シェルの1つの語になるように、引用符で囲む
+fn quote(v: &str) -> String {
+    format!("'{}'", v.replace('\'', r"'\''"))
+}
+
+/// `text` の全体が、この本体(`sock`・`data`)がセッション `session` に積んだ声かけの文面([`nudge`])か。前のバージョンが積んだものも
+/// 当たるように、garenne の場所だけは、どの絶対パスでもよい。人が引用して書き足した文には当たらない
+pub fn is_nudge(text: &str, session: &str, sock: &str, data: &str) -> bool {
+    let ours = nudge(session, sock, data, "\0");
+    let (head, tail) = ours.split_once('\0').expect("garenne の場所が1つある");
+    // 「知らせ」は、2026-12-31 より前の文面
+    [head.to_string(), head.replacen("通知", "知らせ", 1)].iter().any(|head| {
+        let exe = text.strip_prefix(head.as_str()).and_then(|t| t.strip_suffix(tail));
+        // 引用符やバッククォートや改行があれば、場所のほかに何かが書いてある
+        exe.is_some_and(|e| e.starts_with('/') && !e.contains(|c: char| c == '\'' || c == '`' || c.is_control()))
+    })
 }
 
 /// hook として走らせるコマンド(Codex はシェルを介して起動する)
@@ -348,6 +369,28 @@ mod tests {
         assert_eq!(ask("[["), None);
         std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(untrusted(&d, &[cwd, top, root]), None);
+    }
+
+    #[test]
+    fn only_a_nudge_to_the_same_session_is_a_nudge() {
+        let now = nudge("lead-a", "/it's/core.sock", "/d", "/g/garenne");
+        let is = |text: &str| is_nudge(text, "lead-a", "/it's/core.sock", "/d");
+        assert!(is(&now) && is(&now.replace("通知", "知らせ")));
+        assert!(is(&nudge("lead-a", "/it's/core.sock", "/d", "/nix/store/old/garenne")));
+        for id in ["lead", "lead-a2", "ead-a"] {
+            assert!(!is_nudge(&now, id, "/it's/core.sock", "/d"), "{id}");
+        }
+        // 別の garenne のもの
+        assert!(!is_nudge(&now, "lead-a", "/other.sock", "/d") && !is_nudge(&now, "lead-a", "/it's/core.sock", "/d2"));
+        // 人が、文の前後や、2つの引用のあいだに書き足したもの
+        for text in [
+            format!("{now}\n終わったら報告して"),
+            format!("次のとおりに: {now}"),
+            format!("{now}調べて{now}"),
+            format!("{now}\n調べて\n{now}"),
+        ] {
+            assert!(!is(&text), "{text}");
+        }
     }
 
     #[test]

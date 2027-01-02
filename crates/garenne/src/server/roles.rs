@@ -176,7 +176,6 @@ pub(super) async fn ask_wrapper(
 /// 窓口から外れた Codex のセッションに、済んでいない知らせがあれば声かけを積む(窓口のあいだは積まず、外れたあとは
 /// 済んでいない知らせが無い状態から届いたときにしか積まないので、ここで積まないと、知らせが残ったまま止まる)
 pub(super) async fn requeue_left_desk(core: &Arc<Core>, ids: Vec<String>) {
-    let Some(bin) = core.codex.clone() else { return };
     for id in ids {
         let c = core.clone();
         let got = tokio::task::spawn_blocking(move || {
@@ -187,7 +186,7 @@ pub(super) async fn requeue_left_desk(core: &Arc<Core>, ids: Vec<String>) {
         })
         .await;
         match got {
-            Ok(Ok(Some((id, thread)))) => core.queue.push(bin.clone(), id, thread),
+            Ok(Ok(Some((id, thread)))) => core.queue.push(id, thread),
             Ok(Ok(None)) => {}
             Ok(Err(e)) => eprintln!("garenne: メインエージェントから外れたセッションの通知を確かめられない: {e:#}"),
             Err(e) => eprintln!("garenne: メインエージェントから外れたセッションの通知を確かめられない: {e}"),

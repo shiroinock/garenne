@@ -6,6 +6,7 @@ mod auth;
 mod board;
 mod cloud;
 mod codex;
+mod codex_queue_accept;
 mod disk;
 mod doctor;
 mod environment;

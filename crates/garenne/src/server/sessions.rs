@@ -296,19 +296,23 @@ pub(super) async fn stop(core: &Arc<Core>, id: String) -> Result<Response> {
         );
     }
     // 止まっているセッションは、もう一度送ると持ち手の一覧から外れる
-    match pty_request(core, Path::new(&rec.pty_sock), PtyOp::Kill { id: rec.pty.clone() }).await {
-        Ok(_) => {}
+    let over = match pty_request(core, Path::new(&rec.pty_sock), PtyOp::Kill { id: rec.pty.clone() }).await {
+        Ok(_) => true,
         // 持ち手が知らないセッションや、持ち手ごと終わったものは、止まったものとして書く
-        Err(e) if e.to_string().starts_with("セッションが無い") => {}
+        Err(e) if e.to_string().starts_with("セッションが無い") => false,
         // 終わっているが、つないでいる呼び手がいるので外せない。止まったことは書く
-        Err(e) if e.to_string().starts_with("つないでいる呼び手がいる") => {}
+        Err(e) if e.to_string().starts_with("つないでいる呼び手がいる") => true,
         // 持ち手がいない(ソケットが無いか、残っていてもつなげない)
-        Err(e) if !Path::new(&rec.pty_sock).exists() || garenne_pty::client::unreachable(&e) => {}
+        Err(e) if !Path::new(&rec.pty_sock).exists() || garenne_pty::client::unreachable(&e) => false,
         Err(e) => return Err(e.context("持ち手が止められなかった")),
-    }
+    };
     if !rec.stopped {
         let id = id.clone();
         with_sessions(core, move |s, _| s.stopped(&id)).await?;
+    }
+    // 持ち手に頼めなかったなら、Codex は動き続けていることがある
+    if over {
+        clear_nudges(core, &id, rec.started_ms).await;
     }
     // 裏で立てて残したものは、答えを返したあとに止める(枠を空ける片付けは、別に待つ)
     let c = core.clone();

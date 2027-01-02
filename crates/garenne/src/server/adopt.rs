@@ -152,6 +152,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     })
     .await
     .unwrap_or_default();
+    // Codex のキューの声かけは消さない(ラッパーだけが消えて、Codex は動き続けていることがある)
     for old in stale {
         let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
     }
@@ -218,22 +219,37 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
     let clear = PtyOp::SetToken { id: rec.pty, token: None, expect: token.clone() };
     let _ = pty_request(core, Path::new(&rec.pty_sock), clear).await;
     // PTY ホストを待つあいだに、ほかの所([`reclaim`] など)が先に、終わり方の分からない「止まった」を記録していることがある
-    with_sessions(core, move |s, _| {
-        match s.get(&id) {
-            // 待つあいだに、始め直されていれば、書かない
-            Some(r) if r.status_token == token && (!r.stopped || quit && !r.quit) => s.ended(&id, quit),
-            _ => Ok(()),
+    let me = id.clone();
+    let over = with_sessions(core, move |s, _| {
+        // 待つあいだに、始め直されていれば、書かない
+        let Some(r) = s.get(&id).filter(|r| r.status_token == token) else { return Ok(None) };
+        let at = r.started_ms;
+        if !r.stopped || quit && !r.quit {
+            s.ended(&id, quit)?;
         }
+        Ok(Some(at))
     })
     .await?;
+    if let Some(at) = over {
+        clear_nudges(core, &me, at).await;
+    }
     Ok(Response { ok: true, ..Default::default() })
 }
 
-/// 始め直したエージェントが、前の割り込みの待ちを受け継がないようにする(読んでいない通知を、また知らせられるように)
+/// 始め直したエージェントが、前の割り込みの待ちを受け継がないようにする(読んでいない通知を、また知らせられるように)。
+/// Codex は、最初のターンが始まるまで会話を届け出ないので、読んでいない通知の声かけも、ここで積む(終わったときに消してある)
 pub(super) async fn unhold(core: &Arc<Core>, id: &str) {
-    let (c, id) = (core.clone(), id.to_string());
-    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
+    let (c, me) = (core.clone(), id.to_string());
+    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&me, false)).await {
         let _ = core.changed.send(st);
+    }
+    let me = id.to_string();
+    if let Ok(Some(rec)) = with_sessions(core, move |s, _| Ok(s.get(&me).cloned())).await {
+        see_run(core, id, rec.started_ms).await;
+        // 覚える前に終わっていると、見張りの知らせはもう済んでいるので、覚えたあとで1度聞き直す
+        if let Some(list) = ask_pty(&rec.pty_sock).await {
+            note_runs(core, &rec.pty_sock, &list).await;
+        }
     }
 }
 
@@ -322,6 +338,7 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         .await;
         let id = r.id.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
+        // Codex のキューの声かけは消さない(ラッパーだけが消えて、Codex は動き続けていることがある)
     }
 }
 

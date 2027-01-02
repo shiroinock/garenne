@@ -203,7 +203,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // 窓口には、Codex のキューに声かけを積まない(人が次に送ったときに、要約を添える)
     let desk = match (&req.op, &req.from) {
         (Op::Notify { to, .. }, _) => role_of(to) == Some(crate::session::Role::Desk),
-        (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
+        (Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
     // 会話の移った、前のタスクリードにも積まない(通知を移したときに、いまのタスクリードに積む)
@@ -220,9 +220,14 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     let mut summary = None;
     // Codex のスレッドを、いまの会話として記録する(resume で同じ ID を引き直すため)
     let mut conversation: Option<(String, String)> = None;
+    let mut began = None;
     let mut store = core.lock();
     // Codex のセッション宛てなら、知らせが届いたあとに積む先
     let mut queue: Option<(String, String)> = None;
+    // 会話が替わって、要らなくなった声かけを消す先
+    let mut tidy: Option<(String, String)> = None;
+    // 受信箱を読んだセッションと、その会話
+    let mut read: Option<(String, String)> = None;
     let (status, notices) = match req.op {
         Op::Notify { to, kind, body, answer, ticket, about, once } => {
             if body.len() > proto::MAX_BODY {
@@ -241,8 +246,10 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
-            if !desk && !moved && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
-                queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
+            let first = st.arrived - st.read == 1;
+            if !desk && !moved {
+                queue =
+                    store.codex_thread(&to)?.filter(|t| first || core.queue.failed(&to, t)).map(|t| (to.clone(), t));
             }
             (st, None)
         }
@@ -257,6 +264,8 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         Op::Inbox => {
             let me = need_from(&req.from, "inbox を読むの")?;
             let (n, s) = store.take_unread(&me)?;
+            // 読むものが無かったときも消す(残っていた声かけで読みに来たなら、まだほかにも残っていることがある)
+            read = store.codex_thread(&me)?.map(|t| (me, t));
             (s, Some(n))
         }
         Op::RegisterCodex { thread } => {
@@ -268,9 +277,14 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
                 bail!("Codex のスレッドの ID に使えない: {thread:?}");
             }
             let me = need_from(&req.from, "Codex の届け出")?;
-            let (st, q) = store.register_codex(&me, &thread)?;
+            let before = store.codex_thread(&me)?.filter(|t| *t != thread);
+            let st = store.register_codex(&me, &thread)?;
+            tidy = before.map(|t| (me.clone(), t));
+            began = Some(me.clone());
             conversation = Some((me.clone(), thread.clone()));
-            queue = if desk { None } else { q.map(|t| (me, t)) };
+            // 読むものがあるか・窓口かは、下で動いていると覚えたあとに、作業スレッドが見る(ここで見たあとに届いた知らせを
+            // 落とさないように)。読むものが無ければ、残っていた声かけを消す
+            queue = Some((me, thread));
             (st, None)
         }
         Op::TakeSummary => {
@@ -292,7 +306,14 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             *m = (*m).max(upto.min(st.arrived));
             (st, None)
         }
-        Op::Ack { upto } => store.ack(&need_from(&req.from, "通知を済ませるの")?, upto).map(|s| (s, None))?,
+        Op::Ack { upto } => {
+            let me = need_from(&req.from, "通知を済ませるの")?;
+            let st = store.ack(&me, upto)?;
+            if st.arrived == st.read {
+                read = store.codex_thread(&me)?.map(|t| (me, t));
+            }
+            (st, None)
+        }
         Op::Shown { seqs } => {
             store.shown(&need_from(&req.from, "通知を渡したと伝えるの")?, &seqs).map(|s| (s, None))?
         }
@@ -362,11 +383,21 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // 状態が変わったことを、follow している呼び手に流す(受け手がいなくても構わない)
     let _ = core.changed.send(status.clone());
     core.touch();
+    if let Some(me) = began {
+        let at = core.sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&me).map_or(0, |r| r.started_ms);
+        core.queue.began(&me, at);
+    }
+    if let Some((session, thread)) = tidy {
+        core.queue.tidy(session, thread);
+    }
+    if let Some((session, thread)) = read {
+        core.queue.read(session, thread);
+    }
     // Codex には、決まった文面の声かけを Codex 自身のキューに積む(PTY には打ち込まない。いつ取り出すかは
     // Codex が自分の本当の状態で決める)。積むのに失敗しても、知らせは記録にあり、画面に出るので、頼みは成功とする
     if let Some((session, thread)) = queue {
         match &core.codex {
-            Some(bin) => core.queue.push(bin.clone(), session, thread),
+            Some(_) => core.queue.push(session, thread),
             None => eprintln!("garenne: 本体の PATH に codex が無いので、リマインドを積めない({session})"),
         }
     }
