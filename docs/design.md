@@ -139,7 +139,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 57 | セッション | ターンとサブエージェントの状態を記録する | hook turn/subagents | [`server/sessions.rs` の `sessions_op`](../crates/garenne/src/server/sessions.rs#L205)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195) |
 | 58 | セッション | PTY に状態を送信する | hook status | [`status.rs` の `send`](../crates/garenne/src/status.rs#L53) |
 | 59 | セッション | Codex の待機列にメッセージを追加する | サーバー CodexQueue | [`server/codex_queue.rs` の `run_codex_queue`](../crates/garenne/src/server/codex_queue.rs#L333) |
-| 60 | セッション | PTY 一覧と終了状態を同期する | サーバー watch_pty | [`server/pty.rs` の `settle_ended`](../crates/garenne/src/server/pty.rs#L190) |
+| 60 | セッション | PTY 一覧と終了状態を同期する | サーバー watch_pty | [`server/pty.rs` の `settle_ended`](../crates/garenne/src/server/pty.rs#L192) |
 | 61 | セッション | 残存プロセスを停止する | 定期 leftover | [`server/leftover.rs` の `sweep`](../crates/garenne/src/server/leftover.rs#L47) |
 | 62 | セッション | 人の画面を奪うアプリを停止する | 定期 windows | [`server/windows.rs` の `watch_windows`](../crates/garenne/src/server/windows.rs#L60) |
 | 63 | チケット | チケットと候補リードを照会する | メイン ticket list/show/leads、画面 Board | [`server/tickets.rs` の `leads`](../crates/garenne/src/server/tickets.rs#L874)、[`server/board.rs` の `board`](../crates/garenne/src/server/board.rs#L209) |

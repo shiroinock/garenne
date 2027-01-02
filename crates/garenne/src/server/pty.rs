@@ -124,6 +124,8 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
             "running" if !r.pane || (r.wrapper_pid.is_some() && wrapper_alive(&r)) => {
                 see_run(core, &r.id, r.started_ms).await
             }
+            // ラッパーが、終わりを知らせずに消えた
+            "running" if core.queue.saw(&r.id, r.started_ms) && !wrapper_alive(&r) => over.push(r),
             "exited" => over.push(r),
             "gone" if core.queue.saw(&r.id, r.started_ms) || core.queue.is_new(&r.id, r.started_ms) => gone.push(r),
             _ => {}
