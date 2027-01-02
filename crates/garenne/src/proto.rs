@@ -584,6 +584,9 @@ pub enum Op {
     /// タスクの中断を解き、タスクリードを会話の続きから始める。頼めるのは `PauseTask` と同じ
     ResumeTask {
         id: String,
+        /// 中断を解くだけで、タスクリードを始めない
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         human: Option<String>,
         env: std::collections::BTreeMap<String, String>,

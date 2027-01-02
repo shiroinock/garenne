@@ -56,7 +56,8 @@ pub(super) async fn pause(
         note(s, halt_member(core, s).await);
     }
     if !left.is_empty() {
-        bail!("中断したことは記録したが、止められていないものがある。もう一度頼む\n- {}", left.join("\n- "));
+        let hints = hints.iter().map(|h| format!("\n{h}")).collect::<String>();
+        bail!("中断したことは記録したが、止められていないものがある。もう一度頼む\n- {}{hints}", left.join("\n- "));
     }
     let hint = hints.into_iter().fold(None, |all, h| super::tickets::both(all, Some(h)));
     Ok(Response { ok: true, tasks: Some(vec![t]), hint, ..Default::default() })
@@ -85,7 +86,12 @@ async fn halt(core: &Arc<Core>, rec: &SessionRec) -> Result<Option<String>> {
         return Ok(Some(format!("{} は、シェルのペインで動いている。止めていないので、ペインで終わらせる", rec.id)));
     }
     tokio::time::timeout(HALT, super::sessions::stop(core, rec.id.clone())).await.context("PTY ホストが答えない")??;
-    Ok(None)
+    Ok(rec.cut_off().map(|e| {
+        format!(
+            "{} は作業環境 {e} で動いている。この Mac の画面は閉じたが、作業は続いていることがあるので、そちらで止める",
+            rec.id
+        )
+    }))
 }
 
 /// タスクリードでないエージェントを、動いていれば止める
@@ -104,7 +110,7 @@ async fn halt_member(core: &Arc<Core>, id: &str) -> Result<Option<String>> {
 /// 動いているタスクリードを止める。同じタスクリードが持つ、ほかのタスクも止まるので、その名前を返す
 async fn halt_lead(core: &Arc<Core>, t: &TaskRec, rec: SessionRec) -> Result<Option<String>> {
     let kept = halt(core, &rec).await?;
-    if kept.is_some() {
+    if rec.pane {
         return Ok(kept);
     }
     let lead = rec.id;
@@ -114,14 +120,17 @@ async fn halt_lead(core: &Arc<Core>, t: &TaskRec, rec: SessionRec) -> Result<Opt
         Ok(t.held(&lead).into_iter().filter(other).map(|t| format!("「{}」", t.title)).collect::<Vec<_>>())
     })
     .await?;
-    Ok((!others.is_empty()).then(|| format!("同じタスクリードが持つ、ほかのタスクも止まった:{}", others.join("・"))))
+    let others =
+        (!others.is_empty()).then(|| format!("同じタスクリードが持つ、ほかのタスクも止まった:{}", others.join("・")));
+    Ok(super::tickets::both(kept, others))
 }
 
-/// 中断を解いて、タスクリードを会話の続きから始める。もう動いていれば、解くだけ
+/// 中断を解いて、タスクリードを会話の続きから始める。もう動いているか、`only` なら、解くだけ
 pub(super) async fn resume(
     core: &Arc<Core>,
     id: String,
     human: Option<String>,
+    only: bool,
     at: Place,
     from: Option<String>,
     exe: PathBuf,
@@ -136,17 +145,20 @@ pub(super) async fn resume(
     // 止めている途中に解いて、中断の記録が無いまま止まることのないように
     let one = Hold::new(core, &lead).context(BUSY)?;
     let rec = get(core, &lead).await?;
-    if agent_running(core, &rec).await? {
+    let going = agent_running(core, &rec).await;
+    if only || going? {
         lift(core, &lead, from, human).await?;
         return Ok(Response {
             ok: true,
             session: Some(lead),
-            hint: Some("タスクリードは、もう動いている。中断だけを解いた".into()),
+            hint: (!only).then(|| "タスクリードは、もう動いている。中断だけを解いた".into()),
             ..Default::default()
         });
     }
     drop(one);
-    resume_session(core, lead, at, from, exe, None, human).await
+    resume_session(core, lead, at, from, exe, None, human)
+        .await
+        .with_context(|| format!("始められなければ、`garenne task resume {id} --no-start` で、中断だけを解ける"))
 }
 
 /// `session` が入っている、中断しているタスク

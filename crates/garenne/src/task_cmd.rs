@@ -236,9 +236,11 @@ pub(crate) async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()>
             }
             Ok(())
         }
-        TaskCmd::Resume { id, human } => {
+        TaskCmd::Resume { id, no_start, human } => {
             let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
-            let (res, _) = client::request(sock, Op::ResumeTask { id: id.clone(), human, env, cols, rows }).await?;
+            let (res, _) =
+                client::request(sock, Op::ResumeTask { id: id.clone(), only: no_start, human, env, cols, rows })
+                    .await?;
             let lead = res.session.context("本体の答えが足りない")?;
             match res.resumed {
                 true => eprintln!(

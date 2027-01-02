@@ -73,9 +73,7 @@ pub(super) async fn relaunch_session(
 ) -> Result<Response> {
     access::relaunch(from.as_deref())?;
     let _one = Hold::new(core, &id)?;
-    if let Some(t) = pause::of_member(core, &id).await? {
-        bail!("タスク {t} を中断しているので、起動し直していない。続けるなら `garenne task resume {t}`");
-    }
+    unpaused(core, &id).await?;
     let rec = get(core, &id).await?;
     // 止める前に、始められることを全部確かめ、起動するコマンドまで作っておく
     let conv = resumable(&rec, &at)?;
@@ -101,6 +99,7 @@ pub(super) async fn relaunch_session(
     let ready = prepare(core, &rec, &conv, at, handed, &exe).await?;
     // 止めてから記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
+    unpaused(core, &id).await?;
     let now = unchanged(core, &rec).await?;
     if let Err(e) = stop(core, id.clone()).await {
         // 止まったのに、記録に書けなかっただけのこともある
@@ -139,8 +138,8 @@ pub(super) async fn resume_session(
         }
         access::ticket_by_human(&who, said.as_deref(), "中断しているタスクを続ける")
             .with_context(|| format!("タスク {t} を中断している。始めるなら `garenne task resume {t}`"))?;
-    } else if let Some(t) = pause::of_member(core, &id).await? {
-        bail!("タスク {t} を中断しているので、始めていない。先に `garenne task resume {t}` でタスクリードを始める");
+    } else {
+        unpaused(core, &id).await?;
     }
     let rec = get(core, &id).await?;
     let ended = seen.unwrap_or(rec.stopped);
@@ -170,7 +169,10 @@ pub(super) async fn resume_session(
     // 始めて記録するまでのあいだに、作業フォルダが片付けられないように
     let slots = core.slots.lock().await;
     leftover::after_stop(core, vec![id.clone()]).await;
-    // 用意しているあいだに、変わっていないか
+    // 用意しているあいだに、変わっていないか。タスクリードは、`_one` があるので中断されない
+    if pause::of_lead(core, &id).await?.is_empty() {
+        unpaused(core, &id).await?;
+    }
     in_progress(core, &id).await?;
     over(&get(core, &id).await?).await?;
     alone(core, &was, &conv).await?;
@@ -289,6 +291,14 @@ async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
         }
     }
     Ok(left_out(rec, exit))
+}
+
+/// 入っているタスクを中断していれば、エラーにする。`slots` を取ってから見れば、始めて記録するまで、中断されない
+async fn unpaused(core: &Arc<Core>, id: &str) -> Result<()> {
+    if let Some(t) = pause::of_member(core, id).await? {
+        bail!("タスク {t} を中断しているので、始めていない。続けるなら、先に `garenne task resume {t}`");
+    }
+    Ok(())
 }
 
 /// 入っていたタスクが、もう終わっていれば断る(その worktree では、ほかのタスクが作業していることがある)

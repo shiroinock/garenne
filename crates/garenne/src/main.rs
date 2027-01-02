@@ -808,6 +808,9 @@ enum TaskCmd {
     Resume {
         /// タスクの ID
         id: String,
+        /// 中断を解くだけで、タスクリードを始めない(会話が残っていなくて、始められないときなど)
+        #[arg(long)]
+        no_start: bool,
         /// 人に言われたこと
         #[arg(long)]
         human: Option<String>,

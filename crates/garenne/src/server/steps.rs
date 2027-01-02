@@ -61,7 +61,8 @@ pub(super) struct StepCtx<'a> {
 }
 
 /// 今も `n` 番を動かしているか(やめられた・タスクが終わった・中断したら偽)。中断のときは「動かしている」という記録を残すので、解くと、
-/// サーバーが落ちたときと同じく流し直す。マージを頼んだあとは取り消せないので、中断しても、結果を見届ける
+/// サーバーが落ちたときと同じく流し直す。マージを頼んだあとは取り消せないので、中断しても、結果を見届ける(そのあいだにサーバーが
+/// 落ちたら、解いたあとに見る)
 pub(super) fn running(t: Option<&TaskRec>, n: u32) -> bool {
     let on = |t: &TaskRec, f: &Flow| f.status == FlowStatus::Running { run: n } && (t.paused.is_none() || f.merging());
     t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| on(t, f)))
@@ -101,10 +102,18 @@ impl<'a> StepCtx<'a> {
         PathBuf::from(&self.t.worktree)
     }
 
-    /// 様子を見たときから変わっていなければ書く(あいだにやめられていたら、書かない)
+    /// 様子を見たときから変わっていなければ書く(あいだにやめられたか、中断されていたら、書かない)
     pub(super) async fn write(&self, ev: FlowEvent) -> Result<TaskRec> {
         let (id, seen) = (self.t.id.clone(), self.f.clone());
-        with_tasks(self.core, move |t| t.flow(&id, |t| Ok((t.flow.as_ref() == Some(&seen)).then_some(ev)))).await
+        with_tasks(self.core, move |t| {
+            t.flow(&id, |t| Ok((t.goes_on() && t.flow.as_ref() == Some(&seen)).then_some(ev)))
+        })
+        .await
+    }
+
+    /// まだ進めてよいか(次にすることを決めたあとで、終わったか中断されたら偽)
+    pub(super) fn goes_on(&self) -> bool {
+        self.core.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&self.t.id).is_some_and(|t| t.goes_on())
     }
 
     /// 本体の子として流す段を始め、番号と、流す commit を返す。流さないとき(今の worktree では流せないので聞いた・
@@ -198,6 +207,10 @@ impl<'a> StepCtx<'a> {
             }
             let mark = crate::process::new_mark()?;
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            // 用意しているあいだにやめられたか中断されたら、立てない
+            if !running(lock().get(&id), n) {
+                return Ok((Ok(Ended::Cancelled), read(&c.data_dir, &file)));
+            }
             let ended = crate::runner::run(
                 cmd,
                 &mark,
@@ -269,7 +282,7 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
     let n = s.f.next_run();
     let Some(to) = contact(s.core, s.t).await else { return Ok(false) };
     let (kind, body) = flow_notice(s.t, s.f, n, &to);
-    if !tell(s.core, s.t, &to, kind, body).await {
+    if !s.goes_on() || !tell(s.core, s.t, &to, kind, body).await {
         return Ok(false);
     }
     s.write(FlowEvent::Run { n, head, to: Some(to) }).await.map(|_| true)

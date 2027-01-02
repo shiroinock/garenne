@@ -259,8 +259,8 @@ pub(super) async fn sessions_op(core: &Arc<Core>, op: Op, from: Option<String>) 
             relaunch::resume_session(core, id, relaunch::Place { env, cols, rows }, from, exe, None, None).await
         }
         Op::PauseTask { id, reason, human } => pause::pause(core, id, reason, human, from).await,
-        Op::ResumeTask { id, human, env, cols, rows } => {
-            pause::resume(core, id, human, relaunch::Place { env, cols, rows }, from, exe).await
+        Op::ResumeTask { id, only, human, env, cols, rows } => {
+            pause::resume(core, id, human, only, relaunch::Place { env, cols, rows }, from, exe).await
         }
         Op::EndedLeads => relaunch::ended_leads(core, from).await,
         Op::ResumeLead { id, env, cols, rows } => {

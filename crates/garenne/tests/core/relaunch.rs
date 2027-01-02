@@ -983,3 +983,43 @@ fn a_task_paused_while_its_lead_is_relaunched_does_not_go_on() {
     until("中断したのに、動いている", || view(&l, &id)["state"] != "running");
     assert!(!task_json(&l, &task)["paused"].is_null());
 }
+
+/// 実装のセッションを続きから始める用意をしているあいだに中断されたら、始めない
+#[test]
+fn an_agent_is_not_resumed_into_a_task_paused_while_getting_ready() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &lead);
+    let id = ok(&cli(&l, Some(&lead), &["start", "claude", "--role", "implement"])).trim().to_string();
+    ready(&l, &id);
+    stop(&l, &id);
+    let (asked, out) = (l.core.dir.join("asked"), forget(&l, &id));
+    // 認証を聞かれたら、印を置いて、しばらく答えない
+    std::fs::write(l.core.dir.join("auth.sh"), format!("echo x > '{}'; sleep 3\n", asked.display())).unwrap();
+    std::thread::scope(|s| {
+        let again = s.spawn(|| resume(&l, &id));
+        until("認証を聞かない", || asked.exists());
+        ok(&cli(&l, None, &["task", "pause", &task]));
+        refused(again.join().unwrap(), "中断しているので、始めていない");
+    });
+    assert_ne!(view(&l, &id)["state"], "running");
+    assert!(!out.exists(), "中断したのに、起動した");
+}
+
+/// 会話が残っていなくて始められないタスクリードでも、中断だけを解ける
+#[test]
+fn a_pause_can_be_ended_without_starting_the_lead() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    stop(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    refused(cli(&l, None, &["task", "resume", &task]), "--no-start");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "resume", &task, "--no-start"]));
+    assert!(task_json(&l, &task)["paused"].is_null());
+    assert_ne!(view(&l, &id)["state"], "running");
+}

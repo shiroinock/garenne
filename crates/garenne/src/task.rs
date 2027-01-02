@@ -1424,9 +1424,9 @@ pub struct Concern {
 }
 
 impl TaskRec {
-    /// 進めてよいか(終わっても、中断してもいない)。中断していても、マージを頼んだあとは、結果を見届ける
+    /// 進めてよいか(終わっても、中断してもいない)
     pub fn goes_on(&self) -> bool {
-        !self.closed && (self.paused.is_none() || self.flow.as_ref().is_some_and(|f| f.merging()))
+        !self.closed && self.paused.is_none()
     }
 
     /// マージの前に、人に聞いたほうがよいとされたわけ。いまの PR のものと言い切れないものも、見たブランチを添えて出す(絞ると、隠れる道が
@@ -1885,7 +1885,13 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
             }
         }
         Event::Paused { by, reason, human } => t.paused = Some(Paused { at_ms, by, reason, human }),
-        Event::Unpaused { .. } => t.paused = None,
+        Event::Unpaused { .. } => {
+            t.paused = None;
+            // 中断で止めた段の流し直しを、サーバーが続けて落ちたことに数えない
+            if let Some(f) = &mut t.flow {
+                f.cut = 0;
+            }
+        }
         Event::Spoke { words, by } => speak(t, words, by),
         Event::RaisedByReview { why, branch } => {
             for why in why {
@@ -2231,6 +2237,34 @@ mod tests {
         assert!(t.answer_flow(&a, to(1), "stop", FlowEvent::Stopped).is_err());
         let r = t.answer_flow(&a, to(2), "stop", FlowEvent::Stopped).unwrap();
         assert_eq!((r.answers.len(), r.flow.unwrap().status), (2, FlowStatus::Stopped));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// 中断で止めた段は、何度解いても流し直す(サーバーが続けて落ちたことに数えて、質問にしない)
+    #[test]
+    fn a_step_is_run_again_however_often_its_task_is_paused() {
+        use crate::flow::{Action, FlowEvent};
+        let d = std::env::temp_dir().join(format!("garenne-tasks-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        let start = FlowEvent::Started {
+            name: "x".into(),
+            def: "description = \"x\"\n[[step]]\nid = \"s\"\nkind = \"script\"\nrun = [\"true\"]\n".into(),
+            first: "s".into(),
+            ticket: None,
+            named: false,
+            work: None,
+        };
+        t.flow(&a, |_| Ok(Some(start))).unwrap();
+        let action = |t: &Tasks| t.get(&a).unwrap().flow.as_ref().unwrap().action();
+        for n in 1..6 {
+            assert!(matches!(action(&t), Some(Action::Script(_))), "{n} 回目: {:?}", action(&t));
+            t.flow(&a, |_| Ok(Some(FlowEvent::Run { n, head: "h".into(), to: None }))).unwrap();
+            t.pause(&a, None, None, None).unwrap();
+            t.unpause(&a, None, None).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
