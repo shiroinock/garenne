@@ -77,6 +77,7 @@ pub enum ScreenOp {
         reason: Option<String>,
     },
     /// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
+    /// 同じタスクリードが持つ、ほかのタスクの中断も解ける
     TaskResume { task: String, env: BTreeMap<String, String>, cols: u16, rows: u16 },
     /// 役を付ける(`role` が無ければ外す)
     SetRole {

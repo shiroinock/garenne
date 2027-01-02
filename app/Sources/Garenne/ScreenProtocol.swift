@@ -901,6 +901,7 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     /// `hint` に出る(版 39 から。`task_resume` も)
     case taskPause(ScreenRequestTaskPause)
     /// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
+    /// 同じタスクリードが持つ、ほかのタスクの中断も解ける
     case taskResume(ScreenRequestTaskResume)
     /// 役を付ける(`role` が無ければ外す)
     case setRole(ScreenRequestSetRole)
@@ -1177,6 +1178,7 @@ struct ScreenRequestTaskPause: Codable, Equatable, Sendable {
 }
 
 /// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
+/// 同じタスクリードが持つ、ほかのタスクの中断も解ける
 struct ScreenRequestTaskResume: Codable, Equatable, Sendable {
     var cols: UInt16
     var env: [String: String]
