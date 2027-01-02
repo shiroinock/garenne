@@ -117,7 +117,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 40 | 未読の通知を取得する | エージェント | inbox | [`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `take_unread`](../crates/garenne/src/store.rs#L298) | 記録・セッション | 通知記録 |
 | 41 | 前回読んだ後の変更を取得する | 人・メイン | since、画面 Unread | [`server/questions.rs` の `since_op`](../crates/garenne/src/server/questions.rs#L67)、[`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L84) | 記録・チケット・タスク | 記録、既読位置 |
 | 42 | 記録の互換性を比較する | 人 | records --compare | [`records.rs` の `ask`](../crates/garenne/src/records.rs#L357)、[`records.rs` の `compare_toward`](../crates/garenne/src/records.rs#L287) | 記録・設定 | 形式の JSON、旧版の実行ファイル |
-| 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue.rs` の `run`](../crates/garenne/src/queue.rs#L1430)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
+| 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue.rs` の `run`](../crates/garenne/src/queue.rs#L1208)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
 | 44 | 別の Mac で処理を実行する | 人・リード | far run | [`far.rs` の `run`](../crates/garenne/src/far.rs#L516)、[`far_serve.rs` の `work`](../crates/garenne/src/far_serve.rs#L275) | 資源・設定 | SSH、Git、プロセス |
 | 45 | 利用量を更新する | 定期 | watch_usage | [`server/usage.rs` の `watch_usage`](../crates/garenne/src/server/usage.rs#L12)、[`server/usage.rs` の `ask_usage`](../crates/garenne/src/server/usage.rs#L52) | 資源・セッション | Claude Code・Codex、利用量記録 |
 | 46 | プロファイルを検査する | 人 | profile check | [`profile_cmd.rs` の `profile`](../crates/garenne/src/profile_cmd.rs#L12)、[`profile.rs` の `read_file`](../crates/garenne/src/profile.rs#L163) | 設定・セッション | TOML |
@@ -350,6 +350,7 @@ CLI は `main.rs` と `ticket_cmd.rs`、`routine_cmd.rs`、`scope_cmd.rs` の cl
 | [`cloud`](../crates/garenne/src/cloud.rs) | チケット | 混ざっている。D `decide`、I `load` | 依頼先と上限設定 |
 | [`codex`](../crates/garenne/src/codex.rs) | セッション | I `find_codex`・`hook_command` | Codex の探索と引数 |
 | [`codex_gate`](../crates/garenne/src/codex_gate.rs) | セッション | 混ざっている。F `run`、I `quiet` | codex の代理実行 |
+| [`command_needs`](../crates/garenne/src/command_needs.rs) | 資源 | D `needs_of` | 実行先に要ることの判定 |
 | [`discard`](../crates/garenne/src/discard.rs) | 記録 | 混ざっている。D `fits`、I `work`・`file` | 削除対象の条件と削除 |
 | [`disk`](../crates/garenne/src/disk.rs) | 資源 | 混ざっている。D `judge`、I `free`・`measure`、F `short_text` | 空き容量の評価・計測・表示 |
 | [`doctor`](../crates/garenne/src/doctor.rs) | 記録 | 混ざっている。U `run`、I `entries`、F `print` | 残存物の点検と出力 |
