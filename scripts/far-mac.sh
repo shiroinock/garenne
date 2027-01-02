@@ -14,10 +14,12 @@ umask 022
 
 R="${FAR_MAC_ROOT:-}"
 who=check
+real_name="garenne check"
 nix_version=2.35.6
 # https://releases.nixos.org/nix/nix-<版>/install の SHA-256。中の書庫の SHA-256 は、この install が確かめる
 nix_sha=6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
 nix="${R}/nix/var/nix/profiles/default/bin/nix"
+nix_remove=https://nix.dev/manual/nix/latest/installation/uninstall
 nix_conf="${R}/etc/nix/nix.conf"
 # 戻すときに、この行だけを見分けられるように、終わりに書いたものの名前を付ける(nix.conf では、# から後ろは読まれない)
 nix_line='extra-experimental-features = nix-command flakes # far-mac.sh'
@@ -45,7 +47,7 @@ forget() {
   grep -vxF "$1" "${kept}/changed" > "${kept}/changed.new" || [ $? = 1 ] || die "記録を書けない: ${kept}/changed"
   mv "${kept}/changed.new" "${kept}/changed"
   # 次に用意して戻すときに、古い値に戻さないように
-  rm -f "${kept}/$1.before" "${kept}/$1.written"
+  rm -f "${kept}/$1.before" "${kept}/$1.written" "${kept}/$1.id"
 }
 
 # 上書きする前の中身 $2 が、前にこのスクリプトが書いたものでなければ、日時を付けて残す
@@ -58,6 +60,20 @@ save_edit() {
 }
 
 has_user() { "${R}/usr/bin/id" -u "${who}" >/dev/null 2>&1; }
+# ユーザーを見分ける番号。消して作り直すと、同じ名前でも変わる
+user_id() { "${R}/usr/bin/dscl" . -read "/Users/${who}" GeneratedUID | awk '{print $2}'; }
+# いまいる検査のユーザーが、このスクリプトの作ったものか
+ours() { has_user && changed user && same "${kept}/user.id" "$(user_id)"; }
+# 作ったすぐあとに止まって、番号を残せなかったもの
+half_made() {
+  has_user && changed making && ! changed user || return 1
+  case "$("${R}/usr/bin/dscl" . -read "/Users/${who}" RealName)" in *"${real_name}"*) ;; *) return 1 ;; esac
+}
+own_user() {
+  user_id > "${kept}/user.id"
+  note user
+  forget making
+}
 is_admin() { "${R}/usr/sbin/dseditgroup" -o checkmember -m "${who}" admin >/dev/null 2>&1; }
 remote_login() { "${R}/usr/bin/nc" -z -G 2 127.0.0.1 22 >/dev/null 2>&1; }
 # 電源ごとの、スリープまでの分。`AC 10` の形で、あるものだけ
@@ -65,10 +81,24 @@ sleeps() {
   "${R}/usr/bin/pmset" -g custom | awk '/^Battery Power/{p="Battery"} /^AC Power/{p="AC"} /^UPS Power/{p="UPS"} $1=="sleep"{print p, $2}'
 }
 awake() { [ -z "$(sleeps | awk '$2 != 0')" ]; }
+# スリープしない値にする前の値。前に用意したときから 0 のままの電源は、そのとき残した値を使う
+sleeps_before() {
+  local power minutes old
+  while read -r power minutes; do
+    if [ "${minutes}" = 0 ] && [ -e "${kept}/sleep.before" ]; then
+      old="$(awk -v p="${power}" '$1 == p {print $2}' "${kept}/sleep.before")"
+      minutes="${old:-0}"
+    fi
+    echo "${power} ${minutes}"
+  done < <(sleeps)
+}
+# 入っていて、前の回のインストールが途中で止まったものでもない
+nix_ok() { [ -x "${nix}" ] && { ! changed nix || changed nix-done; }; }
 # いま有効な設定で見る(nix.conf がリンクでも、ほかの書き方でも分かるように)。管理者の個人の設定は読まない
 flakes() {
   [ -x "${nix}" ] || return 1
-  case " $(NIX_USER_CONF_FILES=/dev/null "${nix}" --extra-experimental-features nix-command config show experimental-features) " in
+  # nix-command が有効でなければ、これ自体が失敗する
+  case " $(NIX_USER_CONF_FILES=/dev/null "${nix}" config show experimental-features 2>/dev/null || true) " in
     *" flakes "*) ;;
     *) return 1 ;;
   esac
@@ -84,6 +114,8 @@ check_match() {
     [ -r "${f}" ] || die "読めないので、SSH の設定を確かめられない: ${f}"
     ! grep -qiE '^[[:space:]]*Match[[:space:]=]' "${f}" ||
       die "${f} に、条件付きの設定(Match)がある。${who} のほかのユーザーも入れるかを、このスクリプトでは確かめられない。見直して外してから、もう一度実行する"
+    ! grep -iE '^[[:space:]]*Include[[:space:]=]' "${f}" | grep -qvE '[[:space:]]/etc/ssh/sshd_config\.d/\*(\.conf)?[[:space:]]*$' ||
+      die "${f} が、ほかの場所の設定を読んでいる(Include)。その中までは確かめられないので、見直して外してから、もう一度実行する"
   done
 }
 # ほかのファイルの設定と合わせて、思ったとおりに効くか
@@ -97,12 +129,23 @@ check_sshd() {
   [ "$(printf '%s\n' "${all}" | awk '$1=="passwordauthentication" || $1=="kbdinteractiveauthentication" {print $2}' | sort -u)" = no ] ||
     die "ほかの設定で、パスワードでも SSH で入れるようになっている。/etc/ssh/sshd_config と sshd_config.d を見直す"
 }
+# 鍵を受け付ける場所が、このスクリプトの書くファイルだけか(ほかの場所の鍵には、実行できるコマンドの制限が付かない)
+check_keys() {
+  local all
+  all="$(root "${R}/usr/sbin/sshd" -T)"
+  [ "$(printf '%s\n' "${all}" | awk '$1=="authorizedkeysfile" || $1=="authorizedkeyscommand" || $1=="trustedusercakeys"' | sort)" = "$(
+    printf '%s\n' "authorizedkeyscommand none" "authorizedkeysfile .ssh/authorized_keys" "trustedusercakeys none"
+  )" ] || die "ほかの設定で、~/.ssh/authorized_keys のほかの鍵でも SSH で入れるようになっている。/etc/ssh/sshd_config と sshd_config.d を見直す"
+}
 host_key() { [ -e "${R}/etc/ssh/ssh_host_ed25519_key.pub" ]; }
 sshd_text() {
   echo "# garenne の検査用。scripts/far-mac.sh が書いた"
   echo "PasswordAuthentication no"
   echo "KbdInteractiveAuthentication no"
   echo "AllowUsers ${who}"
+  echo "AuthorizedKeysFile .ssh/authorized_keys"
+  echo "AuthorizedKeysCommand none"
+  echo "TrustedUserCAKeys none"
 }
 key_text() {
   local args=""
@@ -125,12 +168,16 @@ setup() {
   [ "$(grep -c . "${pub}")" = 1 ] || die "公開鍵は1行だけのファイルにする: ${pub}"
   key="$(awk 'NF {print $1, $2}' "${pub}")"
   printf '%s\n' "${key}" | grep -qE '^ssh-ed25519 [A-Za-z0-9+/]{68}$' || die "ed25519 の公開鍵でない: ${pub}"
+  "${R}/usr/bin/ssh-keygen" -lf "${pub}" >/dev/null 2>&1 || die "公開鍵として読めない: ${pub}"
   # 前からいる人のユーザーを、検査用に変えない(鍵や入れたものを、元に戻せなくなる)
-  if has_user && ! changed user; then
+  if has_user && ! ours && ! half_made; then
     die "ユーザー ${who} が、もういる。このスクリプトが作ったものでないので、使わない。要らなければ「システム設定」→「ユーザとグループ」で消してから、もう一度実行する"
   fi
   check_match
   if has_user && is_admin; then die "ユーザー ${who} が管理者になっている。「通常」に変えてから、もう一度実行する"; fi
+  if [ -x "${nix}" ] && ! nix_ok; then
+    die "前の回に、Nix のインストールが途中で止まっている。公式の手順で消してから、もう一度実行する: ${nix_remove}"
+  fi
   if [ -L "${nix_conf}" ] && ! flakes; then
     die "${nix_conf} がリンクになっている(nix-darwin など)。その設定のほうで flakes を有効にしてから実行する"
   fi
@@ -140,7 +187,7 @@ setup() {
   plan() { todo=$((todo + 1)); echo "  ${todo}. $*"; }
   has_user || plan "「通常」のユーザー ${who} を作る(パスワードは、次に聞かれたときに決める)"
   "${R}/usr/bin/xcode-select" -p >/dev/null 2>&1 || plan "コマンドラインツールを入れる(git が入る。Apple のウィンドウが出る)"
-  [ -x "${nix}" ] || plan "Nix ${nix_version} を入れる(公式のインストーラー。/nix と、ビルド用のユーザーができる)"
+  nix_ok || plan "Nix ${nix_version} を入れる(公式のインストーラー。/nix と、ビルド用のユーザーができる)"
   flakes || plan "${nix_conf} に「${nix_line}」を足し、Nix を起動し直す"
   awake || plan "この Mac をスリープさせない(いまの値:$(sleeps | tr '\n' ' '))"
   same "${sshd_conf}" "$(sshd_text)" || plan "SSH で入れるのを ${who} だけにし、パスワードでは入れなくする(${sshd_conf})"
@@ -169,12 +216,13 @@ setup() {
 
   if ! has_user; then
     say "ユーザー ${who} を作る。新しいユーザーのパスワードを決めて打つ"
-    root "${R}/usr/sbin/sysadminctl" -addUser "${who}" -fullName "garenne check" -password -
+    note making
+    root "${R}/usr/sbin/sysadminctl" -addUser "${who}" -fullName "${real_name}" -password -
     has_user || die "ユーザー ${who} ができていない"
-    # できたと確かめてから残す(人が作った同じ名前のユーザーを、戻すときに消さないように)
-    note user
     ! is_admin || die "ユーザー ${who} が管理者になっている"
   fi
+  # 人が作った同じ名前のユーザーを、あとで自分のものと間違えないように、番号を残す
+  ours || own_user
   root "${R}/usr/sbin/createhomedir" -c -u "${who}" >/dev/null
 
   if ! "${R}/usr/bin/xcode-select" -p >/dev/null 2>&1; then
@@ -186,7 +234,7 @@ setup() {
     done
   fi
 
-  if [ ! -x "${nix}" ]; then
+  if ! nix_ok; then
     say "Nix ${nix_version} を入れる"
     local tmp
     tmp="$(mktemp -d)"
@@ -196,6 +244,7 @@ setup() {
     "${R}/bin/sh" "${tmp}/install" --daemon --yes
     rm -rf "${tmp}"
     [ -x "${nix}" ] || die "Nix が入っていない"
+    note nix-done
   fi
 
   if ! flakes; then
@@ -209,7 +258,7 @@ setup() {
   if ! awake; then
     say "スリープさせない"
     # 前に用意したあとで人が変えていれば、その値に戻す
-    sleeps > "${kept}/sleep.before.new"
+    sleeps_before > "${kept}/sleep.before.new"
     mv "${kept}/sleep.before.new" "${kept}/sleep.before"
     note sleep
     root "${R}/usr/bin/pmset" -a sleep 0
@@ -231,15 +280,16 @@ setup() {
   host_key || root "${R}/usr/bin/ssh-keygen" -A
   # 前の回に失敗したままのこともあるので、書き換えなくても見る
   check_sshd
+  check_keys
 
   if ! ready_garenne; then
     say "ユーザー ${who} に garenne を入れる"
-    if [ -e "${garenne}" ]; then
-      as_check "${nix}" profile upgrade --refresh garenne
-    else
-      as_check "${nix}" profile add --refresh github:shiroinock/garenne
-    fi
-    ready_garenne || die "入った garenne が古い(far serve に --clean-slots が無い)"
+    as_check "${nix}" profile add --refresh github:shiroinock/garenne < /dev/null
+    case "$(as_check "${garenne}" far serve --help < /dev/null 2>/dev/null || true)" in
+      *--clean-slots*) ;;
+      *) die "入った garenne が古い(far serve に --clean-slots が無い)" ;;
+    esac
+    note garenne
   fi
 
   local line old
@@ -259,10 +309,8 @@ setup() {
   finish
 }
 
-ready_garenne() {
-  has_user && [ -x "${nix}" ] || return 1
-  case "$(as_check "${garenne}" far serve --help 2>/dev/null || true)" in *--clean-slots*) ;; *) return 1 ;; esac
-}
+# 一度入れたあとは、動かして確かめない。検査で送られたコードが差し替えられる場所なので、管理者の端末から動かさないように
+ready_garenne() { ours && nix_ok && changed garenne; }
 
 finish() {
   say "手ですること"
@@ -274,6 +322,8 @@ finish() {
   if grep -qE '^[[:space:]]*(extra-)?min-free[[:space:]]*=' "${nix_conf}"; then
     echo "  ${nix_conf} の min-free と max-free の行を消して、この Mac を再起動する(検査の途中で Nix が片付けを始めないように)。"
   fi
+  echo "  あとで garenne を新しくするときは、管理者のユーザーで次を実行する:"
+  echo "    (cd / && sudo -H -u ${who} ${nix} profile upgrade --refresh garenne)"
   say "メインエージェントに送るもの(秘密は入っていない)"
   "${R}/usr/bin/ssh-keygen" -lf "${R}/etc/ssh/ssh_host_ed25519_key.pub"
   "${R}/bin/df" -h /
@@ -282,6 +332,7 @@ finish() {
 }
 
 undo() {
+  local old
   [ -s "${kept}/changed" ] || die "戻すものの記録が無い: ${kept}/changed"
   # 設定を先に消すと、手で切るまでのあいだ、だれでもパスワードで SSH に入れるようになる
   if changed sshd && grep -qxF "リモートログイン: 切" "${kept}/before.txt" && remote_login; then
@@ -292,16 +343,19 @@ undo() {
   if changed sshd; then echo "  - ${sshd_conf} を前の状態に戻す(${who} のほかのユーザーも、パスワードでも、SSH で入れるように戻る)"; fi
   if changed sleep; then echo "  - スリープまでの時間を前の値に戻す($(tr '\n' ' ' < "${kept}/sleep.before"))"; fi
   if changed nix-conf; then echo "  - ${nix_conf} から「${nix_line}」を消す"; fi
-  if changed user; then echo "  - ユーザー ${who} と、そのホームを消す(別に、もう一度聞く)"; fi
+  if ours; then echo "  - ユーザー ${who} と、そのホームを消す(別に、もう一度聞く)"; fi
   ask "進める?" || die "何も戻さずに終わった"
 
   if changed key; then
-    if has_user; then
+    if ours; then
+      old="$(old_key)" || die "${who} の authorized_keys を読めない。何も消していない"
+      save_edit key "${old}"
       as_check "${R}/bin/rm" -f "${home}/.ssh/authorized_keys"
     fi
     forget key
   fi
   if changed sshd; then
+    save_edit sshd "$(cat "${sshd_conf}" 2>/dev/null || true)"
     if [ -e "${kept}/sshd.before" ]; then
       root "${R}/usr/bin/tee" "${sshd_conf}" < "${kept}/sshd.before" >/dev/null
     else
@@ -312,6 +366,8 @@ undo() {
   if changed sleep; then
     local power minutes
     while read -r power minutes; do
+      # 用意したあとで人が変えた電源は、そのままにする
+      sleeps | grep -qxF "${power} 0" || continue
       case "${power}" in
         AC) root "${R}/usr/bin/pmset" -c sleep "${minutes}" < /dev/null ;;
         UPS) root "${R}/usr/bin/pmset" -u sleep "${minutes}" < /dev/null ;;
@@ -321,25 +377,29 @@ undo() {
     forget sleep
   fi
   if changed nix-conf; then
-    if [ -e "${nix_conf}" ]; then
-      # その場で、足した行だけを消す(トークンが書いてあることもあるので、中身をほかの場所に写さない)
-      root "${R}/usr/bin/sed" -i.garenne "/^${nix_line}\$/d" "${nix_conf}"
-      root "${R}/bin/rm" -f "${nix_conf}.garenne"
+    if [ -L "${nix_conf}" ]; then
+      echo "${nix_conf} がリンクに替わっている(nix-darwin など)ので、触らない。足した行が要らなければ、その設定のほうで消す"
+    elif [ -e "${nix_conf}" ]; then
+      # その場で、足した行だけを消す(トークンが書いてあることもあるので、前の中身を残さない)
+      root "${R}/usr/bin/sed" -i '' "/^${nix_line}\$/d" "${nix_conf}"
       restart_nix
     fi
     forget nix-conf
   fi
-  if changed user && has_user; then
+  # 手で消したあとの記録。同じ名前の別のユーザーがいても、触らない
+  if changed user && ! ours; then forget user; forget garenne; fi
+  if ours; then
     if ask "ユーザー ${who} と、そのホーム(${home})を消す? 元に戻せない"; then
       root "${R}/usr/sbin/sysadminctl" -deleteUser "${who}"
       ! has_user || die "ユーザー ${who} を消せていない。「システム設定」→「ユーザとグループ」で消す"
       forget user
+      forget garenne
     fi
   fi
   say "手ですること"
-  if changed nix; then echo "  Nix を消すなら、公式の手順で消す: https://nix.dev/manual/nix/latest/installation/uninstall"; fi
+  if changed nix; then echo "  Nix を消すなら、公式の手順で消す: ${nix_remove}"; fi
   if changed clt; then echo "  コマンドラインツールを消すなら、ほかで使っていないことを確かめて「sudo rm -rf /Library/Developer/CommandLineTools」(Apple の説明: https://developer.apple.com/library/archive/technotes/tn2339/_index.html)。"; fi
-  if has_user; then echo "  ユーザー ${who} と、その中の garenne は残っている。"; fi
+  if ours; then echo "  ユーザー ${who} と、その中の garenne は残っている。"; fi
   echo "  SSH のホストの鍵(/etc/ssh/ssh_host_*)は、macOS が作るものと同じなので、残す。"
   echo "  Tailscale のタグと設定は、管理画面で戻す。"
   rm -f "${kept}/before.txt"

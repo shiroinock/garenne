@@ -6,9 +6,9 @@
 
 1. 向こうの Mac に、検査専用の、管理者でない利用者を作り、1度ログインしておく。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
 
-   向こうの Mac でする用意(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と `authorized_keys`)は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてできる。先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。リモートログインを入れることは、スクリプトの終わりに出るとおり、手でする。
+   向こうの Mac でする用意(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と `authorized_keys`)は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてできる。先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。
 
-   スクリプトを使うなら、この番号と、次のリモートログイン・Nix・眠らせない・`authorized_keys` の用意は、手ではしない。残るのは、SSH の鍵を作ること・Xcode・Tailscale・この Mac の `places.toml`。スクリプトの作る利用者の名前は `check` なので、`places.toml` の `host` は `check@<向こうの Mac の名前>` になる。
+   スクリプトを使うなら、手ですることは、次だけになる:SSH の鍵を作る・リモートログインを入れる・Xcode を入れる(入れたあとに `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える)・Tailscale・この Mac の `places.toml`。スクリプトの作る利用者の名前は `check` なので、`places.toml` の `host` は `check@<向こうの Mac の名前>` になる。
 
    ```sh
    bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない

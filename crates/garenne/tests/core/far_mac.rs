@@ -14,6 +14,7 @@ case "$name" in
   uname) echo Darwin;;
   id) [ $# = 1 ] && echo 501 && exit; [ -e "$R/user" ];;
   dseditgroup) [ -e "$R/admin" ];;
+  dscl) case "$4" in RealName) echo "RealName: $(sed -n 2p "$R/user")";; *) echo "GeneratedUID: $(sed -n 1p "$R/user")";; esac;;
   nc) [ -e "$R/remote" ];;
   pmset) case "$1" in
       -g) printf 'AC Power:\n sleep %s\n displaysleep 5\nUPS Power:\n sleep %s\n' "$(cat "$R/sleep")" "$(cat "$R/ups")";;
@@ -22,20 +23,21 @@ case "$name" in
       -u) echo "$3" > "$R/ups";;
     esac;;
   xcode-select) [ "$1" = -p ] && { [ -e "$R/clt" ]; exit; }; touch "$R/clt";;
-  sysadminctl) case "$1" in -addUser) touch "$R/user";; -deleteUser) rm -r "$R/user" "$R/Users/check";; esac;;
+  sysadminctl) case "$1" in -addUser) printf 'made\n%s\n' "$4" > "$R/user"; [ ! -e "$R/stop" ] || { rm "$R/stop"; kill $PPID; exit 1; };; -deleteUser) rm -r "$R/user" "$R/Users/check";; esac;;
   createhomedir) mkdir -p "$R/Users/check";;
   curl) echo installer > "$3";;
   shasum) echo "$(cat "$R/sha")  -";;
   sh) d="$R/nix/var/nix/profiles/default/bin"; mkdir -p "$d" "$R/etc/nix"; cp "$0" "$d/nix"; printf 'build-users-group = nixbld' > "$R/etc/nix/nix.conf";;
   nix) case "$*" in *"config show"*) grep -q '^extra-.*flakes' "$R/etc/nix/nix.conf" && echo "flakes nix-command"; exit 0;; esac
     d="$R/Users/check/.nix-profile/bin"; mkdir -p "$d"; cp "$0" "$d/garenne";;
+  sed) ! sed --version >/dev/null 2>&1 || [ "$1" != -i ] || { shift 2; set -- -i "$@"; }; exec sed "$@";;
   garenne) echo "  --clean-slots";;
-  ssh-keygen) [ "$1" = -A ] && touch "$R/etc/ssh/ssh_host_ed25519_key.pub" || echo "256 SHA256:host (ED25519)";;
+  ssh-keygen) [ "$1" = -A ] && touch "$R/etc/ssh/ssh_host_ed25519_key.pub" || { ! grep -q "ssh-ed25519 AAAAAAAA" "$2" && echo "256 SHA256:host (ED25519)"; };;
   sshd) [ -e "$R/etc/ssh/ssh_host_ed25519_key.pub" ] || { echo "no hostkeys available" >&2; exit 1; }
     [ "$1" = -t ] && exit
     [ ! -e "$R/etc/ssh/sshd_config.d/other" ] || echo "allowusers admin"
     awk '/^[A-Z]/{$1=tolower($1); print}' "$R/etc/ssh/sshd_config.d/000-garenne.conf";;
-  sed|tee|cat|mkdir|chmod|rm|test) exec "$name" "$@";;
+  tee|cat|mkdir|chmod|rm|test) exec "$name" "$@";;
 esac
 "#;
 
@@ -59,6 +61,7 @@ impl Mac {
             "usr/bin/id",
             "usr/bin/uname",
             "usr/bin/nc",
+            "usr/bin/dscl",
             "usr/bin/pmset",
             "usr/bin/xcode-select",
             "usr/bin/curl",
@@ -130,6 +133,7 @@ impl Mac {
         let _ = std::fs::remove_file(self.0.join("log"));
         let reads = [
             "nc ",
+            "dscl ",
             "pmset -g",
             "xcode-select -p",
             "dseditgroup",
@@ -137,7 +141,7 @@ impl Mac {
             "test ",
             "garenne ",
             "ssh-keygen -l",
-            "nix --extra-experimental-features nix-command config show",
+            "nix config show",
             "sshd ",
             "df ",
             "createhomedir",
@@ -205,6 +209,12 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(std::fs::read_to_string(&kept()[0]).unwrap(), "ssh-ed25519 mine\n");
     m.changes();
 
+    // 用意したあとで人が変えた電源だけ、その値を覚え直す
+    m.write("sleep", "30\n");
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 30\nUPS 5\n");
+    m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# edited\n");
+    m.changes();
     // リモートログインを切るまでは、設定を戻さない(パスワードで入れる間を作らない)
     m.write("remote", "");
     let o = m.run(&["--undo"], "y\nn\n");
@@ -216,7 +226,10 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert!(!m.run(&["--undo"], "n\n").status.success() && m.changes().is_empty());
     let o = m.run(&["--undo"], "y\nn\n");
     assert!(o.status.success() && said(&o).contains("CommandLineTools"), "{}", said(&o));
-    assert_eq!(m.read("sleep").unwrap(), "10\n");
+    assert_eq!(m.read("sleep").unwrap(), "30\n");
+    let all = std::fs::read_dir(m.0.join("Users/me/garenne-far-setup")).unwrap().map(|e| e.unwrap().path());
+    let edited = all.filter(|p| p.to_str().unwrap().contains("/sshd.2")).map(|p| std::fs::read_to_string(p).unwrap());
+    assert_eq!(edited.collect::<Vec<_>>(), ["# edited\n"]);
     assert_eq!(m.read("ups").unwrap(), "5\n");
     assert_eq!(m.read("etc/nix/nix.conf").unwrap(), format!("{same}build-users-group = nixbld\n"));
     assert!(
@@ -225,13 +238,41 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     );
     assert!(m.0.join("Users/check").exists());
     // 人が変えてから、もう1度用意して戻すと、そのときの値に戻る
-    m.write("sleep", "30\n");
+    m.write("sleep", "20\n");
     m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# mine\n");
     assert!(m.run(&args, "y\n").status.success());
     assert!(m.run(&["--undo"], "y\nn\n").status.success());
-    assert_eq!(m.read("sleep").unwrap(), "30\n");
+    assert_eq!(m.read("sleep").unwrap(), "20\n");
     assert_eq!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap(), "# mine\n");
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
+
+    // 用意したあとに消されて、同じ名前の別の人のユーザーができていたら、用意にも使わず、戻すときも触らない
+    assert!(m.run(&args, "y\n").status.success());
+    m.write("user", "someone\nA Person\n");
+    m.changes();
+    let o = m.run(&args, "y\n");
+    assert!(!o.status.success() && said(&o).contains("このスクリプトが作ったものでない") && m.changes().is_empty());
+    assert!(m.run(&["--undo"], "y\ny\n").status.success());
+    assert!(m.0.join("user").exists() && m.0.join(keys).exists());
+}
+
+/// 途中で止まっても、やり直せるか、どうすればよいかを言う
+#[test]
+fn a_cut_preparation_of_the_other_mac_can_be_finished() {
+    let m = Mac::new("cut");
+    // ユーザーを作った直後に止まった
+    m.write("stop", "");
+    assert!(!m.run(&["k.pub"], "y\ny\n").status.success());
+    assert!(m.0.join("user").exists() && m.read("Users/me/garenne-far-setup/user.id").is_none());
+    let o = m.run(&["k.pub"], "y\ny\n");
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(m.read("Users/me/garenne-far-setup/user.id").unwrap(), "made\n");
+    // Nix のインストールが途中で止まった
+    let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
+    m.write("Users/me/garenne-far-setup/changed", &changed.replace("nix-done\n", ""));
+    m.changes();
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("途中で止まっている") && m.changes().is_empty(), "{}", said(&o));
 }
 
 #[test]
@@ -240,12 +281,13 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     m.write("Users/me/secret", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
     m.write("Users/me/two.pub", &format!("{KEY}\n{KEY}\n"));
     m.write("Users/me/odd.pub", "ssh-ed25519 AAAA\",command=\"sh\n");
-    for bad in ["secret", "two.pub", "odd.pub", "nai.pub", "--nai"] {
+    m.write("Users/me/junk.pub", &format!("ssh-ed25519 {}\n", "A".repeat(68)));
+    for bad in ["secret", "two.pub", "odd.pub", "junk.pub", "nai.pub", "--nai"] {
         let o = m.run(&[bad], "y\ny\n");
         assert!(!o.status.success() && m.changes().is_empty(), "{bad}: {}", said(&o));
     }
     // 前からいる人のユーザーは、使わない
-    m.write("user", "");
+    m.write("user", "someone\nA Person\n");
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("このスクリプトが作ったものでない") && m.changes().is_empty());
     std::fs::remove_file(m.0.join("user")).unwrap();
@@ -254,6 +296,10 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("(Match)") && m.changes().is_empty());
     std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/match")).unwrap();
+    m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\nInclude /etc/ssh/corp/*.conf\n");
+    let o = m.run(&["k.pub"], "y\ny\n");
+    assert!(!o.status.success() && said(&o).contains("(Include)") && m.changes().is_empty(), "{}", said(&o));
+    m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\n");
     // 先頭に空行があっても、制限と鍵が別の行にならない
     m.write("Users/me/k.pub", &format!("\n{KEY} me@example.com\n"));
 
