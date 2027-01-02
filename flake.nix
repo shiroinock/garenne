@@ -59,6 +59,35 @@
             );
           };
         };
+      # garenne のビルドとテストに要るファイル
+      garenneSrc =
+        pkgs:
+        pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./crates
+            ./schema
+            # 手で作る設定の手順は一覧から書き出したもので、書き出し忘れを試験で見る
+            (pkgs.lib.fileset.maybeMissing ./docs/setup)
+            # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
+            ./app/Sources/Garenne/ScreenProtocol.swift
+            ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
+            # 自分の方針ファイルが読めることを、試験で見る
+            ./.garenne
+            # 検査とリリースが呼ぶものが、全部、守りのファイルに入っているかを、試験で見る
+            ./.github/workflows
+            ./flake.nix
+            ./licenses
+            ./scripts
+            ./spec/check.sh
+            ./mods/garenne-claude/.claude-plugin
+            ./mods/garenne-claude/.mcp.json
+            ./mods/garenne-claude/hooks
+            ./mods/skills
+          ];
+        };
       # 配るものに入れる、部品のライセンスの一覧と、その検査
       licenses =
         pkgs:
@@ -67,6 +96,13 @@
           inherit ((rust pkgs).common.cargoArtifacts) cargoVendorDir;
           ghosttyRev = ghostty.rev;
         };
+      # MCP のツールの形の検査。`garenne` は、ビルドしたもの
+      acceptMcp =
+        pkgs: garenne:
+        pkgs.runCommand "garenne-accept-mcp" { } ''
+          ${pkgs.python3}/bin/python3 ${./scripts/accept-mcp.py} ${garenne}/bin/garenne
+          touch "$out"
+        '';
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       # GitHub のリリースで配る本体(macOS だけ):Nix の無い Mac でも、どこに置いても動く。要る部品は、macOS のものか、隣(lib)に
       # 置いたもの。git と gh は入れない(人の PATH のものを使う)
@@ -175,32 +211,7 @@
           (rust pkgs).common
           // {
             pname = "garenne";
-            src = pkgs.lib.fileset.toSource {
-              root = ./.;
-              fileset = pkgs.lib.fileset.unions [
-                ./Cargo.toml
-                ./Cargo.lock
-                ./crates
-                ./schema
-                # 手で作る設定の手順は一覧から書き出したもので、書き出し忘れを試験で見る
-                (pkgs.lib.fileset.maybeMissing ./docs/setup)
-                # 画面の Swift の型は Schema から書き出したもので、書き出し忘れを試験で見る
-                ./app/Sources/Garenne/ScreenProtocol.swift
-                ./ios/Kit/Sources/GarenneKit/PhoneProtocol.swift
-                # 自分の方針ファイルが読めることを、試験で見る
-                ./.garenne
-                # 検査とリリースが呼ぶものが、全部、守りのファイルに入っているかを、試験で見る
-                ./.github/workflows
-                ./flake.nix
-                ./licenses
-                ./scripts
-                ./spec/check.sh
-                ./mods/garenne-claude/.claude-plugin
-                ./mods/garenne-claude/.mcp.json
-                ./mods/garenne-claude/hooks
-                ./mods/skills
-              ];
-            };
+            src = garenneSrc pkgs;
             # 本体はタスクの worktree を作るのに git を使う(試験でも使う)
             nativeCheckInputs = [
               pkgs.git
@@ -252,6 +263,48 @@
             };
           }
         );
+
+        # テスト用のプロファイルでビルドした garenne・garenne-pty・garenne-vt と、その全部のテスト。release ではビルドしない
+        garenne-tested = (rust pkgs).craneLib.mkCargoDerivation (
+          (rust pkgs).common
+          // {
+            pname = "garenne-tested";
+            src = garenneSrc pkgs;
+            nativeBuildInputs = [
+              pkgs.git
+              pkgs.unixtools.ps
+            ];
+            buildPhaseCargoCommand = ''
+              # 先に全部を1度にビルドする(コマンドを分けると、順番にしかビルドしない)。結合テストがあるので、バイナリもできる
+              cargo test --profile ci --locked -p garenne -p garenne-pty -p garenne-vt --no-run
+              threads=$(( NIX_BUILD_CORES > 8 ? NIX_BUILD_CORES : 8 ))
+              cargo test --profile ci --locked -p garenne-pty -p garenne-vt
+              GARENNE_PTY_BIN="$PWD/target/ci/garenne-pty" cargo test --profile ci --locked -p garenne -- --test-threads="$threads"
+              sh ${./scripts/left-procs.sh}
+            '';
+            doInstallCargoArtifacts = false;
+            installPhaseCommand = ''
+              mkdir -p $out/bin
+              cp target/ci/{garenne,garenne-pty,garenne-vt} $out/bin/
+              # 渡すロールが書いていないものや、知らないロールがあれば、ここで失敗する
+              $out/bin/garenne skill build mods/skills "$TMPDIR/presets"
+            '';
+            meta.description = "テスト用にビルドした garenne と、そのテスト";
+          }
+        );
+
+        # マージの前に確かめるもの(.github/workflows/ci.yml)。時間のかかる release のビルドと、それを使う検査は入れない。
+        # それは、main に入ったあとに `nix flake check` で確かめる
+        before-merge =
+          let
+            system = pkgs.stdenv.hostPlatform.system;
+            checks = self.checks.${system};
+          in
+          pkgs.linkFarm "garenne-before-merge" {
+            garenne = self.packages.${system}.garenne-tested;
+            accept-mcp = acceptMcp pkgs self.packages.${system}.garenne-tested;
+            inherit (checks) third-party-licenses test-trust spec;
+          };
 
         # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
         # これを組み立てると、下に書いたものが全部そろう
@@ -313,10 +366,7 @@
         ${if pkgs.stdenv.hostPlatform.isDarwin then "garenne-portable" else null} = portable pkgs;
         # 配るバイナリに入る部品が、全部、ライセンスの一覧にあるか
         third-party-licenses = (licenses pkgs).check;
-        accept-mcp = pkgs.runCommand "garenne-accept-mcp" { } ''
-          ${pkgs.python3}/bin/python3 ${./scripts/accept-mcp.py} ${self.packages.${pkgs.stdenv.hostPlatform.system}.garenne}/bin/garenne
-          touch "$out"
-        '';
+        accept-mcp = acceptMcp pkgs self.packages.${pkgs.stdenv.hostPlatform.system}.garenne;
         # テストを信頼できるかを数で出す道具(scripts/test-trust.py)の、判定の試験
         test-trust = pkgs.runCommand "garenne-test-trust" { } ''
           cp ${./scripts/test-trust.py} test-trust.py
