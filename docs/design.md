@@ -504,7 +504,7 @@ c と d は調査の候補であり、複数箇所にあるだけで不具合と
 |---|---|---|
 | C1 | 対話セッションの開始。server/start.rs の `start_in`・`ready`、server/adopt.rs、server/relaunch.rs の `prepare`・`again`、wrap.rs | サーバーが新しく始めるときと再開するときの引数と環境は、start.rs の `ready` に取り出した。シェル経由では、引数を server/adopt.rs が、環境を wrap.rs が作り、ラッパーが起動する。予約を解く手順は server/sessions.rs の `release_id`、メインエージェントの役を戻さない条件は session.rs の `keep_desk` に取り出した。再開だけは元の ID と会話を引き継ぐ |
 | C2 | 非対話レビュー。review_cmd.rs:40、server/steps.rs:500,545,595 | 材料とモデルの用意・引数・答えの記録は、review.rs の ready・hand・record に取り出した。残る違いは、実行のしかた。単発は直接 spawn、ワークフローは同ファイルの command（141）から runner::run を使う |
-| C3 | 質問への回答。main.rs の `Cmd::Answer`、server/screen_conn.rs、server/phone.rs、server/tasks.rs の `answer_on_screen`、server/questions.rs の `question_op` | 質問の ID の見分け方は、ask.rs の `of` に取り出した。CLI は、一般の質問とタスクの中のことを別々の依頼でサーバーに渡す。スマホも画面と同じ関数を使う。権限の根拠は経路ごとに異なる |
+| C3 | 質問への回答。ask_cmd.rs の `Cmd::Answer`、server/screen_conn.rs、server/phone.rs、server/tasks.rs の `answer_on_screen`、server/questions.rs の `question_op` | 質問の ID の見分け方は、ask.rs の `of` に取り出した。CLI は、一般の質問とタスクの中のことを別々の依頼でサーバーに渡す。スマホも画面と同じ関数を使う。権限の根拠は経路ごとに異なる |
 | C4 | チケットの作成。server/tickets.rs:300–340、server/routines.rs:265–305、ticket.rs:1289–1297 | 通常依頼と定期作業が作成元や初期状態を設定し、ともに Tickets::add を呼ぶ。定期作業には有効化時の同意がある |
 | C5 | 処理の順番待ち。server/queue.rs:395–452,581–610 | CLI とワークフローで別々に実行条件を用意する。後者はこの Mac に限定し、依頼元プロセスを持たない |
 
