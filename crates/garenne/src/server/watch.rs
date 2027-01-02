@@ -137,7 +137,7 @@ pub(super) async fn watch_tasks(core: Arc<Core>, every: Duration) {
         // 知らせた相手がいなくなったものは、知らせ直す
         let flows = with_tasks(&core, |t| {
             Ok(t.all()
-                .filter(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.active() || f.action().is_some()))
+                .filter(|t| t.goes_on() && t.flow.as_ref().is_some_and(|f| f.active() || f.action().is_some()))
                 .cloned()
                 .collect::<Vec<_>>())
         });
