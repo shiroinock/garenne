@@ -13,7 +13,7 @@ case "$name" in
   sudo) while :; do case "$1" in -H) shift;; -u) shift 2;; *) break;; esac; done; exec "$@";;
   uname) echo Darwin;;
   id) [ $# = 1 ] && echo 501 && exit; [ -e "$R/user" ];;
-  dseditgroup) [ -e "$R/admin" ];;
+  dseditgroup) [ ! -e "$R/unknown" ] || exit 64; [ -e "$R/admin" ] || exit 67;;
   dscl) case "$4" in RealName) echo "RealName: $(sed -n 2p "$R/user")";; *) echo "GeneratedUID: $(sed -n 1p "$R/user")";; esac;;
   nc) [ -e "$R/remote" ];;
   pmset) case "$1" in
@@ -24,7 +24,7 @@ case "$name" in
       -u) echo "$3" > "$R/ups";;
     esac;;
   xcode-select) [ "$1" = -p ] && { [ -e "$R/clt" ]; exit; }; touch "$R/clt";;
-  sysadminctl) case "$1" in -addUser) printf 'made\n%s\n' "$4" > "$R/user"; [ ! -e "$R/stop" ] || { rm "$R/stop"; kill $PPID; exit 1; };; -deleteUser) rm -rf "$R/user" "$R/Users/check";; esac;;
+  sysadminctl) case "$1" in -addUser) [ ! -e "$R/refuse" ] || exit 1; printf 'made\n%s\n' "$4" > "$R/user"; [ ! -e "$R/stop" ] || { rm "$R/stop"; kill $PPID; exit 1; };; -deleteUser) rm -rf "$R/user" "$R/Users/check";; esac;;
   createhomedir) mkdir -p "$R/Users/check";;
   curl) echo installer > "$3";;
   shasum) echo "$(cat "$R/sha")  -";;
@@ -206,7 +206,8 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert!(m.changes().iter().all(|l| l.contains("etc/ssh/garenne")) && !m.read(KEYS).unwrap().contains("--clean"));
 
     // 手で足した鍵は、上書きする前に残す
-    m.write(KEYS, "ssh-ed25519 mine\n");
+    let added = format!("{}ssh-ed25519 mine\n", m.read(KEYS).unwrap());
+    m.write(KEYS, &added);
     assert!(m.run(&["k.pub"], "y\n").status.success());
     let kept = || {
         let all = std::fs::read_dir(m.0.join("Users/me/garenne-far-setup")).unwrap().map(|e| e.unwrap().path());
@@ -214,14 +215,14 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
         all
     };
     assert_eq!(kept().len(), 1);
-    assert_eq!(std::fs::read_to_string(&kept()[0]).unwrap(), "ssh-ed25519 mine\n");
+    assert_eq!(std::fs::read_to_string(&kept()[0]).unwrap(), added);
     m.changes();
 
     // 用意したあとで人が変えた電源だけ、その値を覚え直す
     m.write("sleep", "30\n");
     assert!(m.run(&["k.pub"], "y\n").status.success());
     assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 30\nUPS 5\n");
-    m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# edited\n");
+    m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# scripts/far-mac.sh, edited\n");
     m.changes();
     // リモートログインを切るまでは、設定を戻さない(パスワードで入れる間を作らない)
     m.write("remote", "");
@@ -237,7 +238,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(m.read("sleep").unwrap(), "30\n");
     let all = std::fs::read_dir(m.0.join("Users/me/garenne-far-setup")).unwrap().map(|e| e.unwrap().path());
     let edited = all.filter(|p| p.to_str().unwrap().contains("/sshd.2")).map(|p| std::fs::read_to_string(p).unwrap());
-    assert_eq!(edited.collect::<Vec<_>>(), ["# edited\n"]);
+    assert_eq!(edited.collect::<Vec<_>>(), ["# scripts/far-mac.sh, edited\n"]);
     assert_eq!(m.read("ups").unwrap(), "5\n");
     assert_eq!(m.read("etc/nix/nix.conf").unwrap(), format!("{same}build-users-group = nixbld\n"));
     assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists() && !m.0.join(KEYS).exists());
@@ -247,16 +248,16 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert!(m.run(&args, "y\n").status.success());
     assert!(m.run(&["--undo"], "y\nn\n").status.success());
     assert_eq!(m.read("sleep").unwrap(), "20\n");
-    // リモートログインが前から入っていれば、ユーザーを残すなら、何も戻さない(だれも入れない形や、パスワードで入れる形にしない)
+    // リモートログインが前から入っていれば、切ってもらうまで始めない
     m.write("remote", "");
-    assert!(m.run(&args, "y\n").status.success());
     m.changes();
-    let o = m.run(&["--undo"], "y\nn\n");
-    assert!(!o.status.success() && said(&o).contains("まだ何も戻していない"), "{}", said(&o));
-    assert!(m.changes().is_empty());
+    let o = m.run(&args, "y\n");
+    assert!(!o.status.success() && said(&o).contains("リモートログインが入っている") && m.changes().is_empty());
+    std::fs::remove_file(m.0.join("remote")).unwrap();
+    assert!(m.run(&args, "y\n").status.success());
     // 手で書き足したものは、残してから書き直す。つながっていない電源の前の値も、落とさない
     let conf = "etc/ssh/sshd_config.d/000-garenne.conf";
-    m.write(conf, "AllowUsers check me\n");
+    m.write(conf, "# scripts/far-mac.sh\nAllowUsers check me\n");
     m.write("ups", "");
     m.write("sleep", "40\n");
     let o = m.run(&args, "y\n");
@@ -294,6 +295,7 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     let garenne = m.0.join("nix/var/nix/profiles/garenne");
     for gone in ["nix/store/garenne", "Users/check"] {
         std::fs::remove_dir_all(m.0.join(gone)).unwrap();
+        let _ = garenne.exists() || std::fs::remove_file(&garenne).is_ok();
         if gone == "Users/check" {
             std::fs::remove_file(m.0.join("user")).unwrap();
         }
@@ -325,6 +327,36 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     let o = m.run(&["k.pub"], "y\n");
     assert!(o.status.success(), "{}", said(&o));
     assert!(m.read("Users/me/garenne-far-setup/changed").unwrap().contains("sshd\n"));
+    // 用意したあとで人が作り直したものは、使わず、戻すときも消さない
+    let conf = "etc/ssh/sshd_config.d/000-garenne.conf";
+    let all = [conf, KEYS, "nix/store/garenne/manifest.json"];
+    for at in all {
+        m.write(at, "mine\n");
+    }
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("が、もうある"), "{}", said(&o));
+    let o = m.run(&["--undo"], "y\nn\n");
+    assert!(o.status.success() && said(&o).matches("消していない").count() == 3, "{}", said(&o));
+    assert!(all.iter().all(|at| m.read(at).unwrap() == "mine\n") && garenne.exists());
+    for at in [conf, KEYS, "nix/var/nix/profiles/garenne"] {
+        std::fs::remove_file(m.0.join(at)).unwrap();
+    }
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    // ユーザーを作れなかったあとに、人が作った同じ名前のユーザーは、自分のものにしない
+    assert!(m.run(&["--undo"], "y\ny\n").status.success());
+    m.write("refuse", "");
+    assert!(!m.run(&["k.pub"], "y\n").status.success() && !m.0.join("user").exists());
+    std::fs::remove_file(m.0.join("refuse")).unwrap();
+    m.write("user", "someone\ngarenne check\n");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("このスクリプトが作ったものでない"), "{}", said(&o));
+    std::fs::remove_file(m.0.join("user")).unwrap();
+    // ユーザーだけが消えてホームが残っていれば、別の人の持ち物のまま使わない
+    m.write("Users/check/left", "");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("が残っている"), "{}", said(&o));
+    std::fs::remove_dir_all(m.0.join("Users/check")).unwrap();
+    assert!(m.run(&["k.pub"], "y\n").status.success());
 
     // Nix のインストールが途中で止まった
     let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
@@ -378,8 +410,8 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     m.write("etc/ssh/sshd_config", main);
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("パスワードでも SSH で入れる"), "{}", said(&o));
-    assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
-    assert!(m.run(&["--undo"], "y\ny\n").status.success());
+    assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists() && !m.0.join("user").exists());
+    assert!(said(&m.run(&["--undo"], "y\ny\n")).contains("戻すものの記録が無い"));
     m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\n");
     let _ = std::fs::remove_dir_all(m.0.join("nix"));
     let _ = std::fs::remove_dir_all(m.0.join("Users/me/garenne-far-setup"));
@@ -392,20 +424,26 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("SHA-256 が違う"), "{}", said(&o));
     assert!(!m.changes().iter().any(|l| l.starts_with("sh ")));
+    assert!(m.run(&["--undo"], "y\ny\n").status.success());
     // ほかのユーザーも SSH で入れる設定が残っていれば、やり直しても、済んだと言わない
     m.write("sha", &m.pinned());
     m.write("etc/ssh/sshd_config.d/other", "AllowUsers admin\n");
     for _ in 0..2 {
         let o = m.run(&["k.pub"], "y\ny\n");
         assert!(!o.status.success() && said(&o).contains("ほかにも、SSH で入れるユーザー"), "{}", said(&o));
-        // ぶつかるなら、SSH の設定には触らない
+        // ぶつかるなら、SSH の設定には触らず、ユーザーも作らない
+        assert!(!m.0.join("user").exists());
         assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
     }
     m.changes();
+    std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/other")).unwrap();
     // 検査のユーザーが入れなくなる設定や、鍵のほかでも入れる設定が残っていても、書く前に止まる
-    for (other, why) in [("AllowGroups admin\n", "AllowGroups"), ("", "鍵のほかでも")] {
-        m.write("etc/ssh/sshd_config.d/other", other);
-        let early = if other.is_empty() { "AuthenticationMethods any\n" } else { "" };
+    for (other, why) in [
+        ("AllowGroups admin\n", "AllowGroups"),
+        ("AuthenticationMethods any\n", "鍵のほかでも"),
+        ("ForceCommand internal-sftp\n", "鍵に書いたコマンドが動かない"),
+    ] {
+        let early = other;
         m.write("etc/ssh/sshd_config", &format!("{early}Include /etc/ssh/sshd_config.d/*\n"));
         let o = m.run(&["k.pub"], "y\ny\n");
         assert!(!o.status.success() && said(&o).contains(why), "{}", said(&o));
@@ -413,7 +451,6 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     }
     m.write("etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*\n");
     m.changes();
-    std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/other")).unwrap();
     assert!(m.run(&["k.pub"], "y\n").status.success());
     assert_eq!(m.read(KEYS).unwrap().lines().count(), 1);
     m.changes();
@@ -422,6 +459,14 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     assert!(!o.status.success() && said(&o).contains("Nix が古い") && m.changes().is_empty());
     m.write("nixver", "2.35.6");
     // 管理者になっているユーザーは、使わない
+    m.write("unknown", "");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(
+        !o.status.success() && said(&o).contains("管理者かを調べられない") && m.changes().is_empty(),
+        "{}",
+        said(&o)
+    );
+    std::fs::remove_file(m.0.join("unknown")).unwrap();
     m.write("admin", "");
     let o = m.run(&["k.pub"], "y\n");
     assert!(!o.status.success() && said(&o).contains("管理者になっている") && m.changes().is_empty(), "{}", said(&o));
