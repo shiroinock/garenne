@@ -10,7 +10,7 @@
 
    ```sh
    bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない
-   bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す。20 GB を超えた作業場所は、いつも消す
+   bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す。検査が終わったときに 20 GB を超えた作業場所は、空きがあっても消す
    ```
 2. 向こうの Mac で、リモートログインを入れ、検査の利用者だけに許す。`/etc/ssh/sshd_config.d/000-garenne.conf` に、パスワードでは入れない設定を書く。
 

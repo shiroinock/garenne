@@ -146,7 +146,7 @@ pub const STEPS: &[Step] = &[
 
 ```sh
 bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない
-bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す。20 GB を超えた作業場所は、いつも消す
+bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す。検査が終わったときに 20 GB を超えた作業場所は、空きがあっても消す
 ```",
     },
     Step {
