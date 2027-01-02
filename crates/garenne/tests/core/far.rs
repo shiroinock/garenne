@@ -251,22 +251,36 @@ fn cleaning_there_never_runs_beside_a_check() {
     assert_eq!(f.run("true").status.code(), Some(125));
     assert!(f.dir.join("gc").exists() && !f.dir.join("beside").exists());
 
-    // 別のプロセスグループに移って、止められないものが残っていれば、その作業場所は消さないし、Nix も片付けない
+    // 検査が別のプロセスグループに残したものは、終わるときに止める
+    f.write("tidy", "--room-gb 0");
+    std::fs::remove_file(f.dir.join("beat")).unwrap();
+    let away = format!("set -m; (while :; do echo x >> '{d}/beat'; sleep 0.02; done) >/dev/null 2>&1 </dev/null &");
+    ok(&f.run(&format!("{away} while [ ! -e '{d}/beat' ]; do sleep 0.02; done; sleep 1")));
+    let size = || std::fs::metadata(f.dir.join("beat")).unwrap().len();
+    let was = size();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(size(), was);
+
+    // 止められないものが残っていれば、その作業場所は消さないし、Nix も片付けない。ほかの作業場所では流せる
     std::fs::remove_file(f.dir.join("gc")).unwrap();
     let slot = f.dir.join("home/garenne-far/slots/0");
-    f.write("tidy", "--room-gb 0 --slot-gb 0 --clean-slots");
-    let away = "set -m; (while [ ! -e \"$D/leave\" ]; do sleep 0.05; done) >/dev/null 2>&1 </dev/null &";
-    let away = away.replace("$D", &d.to_string());
-    ok(&f.run(&format!("{away} echo started")));
-    assert!(slot.exists());
-    f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
-    let err = text(&f.run("true")).1;
-    assert!(err.contains("まだ使っている") && slot.exists() && !f.dir.join("gc").exists(), "{err}");
-    // ほかの作業場所では流せる。居なくなれば、元の場所に戻る
-    f.write("tidy", "--room-gb 0");
-    assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/1"));
-    f.write("leave", "");
-    std::thread::sleep(Duration::from_millis(300));
+    let refused = || {
+        f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
+        let err = text(&f.run("true")).1;
+        assert!(err.contains("まだ使っている") && slot.exists() && !f.dir.join("gc").exists(), "{err}");
+        f.write("tidy", "--room-gb 0");
+        assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/1"));
+    };
+    // 引き継いだロックを持っている
+    let users = std::fs::File::open(slot.with_extension("users")).unwrap();
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&users), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    refused();
+    drop(users);
+    // ロックは閉じたが、中を作業フォルダにしている
+    let mut inside = Command::new("sleep").arg("600").current_dir(&slot).spawn().unwrap();
+    refused();
+    inside.kill().unwrap();
+    inside.wait().unwrap();
     assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/0"));
 
     // 片付けている途中で流す側が落ちても、片付けが終わるまで、次の検査は始まらない

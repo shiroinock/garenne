@@ -149,16 +149,8 @@ KbdInteractiveAuthentication no
 ```",
     },
     Step {
-        makes: &["nix"],
-        how: "向こうの Mac に、コマンドラインツール(`xcode-select --install`。git が入る)と Nix を入れる。`/etc/nix/nix.conf` に次の行を足し、再起動する。空きが減ると自分で片付け始める設定(`min-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
-
-```text
-experimental-features = nix-command flakes
-```",
-    },
-    Step {
-        makes: &["xcode"],
-        how: "`swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなくても `swift` は送られて失敗するので、そのときは、この Mac の `swift` を `--at here` で流す(`scripts/ios.sh check` は送られない)。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える。",
+        makes: &["xcode", "nix"],
+        how: "向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。",
     },
     Step { makes: &["sleep"], how: "向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。" },
     Step {
