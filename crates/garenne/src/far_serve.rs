@@ -362,8 +362,8 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     let log = Arc::new(Mutex::new(Log(log, 0)));
     let mut used = None;
     let done = slot(root, &dir, tidy).and_then(|slot| match slot {
-        Some((held, at, before)) => {
-            let at = &used.insert((held, at, before)).1;
+        Some(Slot { held, users, at, before }) => {
+            let (_, _, at, _) = used.insert((held, Some(users), at, before));
             place(root, at, &s)?;
             launch(at, &dir, &s, &log).map(Some)
         }
@@ -372,10 +372,12 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     });
     // 終わりを伝える前に片付けて、作業場所を放す。あとにすると、すぐ次に届いた頼みが、前にビルドしたものの無い別の場所で流れる。
     // 片付けや記録ができなくても、流したものの結果は変えない
-    if let Some((_held, at, before)) = used
-        && let Err(e) = trim(root, &at, job, before, tidy)
-    {
-        eprintln!("garenne: 流したあとの片付けができない: {e:#}");
+    if let Some((_held, users, at, before)) = used {
+        // ここで外れるのは、自分の分だけ。残ったものがまだ使っていれば、外れない
+        drop(users);
+        if let Err(e) = trim(root, &at, job, before, tidy) {
+            eprintln!("garenne: 流したあとの片付けができない: {e:#}");
+        }
     }
     let mut log = log.lock().unwrap();
     match done {
@@ -387,13 +389,12 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
 
 /// 流し終わった作業場所が上限を超えているか、空きが足りなければ消し(消してよいときだけ)、前後の空きを記録する
 fn trim(root: &Path, at: &Path, job: &str, before: u64, tidy: &Tidy) -> Result<()> {
-    let (slot, unread) = crate::disk::size_of(at);
+    let slot = crate::disk::size_of(at);
     let free = crate::disk::free(root).context("ディスクの空きが分からない")?;
-    // 数えきれなければ、上限を超えているかもしれない
-    let kept = tidy.keeps(if unread > 0 { u64::MAX } else { slot }, free);
+    let kept = tidy.keeps(slot, free);
     if !kept {
-        // 流していたものが、もう使っていないと確かめてから消す
-        clear_left(&at.with_extension("group"))?;
+        // 流していたものの子が残って、まだ使っていれば、消さない
+        let _free = clear_left(at)?;
         drop_slot(root, at)?;
     }
     let after = crate::disk::free(root).context("ディスクの空きが分からない")?;
@@ -426,11 +427,22 @@ impl std::fmt::Display for Full {
 
 impl std::error::Error for Full {}
 
-/// 空いている作業場所を待つ。返すのは、ロック・場所・いまのディスクの空き
+/// 取れた作業場所
+struct Slot {
+    /// 流す側だけが持つロック。外れたら、次のものが取ってよい
+    held: File,
+    /// 使っているもの全部(流す側と、そこから立てた git・検査と、その子)が持つロック。1つでも残っていれば外れない
+    users: File,
+    at: PathBuf,
+    /// いまのディスクの空き
+    before: u64,
+}
+
+/// 空いている作業場所を待つ
 ///
 /// 空きが足りなければ、ほかに流しているものが無くなるのを待ってから片付ける(使っている最中の作業場所や Nix のものを消さない
 /// ように)。片付けるのは、消してよいものだけ。それでも足りないか、消してよいものが無ければ、始めずに失敗にする
-fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u64)>> {
+fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<Slot>> {
     let need = bytes(tidy.room_gb);
     // リンクに替わっていると、外のフォルダのものを、作業場所とその記録とみなしてしまう
     if !std::fs::symlink_metadata(root.join("slots"))?.is_dir() {
@@ -476,7 +488,7 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 let mut done = Vec::new();
                 let mut clean = || -> Result<()> {
                     // 流す側だけが落ちて残ったものは、ロックを持っていない。何かを消す前に落とす
-                    held.iter().try_for_each(|(_, at)| clear_left(&at.with_extension("group")))?;
+                    let _free = held.iter().map(|(_, at)| clear_left(at)).collect::<Result<Vec<_>>>()?;
                     if tidy.clean_slots {
                         for (_, at) in held.iter().take_while(|_| stopped(dir).is_none()) {
                             drop_slot(root, at)?;
@@ -509,14 +521,13 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 let mut stuck = None;
                 let all = held.len() == SLOTS;
                 for (f, at) in held {
-                    match clear_left(&at.with_extension("group")) {
-                        Ok(()) => {
-                            // ここから立てるもの(git など)は、みな自分と同じ組にいる。自分だけが落ちても、次のものが見つけて
-                            // 止められるように、使い始める前に残す
-                            let start = crate::process::my_start().context("自分の始まった時刻が分からない")?;
-                            std::fs::write(at.with_extension("group"), format!("{} {start}\n", std::process::id()))
-                                .context("使っているものの番号を残せない")?;
-                            return Ok(Some((f, at, now)));
+                    match clear_left(&at) {
+                        Ok(users) => {
+                            // ここから立てるものに、引き継がせる
+                            if unsafe { libc::fcntl(users.as_raw_fd(), libc::F_SETFD, 0) } == -1 {
+                                return Err(std::io::Error::last_os_error()).context("作業場所のロックを引き継げない");
+                            }
+                            return Ok(Some(Slot { held: f, users, at, before: now }));
                         }
                         Err(e) => stuck = Some(e),
                     }
@@ -614,32 +625,36 @@ fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
     Ok(())
 }
 
-/// 流す側だけが落ちて、前に流したものが残っていれば、落とす(同じ場所に、あとから書かれないように)。居なくなったと確かめられなければ、
-/// 次にまた確かめられるように、記録を残して失敗にする
-fn clear_left(mark: &Path) -> Result<()> {
-    let text = match std::fs::read_to_string(mark) {
+/// 作業場所 `at` を、もうだれも使っていないことを確かめ、使っているもののロックを返す。流す側だけが落ちて、前に流したものが残って
+/// いれば、落とす(同じ場所に、あとから書かれないように)。別の組に移ったもののように、落とせないものが残っていれば、失敗にする
+fn clear_left(at: &Path) -> Result<File> {
+    let (mark, users) = (at.with_extension("group"), at.with_extension("users"));
+    let text = match std::fs::read_to_string(&mark) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e).context("前に流したものの記録が読めない"),
     };
-    for line in text.lines() {
-        let mut n = line.split(' ').filter_map(|v| v.parse::<u64>().ok());
-        let (Some(group), Some(start)) = (n.next(), n.next()) else { continue };
+    let mut n = text.split(' ').filter_map(|v| v.parse::<u64>().ok());
+    if let (Some(group), Some(start)) = (n.next(), n.next()) {
         // その番号のプロセスが別のものに替わっていれば、前の組はもう無い(組が残っているあいだ、番号は使い回されない)
         let other = crate::process::process_start(group as u32).is_some_and(|s| s != start);
-        if group <= 1 || group == std::process::id() as u64 || other {
-            continue;
-        }
-        let until = Instant::now() + STOP_WAIT;
-        while unsafe { libc::killpg(group as i32, libc::SIGKILL) } == 0 && crate::process::group_runs(group as u32) {
-            if Instant::now() > until {
-                bail!("前に流したもの(プロセスグループ {group})が、止めても終わらない");
-            }
-            std::thread::sleep(LOOK);
+        if group > 1 && !other {
+            unsafe { libc::killpg(group as i32, libc::SIGKILL) };
         }
     }
-    let _ = discard::file(mark);
-    Ok(())
+    let until = Instant::now() + STOP_WAIT;
+    loop {
+        if let Some(f) = lock(&users, false)? {
+            if mark.exists() {
+                discard::file(&mark)?;
+            }
+            return Ok(f);
+        }
+        if Instant::now() > until {
+            bail!("前に流したものが残っていて、作業場所 {} をまだ使っている", at.display());
+        }
+        std::thread::sleep(LOOK);
+    }
 }
 
 fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std::process::ExitStatus> {
@@ -654,15 +669,14 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     // 流すものが自分で、動き始める前に番号を残す。こちらが立てたあとに書くと、その間にこちらが落ちたとき、残ったものを
     // 見つけられない([`clear_left`])。書けなければ、流さない
-    let mark = OpenOptions::new().append(true).open(at.with_extension("group")).context("流すものの番号を残せない")?;
-    let before = mark.metadata()?.len();
+    let mark = File::create(at.with_extension("group")).context("流すものの番号を残せない")?;
     let (mut note, me) = (mark.try_clone()?, std::process::id() as i32);
     // ほかのスレッドがあるうちに fork するので、ここではメモリを取らない
     let note = move || {
         let gone = || std::io::Error::from_raw_os_error(libc::ESRCH);
         let mut b = [0u8; 64];
         let mut left = &mut b[..];
-        write!(left, "{} {}\n", std::process::id(), crate::process::my_start().ok_or_else(gone)?)?;
+        write!(left, "{} {}", std::process::id(), crate::process::my_start().ok_or_else(gone)?)?;
         let n = 64 - left.len();
         note.write_all(&b[..n])?;
         // 書く前にこちらが落ちていれば、もう次のものが場所を使っているかもしれない
@@ -672,7 +686,7 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
     let mut child = match c.spawn() {
         Ok(c) => c,
         // 番号を書けずに終わった。コマンドは動いていない
-        Err(e) if mark.metadata()?.len() == before => return Err(e).context("流すものの番号を残せない"),
+        Err(e) if mark.metadata()?.len() == 0 => return Err(e).context("流すものの番号を残せない"),
         // 手元で流したときと同じ終了コードにする
         Err(e) => {
             let why = format!("garenne: {} を流せない: {e}\n", crate::visible_line(&s.argv[0]));
@@ -739,23 +753,5 @@ mod tests {
         assert!(t(true).keeps(bytes(20), bytes(60)));
         assert!(!t(true).keeps(bytes(21), bytes(60)) && !t(true).keeps(0, bytes(59)));
         assert!(t(false).keeps(bytes(21), 0));
-    }
-
-    #[test]
-    fn everything_left_in_a_slot_is_stopped_before_it_is_used_again() {
-        let mark = std::env::temp_dir().join(format!("garenne-far-left-{}.group", std::process::id()));
-        let all: Vec<_> = (0..2)
-            .map(|_| Command::new("sh").args(["-c", "sleep 60 & wait"]).process_group(0).spawn().unwrap())
-            .collect();
-        let line = |id: u32| format!("{id} {}\n", crate::process::process_start(id).unwrap());
-        // 自分は止めない
-        let text: String = all.iter().map(|c| line(c.id())).chain([line(std::process::id())]).collect();
-        std::fs::write(&mark, text).unwrap();
-        let waits: Vec<_> = all.into_iter().map(|mut c| std::thread::spawn(move || c.wait().unwrap())).collect();
-        clear_left(&mark).unwrap();
-        for w in waits {
-            assert_eq!(w.join().unwrap().signal(), Some(libc::SIGKILL));
-        }
-        assert!(!mark.exists());
     }
 }

@@ -251,7 +251,26 @@ fn cleaning_there_never_runs_beside_a_check() {
     assert_eq!(f.run("true").status.code(), Some(125));
     assert!(f.dir.join("gc").exists() && !f.dir.join("beside").exists());
 
+    // 別のプロセスグループに移って、止められないものが残っていれば、その作業場所は消さないし、Nix も片付けない
+    std::fs::remove_file(f.dir.join("gc")).unwrap();
+    let slot = f.dir.join("home/garenne-far/slots/0");
+    f.write("tidy", "--room-gb 0 --slot-gb 0 --clean-slots");
+    let away = "set -m; (while [ ! -e \"$D/leave\" ]; do sleep 0.05; done) >/dev/null 2>&1 </dev/null &";
+    let away = away.replace("$D", &d.to_string());
+    ok(&f.run(&format!("{away} echo started")));
+    assert!(slot.exists());
+    f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
+    let err = text(&f.run("true")).1;
+    assert!(err.contains("まだ使っている") && slot.exists() && !f.dir.join("gc").exists(), "{err}");
+    // ほかの作業場所では流せる。居なくなれば、元の場所に戻る
+    f.write("tidy", "--room-gb 0");
+    assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/1"));
+    f.write("leave", "");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/0"));
+
     // 片付けている途中で流す側が落ちても、片付けが終わるまで、次の検査は始まらない
+    f.write("tidy", &format!("{lots} --clean-nix {d}/nix"));
     f.write("nix", &format!("#!/bin/sh\ntouch '{d}/cleaning'\nwhile [ ! -e '{d}/cleaned' ]; do sleep 0.05; done\n"));
     let cut = f.spawn("echo cleaner");
     f.wait("cleaning");

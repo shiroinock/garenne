@@ -443,9 +443,9 @@ fn size(p: &Path, seen: &mut HashSet<(u64, u64)>) -> (u64, u32) {
     (sum, unread)
 }
 
-/// `p` の中のファイルが、ディスクで使っている量と、読めずに数えられなかった数
-pub fn size_of(p: &Path) -> (u64, u32) {
-    size(p, &mut HashSet::new())
+/// `p` の中のファイルが、ディスクで使っている量(読めないものは数えない)
+pub fn size_of(p: &Path) -> u64 {
+    size(p, &mut HashSet::new()).0
 }
 
 /// いまの量を量り、記録に残す。書けなくても(ディスクが一杯のときなど)、量ったものは返す

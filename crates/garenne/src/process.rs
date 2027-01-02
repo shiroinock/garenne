@@ -43,21 +43,6 @@ pub(crate) fn my_start() -> Option<u64> {
     }
 }
 
-/// プロセスグループ `group` に、回収を待つだけでない(まだ動いている)ものがいるか。Linux の `killpg` は、回収されていないものだけに
-/// なっても成功するので、それだけでは分からない(コンテナなどで、親のいない子を回収するものがいないとき)
-pub(crate) fn group_runs(group: u32) -> bool {
-    if cfg!(target_os = "macos") {
-        return unsafe { libc::killpg(group as i32, 0) } == 0;
-    }
-    let Ok(all) = std::fs::read_dir("/proc") else { return true };
-    all.flatten().any(|d| {
-        let Ok(stat) = std::fs::read_to_string(d.path().join("stat")) else { return false };
-        let mut n = stat.rsplit(')').next().unwrap_or_default().split_whitespace();
-        let (state, _parent, of) = (n.next(), n.next(), n.next());
-        of == Some(group.to_string().as_str()) && !matches!(state, Some("Z" | "X"))
-    })
-}
-
 /// 記録したプロセス(PID と立った時刻)が、もう動いていないか
 pub(crate) fn proc_gone(pid: u32, start: u64) -> bool {
     if process_start(pid) != Some(start) {
