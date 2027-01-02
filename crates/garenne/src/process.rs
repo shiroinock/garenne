@@ -216,6 +216,13 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
     args_env(pid).is_some_and(|(_, env)| env.iter().any(set))
 }
 
+/// 環境変数 `name` が、`dir` の中を指しているプロセス(自分は除く)。テストが、自分の起動したものを残さず止めるのに使う
+pub fn pids_pointing_into(name: &str, dir: &std::path::Path) -> Vec<u32> {
+    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+    let into = |p: &Seen| p.env(name).is_some_and(|v| v.starts_with(dir) || v.starts_with(&real));
+    seen().iter().filter(|p| p.pid != std::process::id() && into(p)).map(|p| p.pid).collect()
+}
+
 /// 今動いている、自分のユーザーのプロセスと、立てたときの引数・環境(読めないものは除く)
 pub(crate) struct Seen {
     pub pid: u32,

@@ -15,8 +15,52 @@ impl Drop for Core {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        stop_all(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// `dir` をデータの置き場にしているもの(PTY ホスト・エージェントの振り・hook など)を、全部止める。garenne の CLI は、サーバーが
+/// いなければ自分で始めるので、残すと、だれも止めないサーバーができる
+fn stop_all(dir: &Path) {
+    // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)
+    let log = dir.join("core.sock.log");
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::create_dir(&log);
+    // 時間で決めるわけ:止められないもの(OS の中で待っているものなど)を、いつまでも待たない。残れば、CI の left-procs.sh が失敗させる
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = garenne::pids_pointing_into("GARENNE_DATA_DIR", dir);
+        if left.is_empty() || Instant::now() > until {
+            return;
+        }
+        for pid in left {
+            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn nothing_a_test_started_is_left_behind() {
+    let l = Launcher::new();
+    let dir = l.core.dir.clone();
+    // ペインが閉じても終わらず、garenne を呼び続けるもの
+    let script = format!("trap '' HUP TERM; while :; do '{}' asks; sleep 0.05; done", env!("CARGO_BIN_EXE_garenne"));
+    let mut c = clean("sh");
+    c.args(["-c", &script]).stdout(Stdio::null()).stderr(Stdio::null());
+    c.env("GARENNE_CORE_SOCK", dir.join("core.sock")).env("GARENNE_DATA_DIR", dir.join("data"));
+    let mut caller = c.spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(l);
+    let left = garenne::pids_pointing_into("GARENNE_DATA_DIR", &dir);
+    let made_again = dir.exists();
+    // 失敗したときも、ここで残さない
+    let _ = caller.kill();
+    let _ = caller.wait();
+    stop_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(left.is_empty() && !made_again, "{left:?} {made_again}");
 }
 
 impl Core {
@@ -268,10 +312,6 @@ impl Drop for Launcher {
             && let Ok(err) = std::fs::read_to_string(self.core.dir.join(WRAP_ERR))
         {
             eprintln!("ペインの garenne の標準エラー:\n{err}\nサーバーの記録:\n{}", self.log());
-        }
-        // 持ち手は本体と別に立つので、ここで止める
-        if let Ok(pid) = std::fs::read_to_string(self.core.dir.join("pty.pid")) {
-            let _ = Command::new("kill").arg(pid.trim()).status();
         }
     }
 }

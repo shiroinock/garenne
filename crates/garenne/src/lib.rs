@@ -167,6 +167,8 @@ pub mod phone;
 pub mod pick;
 pub mod places;
 pub mod policy;
+#[doc(hidden)]
+pub use process::pids_pointing_into;
 mod process;
 pub mod profile;
 pub mod proto;
