@@ -437,11 +437,20 @@ mod tests {
     fn module_names_say_what_is_inside() {
         const VAGUE: [&str; 10] =
             ["common", "util", "utils", "misc", "helper", "helpers", "shared", "support", "general", "stuff"];
-        let vague = |name: &str| name.trim_end_matches(".rs").split('_').any(|word| VAGUE.contains(&word));
-        assert!(vague("cmd_common") && vague("utils") && !vague("text_arg") && !vague("commonplace"));
+        let vague = |name: &str| name.split(['_', '-', '.']).any(|word| VAGUE.contains(&word));
+        assert!(
+            vague("cmd_common")
+                && vague("utils")
+                && vague("arg-helpers.cjs")
+                && !vague("text_arg")
+                && !vague("commonplace")
+        );
 
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut dirs = ["garenne", "garenne-pty", "garenne-vt"].map(|c| crates.join(c).join("src")).to_vec();
+        let mut dirs = Vec::new();
+        for c in ["garenne", "garenne-pty", "garenne-vt"] {
+            dirs.extend(["src", "tests"].map(|d| crates.join(c).join(d)));
+        }
         let mut found = Vec::new();
         while let Some(dir) = dirs.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
