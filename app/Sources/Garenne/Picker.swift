@@ -44,6 +44,8 @@ struct PickerOverlay<Header: View, Footer: View, Rows: View>: View {
     let hint: String
     /// 開いたときに選んでおく行(無ければ頭)
     var initial: () -> String? = { nil }
+    /// 絞り込んだときに選んでおく行(無ければ頭)
+    var best: () -> String? = { nil }
     let onSubmit: (String) -> Void
     let onCancel: () -> Void
     /// tab(⇧tab は逆向き)で見出しを移る。無ければ、tab は検索欄のもの
@@ -70,16 +72,16 @@ struct PickerOverlay<Header: View, Footer: View, Rows: View>: View {
             pointer.hold()
             selected = initial() ?? ids.first
         }
-        // 絞り込みが変わったら、いつも頭を選ぶ(前の絞り込みで選ばれていた下の行が残ると、⏎ で思わぬものが動くので)
+        // 絞り込みが変わったら、いつも、いちばんよく合う行(決めていなければ頭)を選び直す(前の絞り込みで選ばれていた下の行が残ると、⏎ で思わぬものが動くので)
         .onChange(of: query) {
             pointer.hold()
-            selected = ids.first
+            selected = best() ?? ids.first
         }
         // 選んでいた行が一覧から消えたとき(外した、など)は、残りの頭を選ぶ
         // (行が並び替わって、止まったままのポインタの下に別の行が来ても、選びを奪わないよう、ポインタの位置も覚え直す)
         .onChange(of: ids) { _, ids in
             pointer.hold()
-            if !ids.contains(where: { $0 == selected }) { selected = ids.first }
+            if !ids.contains(where: { $0 == selected }) { selected = best() ?? ids.first }
         }
         .onChange(of: layout) { pointer.hold() }
     }
@@ -106,6 +108,8 @@ struct PickerOverlay<Header: View, Footer: View, Rows: View>: View {
                         .onChange(of: selected) { _, id in
                             if let id { proxy.scrollTo(id) }
                         }
+                        // 選ぶ行が同じままでも、絞り込みで行の場所が動く
+                        .onChange(of: query) { if let selected { proxy.scrollTo(selected) } }
                 }
             }
             Divider()

@@ -50,7 +50,7 @@ enum Commands {
     static func at(_ place: AppCommand.Place) -> [AppCommand] { all.filter { $0.place == place } }
 
     private static let sessions: [AppCommand] = [
-        AppCommand(id: "switcher", title: "切り替える…", about: "ほかのセッションを探して、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("p"),
+        AppCommand(id: "switcher", title: "セッションを切り替える…", about: "ほかのセッションを探して、手前のペインに出す", group: .session, place: .sessions, key: CommandKey("p"),
                    words: "きりかえる せっしょんをさがす switch session") { _ in SwitcherState.shared.toggle() },
         AppCommand(id: "palette", title: "コマンドパレット…", about: "操作を探して使う", group: .session, place: .sessions, key: CommandKey("p", [.command, .shift]),
                    words: "こまんどぱれっと command palette") { _ in PaletteState.shared.toggle() },
