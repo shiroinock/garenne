@@ -117,7 +117,7 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 40 | 未読の通知を取得する | エージェント | inbox | [`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `take_unread`](../crates/garenne/src/store.rs#L298) | 記録・セッション | 通知記録 |
 | 41 | 前回読んだ後の変更を取得する | 人・メイン | since、画面 Unread | [`server/questions.rs` の `since_op`](../crates/garenne/src/server/questions.rs#L67)、[`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L84) | 記録・チケット・タスク | 記録、既読位置 |
 | 42 | 記録の互換性を比較する | 人 | records --compare | [`records.rs` の `ask`](../crates/garenne/src/records.rs#L357)、[`records.rs` の `compare_toward`](../crates/garenne/src/records.rs#L287) | 記録・設定 | 形式の JSON、旧版の実行ファイル |
-| 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue.rs` の `run`](../crates/garenne/src/queue.rs#L1208)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
+| 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue_cmd.rs` の `run_in_turn`](../crates/garenne/src/queue_cmd.rs#L127)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
 | 44 | 別の Mac で処理を実行する | 人・リード | far run | [`far.rs` の `run`](../crates/garenne/src/far.rs#L516)、[`far_serve.rs` の `work`](../crates/garenne/src/far_serve.rs#L275) | 資源・設定 | SSH、Git、プロセス |
 | 45 | 利用量を更新する | 定期 | watch_usage | [`server/usage.rs` の `watch_usage`](../crates/garenne/src/server/usage.rs#L12)、[`server/usage.rs` の `ask_usage`](../crates/garenne/src/server/usage.rs#L52) | 資源・セッション | Claude Code・Codex、利用量記録 |
 | 46 | プロファイルを検査する | 人 | profile check | [`profile_cmd.rs` の `profile`](../crates/garenne/src/profile_cmd.rs#L12)、[`profile.rs` の `read_file`](../crates/garenne/src/profile.rs#L163) | 設定・セッション | TOML |
@@ -384,7 +384,7 @@ CLI は `main.rs` と `ticket_cmd.rs`、`routine_cmd.rs`、`scope_cmd.rs` の cl
 | [`proto`](../crates/garenne/src/proto.rs) | セッション | 混ざっている。F `Op`・`Response`、D `needs_session` | 通信形式と送信元の制約 |
 | [`push`](../crates/garenne/src/push.rs) | 端末 | 混ざっている。D `next`・`due`、I `post` | 通知条件・送信対象・APNs |
 | [`question`](../crates/garenne/src/question.rs) | 質問 | 混ざっている。D `Question`・`check`、U `add`、I `record` | 回答の検査と質問の登録・保存 |
-| [`queue`](../crates/garenne/src/queue.rs) | 資源 | 混ざっている。D `may_run`、U `run`、I `record` | 順番の決定・実行・記録 |
+| [`queue`](../crates/garenne/src/queue.rs) | 資源 | 混ざっている。D `may_run`、I `record` | 順番の決定・記録 |
 | [`recall`](../crates/garenne/src/recall.rs) | 質問 | D `by_answer`・`settled` | 許可の取り消し |
 | [`records`](../crates/garenne/src/records.rs) | 記録 | 混ざっている。D `compare_toward`、U `ask`、I `shapes_of`、F `print` | 互換判定・旧版照会・表示 |
 | [`request`](../crates/garenne/src/request.rs) | レビュー | 混ざっている。D `problems`・`checked`、I `locate` | 依頼条件と対象ファイルの照合 |
