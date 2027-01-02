@@ -987,6 +987,26 @@
       ],
       "type": "object"
     },
+    "PausedView": {
+      "description": "タスクの中断",
+      "properties": {
+        "at_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at_ms"
+      ],
+      "type": "object"
+    },
     "PhoneDevice": {
       "properties": {
         "can_operate": {
@@ -2133,6 +2153,68 @@
           "required": [
             "op",
             "session",
+            "env",
+            "cols",
+            "rows"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは\n`hint` に出る(版 39 から。`task_resume` も)",
+          "properties": {
+            "op": {
+              "const": "task_pause",
+              "type": "string"
+            },
+            "reason": {
+              "description": "中断するわけ(1行)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "task"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま\n同じタスクリードが持つ、ほかのタスクの中断も解ける",
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "env": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "op": {
+              "const": "task_resume",
+              "type": "string"
+            },
+            "rows": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "task": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "task",
             "env",
             "cols",
             "rows"
@@ -3574,6 +3656,17 @@
             "null"
           ]
         },
+        "paused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PausedView"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "人が中断した(版 39 から)"
+        },
         "prs": {
           "anyOf": [
             {
@@ -3584,6 +3677,13 @@
             }
           ],
           "description": "出す予定の PR(予定が無ければ無し)"
+        },
+        "repo": {
+          "description": "どのリポジトリの仕事か(名前だけ。版 39 から)",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "sessions": {
           "description": "タスクリードも含めた、タスクのセッション",
@@ -3600,6 +3700,13 @@
             "integer",
             "null"
           ]
+        },
+        "tickets": {
+          "description": "いま受け持っているチケットの題(版 39 から)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "title": {
           "type": "string"
