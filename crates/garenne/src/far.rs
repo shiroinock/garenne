@@ -93,7 +93,7 @@ pub fn setup() -> Feature {
                 "user",
                 "検査専用の利用者",
                 "向こうの Mac の「システム設定」→「ユーザとグループ」",
-                "ログアウトさせてから、ホームフォルダごと消す(置き場の `~/garenne-far` も一緒に消える)。",
+                "`scripts/far-mac.sh` で用意したなら、先に向こうの Mac で `~/garenne-far-setup/undo.sh` を流す(この一覧のうち、向こうの Mac のものは、手ですることとして出たもののほかは済む)。手で用意したなら、ログアウトさせてから、ホームフォルダごと消す(置き場の `~/garenne-far` も一緒に消える)。",
             ),
             made(
                 "ssh-key",
@@ -123,7 +123,7 @@ pub fn setup() -> Feature {
                 "nix",
                 "Nix と、`/etc/nix/nix.conf` に足した行",
                 "向こうの Mac",
-                "ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行だけを消す。",
+                "ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行と、`/nix/var/nix/profiles/garenne`(後ろに番号の付いたものも)だけを消す。",
             ),
             made("xcode", "Xcode と Metal の部品", "向こうの Mac", "ほかで使わないなら、アプリを消す。"),
             made(
@@ -140,7 +140,7 @@ pub fn setup() -> Feature {
 pub const STEPS: &[Step] = &[
     Step {
         makes: &["user"],
-        how: "向こうの Mac に、検査専用の、管理者でない利用者を用意する。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
+        how: "向こうの Mac に、検査専用の、管理者でない利用者を用意する。手で作るなら、ログインシェルは `/bin/sh` にする(標準の zsh は、受けるコマンドより先に、送ったコードが書き換えられる `~/.zshenv` を読む)。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
 
 向こうの Mac でする用意は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてする(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と鍵のファイル)。**スクリプトを使うなら、利用者を先に作らない。** 先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。
 
@@ -158,7 +158,7 @@ bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないと
 ```text
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-AllowUsers ci
+AllowUsers check
 AuthorizedKeysFile /etc/ssh/garenne-check.keys
 ```",
     },
@@ -188,7 +188,7 @@ restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"<garenne の場所
 ```toml
 [place.studio]
 connect = \"ssh\"
-host = \"ci@studio\"
+host = \"check@studio\"
 key = \"<SSH の鍵のファイル>\"
 data = \"private\" # 検査は、いつも非公開のものとして送る。書かないと、送る先に選ばれない
 ```",

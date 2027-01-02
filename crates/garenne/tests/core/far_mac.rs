@@ -36,10 +36,10 @@ case "$name" in
   ssh-keygen) [ "$1" = -A ] && touch "$R/etc/ssh/ssh_host_ed25519_key.pub" || { ! grep -q "ssh-ed25519 AAAAAAAA" "$2" && echo "256 SHA256:host (ED25519)"; };;
   sshd) [ -e "$R/etc/ssh/ssh_host_ed25519_key.pub" ] || { echo "no hostkeys available" >&2; exit 1; }
     [ "$1" = -t ] && exit
-    conf=$3; grep -q AllowUsers "$conf" 2>/dev/null || conf="$R/etc/ssh/sshd_config.d/000-garenne.conf"
+    conf=$3; grep -q AllowUsers "$conf" || conf="$R/etc/ssh/sshd_config.d/000-garenne.conf"
     [ ! -e "$R/etc/ssh/sshd_config.d/other" ] || echo "allowusers admin"
-    awk '/^[A-Z]/{$1=tolower($1); if ($1 != "include") print}' "$conf";;
-  tee|cat|mkdir|chmod|rm|test) exec "$name" "$@";;
+    awk '/^[A-Z]/{$1=tolower($1); if ($1 != "include") print}' "$3" "$conf" | awk '$1 == "allowusers" || !seen[$1]++';;
+  tee|cat|mv|mkdir|chmod|rm|test) exec "$name" "$@";;
 esac
 "#;
 
@@ -83,6 +83,7 @@ impl Mac {
             "bin/mkdir",
             "bin/chmod",
             "bin/rm",
+            "bin/mv",
             "bin/test",
             "bin/df",
             "bin/launchctl",
@@ -95,6 +96,7 @@ impl Mac {
         }
         m.write("sleep", "10\n");
         m.write("ups", "5\n");
+        m.write("etc/ssh/sshd_config", "# macOS\nInclude /etc/ssh/sshd_config.d/*\n");
         m.write("nixver", "2.35.6");
         m.write("sha", &m.pinned());
         m.write("Users/me/k.pub", &format!("{KEY} me@example.com\n"));
@@ -198,7 +200,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 10\nUPS 5\n");
     // 消してよいものを減らすと、その行だけが変わる
     assert!(m.run(&["k.pub"], "y\n").status.success());
-    assert!(m.changes().iter().all(|l| l.contains(KEYS)) && !m.read(KEYS).unwrap().contains("--clean"));
+    assert!(m.changes().iter().all(|l| l.contains("etc/ssh/garenne")) && !m.read(KEYS).unwrap().contains("--clean"));
 
     // 手で足した鍵は、上書きする前に残す
     m.write(KEYS, "ssh-ed25519 mine\n");
@@ -239,11 +241,15 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert!(m.0.join("Users/check").exists());
     // 人が変えてから、もう1度用意して戻すと、そのときの値に戻る
     m.write("sleep", "20\n");
-    m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# mine\n");
     assert!(m.run(&args, "y\n").status.success());
     assert!(m.run(&["--undo"], "y\nn\n").status.success());
     assert_eq!(m.read("sleep").unwrap(), "20\n");
-    assert_eq!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap(), "# mine\n");
+    // リモートログインが前から入っていれば、ユーザーを残すあいだは、SSH の設定を戻さない
+    m.write("remote", "");
+    assert!(m.run(&args, "y\n").status.success());
+    let o = m.run(&["--undo"], "y\nn\n");
+    assert!(o.status.success() && said(&o).contains("SSH の設定を戻さない"), "{}", said(&o));
+    assert!(m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
 
     // 用意したあとに消されて、同じ名前の別の人のユーザーができていたら、用意にも使わず、戻すときも触らない
@@ -320,11 +326,28 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("(Include)") && m.changes().is_empty(), "{}", said(&o));
     m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\n");
-    // 人の作った鍵のファイルは、書き換えない
-    m.write(KEYS, "ssh-ed25519 mine\n");
+    // 人の作ったものは、書き換えない
+    for at in [KEYS, "etc/ssh/sshd_config.d/000-garenne.conf", "nix/var/nix/profiles/garenne"] {
+        m.write(at, "mine\n");
+        let o = m.run(&["k.pub"], "y\ny\n");
+        assert!(
+            !o.status.success() && said(&o).contains("が、もうある") && m.changes().is_empty(),
+            "{at}: {}",
+            said(&o)
+        );
+        std::fs::remove_file(m.0.join(at)).unwrap();
+    }
+    // 先に読まれる設定が、パスワードを許していれば、書く前に分かる
+    let main = "PasswordAuthentication yes\nInclude /etc/ssh/sshd_config.d/*\n";
+    m.write("etc/ssh/sshd_config", main);
     let o = m.run(&["k.pub"], "y\ny\n");
-    assert!(!o.status.success() && said(&o).contains("garenne-check.keys が、もうある") && m.changes().is_empty());
-    std::fs::remove_file(m.0.join(KEYS)).unwrap();
+    assert!(!o.status.success() && said(&o).contains("パスワードでも SSH で入れる"), "{}", said(&o));
+    assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
+    assert!(m.run(&["--undo"], "y\ny\n").status.success());
+    m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\n");
+    let _ = std::fs::remove_dir_all(m.0.join("nix"));
+    let _ = std::fs::remove_dir_all(m.0.join("Users/me/garenne-far-setup"));
+    m.changes();
     // 先頭に空行があっても、制限と鍵が別の行にならない
     m.write("Users/me/k.pub", &format!("\n{KEY} me@example.com\n"));
 

@@ -4,7 +4,7 @@
 
 ## 用意
 
-1. 向こうの Mac に、検査専用の、管理者でない利用者を用意する。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
+1. 向こうの Mac に、検査専用の、管理者でない利用者を用意する。手で作るなら、ログインシェルは `/bin/sh` にする(標準の zsh は、受けるコマンドより先に、送ったコードが書き換えられる `~/.zshenv` を読む)。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
 
    向こうの Mac でする用意は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてする(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と鍵のファイル)。**スクリプトを使うなら、利用者を先に作らない。** 先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。
 
@@ -19,7 +19,7 @@
    ```text
    PasswordAuthentication no
    KbdInteractiveAuthentication no
-   AllowUsers ci
+   AllowUsers check
    AuthorizedKeysFile /etc/ssh/garenne-check.keys
    ```
 3. 向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
@@ -40,7 +40,7 @@
    ```toml
    [place.studio]
    connect = "ssh"
-   host = "ci@studio"
+   host = "check@studio"
    key = "<SSH の鍵のファイル>"
    data = "private" # 検査は、いつも非公開のものとして送る。書かないと、送る先に選ばれない
    ```
@@ -50,11 +50,11 @@
 設定を外すと、片付け終わるまで、残りが `garenne doctor` に出続け、3日続いたら、メインエージェントにも1回だけ知らせる。勝手には消さない。止めているだけで、のちに使うなら、`garenne setup keep far "<わけ>"` で、残すと書いておく。
 
 1. `places.toml` から、`connect = "ssh"` の `[place.…]` の節と、`order` の中のその名前を、手で消す(この Mac の設定も入っているので、ファイルは消さない)。
-2. **検査専用の利用者**(向こうの Mac の「システム設定」→「ユーザとグループ」):ログアウトさせてから、ホームフォルダごと消す(置き場の `~/garenne-far` も一緒に消える)。 済んだら `garenne setup done far user`。
+2. **検査専用の利用者**(向こうの Mac の「システム設定」→「ユーザとグループ」):`scripts/far-mac.sh` で用意したなら、先に向こうの Mac で `~/garenne-far-setup/undo.sh` を流す(この一覧のうち、向こうの Mac のものは、手ですることとして出たもののほかは済む)。手で用意したなら、ログアウトさせてから、ホームフォルダごと消す(置き場の `~/garenne-far` も一緒に消える)。 済んだら `garenne setup done far user`。
 3. **この Mac の SSH の鍵**(設定に `key` で書いた場所(無ければ `~/.ssh`)):検査のためだけに作ったものなら、鍵と `.pub`、`~/.ssh/known_hosts` の向こうの Mac の行を消す。ほかでも使っているなら、そのままでよい。 済んだら `garenne setup done far ssh-key`。
 4. **リモートログイン**(向こうの Mac の「システム設定」→「一般」→「共有」):切る。ほかの人が使っているなら、許す相手から検査の利用者を外すだけにする。 済んだら `garenne setup done far login`。
 5. **SSH を鍵だけにする設定**(向こうの Mac の `/etc/ssh/sshd_config.d/000-garenne.conf` と `/etc/ssh/garenne-check.keys`):`sudo rm` で両方消す(パスワードでも入れるように戻る)。鍵だけのままがよければ、設定のファイルは残し、`AllowUsers` と `AuthorizedKeysFile` の行だけを消す(残すと、ほかの人が SSH で入れない)。 済んだら `garenne setup done far sshd`。
 6. **眠らせない設定**(向こうの Mac の `pmset`):`sudo pmset -c sleep <控えた値>` で、前の値に戻す(バッテリーのある Mac なら、`-b` でバッテリーのときの値も)。 済んだら `garenne setup done far sleep`。
-7. **Nix と、`/etc/nix/nix.conf` に足した行**(向こうの Mac):ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行だけを消す。 済んだら `garenne setup done far nix`。
+7. **Nix と、`/etc/nix/nix.conf` に足した行**(向こうの Mac):ほかで使わないなら、公式の手順で Nix を消す。使うなら、足した行と、`/nix/var/nix/profiles/garenne`(後ろに番号の付いたものも)だけを消す。 済んだら `garenne setup done far nix`。
 8. **Xcode と Metal の部品**(向こうの Mac):ほかで使わないなら、アプリを消す。 済んだら `garenne setup done far xcode`。
 9. **Tailscale の決まりと、向こうの Mac の札**(Tailscale の管理画面の Access controls と Machines):札を外し、控えておいた中身と見比べて、このために変えたところだけを戻す(そのあとに足した決まりは残す)。 済んだら `garenne setup done far tailscale`。
