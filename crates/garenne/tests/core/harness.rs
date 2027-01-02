@@ -12,61 +12,11 @@ pub struct Core {
 }
 
 impl Drop for Core {
-    /// 起動したものを全部止めてから、フォルダを消す。garenne の CLI は、サーバーがいなければ自分で始めるので、残すと、だれも
-    /// 止めないサーバーができる
     fn drop(&mut self) {
-        // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)。ちょうど始めようと
-        // しているものが、ファイルを作り直すことがあるので、フォルダにできるまで、何度か試す
-        let log = self.dir.join("core.sock.log");
-        for _ in 0..100 {
-            if std::fs::create_dir(&log).is_ok() || log.is_dir() {
-                break;
-            }
-            let _ = std::fs::remove_file(&log);
-        }
-        // 時間で決めるわけ:止められないもの(OS の中で待っているものなど)を、いつまでも待たない。残れば、CI の left-procs.sh が
-        // 失敗させる
-        garenne::stop_started_by_test("GARENNE_DATA_DIR", &self.dir, Duration::from_secs(10));
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let left = crate::teardown::stop(&mut self.child, &self.dir, Duration::from_secs(10));
         let _ = std::fs::remove_dir_all(&self.dir);
+        left.tell();
     }
-}
-
-#[test]
-fn nothing_a_test_started_is_left_behind() {
-    let l = Launcher::new();
-    let dir = l.core.dir.clone();
-    // ペインが閉じても終わらず、garenne を呼び続けるもの。環境は、macOS の /bin/sh では読めない。もう1つは、環境を空にしたもの。
-    // 止められなかったときも、いつかは自分で終わる
-    let (script, pids) = (dir.join("caller"), dir.join("pids"));
-    let body = format!(
-        "trap '' HUP TERM\nenv -i \"$(command -v sleep)\" 60 &\necho $$ $! > '{p}.new'; mv '{p}.new' '{p}'\n\
-         n=0; while [ $n -lt 300 ]; do '{}' asks; sleep 0.1; n=$((n+1)); done\n",
-        env!("CARGO_BIN_EXE_garenne"),
-        p = pids.display()
-    );
-    std::fs::write(&script, body).unwrap();
-    let mut queue = crate::queue::queue_run(&l, None, &["--", "/bin/sh", script.to_str().unwrap()]);
-    let until = Instant::now() + Duration::from_secs(60);
-    while !pids.exists() {
-        assert!(Instant::now() < until && queue.try_wait().unwrap().is_none(), "呼び続けるものが始まらない");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let started = std::fs::read_to_string(&pids).unwrap();
-    let started: Vec<i64> = started.split_whitespace().map(|p| p.parse().unwrap()).collect();
-    drop(l);
-    // 残っていれば、このあいだに garenne を呼んで、フォルダが作り直される
-    std::thread::sleep(Duration::from_millis(500));
-    // `queue run` は、渡したコマンドに替わる。終わっていれば回収して、動いていないとみなされるようにする
-    let _ = queue.try_wait();
-    let (left, made_again) = (started.iter().filter(|p| alive(**p)).count(), dir.exists());
-    // 失敗したときも、ここで残さない
-    let _ = queue.kill();
-    let _ = queue.wait();
-    garenne::stop_started_by_test("GARENNE_DATA_DIR", &dir, Duration::from_secs(10));
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!((left, made_again), (0, false));
 }
 
 impl Core {

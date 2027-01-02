@@ -216,52 +216,41 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
     args_env(pid).is_some_and(|(_, env)| env.iter().any(set))
 }
 
-/// テストが起動したものを、無くなるまで SIGKILL で止める。`wait` のうちに無くなれば true。
-///
-/// 止めるのは、環境変数 `name` が `dir` の中を指すもの、自分(テストのプロセス)の子で引数か作業フォルダが `dir` の中のものと、
-/// その子孫だけ(macOS の `/bin/sh` のように環境が読めないものや、環境を空にして起動したものがあるため)。自分の子でないものは、
-/// 引数や作業フォルダでは選ばない:中を開いている人のエディタなどを止めないように。`dir` は、そのテストだけのフォルダにする
-pub fn stop_started_by_test(name: &str, dir: &std::path::Path, wait: std::time::Duration) -> bool {
-    let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
-    let here = |at: &std::path::Path| at.starts_with(dir) || at.starts_with(&real);
-    let (me, begin) = (std::process::id(), std::time::Instant::now());
-    let send = |(pid, start): (u32, u64), signal| {
-        if process_start(pid) == Some(start) {
+/// 結合テストの片付け(tests/core/teardown.rs)に、プロセスの一覧を渡す
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub struct Proc {
+        pub pid: u32,
+        pub parent: u32,
+        /// 立った時刻(番号を使い回した別のものと見分けるため)
+        pub start: u64,
+        pub argv: Vec<String>,
+        pub cwd: Option<std::path::PathBuf>,
+        env: super::Seen,
+    }
+
+    impl Proc {
+        /// 立てたときの環境変数(macOS の標準のものは読めない)
+        pub fn env(&self, name: &str) -> Option<std::path::PathBuf> {
+            self.env.env(name)
+        }
+    }
+
+    /// 今動いている、自分のユーザーのプロセス(自分と、引数の読めないものは除く)
+    pub fn processes() -> Vec<Proc> {
+        let one = |r: super::Running| {
+            let p = super::see(r)?;
+            let (argv, cwd) = (p.argv.clone(), p.cwd.clone());
+            Some(Proc { pid: r.pid, parent: r.parent, start: r.start, argv, cwd, env: p })
+        };
+        super::running().into_iter().filter(|r| r.pid != std::process::id()).filter_map(one).collect()
+    }
+
+    /// `pid` が、`start` に立ったもののままなら、シグナルを送る
+    pub fn signal(pid: u32, start: u64, signal: i32) {
+        if super::process_start(pid) == Some(start) {
             unsafe { libc::kill(pid as i32, signal) };
         }
-    };
-    let mut family = Family::new(None, None);
-    let mut paused = std::collections::HashSet::new();
-    let mut none = 0;
-    loop {
-        let all = running();
-        // 見張り役(step-run)は、本体がいなくなると、コマンドをグループごと止めて終わる。先に止めると、親と離れて環境も空の子が残る
-        let mut guards = std::collections::HashSet::new();
-        for r in all.iter().filter(|r| r.pid != me) {
-            let Some(p) = see(*r) else { continue };
-            let mine = r.parent == me
-                && (p.cwd.as_deref().is_some_and(here) || p.argv.iter().any(|a| here(std::path::Path::new(a))));
-            if mine || p.env(name).is_some_and(|v| here(&v)) {
-                family.seen.insert(r.pid, r.start);
-                if p.argv.get(1).is_some_and(|a| a == "step-run") && begin.elapsed() < wait / 2 {
-                    guards.insert(r.pid);
-                }
-            }
-        }
-        family.add(&all);
-        // 一覧を取るあいだに起動したものを見落とさないように、続けて2回、何も無くなるまで見る
-        none = if family.seen.is_empty() { none + 1 } else { 0 };
-        if none == 2 || begin.elapsed() >= wait {
-            return none > 0;
-        }
-        let found: Vec<_> = family.parents_first(&all).into_iter().filter(|(pid, _)| !guards.contains(pid)).collect();
-        // 先に全部を一時停止し、新しい子が見つからなくなってから止める。親を先に止めると、一覧のあとに生まれた子をたどれない
-        let new: Vec<_> = found.iter().filter(|p| paused.insert(**p)).collect();
-        if new.is_empty() {
-            found.iter().for_each(|p| send(*p, libc::SIGKILL));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        new.into_iter().for_each(|p| send(*p, libc::SIGSTOP));
     }
 }
 

@@ -41,6 +41,7 @@ mod sessions;
 mod setup;
 mod skills;
 mod tasks;
+mod teardown;
 mod terms;
 mod tickets;
 mod usage;

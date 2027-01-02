@@ -168,8 +168,8 @@ pub mod phone;
 pub mod pick;
 pub mod places;
 pub mod policy;
-#[doc(hidden)]
-pub use process::stop_started_by_test;
+#[cfg(feature = "test-support")]
+pub use process::test_support;
 mod process;
 pub mod profile;
 pub mod proto;
