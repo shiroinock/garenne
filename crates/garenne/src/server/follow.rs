@@ -20,7 +20,7 @@ pub(super) async fn watch(core: Arc<Core>) {
 /// 記録できずに、替えられなかったタスクリードを返す
 pub(super) async fn follow(core: &Arc<Core>) -> Vec<String> {
     // ほかで付け替えている途中なら、済むのを待つ(呼んだほうが、付け替わったあとを見られるように)
-    let _one = core.following.lock().await;
+    let mut told = core.following.lock().await;
     let leads = |t: &mut Tasks| Ok(t.all().filter(|t| !t.closed).filter_map(|t| t.lead.clone()).collect());
     let leads: std::collections::BTreeSet<String> = match with_tasks(core, leads).await {
         Ok(l) => l,
@@ -46,7 +46,57 @@ pub(super) async fn follow(core: &Arc<Core>) -> Vec<String> {
             busy.push(old.id);
         }
     }
+    match move_notices(core).await {
+        // 何かが変わるたびに見るので、同じわけは1回だけ出す
+        Ok(failed) => {
+            for (old, why) in failed.iter().filter(|(old, why)| told.get(*old) != Some(*why)) {
+                eprintln!("garenne: 前のタスクリード {old} への通知を、いまのタスクリードに移せない: {why}");
+            }
+            *told = failed;
+        }
+        Err(e) => eprintln!("garenne: 前のタスクリードへの通知を見られない: {e:#}"),
+    }
     busy
+}
+
+/// 前のタスクリードに残っている、読まれていない通知を、いまのタスクリードに移す(付け替えたあとで届いたものも。届くたびに見る)。
+/// 移せなかったものと、そのわけを返す
+async fn move_notices(core: &Arc<Core>) -> Result<std::collections::BTreeMap<String, String>> {
+    let pairs = with_tasks(core, |t| {
+        let open = t.all().filter(|t| !t.closed);
+        let pair = |t: &crate::task::TaskRec| Some((t.past_leads.clone(), t.lead.clone()?));
+        Ok(open.filter_map(pair).filter(|(past, _)| !past.is_empty()).collect::<Vec<_>>())
+    })
+    .await?;
+    let c = core.clone();
+    let moved = tokio::task::spawn_blocking(move || {
+        let mut failed = std::collections::BTreeMap::new();
+        for (past, lead) in pairs {
+            for old in past {
+                if let Err(e) = move_from(&c, &old, &lead) {
+                    failed.insert(old, format!("{e:#}"));
+                }
+            }
+        }
+        failed
+    });
+    Ok(moved.await?)
+}
+
+fn move_from(core: &Core, old: &str, lead: &str) -> Result<()> {
+    let mut store = core.lock();
+    let Some((status, nudge)) = store.hand_over(old, lead)? else { return Ok(()) };
+    let thread = if nudge || core.queue.failed(lead) { store.codex_thread(lead)? } else { None };
+    let left = store.status(old);
+    drop(store);
+    for status in [left?, status] {
+        let _ = core.changed.send(status);
+    }
+    core.touch();
+    if let Some((bin, thread)) = core.codex.clone().zip(thread) {
+        core.queue.push(bin, lead.to_string(), thread);
+    }
+    Ok(())
 }
 
 async fn hand_over(core: &Arc<Core>, old: &SessionRec, new: &str) -> Result<()> {

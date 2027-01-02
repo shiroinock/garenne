@@ -213,8 +213,8 @@ struct Core {
     tickets: Mutex<crate::ticket::Tickets>,
     /// チケットを変える頼みを1つずつにする鍵(同じチケットを2人に渡さず、リードの上限も越えないように)
     giving: tokio::sync::Mutex<()>,
-    /// タスクリードの付け替えを、1つずつにする([`follow`])
-    following: tokio::sync::Mutex<()>,
+    /// タスクリードの付け替えを、1つずつにする([`follow`])。中身は、通知を移せないわけを最後に出した、前のタスクリードとその文
+    following: tokio::sync::Mutex<std::collections::BTreeMap<String, String>>,
     /// 開いているが、リードが何かするまで進まない PR の URL(CI が落ちた・下書き・ぶつかっている)
     stuck_prs: Mutex<std::collections::BTreeSet<String>>,
     /// routine のオンとオフ・書いた回の記録
@@ -412,7 +412,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         sites: Default::default(),
         tickets: Mutex::new(tickets),
         giving: tokio::sync::Mutex::new(()),
-        following: tokio::sync::Mutex::new(()),
+        following: Default::default(),
         stuck_prs: Default::default(),
         routines: Mutex::new(routines),
         scope: Mutex::new(scope),
