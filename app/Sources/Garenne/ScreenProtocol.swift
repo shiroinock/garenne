@@ -4,7 +4,7 @@
 import Foundation
 
 /// 画面用の口の版(画面が hello で伝える)
-let screenRevision: UInt32 = 38
+let screenRevision: UInt32 = 39
 
 /// 立てられるエージェント
 enum Agent: String, Codable, Equatable, Sendable, CaseIterable {
@@ -442,6 +442,17 @@ struct PastRound: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case endedMs = "ended_ms"
         case points
+    }
+}
+
+/// タスクの中断
+struct PausedView: Codable, Equatable, Sendable {
+    var atMs: UInt64
+    var reason: String?
+
+    enum CodingKeys: String, CodingKey {
+        case atMs = "at_ms"
+        case reason
     }
 }
 
@@ -886,6 +897,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case stop(ScreenRequestStop)
     /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
     case relaunch(ScreenRequestRelaunch)
+    /// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは
+    /// `hint` に出る(版 39 から。`task_resume` も)
+    case taskPause(ScreenRequestTaskPause)
+    /// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
+    /// 同じタスクリードが持つ、ほかのタスクの中断も解ける
+    case taskResume(ScreenRequestTaskResume)
     /// 役を付ける(`role` が無ければ外す)
     case setRole(ScreenRequestSetRole)
     /// `session` 宛ての済んでいない知らせを返す。済んだことにはしない
@@ -959,6 +976,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
         case "start": self = .start(try ScreenRequestStart(from: decoder))
         case "stop": self = .stop(try ScreenRequestStop(from: decoder))
         case "relaunch": self = .relaunch(try ScreenRequestRelaunch(from: decoder))
+        case "task_pause": self = .taskPause(try ScreenRequestTaskPause(from: decoder))
+        case "task_resume": self = .taskResume(try ScreenRequestTaskResume(from: decoder))
         case "set_role": self = .setRole(try ScreenRequestSetRole(from: decoder))
         case "peek": self = .peek(try ScreenRequestPeek(from: decoder))
         case "recent": self = .recent(try ScreenRequestRecent(from: decoder))
@@ -1012,6 +1031,12 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
             try v.encode(to: encoder)
         case .relaunch(let v):
             try c.encode("relaunch", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .taskPause(let v):
+            try c.encode("task_pause", forKey: TagKey("op"))
+            try v.encode(to: encoder)
+        case .taskResume(let v):
+            try c.encode("task_resume", forKey: TagKey("op"))
             try v.encode(to: encoder)
         case .setRole(let v):
             try c.encode("set_role", forKey: TagKey("op"))
@@ -1142,6 +1167,23 @@ struct ScreenRequestRelaunch: Codable, Equatable, Sendable {
     var env: [String: String]
     var rows: UInt16
     var session: String
+}
+
+/// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは
+/// `hint` に出る(版 39 から。`task_resume` も)
+struct ScreenRequestTaskPause: Codable, Equatable, Sendable {
+    /// 中断するわけ(1行)
+    var reason: String?
+    var task: String
+}
+
+/// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
+/// 同じタスクリードが持つ、ほかのタスクの中断も解ける
+struct ScreenRequestTaskResume: Codable, Equatable, Sendable {
+    var cols: UInt16
+    var env: [String: String]
+    var rows: UInt16
+    var task: String
 }
 
 /// 役を付ける(`role` が無ければ外す)
@@ -1630,12 +1672,18 @@ struct TaskView: Codable, Equatable, Sendable {
     var id: String
     var lead: String?
     var parent: String?
+    /// 人が中断した(版 39 から)
+    var paused: PausedView?
     /// 出す予定の PR(予定が無ければ無し)
     var prs: PrsView?
+    /// どのリポジトリの仕事か(名前だけ。版 39 から)
+    var repo: String?
     /// タスクリードも含めた、タスクのセッション
     var sessions: [String]
     /// 記録が変わると変わる印(版 13 から)
     var stamp: UInt32?
+    /// いま受け持っているチケットの題(版 39 から)
+    var tickets: [String]?
     var title: String
 }
 

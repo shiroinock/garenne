@@ -89,6 +89,8 @@ class Trust(unittest.TestCase):
             (done + broken, "test_build"),
             (broken, "release_build"),
             (other + broken, "release_build"),
+            # PR の CI は、テスト用のビルドしかしない
+            (broken.replace("garenne>", "garenne-tested>"), "test_build"),
             ("error: unable to download 'https://cache.nixos.org/x.narinfo': Timeout was reached\n", "outside"),
             ("error: Cannot build '/nix/store/x-garenne-spec.drv'.\n", "other"),
         ]:

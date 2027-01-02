@@ -3,8 +3,8 @@
 [[rule]]
 paths = ["**"]
 review = ["公開してよい中身か(非公開の設計の文書や、個人の情報を写していない)", "日本語の分かりやすさ"]
-# 手元では、よくある間違いを早く拾う軽いものだけを流す。全部の組み立てと試験(nix flake check・nix build)は、CI が3つの環境で
-# 流し、マージの関門が、どれも緑なのを見る
+# 手元では、よくある間違いを早く拾う軽いものだけを流す。全部の試験は、CI が3つの環境で
+# 流し(リリース用の組み立ては、main に入ったあと)、マージの関門が、どれも緑なのを見る
 checks = ["nix develop --max-jobs 1 -c sh -c 'cargo fmt --check && cargo test --locked -p garenne --lib'"]
 context = ["docs/SECURITY.md"]
 models.review = { default = "standard", allow = ["standard", "heavy"] }

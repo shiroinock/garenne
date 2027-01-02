@@ -1027,3 +1027,54 @@ fn a_pause_can_be_ended_without_starting_the_lead() {
     assert!(task_json(&l, &task)["paused"].is_null());
     assert_ne!(view(&l, &id)["state"], "running");
 }
+
+/// アプリの一覧のタスクに、リポジトリと、いま受け持っているチケットの題が出る
+#[test]
+fn the_app_shows_what_a_task_is_working_on() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let at = repo.to_str().unwrap();
+    let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", at])).trim().to_string();
+    let (first, next) = (add("ひとつめ"), add("ふたつめ"));
+    let task = ok(&cli(&l, None, &["ticket", "start", &first, "--why", "x"])).trim().to_string();
+    let titles = || {
+        let all = Screen::subscribed(&l.core.dir).until("tasks", "一覧", |_| true);
+        all.iter().find(|t| t["id"] == *task).unwrap()["tickets"].clone()
+    };
+    assert_eq!(titles(), serde_json::json!(["ひとつめ"]));
+    ok(&cli(&l, None, &["ticket", "give", &next, "--to", &task, "--why", "x"]));
+    let both = titles();
+    assert!(both.as_array().unwrap().len() == 2 && both.to_string().contains("ふたつめ"), "{both}");
+}
+
+/// アプリから中断すると、一覧のタスクに中断中だと出て、続きから始めると消える
+#[test]
+fn the_app_pauses_and_resumes_a_task() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let mut s = Screen::subscribed(&l.core.dir);
+    // 新しくつないだ画面に、はじめに届く一覧
+    let shown = |l: &Launcher| {
+        let all = Screen::subscribed(&l.core.dir).until("tasks", "一覧", |_| true);
+        let t = all.iter().find(|t| t["id"] == *task).unwrap();
+        assert!(t["repo"].as_str().is_some_and(|r| repo.ends_with(r)) && t["tickets"].is_null(), "{t}");
+        t["paused"].clone()
+    };
+    assert!(shown(&l).is_null());
+    let r = s.ask(serde_json::json!({"op": "task_pause", "task": task, "reason": "急ぎを先に"}));
+    assert_eq!(r["ok"], true, "{r}");
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    let p = shown(&l);
+    assert!(p["reason"] == "急ぎを先に" && p["at_ms"].as_u64().unwrap() > 0, "{p}");
+    let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let own = [("PATH", path), ("HOME", std::env::var("HOME").unwrap_or_default())];
+    let env: serde_json::Map<_, _> =
+        own.into_iter().chain(env(&l)).map(|(k, v)| (k.to_string(), serde_json::Value::from(v))).collect();
+    let r = s.ask(serde_json::json!({"op": "task_resume", "task": task, "env": env, "cols": 80, "rows": 24}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(shown(&l).is_null());
+}
