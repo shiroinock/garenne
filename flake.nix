@@ -88,6 +88,13 @@
             ./mods/skills
           ];
         };
+      # 設計のモデルの検査に使うものだけ。説明(README.md)を直しただけで、検査をやり直さないように
+      specSrc =
+        pkgs:
+        pkgs.lib.fileset.toSource {
+          root = ./spec;
+          fileset = pkgs.lib.fileset.fileFilter (f: f.hasExt "qnt" || f.hasExt "als") ./spec;
+        };
       # 配るものに入れる、部品のライセンスの一覧と、その検査
       licenses =
         pkgs:
@@ -303,7 +310,8 @@
           pkgs.linkFarm "garenne-before-merge" {
             garenne = self.packages.${system}.garenne-tested;
             accept-mcp = acceptMcp pkgs self.packages.${system}.garenne-tested;
-            inherit (checks) third-party-licenses test-trust spec;
+            # spec は、変わったときだけ、別に動かす(scripts/ci-spec-changed.sh)
+            inherit (checks) third-party-licenses test-trust;
           };
 
         # CI のキャッシュに入れるもの:自分のコードを含まない、外の部品だけ(.github/workflows/cache.yml)。場所を書いただけのファイルで、
@@ -334,7 +342,7 @@
           ];
           # 引数を省いたときは、この版のモデルを検査する(チェックアウトの外から nix run しても動く)
           text = ''
-            : "''${GARENNE_SPEC_DIR:=${./spec}}"
+            : "''${GARENNE_SPEC_DIR:=${specSrc pkgs}}"
             export GARENNE_SPEC_DIR
           ''
           + builtins.readFile ./spec/check.sh;
@@ -381,7 +389,7 @@
             }
             ''
               export HOME="$TMPDIR"
-              cp -r ${./spec} "$TMPDIR/spec"
+              cp -r ${specSrc pkgs} "$TMPDIR/spec"
               chmod -R u+w "$TMPDIR/spec"
               cd "$TMPDIR"
               garenne-spec-check spec

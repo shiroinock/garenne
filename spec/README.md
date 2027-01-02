@@ -7,7 +7,7 @@
 ```sh
 nix run                # この版のモデルを検査する(Quint は型検査・試験・シミュレーション、Alloy は全部の命令)
 nix run . -- spec      # 手元の spec/ を検査する(書きかけのモデルを試すとき)
-nix flake check        # 同じものを Nix のビルドの中で流す(CI もこれ)
+nix flake check        # 同じものを Nix のビルドの中で流す(CI は、main ではいつも、PR ではモデルやツールが変わったときだけ流す)
 nix develop            # quint・tlaplus・alloy6 の入った開発用のシェル
 ```
 

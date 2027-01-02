@@ -362,14 +362,15 @@ async fn conn(core: Arc<Core>, stream: tokio::net::TcpStream, peer: SocketAddr, 
     // 操作のつなぎに切り替わったら、このつなぎの作業の中で続ける(口を切ると、一緒に止まるように)
     let operate = Arc::new(Mutex::new(None));
     let (slot, inner) = (operate.clone(), core.clone());
-    let service = hyper::service::service_fn(move |req| {
+    let service = hyper::service::service_fn(move |mut req| {
         let (core, who, host, slot) = (inner.clone(), admitted.clone(), host.clone(), slot.clone());
         async move {
-            let res = match who {
-                Ok(node) => route(&core, &node, &host, &slot, req).await,
+            let res = match &who {
+                Ok(node) => route(&core, node, &host, &slot, &mut req).await,
                 Err(why) if why.starts_with(UNSURE) => refuse(StatusCode::FORBIDDEN, UNSURE),
-                Err(why) => refuse(StatusCode::FORBIDDEN, &why),
+                Err(why) => refuse(StatusCode::FORBIDDEN, why),
             };
+            drain(&mut req, if who.is_ok() { READ_TIMEOUT } else { REFUSE_TIMEOUT }).await;
             Ok::<_, std::convert::Infallible>(guarded(res))
         }
     });
@@ -454,7 +455,7 @@ async fn route(
     node: &Node,
     host: &str,
     operate: &Mutex<Option<super::operate::Start>>,
-    req: hyper::Request<Incoming>,
+    req: &mut hyper::Request<Incoming>,
 ) -> Res {
     let one = |k: header::HeaderName| {
         let mut all = req.headers().get_all(k).iter();
@@ -476,10 +477,10 @@ async fn route(
     if core.stopping.load(std::sync::atomic::Ordering::SeqCst) {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, STOPPING);
     }
+    let token = one(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().to_string();
     if !get && path == "/api/pair" {
         return pair(core, node, req).await;
     }
-    let token = one(header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().to_string();
     let device = match registered(core, &token, node).await {
         Ok(d) => d,
         Err(r) => return *r,
@@ -532,9 +533,15 @@ async fn registered(core: &Arc<Core>, token: &str, node: &Node) -> Result<Device
     }
 }
 
-async fn read<T: serde::de::DeserializeOwned>(req: hyper::Request<Incoming>) -> Result<T, Box<Res>> {
+/// 答える前に、読んでいない本文を読み捨てる(読み終えていれば、すぐ終わる)。読まずに断ってつなぎを閉じると、あとから届いた本文に
+/// OS が RST を返し、相手は、断ったわけの代わりに、つなぎのエラーを受け取ることがある
+async fn drain(req: &mut hyper::Request<Incoming>, limit: Duration) {
+    let _ = tokio::time::timeout(limit, Limited::new(req.body_mut(), MAX_BODY).collect()).await;
+}
+
+async fn read<T: serde::de::DeserializeOwned>(req: &mut hyper::Request<Incoming>) -> Result<T, Box<Res>> {
     let bad = |s, why: &str| Box::new(refuse(s, why));
-    let got = tokio::time::timeout(READ_TIMEOUT, Limited::new(req.into_body(), MAX_BODY).collect()).await;
+    let got = tokio::time::timeout(READ_TIMEOUT, Limited::new(req.body_mut(), MAX_BODY).collect()).await;
     let Ok(Ok(got)) = got else {
         return Err(bad(StatusCode::BAD_REQUEST, "頼みを読めない(長すぎるか、届かない)"));
     };
@@ -551,7 +558,7 @@ struct PairReq {
     key: Option<String>,
 }
 
-async fn pair(core: &Arc<Core>, node: &Node, req: hyper::Request<Incoming>) -> Res {
+async fn pair(core: &Arc<Core>, node: &Node, req: &mut hyper::Request<Incoming>) -> Res {
     let PairReq { code, key } = match read(req).await {
         Ok(r) => r,
         Err(r) => return *r,
@@ -586,7 +593,7 @@ async fn answer_from_phone(
     token: &str,
     node: &Node,
     busy: Busy,
-    req: hyper::Request<Incoming>,
+    req: &mut hyper::Request<Incoming>,
 ) -> Res {
     let AnswerReq { ask, choice, text, note } = match read(req).await {
         Ok(r) => r,
@@ -635,7 +642,7 @@ async fn push_to_phone(
     device: Device,
     token: &str,
     node: &Node,
-    req: hyper::Request<Incoming>,
+    req: &mut hyper::Request<Incoming>,
 ) -> Res {
     let PushReq { token: to, topic } = match read(req).await {
         Ok(r) => r,
@@ -908,7 +915,7 @@ async fn pick_from_phone(
     token: &str,
     node: &Node,
     busy: Busy,
-    req: hyper::Request<Incoming>,
+    req: &mut hyper::Request<Incoming>,
 ) -> Res {
     let PickReq { ticket } = match read(req).await {
         Ok(r) => r,

@@ -129,6 +129,8 @@ final class SessionsModel: ObservableObject {
     func show(answered: [AnsweredAsk]) { self.answered = answered }
     #endif
     @Published var error: String?
+    /// 中断を解いて始めているところのタスク
+    @Published var resuming: Set<String> = []
     /// ペインに開いているセッション
     var watched: Set<String> = [] {
         didSet {
@@ -175,11 +177,21 @@ final class SessionsModel: ObservableObject {
         sessions.removeAll { $0.id == id }
     }
 
+    /// 始め直したものを、画面の一覧に戻し、開いたままのペインをつなぎ直す
+    fileprivate func back(_ id: String) {
+        if hidden.remove(id) != nil {
+            UserDefaults.standard.set(Array(hidden), forKey: "hiddenSessions")
+            // 始め直したあとの一覧は、もう届いていることがある
+            show()
+        }
+        Workspace.shared.reattach(id)
+    }
+
     private let screen = ScreenClient()
     /// 本体につながっていて、質問の一覧も届いているか
     @Published private(set) var linked = false
     /// 本体から最後に届いた一覧(外したものも含む)
-    private var all: [SessionView] = []
+    private(set) var all: [SessionView] = []
     /// 知らせを読んだときの、セッションごとの知らせの状態(変わっていなければ読み直さない)
     private var peeked: [String: Status] = [:]
     private var fallback: Timer?
@@ -507,6 +519,55 @@ final class SessionsModel: ObservableObject {
             } catch {
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+extension SessionsModel {
+    /// `session` を止めるときに、中断するかを聞くこと(タスクリードでないか、中断するタスクが無ければ nil)
+    func pausing(_ session: SessionView) -> StopLead? {
+        guard session.role == .lead, !session.isEnded else { return nil }
+        return StopLead(openTasks(of: session.id).filter { $0.lead == session.id }.map {
+            .init(id: $0.id, title: $0.title, repo: $0.repo, tickets: $0.tickets ?? [], paused: $0.paused != nil)
+        })
+    }
+
+    /// タスクを中断する。1つできなくても、残りも頼む(タスクリードが止まると、もう一度は頼めないので)。全部できたら true
+    func pause(_ ids: [String], reason: String?) async -> Bool {
+        var told: [String] = [], ok = true
+        for id in ids {
+            do {
+                // エージェントを1つずつ止め、終わるのを待つので、期限は長めにする
+                if let h = try await screen.ask(.taskPause(ScreenRequestTaskPause(reason: reason, task: id)), timeout: 90).hint { told.append(h) }
+            } catch {
+                ok = false
+                told.append(error.localizedDescription)
+            }
+        }
+        error = told.isEmpty ? nil : told.joined(separator: "\n")
+        return ok
+    }
+
+    /// 中断したのに、止められずに残ったエージェントがいるか
+    func hasRest(_ task: TaskView) -> Bool {
+        StopLead.hasRest(paused: task.paused != nil, all.filter { task.sessions.contains($0.id) }.map { .init(ended: $0.isEnded, pane: $0.isPane) })
+    }
+
+    /// 中断を解いて、タスクリードを会話の続きから始める
+    func resume(task id: String) {
+        guard !resuming.contains(id) else { return }
+        resuming.insert(id)
+        let task = tasks.first { $0.id == id }
+        // もう動いているものは、中断が解けるだけ
+        let ended = task.flatMap { leadRuns($0) ? nil : $0.lead }
+        Task {
+            do {
+                error = try await screen.ask(.taskResume(ScreenRequestTaskResume(cols: 80, env: GarenneCLI.env, rows: 24, task: id)), timeout: 90).hint
+                if let ended { back(ended) }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            resuming.remove(id)
         }
     }
 }
