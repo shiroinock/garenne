@@ -2160,7 +2160,7 @@
           "type": "object"
         },
         {
-          "description": "タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める(版 39 から。`task_resume` も)",
+          "description": "タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは\n`hint` に出る(版 39 から。`task_resume` も)",
           "properties": {
             "op": {
               "const": "task_pause",

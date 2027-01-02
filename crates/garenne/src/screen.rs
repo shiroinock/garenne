@@ -68,7 +68,8 @@ pub enum ScreenOp {
     Stop { session: String },
     /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
     Relaunch { session: String, env: BTreeMap<String, String>, cols: u16, rows: u16 },
-    /// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める(版 39 から。`task_resume` も)
+    /// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは
+    /// `hint` に出る(版 39 から。`task_resume` も)
     TaskPause {
         task: String,
         /// 中断するわけ(1行)

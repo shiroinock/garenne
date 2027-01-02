@@ -897,7 +897,8 @@ enum ScreenRequestOp: Codable, Equatable, Sendable {
     case stop(ScreenRequestStop)
     /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
     case relaunch(ScreenRequestRelaunch)
-    /// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める(版 39 から。`task_resume` も)
+    /// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは
+    /// `hint` に出る(版 39 から。`task_resume` も)
     case taskPause(ScreenRequestTaskPause)
     /// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
     case taskResume(ScreenRequestTaskResume)
@@ -1167,7 +1168,8 @@ struct ScreenRequestRelaunch: Codable, Equatable, Sendable {
     var session: String
 }
 
-/// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める(版 39 から。`task_resume` も)
+/// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは
+/// `hint` に出る(版 39 から。`task_resume` も)
 struct ScreenRequestTaskPause: Codable, Equatable, Sendable {
     /// 中断するわけ(1行)
     var reason: String?
