@@ -384,7 +384,7 @@ CLI は `main.rs` と `ticket_cmd.rs`、`routine_cmd.rs`、`scope_cmd.rs` の cl
 | [`proto`](../crates/garenne/src/proto.rs) | セッション | 混ざっている。F `Op`・`Response`、D `needs_session` | 通信形式と送信元の制約 |
 | [`push`](../crates/garenne/src/push.rs) | 端末 | 混ざっている。D `next`・`due`、I `post` | 通知条件・送信対象・APNs |
 | [`question`](../crates/garenne/src/question.rs) | 質問 | 混ざっている。D `Question`・`check`、U `add`、I `record` | 回答の検査と質問の登録・保存 |
-| [`queue`](../crates/garenne/src/queue.rs) | 資源 | 混ざっている。D `may_run`、U `run`、I `record`、F `print` | 順番の決定・実行・記録・表示 |
+| [`queue`](../crates/garenne/src/queue.rs) | 資源 | 混ざっている。D `may_run`、U `run`、I `record` | 順番の決定・実行・記録 |
 | [`recall`](../crates/garenne/src/recall.rs) | 質問 | D `by_answer`・`settled` | 許可の取り消し |
 | [`records`](../crates/garenne/src/records.rs) | 記録 | 混ざっている。D `compare_toward`、U `ask`、I `shapes_of`、F `print` | 互換判定・旧版照会・表示 |
 | [`request`](../crates/garenne/src/request.rs) | レビュー | 混ざっている。D `problems`・`checked`、I `locate` | 依頼条件と対象ファイルの照合 |
