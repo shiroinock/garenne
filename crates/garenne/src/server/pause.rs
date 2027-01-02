@@ -147,7 +147,9 @@ pub(super) async fn resume(
     let rec = get(core, &lead).await?;
     let going = agent_running(core, &rec).await;
     if only || going? {
-        lift(core, &lead, from, human).await?;
+        // 始めないなら、同じタスクリードが持つ、ほかのタスクの中断は解かない
+        let ids = if only { vec![id] } else { of_lead(core, &lead).await? };
+        lift(core, ids, from, human).await?;
         return Ok(Response {
             ok: true,
             session: Some(lead),
@@ -177,9 +179,9 @@ pub(super) async fn of_lead(core: &Arc<Core>, session: &str) -> Result<Vec<Strin
     .await
 }
 
-/// 始まったタスクリード `session` のタスクの、中断を解く。止めていたワークフローは、続きから進める
-pub(super) async fn lift(core: &Arc<Core>, session: &str, by: Option<String>, human: Option<String>) -> Result<()> {
-    for id in of_lead(core, session).await? {
+/// タスク `ids` の中断を解く。止めていたワークフローは、続きから進める
+pub(super) async fn lift(core: &Arc<Core>, ids: Vec<String>, by: Option<String>, human: Option<String>) -> Result<()> {
+    for id in ids {
         let (by, human) = (by.clone(), human.clone());
         let t = with_tasks(core, move |t| t.unpause(&id, by, human)).await?;
         kick_flow(core, t.id);

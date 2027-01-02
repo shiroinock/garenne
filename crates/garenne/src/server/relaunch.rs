@@ -184,7 +184,11 @@ pub(super) async fn resume_session(
         let _ = tokio::time::timeout(Duration::from_secs(3), pty_request(core, Path::new(&was.pty_sock), old)).await;
     }
     let slow = begins(core, &begun).await.with_context(|| unresumed(&begun, &conv))?;
-    let lifted = pause::lift(core, &id, from, said).await;
+    // 始まれば、このタスクリードの持つタスクは、どれも続く
+    let lifted = match pause::of_lead(core, &id).await {
+        Ok(ids) => pause::lift(core, ids, from, said).await,
+        Err(e) => Err(e),
+    };
     // 伝えられなくても、始めたものは止めない
     let text = match begun.role {
         _ if begun.read_only => RESUMED_READ_ONLY,
@@ -296,7 +300,9 @@ async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
 /// 入っているタスクを中断していれば、エラーにする。`slots` を取ってから見れば、始めて記録するまで、中断されない
 async fn unpaused(core: &Arc<Core>, id: &str) -> Result<()> {
     if let Some(t) = pause::of_member(core, id).await? {
-        bail!("タスク {t} を中断しているので、始めていない。続けるなら、先に `garenne task resume {t}`");
+        bail!(
+            "タスク {t} を中断しているので、始めることも起動し直すこともできない。続けるなら、先に `garenne task resume {t}`"
+        );
     }
     Ok(())
 }

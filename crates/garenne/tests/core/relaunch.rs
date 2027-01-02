@@ -926,6 +926,10 @@ fn a_lead_with_two_tasks_stops_when_one_of_them_is_paused() {
     until("止まらない", || view(&l, &id)["state"] != "running");
     assert!(task_json(&l, &b)["paused"].is_null());
     ok(&cli(&l, None, &["task", "pause", &b]));
+    // 始めずに解くのは、指したタスクだけ
+    ok(&cli(&l, None, &["task", "resume", &a, "--no-start"]));
+    assert!(task_json(&l, &a)["paused"].is_null() && !task_json(&l, &b)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "pause", &a]));
     ok(&cli(&l, None, &["task", "resume", &a]));
     assert_eq!(view(&l, &id)["state"], "running");
     assert!([&a, &b].iter().all(|t| task_json(&l, t)["paused"].is_null()));
@@ -1002,7 +1006,7 @@ fn an_agent_is_not_resumed_into_a_task_paused_while_getting_ready() {
         let again = s.spawn(|| resume(&l, &id));
         until("認証を聞かない", || asked.exists());
         ok(&cli(&l, None, &["task", "pause", &task]));
-        refused(again.join().unwrap(), "中断しているので、始めていない");
+        refused(again.join().unwrap(), "中断しているので、始めることも");
     });
     assert_ne!(view(&l, &id)["state"], "running");
     assert!(!out.exists(), "中断したのに、起動した");
