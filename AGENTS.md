@@ -30,7 +30,7 @@ garenne の設計と、人が決めたこと(わけ・やめた案つき)は、�
 
 ## macOS(aarch64-darwin)の確かめ
 
-CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwin で `nix flake check` と `nix build` を流す。公開リポジトリでは、GitHub の標準の macOS の runner も無料で使える(2026-12-30 に、手元の Mac だけで確かめる形から変えた)。
+CI(`.github/workflows/ci.yml`)は、x86_64-linux・aarch64-linux・aarch64-darwin で、PR では `nix build .#before-merge`(テスト用のビルドと、全部のテスト)と、`spec/` やそのツールが main から変わっていれば `checks.spec`(設計のモデルの検査)を、main に入ったあとは `nix flake check` と `nix build`(release のビルドと、配る形の `garenne-portable` も)を流す。PR の CI が緑でも、release のビルドと `garenne-portable` は確かめていない。公開リポジトリでは、GitHub の標準の macOS の runner も無料で使える(2026-12-30 に、手元の Mac だけで確かめる形から変えた)。
 
 - aarch64-darwin の CI が緑なら、手元の Mac で同じ検査を流し直さなくてよい。
 - Mac のアプリの型の誤りとテスト(`swift test --package-path app`)、iPhone のアプリの組み立て(`scripts/ios.sh check`)は、CI の `apps(mac, iphone)` が見る(まだ必須ではない)。緑なら、手元で組み立て直さなくてよい。

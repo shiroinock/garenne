@@ -101,7 +101,7 @@ pub(super) struct Start {
 
 /// WebSocket に切り替えてよい頼みなら、切り替えの答えと、始まりを返す
 pub(super) fn accept(
-    req: hyper::Request<hyper::body::Incoming>,
+    req: &mut hyper::Request<hyper::body::Incoming>,
     device: Device,
     at: &str,
 ) -> Result<(Res, Start), &'static str> {
