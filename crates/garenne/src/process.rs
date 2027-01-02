@@ -216,27 +216,45 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
     args_env(pid).is_some_and(|(_, env)| env.iter().any(set))
 }
 
-/// テストが起動したもののうち、残っているものを SIGKILL で止め、その数を返す(テストのフォルダを消す前に、0 になるまで呼ぶ)。
-/// 環境変数 `name` が `dir` の中を指すもの、`dir` の中のスクリプトを動かしているもの(macOS の `/bin/sh` は環境が読めない)、
-/// 作業フォルダが `dir` の中で端末につながっていないもの(環境を空にして起動したもの。中を見ている人のシェルは止めない)。
-/// `dir` は、ほかのテストや人が使わない、そのテストだけのフォルダにする
-pub fn kill_using_test_dir(name: &str, dir: &std::path::Path) -> usize {
+/// テストが起動したものを、無くなるまで SIGKILL で止める。`wait` のうちに無くなれば true。
+///
+/// 止めるのは、環境変数 `name` が `dir` の中を指すもの、自分(テストのプロセス)の子で引数か作業フォルダが `dir` の中のものと、
+/// その子孫だけ(macOS の `/bin/sh` のように環境が読めないものや、環境を空にして起動したものがあるため)。自分の子でないものは、
+/// 引数や作業フォルダでは選ばない:中を開いている人のエディタなどを止めないように。`dir` は、そのテストだけのフォルダにする
+pub fn stop_started_by_test(name: &str, dir: &std::path::Path, wait: std::time::Duration) -> bool {
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
-    let inside = |p: &std::path::Path| p != dir && p != real && (p.starts_with(dir) || p.starts_with(&real));
-    let uses = |p: &Seen, tty: bool| {
-        p.env(name).is_some_and(|v| inside(&v))
-            || p.argv.iter().take(2).any(|a| inside(std::path::Path::new(a)))
-            || (!tty && p.cwd.as_ref().is_some_and(|d| inside(d)))
-    };
-    let mut n = 0;
-    for r in running().into_iter().filter(|r| r.pid != std::process::id()) {
-        // 見ているあいだに終わって、番号が別のものに使い回されていれば、止めない
-        if see(r).is_some_and(|p| uses(&p, r.tty)) && process_start(r.pid) == Some(r.start) {
-            unsafe { libc::kill(r.pid as i32, libc::SIGKILL) };
-            n += 1;
+    let (me, begin) = (std::process::id(), std::time::Instant::now());
+    let mut family = Family::new(None, None);
+    let mut none = 0;
+    loop {
+        let all = running();
+        // 見張り役(step-run)は、本体がいなくなると、コマンドをグループごと止めて終わる。先に止めると、親と離れて環境も空の子が残る
+        let mut guards = std::collections::HashSet::new();
+        for r in all.iter().filter(|r| r.pid != me) {
+            let Some(p) = see(*r) else { continue };
+            let here = |at: &std::path::Path| at.starts_with(dir) || at.starts_with(&real);
+            let mine = r.parent == me
+                && (p.cwd.as_deref().is_some_and(here) || p.argv.iter().any(|a| here(std::path::Path::new(a))));
+            if mine || p.env(name).is_some_and(|v| here(&v)) {
+                family.seen.insert(r.pid, r.start);
+                if p.argv.get(1).is_some_and(|a| a == "step-run") && begin.elapsed() < wait / 2 {
+                    guards.insert(r.pid);
+                }
+            }
         }
+        family.add(&all);
+        // 一覧を取るあいだに起動したものを見落とさないように、続けて2回、何も無くなるまで見る
+        none = if family.seen.is_empty() { none + 1 } else { 0 };
+        if none == 2 || begin.elapsed() >= wait {
+            return none > 0;
+        }
+        for (pid, start) in family.parents_first(&all) {
+            if !guards.contains(&pid) && process_start(pid) == Some(start) {
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    n
 }
 
 /// 今動いている、自分のユーザーのプロセスと、立てたときの引数・環境(読めないものは除く)

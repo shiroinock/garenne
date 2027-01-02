@@ -168,7 +168,7 @@ pub mod pick;
 pub mod places;
 pub mod policy;
 #[doc(hidden)]
-pub use process::kill_using_test_dir;
+pub use process::stop_started_by_test;
 mod process;
 pub mod profile;
 pub mod proto;

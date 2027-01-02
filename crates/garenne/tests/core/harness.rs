@@ -12,28 +12,19 @@ pub struct Core {
 }
 
 impl Drop for Core {
+    /// 起動したものを全部止めてから、フォルダを消す。garenne の CLI は、サーバーがいなければ自分で始めるので、残すと、だれも
+    /// 止めないサーバーができる
     fn drop(&mut self) {
+        // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)
+        let log = self.dir.join("core.sock.log");
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::create_dir(&log);
+        // 時間で決めるわけ:止められないもの(OS の中で待っているものなど)を、いつまでも待たない。残れば、CI の left-procs.sh が
+        // 失敗させる
+        garenne::stop_started_by_test("GARENNE_DATA_DIR", &self.dir, Duration::from_secs(10));
         let _ = self.child.kill();
         let _ = self.child.wait();
-        stop_all(&self.dir);
         let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// `dir` を使っているもの(PTY ホスト・エージェントの振り・hook など)を、全部止める。garenne の CLI は、サーバーがいなければ
-/// 自分で始めるので、残すと、だれも止めないサーバーができる
-fn stop_all(dir: &Path) {
-    // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)
-    let log = dir.join("core.sock.log");
-    let _ = std::fs::remove_file(&log);
-    let _ = std::fs::create_dir(&log);
-    // 一覧を取るあいだに起動したものを見落とさないように、続けて2回、何も無くなるまで見る。
-    // 時間で決めるわけ:止められないもの(OS の中で待っているものなど)を、いつまでも待たない。残れば、CI の left-procs.sh が失敗させる
-    let until = Instant::now() + Duration::from_secs(10);
-    let mut none = 0;
-    while none < 2 && Instant::now() < until {
-        none = if garenne::kill_using_test_dir("GARENNE_DATA_DIR", dir) == 0 { none + 1 } else { 0 };
-        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -41,31 +32,36 @@ fn stop_all(dir: &Path) {
 fn nothing_a_test_started_is_left_behind() {
     let l = Launcher::new();
     let dir = l.core.dir.clone();
-    // ペインが閉じても終わらず、garenne を呼び続けるもの。macOS の /bin/sh は、環境が読めない
-    let (script, called) = (dir.join("caller"), dir.join("called"));
+    // ペインが閉じても終わらず、garenne を呼び続けるもの。環境は、macOS の /bin/sh では読めない。もう1つは、環境を空にしたもの
+    let (script, pids) = (dir.join("caller"), dir.join("pids"));
     let body = format!(
-        "trap '' HUP TERM\nwhile :; do '{}' asks; : > '{}'; sleep 0.05; done\n",
+        "trap '' HUP TERM\nenv -i \"$(command -v sleep)\" 609 &\necho $$ $! > '{p}.new'; mv '{p}.new' '{p}'\n\
+         while :; do '{}' asks; sleep 0.05; done\n",
         env!("CARGO_BIN_EXE_garenne"),
-        called.display()
+        p = pids.display()
     );
     std::fs::write(&script, body).unwrap();
-    let mut c = clean("/bin/sh");
-    c.arg(&script).stdout(Stdio::null()).stderr(Stdio::null());
-    c.env("GARENNE_CORE_SOCK", dir.join("core.sock")).env("GARENNE_DATA_DIR", dir.join("data"));
-    let mut caller = c.spawn().unwrap();
-    while !called.exists() {
-        assert!(caller.try_wait().unwrap().is_none(), "呼び続けるものが終わった");
+    let mut queue = crate::queue::queue_run(&l, None, &["--", "/bin/sh", script.to_str().unwrap()]);
+    let until = Instant::now() + Duration::from_secs(60);
+    while !pids.exists() {
+        assert!(Instant::now() < until && queue.try_wait().unwrap().is_none(), "呼び続けるものが始まらない");
         std::thread::sleep(Duration::from_millis(10));
     }
+    let started = std::fs::read_to_string(&pids).unwrap();
+    let started: Vec<i64> = started.split_whitespace().map(|p| p.parse().unwrap()).collect();
     drop(l);
-    let (stopped, made_again) = (caller.try_wait().unwrap().is_some(), dir.exists());
+    // 残っていれば、このあいだに garenne を呼んで、フォルダが作り直される
+    std::thread::sleep(Duration::from_millis(500));
+    // `queue run` は、渡したコマンドに替わる。終わっていれば回収して、動いていないとみなされるようにする
+    let _ = queue.try_wait();
+    let (left, made_again) = (started.iter().filter(|p| alive(**p)).count(), dir.exists());
     // 失敗したときも、ここで残さない
-    let _ = caller.kill();
-    let _ = caller.wait();
-    stop_all(&dir);
+    let _ = queue.kill();
+    let _ = queue.wait();
+    started.iter().filter(|p| alive(**p)).for_each(|p| unsafe { _ = libc::kill(*p as i32, libc::SIGKILL) });
+    garenne::stop_started_by_test("GARENNE_DATA_DIR", &dir, Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(stopped, "garenne を呼び続けるものが残った");
-    assert!(!made_again, "消したフォルダが、また作られた");
+    assert_eq!((left, made_again), (0, false));
 }
 
 impl Core {
