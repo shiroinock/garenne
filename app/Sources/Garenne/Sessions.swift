@@ -179,7 +179,11 @@ final class SessionsModel: ObservableObject {
 
     /// 始め直したものを、画面の一覧に戻し、開いたままのペインをつなぎ直す
     fileprivate func back(_ id: String) {
-        if hidden.remove(id) != nil { UserDefaults.standard.set(Array(hidden), forKey: "hiddenSessions") }
+        if hidden.remove(id) != nil {
+            UserDefaults.standard.set(Array(hidden), forKey: "hiddenSessions")
+            // 始め直したあとの一覧は、もう届いていることがある
+            show()
+        }
         Workspace.shared.reattach(id)
     }
 

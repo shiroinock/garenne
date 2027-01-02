@@ -472,7 +472,7 @@ struct TaskRow: View {
             if let p = task.paused {
                 Label(model.resuming.contains(task.id) ? "始めている…" : StopLead.mark(reason: p.reason), systemImage: "pause.circle")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 22)
-                    .help(Date(timeIntervalSince1970: Double(p.atMs) / 1000).formatted(date: .abbreviated, time: .shortened) + " に中断した")
+                    .help(Date(timeIntervalSince1970: Double(p.atMs) / 1000).formatted(date: .abbreviated, time: .shortened) + " に中断した" + (p.reason.map { "\n\($0)" } ?? ""))
             }
             if task.flow != nil || task.prs != nil || !asks.isEmpty {
                 TaskProgress(task: task, asks: asks, leadRuns: leadRuns).padding(.leading, 22)
