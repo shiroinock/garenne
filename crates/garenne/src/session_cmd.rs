@@ -1,6 +1,7 @@
 //! `garenne start`・`sessions`・`role`・`stop`・`resume`・`relaunch`・`attach`:セッションを始める・見る・変える・止める。
 
-use super::{Cmd, RoleArg, no_profiles};
+use super::profile_cmd::no_profiles;
+use super::{Cmd, RoleArg};
 use anyhow::{Context, Result, bail};
 use garenne::proto::Op;
 use garenne::{client, visible};
