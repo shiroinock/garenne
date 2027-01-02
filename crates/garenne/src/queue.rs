@@ -848,7 +848,7 @@ impl Queue {
                     let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
                     o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
                 } else if j.avoid.contains(&o.name) {
-                    o.space = Space::Down("この中身は送れなかった".into());
+                    o.space = Space::Down("この中身を送れなかったか、ディスクの空きが足りなかった".into());
                 } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
                     o.space = Space::Busy("ほかと並べないものが先に待っている".into());
                 } else if o.space == Space::Free && busy > 0 && (j.alone || there.iter().any(|r| r.alone)) {

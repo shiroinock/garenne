@@ -541,12 +541,16 @@ enum FarCmd {
     Serve {
         #[arg(long)]
         root: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        tidy: garenne::far_serve::Tidy,
     },
     /// 受ける側で、1つの頼みを流す
     #[command(hide = true)]
     Work {
         #[arg(long)]
         root: std::path::PathBuf,
+        #[command(flatten)]
+        tidy: garenne::far_serve::Tidy,
         job: String,
     },
 }

@@ -443,6 +443,11 @@ fn size(p: &Path, seen: &mut HashSet<(u64, u64)>) -> (u64, u32) {
     (sum, unread)
 }
 
+/// `p` の中のファイルが、ディスクで使っている量(読めないものは数えない)
+pub fn size_of(p: &Path) -> u64 {
+    size(p, &mut HashSet::new()).0
+}
+
 /// いまの量を量り、記録に残す。書けなくても(ディスクが一杯のときなど)、量ったものは返す
 pub fn measure(data: &Path) -> Look {
     let look = Look { free: least_free(data), ..measure_at(places()) };

@@ -193,7 +193,7 @@ async fn run_in_turn(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
 enum Missed {
     /// つながらないか、向こうで始められない
     Down(String),
-    /// この中身は送れない
+    /// この中身は送れないか、向こうのディスクの空きが足りない
     Refused(String),
 }
 
@@ -220,7 +220,8 @@ async fn run_at(sock: &Path, to: garenne::proto::At, ask: &Ask) -> Result<Missed
     };
     match tokio::task::spawn_blocking(move || far::run(&host, &cwd, &argv, sent)).await? {
         far::Outcome::Offline(why) | far::Outcome::NotStarted(why) => Ok(Missed::Down(why)),
-        far::Outcome::Refused(why) => Ok(Missed::Refused(why)),
+        // 同じ先に頼み直すと、片付けを何度もくり返すので、送れないときと同じに、ほかの先を選ぶ
+        far::Outcome::Refused(why) | far::Outcome::Full(why) => Ok(Missed::Refused(why)),
         o => far::finish(o),
     }
 }

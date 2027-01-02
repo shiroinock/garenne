@@ -21,10 +21,26 @@ pub(crate) fn process_start(pid: u32) -> Option<u64> {
 /// プロセスが立った時刻の、そのままの値(`/proc/<PID>/stat` の 22 番目の欄。起動からの刻み)
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn process_start(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    start_in(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_in(stat: &str) -> Option<u64> {
     // 名前(括弧の中)に空白が入りうるので、最後の ')' のあとから数える
     let rest = &stat[stat.rfind(')')? + 2..];
     rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// 自分のプロセスについての [`process_start`]。メモリを取らないので、fork したあと、exec するまでのあいだにも呼べる
+pub(crate) fn my_start() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    return process_start(std::process::id());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut b = [0u8; 1024];
+        let n = std::io::Read::read(&mut std::fs::File::open("/proc/self/stat").ok()?, &mut b).ok()?;
+        start_in(std::str::from_utf8(&b[..n]).ok()?)
+    }
 }
 
 /// 記録したプロセス(PID と立った時刻)が、もう動いていないか
@@ -739,7 +755,7 @@ pub(crate) mod tests {
     #[test]
     fn process_start_is_stable_for_the_same_process() {
         let me = process_start(std::process::id()).expect("自分の立った時刻が分からない");
-        assert_eq!(process_start(std::process::id()), Some(me));
+        assert_eq!((process_start(std::process::id()), my_start()), (Some(me), Some(me)));
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
         let other = process_start(child.id());
         let _ = child.kill();
