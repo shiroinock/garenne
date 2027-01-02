@@ -755,7 +755,7 @@ impl Queue {
                     return Some((i, false, sent));
                 }
                 if j.alone && j.weight == Weight::Heavy {
-                    let fits = |s: &&Site| s.offer.space == Space::Free && self.may_run(j, s);
+                    let fits = |s: &&Site| s.offer.space == Space::Free && self.may_run(j, s, sites);
                     closed.extend(sites.iter().filter(fits).map(|s| s.offer.name.as_str()));
                 }
                 continue;
@@ -784,10 +784,23 @@ impl Queue {
     }
 
     /// `j` を、いずれ `s` で流せるか(枠の空きは見ない)
-    fn may_run(&self, j: &Job, s: &Site) -> bool {
+    fn may_run(&self, j: &Job, s: &Site, sites: &[Site]) -> bool {
         j.wish.as_ref().is_none_or(|w| *w == s.offer.name)
             && !j.avoid.contains(&s.offer.name)
-            && places::choose(&j.needs, std::slice::from_ref(&s.offer), None).is_ok()
+            && places::choose(&j.needs, &[self.offer(j, s, sites)], None).is_ok()
+    }
+
+    /// `j` から見た `s`。Xcode の無い先でも、はっきり指されたか、この機械のほかに流せる先が無いと分かっていれば、`swift` を流す
+    /// (コマンドラインツールだけで足りることもある)。版まで要るもの(`scripts/ios.sh check`)は流さない
+    fn offer(&self, j: &Job, s: &Site, sites: &[Site]) -> Offer {
+        let mut o = s.offer.clone();
+        let last =
+            || j.wish.as_ref() == Some(&o.name) || (o.name == HERE && !sites.iter().any(|s| self.could_run(j, s)));
+        let any = |n: &Need| n.word == "xcode" && n.value == "1";
+        if o.facts.get("xcode").is_some_and(|v| v == "0") && j.needs.iter().any(any) && last() {
+            o.facts.insert("xcode".into(), "1".into());
+        }
+        o
     }
 
     /// この機械のほかの `s` が、つながれば `j` を流せるかもしれないか(つながらない先は、前に聞けたことで決める)
@@ -840,17 +853,10 @@ impl Queue {
         let offers: Vec<Offer> = sites
             .iter()
             .map(|s| {
-                let mut o = s.offer.clone();
+                let mut o = self.offer(j, s, sites);
                 let there: Vec<_> =
                     self.running.iter().filter(|r| r.sent.as_ref().is_some_and(|r| r.at == o.name)).collect();
                 let busy = there.len();
-                // Xcode の無い先でも、はっきり指されたか、この機械のほかに流せる先が無いと分かっていれば、`swift` を流す
-                // (コマンドラインツールだけで足りることもある)。版まで要るもの(`scripts/ios.sh check`)は流さない
-                let last =
-                    wish == Some(o.name.as_str()) || (o.name == HERE && !sites.iter().any(|s| self.could_run(j, s)));
-                if last && o.facts.get("xcode").is_some_and(|v| v == "0") {
-                    o.facts.insert("xcode".into(), "1".into());
-                }
                 if o.name == HERE {
                     if !free {
                         o.space = Space::Busy("枠が空くのを待っている".into());
@@ -1247,6 +1253,11 @@ mod tests {
             q.pick(&j, &all, true, &BTreeSet::new()).ok().map(|r| r.unwrap().at)
         };
         assert_eq!((named("xcode >= 1").as_deref(), named("xcode >= 26")), (Some("mini"), None));
+        // ほかと並べないものなら、指した先を空けておく(後ろのものに追い越され続けないように)
+        let needs = vec!["xcode >= 1".parse().unwrap()];
+        let j = Job { needs, wish: Some("mini".into()), alone: true, ..build("swift", 7) };
+        let mini = site("mini", 2, &without);
+        assert!(q.may_run(&j, &mini, std::slice::from_ref(&mini)));
         // この機械にあれば、ほかにあるかは関わらない
         assert_eq!(swift("xcode >= 26", "26.1", &[], true, false).as_deref(), Some(HERE));
         drop((a, b, e));
