@@ -247,6 +247,44 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
     args_env(pid).is_some_and(|(_, env)| env.iter().any(set))
 }
 
+/// 結合テストの片付け(tests/core/teardown.rs)に、プロセスの一覧を渡す
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub struct Proc {
+        pub pid: u32,
+        pub parent: u32,
+        /// 立った時刻(番号を使い回した別のものと見分けるため)
+        pub start: u64,
+        pub argv: Vec<String>,
+        pub cwd: Option<std::path::PathBuf>,
+        env: super::Seen,
+    }
+
+    impl Proc {
+        /// 立てたときの環境変数(macOS の標準のものは読めない)
+        pub fn env(&self, name: &str) -> Option<std::path::PathBuf> {
+            self.env.env(name)
+        }
+    }
+
+    /// 今動いている、自分のユーザーのプロセス(自分と、引数の読めないものは除く)
+    pub fn processes() -> Vec<Proc> {
+        let one = |r: super::Running| {
+            let p = super::see(r)?;
+            let (argv, cwd) = (p.argv.clone(), p.cwd.clone());
+            Some(Proc { pid: r.pid, parent: r.parent, start: r.start, argv, cwd, env: p })
+        };
+        super::running().into_iter().filter(|r| r.pid != std::process::id()).filter_map(one).collect()
+    }
+
+    /// `pid` が、`start` に立ったもののままなら、シグナルを送る
+    pub fn signal(pid: u32, start: u64, signal: i32) {
+        if super::process_start(pid) == Some(start) {
+            unsafe { libc::kill(pid as i32, signal) };
+        }
+    }
+}
+
 /// 今動いている、自分のユーザーのプロセスと、立てたときの引数・環境(読めないものは除く)
 pub(crate) struct Seen {
     pub pid: u32,
