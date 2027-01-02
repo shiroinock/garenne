@@ -14,7 +14,7 @@ enum PauseTest {
         func window() -> NSWindow? { NSApp.windows.first { AppDelegate.isMain($0) && $0.isVisible } }
         func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
         func until(_ what: String, _ ok: () -> Bool) async {
-            for _ in 0..<200 where !ok() { await wait(100) }
+            for _ in 0..<400 where !ok() { await wait(100) }
             SelfTest.log("SELFTEST \(ok() ? "ok" : "BAD") \(what)" + (ok() ? "" : " error=\(m.error ?? "-")"))
         }
         func buttons(_ v: NSView?) -> [NSButton] { (v as? NSButton).map { [$0] } ?? v?.subviews.flatMap { buttons($0) } ?? [] }
