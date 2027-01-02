@@ -225,10 +225,12 @@ fn cleaning_there_never_runs_beside_a_check() {
     };
 
     // 消してよいものが無ければ、ほかの検査を待たずに、すぐ断る
-    let first = f.spawn(&format!("touch '{d}/began'; while [ ! -e '{d}/go' ]; do sleep 0.05; done"));
+    let mut first =
+        f.spawn(&format!("touch '{d}/began'; for i in $(seq 600); do [ -e '{d}/go' ] && break; sleep 0.05; done"));
     f.wait("began");
     f.write("tidy", &lots);
     assert_eq!(f.run("true").status.code(), Some(125));
+    assert!(first.try_wait().unwrap().is_none(), "先の検査が終わるのを待った");
     f.write("go", "");
     ok(&first.wait_with_output().unwrap());
 
@@ -281,8 +283,12 @@ fn cleaning_there_never_runs_beside_a_check() {
     std::fs::set_permissions(out.join("0/x"), std::fs::Permissions::from_mode(0o400)).unwrap();
     std::fs::rename(&slots, f.dir.join("old")).unwrap();
     std::os::unix::fs::symlink(&out, &slots).unwrap();
-    f.write("tidy", &format!("{lots} --clean-slots"));
-    assert_eq!(f.run("true").status.code(), Some(125));
+    f.write("out/1.group", "");
+    for may in ["--clean-slots".into(), format!("--clean-nix {d}/nix")] {
+        f.write("tidy", &format!("{lots} {may}"));
+        assert_eq!(f.run("true").status.code(), Some(125));
+    }
+    assert!(out.join("1.group").exists() && !f.dir.join("cleaning").exists());
     assert_eq!(std::fs::metadata(out.join("0/x")).unwrap().permissions().mode() & 0o777, 0o400);
 }
 
@@ -479,8 +485,20 @@ fn the_queue_sends_what_cannot_run_here() {
         c.current_dir(f.repo()).env("XDG_CONFIG_HOME", &config).env("GARENNE_SSH", &ssh);
         c.spawn().unwrap()
     };
+    // 流せる先が無いと、いつまでも待つ。テストの書き間違いや不具合で、そうなったままにしない
+    let within = |mut c: Child| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while c.try_wait().unwrap().is_none() {
+            if Instant::now() > end {
+                c.kill().unwrap();
+                panic!("終わらない: {:?}", text(&c.wait_with_output().unwrap()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.wait_with_output().unwrap()
+    };
     let out = |c: Child| {
-        let o = c.wait_with_output().unwrap();
+        let o = within(c);
         (o.status.code(), text(&o).0)
     };
     // 検査と分かるもの(cargo test)は送る。ほかは、ここで流す
@@ -499,29 +517,39 @@ fn the_queue_sends_what_cannot_run_here() {
     let nested = format!("sh '{}'", script.display());
     assert_eq!(out(run(&[], &nested)), (Some(0), format!("{}\n", slot.display())));
 
-    // 向こうの空きが足りなければ、頼み直さずに、わけを言って終わる
-    let had = f.jobs().len();
-    f.write("tidy", &format!("--room-gb {}", u64::MAX));
-    let o = run(&[], "false && cargo test; true").wait_with_output().unwrap();
-    let err = text(&o).1;
-    assert!(o.status.code() == Some(125) && err.contains("ディスクの空きが足りない"), "{err}");
-    assert!(!err.contains("つながらない") && f.jobs().len() == had + 1, "{err}");
-    f.write("tidy", "--room-gb 0");
-
-    // どこで、どの中身を流したかが残る
     let lines = || -> Vec<serde_json::Value> {
         let text = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     };
-    let end = Instant::now() + Duration::from_secs(20);
-    let done = loop {
-        let done = lines().into_iter().find(|e| e["t"] == "ended" && e["cmd"].as_str().unwrap().contains("a.txt"));
-        if let Some(d) = done {
-            break d;
+    let ended = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let done = lines().into_iter().find(|e| e["t"] == "ended" && e["cmd"].as_str().unwrap().contains(what));
+            if let Some(d) = done {
+                return d;
+            }
+            assert!(Instant::now() < end, "終わりが残らない");
+            std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(Instant::now() < end, "終わりが残らない");
-        std::thread::sleep(Duration::from_millis(50));
     };
+    // 向こうの空きが足りなければ、頼み直さない。はっきり指した先なら終わり、そうでなければほかの先で流す
+    let had = f.jobs().len();
+    f.write("tidy", &format!("--room-gb {}", u64::MAX));
+    let o = within(run(&["--at", "studio"], "false && cargo test; echo full"));
+    let err = text(&o).1;
+    assert!(o.status.code() == Some(125) && err.contains("ディスクの空きが足りない"), "{err}");
+    assert!(f.jobs().len() == had + 1, "{err}");
+    // 使っていた枠が空くのを待つ(空くまでは、ほかの先が選ばれる)
+    ended("echo full");
+    let both = format!("order = [\"studio\", \"here\"]\n{}", places.replace("except = [\"build\"]\n", ""));
+    std::fs::write(config.join("garenne/places.toml"), both).unwrap();
+    assert_eq!(out(run(&[], "false && cargo test; pwd -P")), (Some(0), format!("{}\n", here.display())));
+    assert_eq!(f.jobs().len(), had + 2);
+    std::fs::write(config.join("garenne/places.toml"), places).unwrap();
+    f.write("tidy", "--room-gb 0");
+
+    // どこで、どの中身を流したかが残る
+    let done = ended("a.txt");
     let tree = git_in(&f.repo(), &["rev-parse", "HEAD^{tree}"]);
     assert!(
         done["at"]["at"] == "studio" && done["at"]["tree"] == tree.as_str() && done["at"]["ref"].is_string(),

@@ -358,7 +358,7 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     let done = slot(root, &dir, tidy).and_then(|slot| match slot {
         Some((held, at, before)) => {
             let at = &used.insert((held, at, before)).1;
-            clear_left(&at.with_extension("group"));
+            clear_left(&at.with_extension("group"))?;
             place(root, at, &s)?;
             launch(at, &dir, &s, &log).map(Some)
         }
@@ -420,6 +420,10 @@ impl std::error::Error for Full {}
 fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u64)>> {
     let need = bytes(tidy.room_gb);
     // 待つのは1つずつ。作業場所を持ったまま待つものが並ぶと、互いに終わりを待って進まない
+    // リンクに替わっていると、外のフォルダのものを、作業場所とその記録とみなしてしまう
+    if !std::fs::symlink_metadata(root.join("slots"))?.is_dir() {
+        bail!("作業場所を置く slots が、フォルダでない");
+    }
     let may_clean = tidy.clean_slots || tidy.clean_nix.is_some();
     let mut turn = None;
     loop {
@@ -454,7 +458,7 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 let mut done = Vec::new();
                 if may_clean {
                     // 流す側だけが落ちて残ったものは、ロックを持っていない。何かを消す前に落とす
-                    held.iter().for_each(|(_, at)| clear_left(&at.with_extension("group")));
+                    held.iter().try_for_each(|(_, at)| clear_left(&at.with_extension("group")))?;
                 }
                 if tidy.clean_slots {
                     for (_, at) in &held {
@@ -572,22 +576,30 @@ fn fill(root: &Path, repo: &Path, at: &Path, s: &Start) -> Result<()> {
     Ok(())
 }
 
-/// 流す側だけが落ちて、前に流したものが残っていれば、落とす(同じ場所に、あとから書かれないように)
-fn clear_left(mark: &Path) {
-    let Ok(text) = std::fs::read_to_string(mark) else { return };
+/// 流す側だけが落ちて、前に流したものが残っていれば、落とす(同じ場所に、あとから書かれないように)。居なくなったと確かめられなければ、
+/// 次にまた確かめられるように、記録を残して失敗にする
+fn clear_left(mark: &Path) -> Result<()> {
+    let text = match std::fs::read_to_string(mark) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("前に流したものの記録が読めない"),
+    };
     let mut n = text.split(' ').filter_map(|v| v.parse::<u64>().ok());
     if let (Some(group), Some(start)) = (n.next(), n.next()) {
         // その番号のプロセスが別のものに替わっていれば、前の組はもう無い(組が残っているあいだ、番号は使い回されない)
         let other = crate::process::process_start(group as u32).is_some_and(|s| s != start);
         if group > 1 && !other {
-            let until = Instant::now() + Duration::from_secs(2);
-            // 居なくなるまで待つ(このあとに消すものを、まだ使っていることが無いように)
-            while unsafe { libc::killpg(group as i32, libc::SIGKILL) } == 0 && Instant::now() < until {
+            let until = Instant::now() + STOP_WAIT;
+            while unsafe { libc::killpg(group as i32, libc::SIGKILL) } == 0 {
+                if Instant::now() > until {
+                    bail!("前に流したもの(プロセスグループ {group})が、止めても終わらない");
+                }
                 std::thread::sleep(LOOK);
             }
         }
     }
     let _ = discard::file(mark);
+    Ok(())
 }
 
 fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std::process::ExitStatus> {

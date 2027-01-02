@@ -847,11 +847,13 @@ impl Queue {
                     // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
                     let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
                     o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
-                    // `swift` も同じ。Xcode の版が分からない機械でも、`swift` のための `xcode >= 1` は満たすとみなす
-                    // (`scripts/ios.sh check` の `xcode >= 26` は満たさない)
-                    o.facts.entry("xcode".into()).or_insert_with(|| "1".into());
+                    // Xcode のある先がほかに無ければ、`swift` のための `xcode >= 1` も同じ(コマンドラインツールだけで足りる
+                    // こともある)。`scripts/ios.sh check` の `xcode >= 26` は満たさない
+                    if !sites.iter().any(|s| s.offer.name != HERE && self.may_run(j, s)) {
+                        o.facts.entry("xcode".into()).or_insert_with(|| "1".into());
+                    }
                 } else if j.avoid.contains(&o.name) {
-                    o.space = Space::Down("この中身は送れなかった".into());
+                    o.space = Space::Down("この中身を送れなかったか、ディスクの空きが足りなかった".into());
                 } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
                     o.space = Space::Busy("ほかと並べないものが先に待っている".into());
                 } else if o.space == Space::Free && busy > 0 && (j.alone || there.iter().any(|r| r.alone)) {
@@ -1504,7 +1506,7 @@ pub async fn run(sock: &Path, data: &Path, ask: Ask) -> Result<()> {
 enum Missed {
     /// つながらないか、向こうで始められない
     Down(String),
-    /// この中身は送れない
+    /// この中身は送れないか、向こうのディスクの空きが足りない
     Refused(String),
 }
 
@@ -1531,8 +1533,8 @@ async fn run_at(sock: &Path, to: crate::proto::At, ask: &Ask) -> Result<Missed> 
     };
     match tokio::task::spawn_blocking(move || far::run(&host, &cwd, &argv, sent)).await? {
         far::Outcome::Offline(why) | far::Outcome::NotStarted(why) => Ok(Missed::Down(why)),
-        far::Outcome::Refused(why) => Ok(Missed::Refused(why)),
-        // 向こうの空きが足りないときも、ここで終わる。並び直すと、片付けを何度もくり返す
+        // 同じ先に頼み直すと、片付けを何度もくり返すので、送れないときと同じに、ほかの先を選ぶ
+        far::Outcome::Refused(why) | far::Outcome::Full(why) => Ok(Missed::Refused(why)),
         o => far::finish(o),
     }
 }
@@ -1789,11 +1791,15 @@ mod tests {
         let f = q.add(Job { needs: vec!["display".parse().unwrap()], ..build("no", 6) });
         assert!(q.stuck(f.0, &sites).is_some());
         // Xcode の無い機械どうしでも、`swift` はここで流せる。版の要るものは流せない
-        let mut xcode = |need: &str| {
-            let j = q.add(Job { needs: vec![need.parse().unwrap()], ..build("swift", 7) });
-            q.stuck(j.0, &sites)
+        let at = |need: &str, sites: &[Site]| {
+            let j = Job { needs: vec![need.parse().unwrap()], ..build("swift", 7) };
+            q.pick(&j, sites, true, &BTreeSet::new()).ok().map(|r| r.unwrap().at)
         };
-        assert!(xcode("xcode >= 1").is_none() && xcode("xcode >= 26").is_some());
+        assert_eq!(at("xcode >= 1", &sites).as_deref(), Some(HERE));
+        assert_eq!(at("xcode >= 26", &sites), None);
+        // Xcode のある先があれば、そちらで流す
+        let with = [site(HERE, 1, &[]), site("mini", 1, &[("xcode", "26.1")])];
+        assert_eq!(at("xcode >= 1", &with).as_deref(), Some("mini"));
         drop((a, b, e));
         std::fs::remove_dir_all(dir).unwrap();
     }
