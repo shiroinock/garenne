@@ -359,6 +359,7 @@ CLI は `main.rs` と `ticket_cmd.rs`、`routine_cmd.rs`、`scope_cmd.rs` の cl
 | [`far_serve`](../crates/garenne/src/far_serve.rs) | 資源 | 混ざっている。F `serve`、U `work`、I `launch` | リモート依頼とプロセス起動 |
 | [`flow`](../crates/garenne/src/flow.rs) | タスク | D `Flow`・`apply`・`action` | 状態遷移と次の操作 |
 | [`gate`](../crates/garenne/src/gate.rs) | タスク | D `judge`・`Verdict` | マージ前の判定 |
+| [`git_drift`](../crates/garenne/src/git_drift.rs) | 設定 | 混ざっている。D `changed`、I `look` | 共用設定の比較と取得 |
 | [`git_gate`](../crates/garenne/src/git_gate.rs) | 設定 | 混ざっている。D `writes`、F `gate` | Git 操作の制限と代理実行 |
 | [`github`](../crates/garenne/src/github.rs) | タスク | I `gh`・`see`・`merge` | GitHub 操作 |
 | [`leftover`](../crates/garenne/src/leftover.rs) | セッション | 混ざっている。D `pick`、I `look`・`stop` | 残存判定と停止 |
@@ -397,7 +398,6 @@ CLI は `main.rs` と `ticket_cmd.rs`、`routine_cmd.rs`、`scope_cmd.rs` の cl
 | [`server`](../crates/garenne/src/server.rs) | セッション | 混ざっている。F `handle_op`、U `serve`、I `bind_private` | 要求の振り分け・復旧・待受 |
 | [`session`](../crates/garenne/src/session.rs) | セッション | 混ざっている。D `SessionRec`・`renewed`、I `load`・`argv` | セッションの状態と記録・CLI 引数 |
 | [`setup`](../crates/garenne/src/setup.rs) | 設定 | 混ざっている。D `Feature`、U `refresh`、I `read`、F `list` | 設定の追跡と一覧表示 |
-| [`shared`](../crates/garenne/src/shared.rs) | 設定 | 混ざっている。D `changed`、I `look` | 共用設定の比較と取得 |
 | [`since`](../crates/garenne/src/since.rs) | 記録 | 混ざっている。D `fold`、U `mark`、I `save`、F `print` | 既読の集約・更新・表示 |
 | [`skill_pack`](../crates/garenne/src/skill_pack.rs) | 設定 | I `Pack`・`write` | エージェント向け配布形式 |
 | [`skills`](../crates/garenne/src/skills.rs) | 設定 | 混ざっている。D `for_all`、U `install`、I `copy` | 対象ロールとファイル配置 |

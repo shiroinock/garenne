@@ -16,8 +16,8 @@ pub(super) async fn watch(core: Arc<Core>) {
     }
 }
 
-/// 終わっているタスクリードの、最後の会話を持つセッションがあれば、そちらをタスクリードにする。会話は移ったが、中断か再開の途中で
-/// 替えられなかったタスクリードを返す
+/// 終わっているタスクリードの、最後の会話を持つセッションがあれば、そちらをタスクリードにする。会話は移ったが、中断か再開の途中か、
+/// 記録できずに、替えられなかったタスクリードを返す
 pub(super) async fn follow(core: &Arc<Core>) -> Vec<String> {
     // ほかで付け替えている途中なら、済むのを待つ(呼んだほうが、付け替わったあとを見られるように)
     let _one = core.following.lock().await;
@@ -43,6 +43,7 @@ pub(super) async fn follow(core: &Arc<Core>) -> Vec<String> {
         }
         if let Err(e) = hand_over(core, &old, &new).await {
             eprintln!("garenne: タスクリード {} の会話が {new} に移ったが、タスクを付け替えられない: {e:#}", old.id);
+            busy.push(old.id);
         }
     }
     if let Err(e) = move_notices(core).await {
