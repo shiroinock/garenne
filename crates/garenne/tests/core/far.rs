@@ -263,6 +263,7 @@ fn cleaning_there_never_runs_beside_a_check() {
     );
     f.write("nix", &nix);
     f.write("tidy", &format!("{lots} --clean-nix {d}/nix"));
+    assert!(f.dir.join("home/garenne-far/slots/0.group").exists());
     assert_eq!(f.run("true").status.code(), Some(125));
     assert!(f.dir.join("gc").exists() && !f.dir.join("beside").exists());
 
@@ -292,6 +293,7 @@ fn cleaning_there_never_runs_beside_a_check() {
     refused();
     drop(users);
     // ロックは閉じたが、中を作業フォルダにしている
+    assert!(!slot.with_extension("group").exists(), "終わった検査の記録が残っている");
     let mut inside = Command::new("sleep").arg("600").current_dir(&slot).spawn().unwrap();
     refused();
     inside.kill().unwrap();

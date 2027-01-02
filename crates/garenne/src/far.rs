@@ -541,7 +541,9 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> 
         let why = format!("{e:#}");
         // 受け取る側が、空きが足りなくて断った
         return match why.split_once(FULL) {
-            Some((_, full)) => Outcome::Full(crate::visible_line(full.lines().next().unwrap_or_default())),
+            Some((_, full)) => {
+                Outcome::Full(crate::visible_line(full.split("\\n").flat_map(str::lines).next().unwrap_or_default()))
+            }
             None => Outcome::Offline(format!("中身を送れない: {why}")),
         };
     }
