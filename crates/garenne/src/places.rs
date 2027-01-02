@@ -131,9 +131,10 @@ impl std::fmt::Display for Need {
 }
 
 impl Need {
-    /// 先の様子を聞けていなくても(`heard` が偽)、満たすかもしれないか。聞けていれば、満たすと分かっているときだけ
+    /// 先の様子を聞けていなくても(`heard` が偽)、満たすかもしれないか。聞けているか、聞いても分からないことなら、満たすと
+    /// 分かっているときだけ
     pub fn could(&self, facts: &Facts, heard: bool) -> bool {
-        self.met(facts).is_ok() || (!heard && !facts.contains_key(&self.word))
+        self.met(facts).is_ok() || (!heard && ASKED.contains(&self.word.as_str()) && !facts.contains_key(&self.word))
     }
 
     /// `facts` で満たすと分かっているか。だめなら、そのわけ
@@ -299,10 +300,12 @@ fn read(name: &str, mut t: toml::Table) -> Result<Place> {
 
 impl Place {
     /// 調べた事実 `found` と、書いたものを合わせる。事実は調べたほうを、決めごと(渡してよいデータ)は書いたものだけを使う。
+    /// Xcode は、選ばれていないだけのこともあるので、見つからなくても、書いた版を使う。
     /// 書いていなければ、この機械のほかには、公開のものしか渡さない
     pub fn facts(&self, found: &Facts) -> Facts {
         let mut f = self.written.clone();
-        f.extend(found.iter().filter(|(k, _)| *k != "data").map(|(k, v)| (k.clone(), v.clone())));
+        let missed = |k: &str, v: &str| k == "xcode" && v == "0" && self.written.contains_key(k);
+        f.extend(found.iter().filter(|(k, v)| *k != "data" && !missed(k, v)).map(|(k, v)| (k.clone(), v.clone())));
         let data = if self.connect == Connect::Local { "private" } else { "public" };
         f.entry("data".into()).or_insert_with(|| data.into());
         f.extend(self.except.iter().map(|w| (w.clone(), "false".into())));
@@ -355,6 +358,9 @@ fn xcode() -> Option<String> {
     let mut read = std::process::Command::new("/usr/bin/plutil");
     out(read.args(["-extract", "CFBundleShortVersionString", "raw"]).arg(plist))
 }
+
+/// [`facts_here`] で分かること
+const ASKED: [&str; 6] = ["os", "arch", "build", "xcode", "tool.nix", "tool.cargo"];
 
 /// この機械の事実。道具は、あるものだけを入れる(無いものは「分からない」になり、満たさない)
 pub fn facts_here() -> Facts {
@@ -548,10 +554,19 @@ mod tests {
         let n = &needs(&["xcode >= 1"])[0];
         let none = facts(&[("xcode", "0")]);
         assert!(n.could(&Facts::new(), false) && !n.could(&Facts::new(), true));
+        // 聞いても分からないことは、書いていなければ無い
+        for w in ["human-files", "display", "data = private", "tool.zig >= 1"] {
+            assert!(!needs(&[w])[0].could(&Facts::new(), false), "{w}");
+        }
+        assert!(facts_here().keys().all(|k| ASKED.contains(&k.as_str())));
         // 無いと書いてあるか、無いと聞けていれば、無い
         assert!(!n.could(&none, false) && !n.could(&none, true));
         assert!(n.met(&none).unwrap_err().contains("Xcodeが無い"));
         assert_eq!(parse("[place.a]\nconnect = \"handoff\"\nxcode = 0").unwrap()[1].written["xcode"], "0");
+        // 書いた版は、見つからないだけでは消えず、見つかった版には替わる
+        let p = &parse("[place.a]\nconnect = \"handoff\"\nxcode = \"26.1\"").unwrap()[1];
+        assert_eq!(p.facts(&none)["xcode"], "26.1");
+        assert_eq!(p.facts(&facts(&[("xcode", "27.0")]))["xcode"], "27.0");
     }
 
     #[test]
