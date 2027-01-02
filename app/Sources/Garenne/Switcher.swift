@@ -457,22 +457,24 @@ struct TaskRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: "checklist").foregroundStyle(.secondary)
-                Text(task.title).font(.callout.bold()).lineLimit(1)
-                Spacer()
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist").foregroundStyle(.secondary)
+                    Text(task.title).font(.callout.bold()).lineLimit(1)
+                    Spacer()
+                }
+                .help("\(task.title)(\(task.id))")
+                if let p = task.paused {
+                    Label(model.resuming.contains(task.id) ? "始めている…" : StopLead.mark(reason: p.reason), systemImage: "pause.circle")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 22)
+                        .help(Date(timeIntervalSince1970: Double(p.atMs) / 1000).formatted(date: .abbreviated, time: .shortened) + " に中断した" + (p.reason.map { "\n\($0)" } ?? ""))
+                }
             }
             .contentShape(Rectangle())
-            .help("\(task.title)(\(task.id))")
             .contextMenu {
                 if task.paused != nil { Button(StopLead.resume) { model.resume(task: task.id) }.disabled(model.resuming.contains(task.id)) }
                 if model.hasRest(task) { Button(StopLead.stopRest) { Task { _ = await model.pause([task.id], reason: nil) } }.disabled(model.resuming.contains(task.id)) }
                 Button("ID をコピー") { copyID(task.id) }
-            }
-            if let p = task.paused {
-                Label(model.resuming.contains(task.id) ? "始めている…" : StopLead.mark(reason: p.reason), systemImage: "pause.circle")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2).padding(.leading, 22)
-                    .help(Date(timeIntervalSince1970: Double(p.atMs) / 1000).formatted(date: .abbreviated, time: .shortened) + " に中断した" + (p.reason.map { "\n\($0)" } ?? ""))
             }
             if task.flow != nil || task.prs != nil || !asks.isEmpty {
                 TaskProgress(task: task, asks: asks, leadRuns: leadRuns).padding(.leading, 22)
@@ -616,9 +618,9 @@ final class StopAsk: ObservableObject {
         ws.stopSpace(space)
     }
 
-    /// シェルの中で動いているエージェント
+    /// シェルの中で動いているエージェント(一覧から外したものも。シェルを止めれば止まるので)
     private func agent(_ key: String) -> SessionView? {
-        SessionsModel.shared.sessions.first { $0.isPane && !$0.isEnded && $0.pty == Launch.shellPty(key) }
+        SessionsModel.shared.all.first { $0.isPane && !$0.isEnded && $0.pty == Launch.shellPty(key) }
     }
 
     /// 止まるものの行と、シェルが待っているだけか(確かめられなければ false)

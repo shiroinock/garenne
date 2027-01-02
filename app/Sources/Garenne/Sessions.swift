@@ -191,7 +191,7 @@ final class SessionsModel: ObservableObject {
     /// 本体につながっていて、質問の一覧も届いているか
     @Published private(set) var linked = false
     /// 本体から最後に届いた一覧(外したものも含む)
-    private var all: [SessionView] = []
+    private(set) var all: [SessionView] = []
     /// 知らせを読んだときの、セッションごとの知らせの状態(変わっていなければ読み直さない)
     private var peeked: [String: Status] = [:]
     private var fallback: Timer?
