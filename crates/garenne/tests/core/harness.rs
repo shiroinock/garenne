@@ -76,6 +76,24 @@ impl Drop for PauseAfter {
     }
 }
 
+/// 標準入力に書いて閉じる。読まずに終わるもの(garenne の外の hook など)もあり、書く前に終わっていると書けないが、失敗にしない
+pub fn feed(child: &mut Child, text: &str) {
+    match child.stdin.take().unwrap().write_all(text.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        r => r.unwrap(),
+    }
+}
+
+#[test]
+fn a_program_that_ends_without_reading_can_be_fed() {
+    let mut c = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+    // 標準入力は閉じずに、終わるのを待つ
+    while c.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    feed(&mut c, "読まれない");
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
     let _after = PauseAfter;
     let mut c = garenne();
@@ -100,7 +118,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     if let Some(s) = stdin {
-        child.stdin.take().unwrap().write_all(s.as_bytes()).unwrap();
+        feed(&mut child, s);
     }
     drop(child.stdin.take());
     child.wait_with_output().unwrap()
@@ -200,7 +218,7 @@ pub fn codex_hook(dir: &Path, bin: &Path, input: &str) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    feed(&mut child, input);
     child.wait_with_output().unwrap()
 }
 
