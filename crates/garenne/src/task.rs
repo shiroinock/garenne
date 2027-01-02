@@ -44,6 +44,9 @@ pub struct TaskRec {
     /// リードのセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// 会話が移って、タスクリードでなくなったセッション(記録には書かず、タスクリードが替わった行から読み取る)
+    #[serde(skip)]
+    pub past_leads: Vec<String>,
     /// タスクの中のセッション(リードを含む)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<String>,
@@ -1649,6 +1652,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         by: c.by,
         created_ms: at_ms,
         lead: None,
+        past_leads: Vec::new(),
         sessions: Vec::new(),
         closed: false,
         closed_reason: None,
@@ -1944,8 +1948,9 @@ fn apply_join(t: &mut TaskRec, session: &str, lead: bool) {
     if !t.sessions.iter().any(|s| s == session) {
         t.sessions.push(session.to_string());
     }
-    if lead {
-        t.lead = Some(session.to_string());
+    if lead && let Some(old) = t.lead.replace(session.to_string()).filter(|old| old != session) {
+        t.past_leads.push(old);
+        t.past_leads.retain(|s| s != session);
     }
 }
 
@@ -2210,6 +2215,7 @@ mod tests {
         for t in [&t, &Tasks::load(&d).unwrap()] {
             let lead = |id: &String| t.get(id).unwrap().lead.clone().unwrap();
             assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
+            assert_eq!([&a, &b, &done].map(|id| t.get(id).unwrap().past_leads.concat()), ["old", "old", ""]);
         }
         // 1つめだけを替えたところで止まり、そのあいだに会話がさらに移っても、両方を替える
         t.record(&a, Event::Joined { session: "next".into(), lead: true }).unwrap();

@@ -229,6 +229,21 @@ impl Store {
         Ok(new.last().map(|n| (n.seq + 1, text)))
     }
 
+    /// `old` の読まれていない通知を、`new` に移す。移したものがあれば、`new` の状態と、Codex に読むよう促すか。途中で止まっても、
+    /// もう一度呼べば、移し終えたものを除いて続く
+    pub fn hand_over(&mut self, old: &str, new: &str) -> Result<Option<(Status, bool)>> {
+        let (left, was) = self.peek_unread(old)?;
+        let Some(first) = self.status(new).ok().filter(|_| !left.is_empty()) else { return Ok(None) };
+        for n in self.inbox(old)?.unread() {
+            let once = n.once.clone().unwrap_or_else(|| format!("moved:{old}:{}", n.seq));
+            if !self.has_once(new, &once)? {
+                self.put(new, Notice { once: Some(once), ..n })?;
+            }
+        }
+        self.ack(old, was.arrived)?;
+        Ok(Some((self.status(new)?, first.arrived == first.read)))
+    }
+
     fn put(&mut self, to: &str, n: Notice) -> Result<Status> {
         let n = Notice { seq: self.inbox(to)?.notices.len() as u64, ..n };
         self.write(to, Event::Notice(n.clone()))?;
@@ -723,6 +738,37 @@ mod tests {
         assert_eq!(put("impl", "garenne:task", Kind::Info), [false, false]);
         assert_eq!(put("impl", "lead", Kind::Info), [true, false]);
         assert_eq!(put("lead", "other", Kind::Report), [true, true]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn unread_notices_are_handed_over_once_even_when_interrupted() {
+        let dir = std::env::temp_dir().join(format!("garenne-hand-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = Store::new(dir.clone()).unwrap();
+        let send =
+            |s: &mut Store, body: &str| s.notify("old", "x", Kind::Report, body.into(), None, None, None).unwrap();
+        send(&mut s, "読んだ");
+        s.take_unread("old").unwrap();
+        send(&mut s, "一");
+        s.notify_once("old", "x", Kind::Info, "二".into(), "mark".into()).unwrap();
+        // 1つめを移したところで止まっていても、2度は置かない
+        let first = s.peek_unread("old").unwrap().0.remove(0);
+        s.put("new", Notice { once: Some("moved:old:1".into()), ..first }).unwrap();
+        let (status, nudge) = s.hand_over("old", "new").unwrap().unwrap();
+        // もう読まれていないものがあるので、重ねて促さない
+        assert_eq!((status.arrived, status.read, nudge), (2, 0, false));
+        assert!(s.hand_over("old", "new").unwrap().is_none());
+        let mut s = Store::new(dir.clone()).unwrap();
+        assert!(s.peek_unread("old").unwrap().0.is_empty());
+        let got: Vec<_> = s.take_unread("new").unwrap().0.into_iter().map(|n| (n.from, n.kind, n.body)).collect();
+        assert_eq!(got, [("x".into(), Kind::Report, "一".into()), ("x".into(), Kind::Info, "二".to_string())]);
+        // 印のあるものは、移したあとも、同じ印で重ねて置かない
+        s.notify_once("new", "x", Kind::Info, "二".into(), "mark".into()).unwrap();
+        // あとから届いたものも移り、読むよう促す
+        send(&mut s, "三");
+        let (status, nudge) = s.hand_over("old", "new").unwrap().unwrap();
+        assert_eq!((status.arrived, status.read, nudge), (3, 2, true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

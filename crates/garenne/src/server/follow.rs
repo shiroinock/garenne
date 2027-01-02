@@ -45,7 +45,41 @@ pub(super) async fn follow(core: &Arc<Core>) -> Vec<String> {
             eprintln!("garenne: タスクリード {} の会話が {new} に移ったが、タスクを付け替えられない: {e:#}", old.id);
         }
     }
+    if let Err(e) = move_notices(core).await {
+        eprintln!("garenne: 前のタスクリードへの通知を、いまのタスクリードに移せない: {e:#}");
+    }
     busy
+}
+
+/// 前のタスクリードに残っている、読まれていない通知を、いまのタスクリードに移す(付け替えたあとで届いたものも。届くたびに見る)
+async fn move_notices(core: &Arc<Core>) -> Result<()> {
+    let pairs = with_tasks(core, |t| {
+        let open = t.all().filter(|t| !t.closed);
+        let pair = |t: &crate::task::TaskRec| Some((t.past_leads.clone(), t.lead.clone()?));
+        Ok(open.filter_map(pair).filter(|(past, _)| !past.is_empty()).collect::<Vec<_>>())
+    })
+    .await?;
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    let c = core.clone();
+    tokio::task::spawn_blocking(move || {
+        for (past, lead) in pairs {
+            for old in past {
+                let mut store = c.lock();
+                let Some((status, nudge)) = store.hand_over(&old, &lead)? else { continue };
+                let thread = if nudge || c.queue.failed(&lead) { store.codex_thread(&lead)? } else { None };
+                drop(store);
+                let _ = c.changed.send(status);
+                c.touch();
+                if let Some((bin, thread)) = c.codex.clone().zip(thread) {
+                    c.queue.push(bin, lead.clone(), thread);
+                }
+            }
+        }
+        Ok(())
+    })
+    .await?
 }
 
 async fn hand_over(core: &Arc<Core>, old: &SessionRec, new: &str) -> Result<()> {
