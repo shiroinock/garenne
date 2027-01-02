@@ -376,7 +376,7 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     match done {
         Ok(Some(st)) => log.add(|n| Line::End { n, code: st.code(), signal: st.signal() }),
         Ok(None) => log.add(|n| Line::End { n, code: None, signal: Some(stopped(&dir).unwrap_or(libc::SIGINT)) }),
-        Err(e) => log.add(|n| Line::Failed { n, why: format!("{e:#}") }),
+        Err(e) => log.add(|n| Line::Failed { n, why: format!("{e:#}"), full: e.is::<Full>() }),
     }
 }
 
@@ -398,18 +398,29 @@ fn drop_slot(root: &Path, at: &Path) -> Result<()> {
     if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(());
     }
-    // 書けないフォルダが残っていても、消せるように
-    let _ = Command::new("chmod").args(["-R", "u+rwX"]).arg(at).output();
     discard::own(root, at, Own::FarSlot).context("前の作業場所を消せない")
 }
+
+/// ディスクの空きが足りない
+#[derive(Debug)]
+struct Full(String);
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Full {}
 
 /// 空いている作業場所を待つ。返すのは、ロック・場所・いまのディスクの空き
 ///
 /// 空きが足りなければ、ほかに流しているものが無くなるのを待ってから片付ける(使っている最中の作業場所や Nix のものを消さない
-/// ように)。片付けるのは、消してよいものだけ。それでも足りなければ、始めずに失敗にする
+/// ように)。片付けるのは、消してよいものだけ。それでも足りないか、消してよいものが無ければ、始めずに失敗にする
 fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u64)>> {
     let need = bytes(tidy.room_gb);
     // 待つのは1つずつ。作業場所を持ったまま待つものが並ぶと、互いに終わりを待って進まない
+    let may_clean = tidy.clean_slots || tidy.clean_nix.is_some();
     let mut turn = None;
     loop {
         if stopped(dir).is_some() {
@@ -418,7 +429,7 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
         if turn.is_none() {
             turn = lock(&root.join("turn.lock"), false)?;
         }
-        if turn.is_some() {
+        if let Some(turn) = &turn {
             let mut held = Vec::new();
             for i in 0..SLOTS {
                 let at = root.join("slots").join(i.to_string());
@@ -439,19 +450,22 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 }
             };
             let mut now = free()?;
-            if now < need && held.len() == SLOTS {
+            if now < need && (held.len() == SLOTS || !may_clean) {
                 let mut done = Vec::new();
+                if may_clean {
+                    // 流す側だけが落ちて残ったものは、ロックを持っていない。何かを消す前に落とす
+                    held.iter().for_each(|(_, at)| clear_left(&at.with_extension("group")));
+                }
                 if tidy.clean_slots {
                     for (_, at) in &held {
-                        clear_left(&at.with_extension("group"));
                         drop_slot(root, at)?;
                     }
                     now = settled()?;
                     done.push("作業場所を片付けた");
                 }
-                if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need) {
+                if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need && stopped(dir).is_none()) {
                     // 次のたびに片付けなくてよいように、多めに空ける
-                    let ok = nix_gc(nix, dir, (need - now).saturating_add(need))?;
+                    let ok = nix_gc(nix, dir, turn, (need - now).saturating_add(need))?;
                     now = settled()?;
                     done.push(if ok { "Nix を片付けた" } else { "Nix の片付けは失敗した" });
                 }
@@ -461,7 +475,8 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 if now < need {
                     let done =
                         if done.is_empty() { "片付けは許されていない".into() } else { done.join("。") };
-                    bail!("向こうのディスクの空きが足りない({}。{} 要る。{done})", gb(now), gb(need));
+                    let why = format!("向こうのディスクの空きが足りない({}。{} 要る。{done})", gb(now), gb(need));
+                    return Err(Full(why).into());
                 }
             }
             if now >= need && !held.is_empty() {
@@ -473,11 +488,12 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
     }
 }
 
-/// Nix の、どこからも使われていないものを `max` バイトまで消す。返すのは、成功したか(わけは、標準エラーから `work.err` に残る)
-fn nix_gc(nix: &Path, dir: &Path, max: u64) -> Result<bool> {
+/// Nix の、どこからも使われていないものを `max` バイトまで消す。順番待ちのロック `turn` を子にも持たせ、流す側だけが落ちても、
+/// 片付けが終わるまで次の検査を始めさせない。返すのは、成功したか(わけは、標準エラーから `work.err` に残る)
+fn nix_gc(nix: &Path, dir: &Path, turn: &File, max: u64) -> Result<bool> {
     let mut c = Command::new(nix);
     c.args(["--extra-experimental-features", "nix-command", "store", "gc", "--max", &max.to_string()]);
-    c.env("PATH", path()).stdin(Stdio::null()).stdout(Stdio::null());
+    c.env("PATH", path()).stdin(turn.try_clone()?).stdout(Stdio::null());
     let mut child = c.spawn().context("Nix の片付けを始められない")?;
     loop {
         if let Some(st) = child.try_wait()? {
@@ -564,7 +580,11 @@ fn clear_left(mark: &Path) {
         // その番号のプロセスが別のものに替わっていれば、前の組はもう無い(組が残っているあいだ、番号は使い回されない)
         let other = crate::process::process_start(group as u32).is_some_and(|s| s != start);
         if group > 1 && !other {
-            unsafe { libc::killpg(group as i32, libc::SIGKILL) };
+            let until = Instant::now() + Duration::from_secs(2);
+            // 居なくなるまで待つ(このあとに消すものを、まだ使っていることが無いように)
+            while unsafe { libc::killpg(group as i32, libc::SIGKILL) } == 0 && Instant::now() < until {
+                std::thread::sleep(LOOK);
+            }
         }
     }
     let _ = discard::file(mark);

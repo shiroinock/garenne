@@ -169,7 +169,7 @@ experimental-features = nix-command flakes
 restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
 ```
 
-ディスクの空きが足りないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに `--clean-slots` を足すと garenne が作った作業場所を、`--clean-nix /nix/var/nix/profiles/default/bin/nix` を足すと Nix のどこからも使われていないものを、自動で消す。",
+ディスクの空きが 60 GB より少ないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに次を足すと、自動で消す。\n\n- `--clean-slots`:garenne が作った作業場所。空きが足りないときに全部を、空きがあっても、検査が終わったときに 20 GB を超えていれば、その検査の作業場所を消す。\n- `--clean-nix /nix/var/nix/profiles/default/bin/nix`:Nix の、どこからも使われていないもの。空きが足りないときだけ。",
     },
     Step {
         makes: &["tailscale"],
@@ -245,7 +245,13 @@ pub enum Line {
     /// 終わった。`code` か `signal`
     End { n: u64, code: Option<i32>, signal: Option<i32> },
     /// 流す前にだめだった(コマンドは動いていない)
-    Failed { n: u64, why: String },
+    /// `full` は、向こうのディスクの空きが足りないとき(頼み直しても、片付けをくり返すだけになる)
+    Failed {
+        n: u64,
+        why: String,
+        #[serde(default)]
+        full: bool,
+    },
     /// 流していたものが、終わりを書かずに居なくなった(向こうの再起動など)
     Lost,
 }
@@ -418,6 +424,8 @@ fn find_all<'a>(b: &'a [u8], what: &'a [u8]) -> impl Iterator<Item = usize> + 'a
 pub enum Outcome {
     /// 流し始める前にだめだった(手元で流し直してよい)
     NotStarted(String),
+    /// 向こうのディスクの空きが足りないので、流し始めていない(続けて頼み直さない)
+    Full(String),
     /// 送ってはいけない中身なので、送っていない
     Refused(String),
     /// つながらないので、流し始めていない
@@ -554,7 +562,9 @@ pub fn run(h: &Host, cwd: &Path, argv: &[String], sent: impl FnOnce(&Start)) -> 
         unsafe { libc::signal(sig, old) };
     }
     match end {
-        Outcome::NotStarted(_) if TIMES.swap(0, Ordering::SeqCst) > 0 => Outcome::Signal(CAUGHT.load(Ordering::SeqCst)),
+        Outcome::NotStarted(_) | Outcome::Full(_) if TIMES.swap(0, Ordering::SeqCst) > 0 => {
+            Outcome::Signal(CAUGHT.load(Ordering::SeqCst))
+        }
         end => end,
     }
 }
@@ -600,7 +610,10 @@ fn follow(h: &Host, start: Start) -> Outcome {
                             _ => Outcome::Unknown("終わり方が分からない".into()),
                         });
                     }
-                    Line::Failed { n, why } if n == next => end = Some(Outcome::NotStarted(crate::visible_line(&why))),
+                    Line::Failed { n, why, full } if n == next => {
+                        let why = crate::visible_line(&why);
+                        end = Some(if full { Outcome::Full(why) } else { Outcome::NotStarted(why) });
+                    }
                     Line::Lost => end = Some(Outcome::Unknown("向こうで、流していたものが途中で居なくなった".into())),
                     Line::No { why } => {
                         end = Some(Outcome::Unknown(format!("向こうが断った: {}", crate::visible_line(&why))))
@@ -676,7 +689,7 @@ pub fn finish(o: Outcome) -> ! {
             }
             128 + s
         }
-        Outcome::NotStarted(why) | Outcome::Refused(why) | Outcome::Offline(why) => {
+        Outcome::NotStarted(why) | Outcome::Full(why) | Outcome::Refused(why) | Outcome::Offline(why) => {
             eprintln!("garenne: 別の Mac で流していない: {why}");
             FAILED
         }

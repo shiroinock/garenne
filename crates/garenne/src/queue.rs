@@ -847,6 +847,9 @@ impl Queue {
                     // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
                     let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
                     o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
+                    // `swift` も同じ。Xcode の版が分からない機械でも、`swift` のための `xcode >= 1` は満たすとみなす
+                    // (`scripts/ios.sh check` の `xcode >= 26` は満たさない)
+                    o.facts.entry("xcode".into()).or_insert_with(|| "1".into());
                 } else if j.avoid.contains(&o.name) {
                     o.space = Space::Down("この中身は送れなかった".into());
                 } else if o.space == Space::Free && closed.contains(o.name.as_str()) {
@@ -1529,6 +1532,7 @@ async fn run_at(sock: &Path, to: crate::proto::At, ask: &Ask) -> Result<Missed> 
     match tokio::task::spawn_blocking(move || far::run(&host, &cwd, &argv, sent)).await? {
         far::Outcome::Offline(why) | far::Outcome::NotStarted(why) => Ok(Missed::Down(why)),
         far::Outcome::Refused(why) => Ok(Missed::Refused(why)),
+        // 向こうの空きが足りないときも、ここで終わる。並び直すと、片付けを何度もくり返す
         o => far::finish(o),
     }
 }
@@ -1784,6 +1788,12 @@ mod tests {
         // どこも満たさないものは、わけが分かる
         let f = q.add(Job { needs: vec!["display".parse().unwrap()], ..build("no", 6) });
         assert!(q.stuck(f.0, &sites).is_some());
+        // Xcode の無い機械どうしでも、`swift` はここで流せる。版の要るものは流せない
+        let mut xcode = |need: &str| {
+            let j = q.add(Job { needs: vec![need.parse().unwrap()], ..build("swift", 7) });
+            q.stuck(j.0, &sites)
+        };
+        assert!(xcode("xcode >= 1").is_none() && xcode("xcode >= 26").is_some());
         drop((a, b, e));
         std::fs::remove_dir_all(dir).unwrap();
     }
