@@ -107,6 +107,23 @@ pub struct TaskRec {
     /// ワークフローが、上限まで落ちて止まったこと(古いものから。同じことをまた聞いているのかを、人に見せるため)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops: Vec<Stop>,
+    /// 人が中断すると決めた(続きから始めたら消す)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<Paused>,
+}
+
+/// 人が決めた、タスクの中断
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Paused {
+    pub at_ms: u64,
+    /// 頼んだセッション(人なら無し)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// セッションが頼んだときの、もとになった人の言葉
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human: Option<String>,
 }
 
 /// 人が、マージに口を出したこと
@@ -620,6 +637,22 @@ enum Event {
         n: Option<usize>,
         told: crate::ask::AnswerTold,
     },
+    /// 人が中断すると決めた
+    Paused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<String>,
+    },
+    /// 中断を解いた(続きから始めた)
+    Unpaused {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<String>,
+    },
     /// 人に聞く前に待つことを付けた
     Held {
         n: u32,
@@ -838,6 +871,30 @@ impl Tasks {
             return Ok(t.clone());
         }
         self.record(id, Event::Closed { reason: reason.to_string() })
+    }
+
+    /// 中断したことを残す(もう中断していれば、初めの記録のまま)。タスクリードは止めない
+    pub fn pause(
+        &mut self,
+        id: &str,
+        by: Option<String>,
+        reason: Option<String>,
+        human: Option<String>,
+    ) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if t.paused.is_some() {
+            return Ok(t.clone());
+        }
+        self.record(id, Event::Paused { by, reason, human })
+    }
+
+    /// 中断を解いたことを残す(中断していなければ、何もしない)
+    pub fn unpause(&mut self, id: &str, by: Option<String>, human: Option<String>) -> Result<TaskRec> {
+        let t = self.open(id)?;
+        if t.paused.is_none() {
+            return Ok(t.clone());
+        }
+        self.record(id, Event::Unpaused { by, human })
     }
 
     /// 開いているタスク(終わっていれば断る)
@@ -1584,6 +1641,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         refused_merge: None,
         raised: Vec::new(),
         stops: Vec::new(),
+        paused: None,
     }
 }
 
@@ -1817,6 +1875,8 @@ fn apply(t: &mut TaskRec, at_ms: u64, ev: Event) {
                 }
             }
         }
+        Event::Paused { by, reason, human } => t.paused = Some(Paused { at_ms, by, reason, human }),
+        Event::Unpaused { .. } => t.paused = None,
         Event::Spoke { words, by } => speak(t, words, by),
         Event::RaisedByReview { why, branch } => {
             for why in why {
@@ -2345,6 +2405,48 @@ mod tests {
             assert_eq!(again.get(id), t.get(id));
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_pause_is_kept_until_the_task_goes_on() {
+        let d = std::env::temp_dir().join(format!("garenne-tasks-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let a = t.mint_id().unwrap();
+        t.create(&a, created("1")).unwrap();
+        let some = |s: &str| Some(s.to_string());
+
+        let first = t.pause(&a, some("claude-desk00"), some("急ぎを先に"), some("止めておいて")).unwrap().paused;
+        let p = first.clone().unwrap();
+        assert!(p.at_ms > 0);
+        assert_eq!(
+            (p.by.as_deref(), p.reason.as_deref(), p.human.as_deref()),
+            (Some("claude-desk00"), Some("急ぎを先に"), Some("止めておいて"))
+        );
+        // もう一度頼んでも、初めの記録のまま
+        let writes = t.writes();
+        assert_eq!(t.pause(&a, None, some("別のわけ"), None).unwrap().paused, first);
+        assert_eq!(t.writes(), writes);
+        assert!(!t.get(&a).unwrap().closed);
+        // サーバーを始め直しても残る
+        let mut t = Tasks::load(&d).unwrap();
+        assert_eq!(t.get(&a).unwrap().paused, first);
+
+        // 解いたら消え、始め直しても戻らない。中断していないものを解いても、何も書かない
+        assert_eq!(t.unpause(&a, None, None).unwrap().paused, None);
+        let writes = t.writes();
+        t.unpause(&a, None, None).unwrap();
+        assert_eq!(t.writes(), writes);
+        let mut t = Tasks::load(&d).unwrap();
+        assert_eq!(t.get(&a).unwrap().paused, None);
+        // また中断できる
+        assert_eq!(t.pause(&a, None, None, None).unwrap().paused.unwrap().reason, None);
+
+        // 終わったタスクと、無いタスクは中断できない
+        t.close(&a, "片付けた").unwrap();
+        assert!(t.pause(&a, None, None, None).is_err());
+        assert!(t.pause("t-nothing", None, None, None).is_err());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

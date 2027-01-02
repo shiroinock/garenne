@@ -262,7 +262,7 @@ async fn kept_out(rec: &SessionRec) -> Result<Option<&'static str>> {
                 let list = res.sessions.context("PTY ホストの一覧が読めない").context(UNKNOWN)?;
                 exit = list.into_iter().find(|i| i.id == rec.pty).and_then(|i| i.exit);
             }
-            Err(e) if e.to_string().starts_with("持ち手につなげない") => {}
+            Err(e) if garenne_pty::client::unreachable(&e) => {}
             Err(e) => return Err(e.context(UNKNOWN)),
         }
     }
@@ -544,12 +544,7 @@ pub(super) async fn again(
     let pty = match spawned.await {
         Ok(p) => p,
         Err(e) => {
-            let sid = id.clone();
-            with_sessions(core, move |s, _| {
-                s.release(&sid);
-                Ok(())
-            })
-            .await?;
+            release_id(core, &id).await?;
             return Err(e.context(failed.to_string()));
         }
     };
@@ -561,9 +556,7 @@ pub(super) async fn again(
             bail!("起動しているあいだに止められた");
         }
         // 止めているあいだに、ほかのメインエージェントが決まっていれば、戻さない
-        if rec.role == Some(Role::Desk) && s.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
-            rec.role = None;
-        }
+        s.keep_desk(&mut rec);
         s.started(rec.clone())?;
         Ok(rec)
     })

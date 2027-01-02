@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::flow::{Flow, FlowEvent, FlowStatus, Next, RunResult};
+use crate::review::{ANSWER, PROMPT, SCHEMA};
 use crate::runner::Ended;
 use crate::task::TaskRec;
 
@@ -559,17 +560,7 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
         (None, Err(e)) => return s.unreviewed(n, format!("{e:#}"), kept).await,
         (None, Ok(r)) => r,
     };
-    let review = crate::flow::Review {
-        agent: p.reviewer.agent,
-        pick: Some(crate::pick::Pick { ran, ..p.reviewer.pick(p.tier) }),
-        model: p.reviewer.model,
-        tier: p.tier.name().into(),
-        aspects: p.aspects,
-        findings: report.findings,
-        judgements: Vec::new(),
-        ask_human: report.ask_human.clone(),
-        usage,
-    };
+    let review = crate::review::Reviewer { ran, ..p.reviewer }.record(p.tier, p.aspects, report, usage);
     let text = review.text();
     let (data, t2) = (s.core.data_dir.clone(), text.clone());
     let output = tokio::task::spawn_blocking(move || crate::blob::put(&data, t2.as_bytes())).await??;
@@ -601,11 +592,6 @@ pub(super) async fn review_step(s: &StepCtx<'_>, step: crate::flow::ReviewStep) 
     .await
 }
 
-/// 材料のフォルダの中の、答えのスキーマ・指示・答え
-const SCHEMA: &str = "schema.json";
-const PROMPT: &str = "prompt.txt";
-const ANSWER: &str = "answer";
-
 fn prepare_review(
     data: &Path,
     t: &TaskRec,
@@ -618,23 +604,21 @@ fn prepare_review(
     at: &Path,
 ) -> Result<Prepared> {
     use crate::review;
-    let dir = PathBuf::from(&t.worktree);
-    let profiles = crate::profile::load()?;
-    let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
-    let m =
-        review::gather(&dir, head, review::Since::Start(&t.start), step.tier, crate::policy::user_file().as_deref())?;
-    // 実装したセッションの記録が無ければ、プロファイルで実装の段に当たるもの(プロファイルも無ければ Claude)とみなす
-    let known =
-        |role, tier| made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude);
-    let mut reviewer = match step.other_than {
-        Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
-        None => {
-            let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
-            review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), looks)
+    let choose = |profile: Option<&crate::profile::Profile>, m: &review::Material| {
+        // 実装したセッションの記録が無ければ、プロファイルで実装の段に当たるもの(プロファイルも無ければ Claude)とみなす
+        let known = |role, tier| {
+            made.or(profile.map(|p| p.get(Some(role), tier).agent)).unwrap_or(crate::session::Agent::Claude)
+        };
+        match step.other_than {
+            Some((role, tier)) => review::reviewer(profile, m.tier, &m.allowed, Some(known(role, tier))),
+            None => {
+                let made = known(crate::session::Role::Implement, crate::workflow::Tier::Standard);
+                review::last(profile, m.tier, &m.allowed, made, f.seen_by_other(made, head), looks)
+            }
         }
     };
-    let env = crate::auth::step_env(reviewer.agent, &t.worktree)?;
-    reviewer.resolve(&env)?;
+    let review::Ready { material: m, who: reviewer, env } =
+        review::ready(Path::new(&t.worktree), head, review::Since::Start(&t.start), step.tier, choose)?;
     m.write(at)?;
     let verified = f.verified_at(head);
     let mut text = String::new();
@@ -653,9 +637,7 @@ fn prepare_review(
         std::fs::write(at.join(review::VERIFIED), &text)?;
     }
     let waived: Vec<&str> = verified.iter().filter(|v| v.waived).map(|v| v.step.as_str()).collect();
-    std::fs::write(at.join(SCHEMA), review::schema().to_string())?;
-    std::fs::write(at.join(PROMPT), m.prompt(at, purpose, &f.judged(), !text.is_empty(), &waived))?;
-    let argv = reviewer.argv(at, &at.join(SCHEMA))?;
+    let argv = reviewer.hand(at, &m.prompt(at, purpose, &f.judged(), !text.is_empty(), &waived))?;
     let run = Run { argv, env: Some(env), files: Some((at.join(PROMPT), at.join(ANSWER))), queue: None, shrink: false };
     let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
     Ok(Prepared { run, reviewer, tier: m.tier, aspects })
@@ -700,9 +682,8 @@ fn prepare_verify(
         verify::Plan::Skip(why) => return Ok(Err(why)),
     };
     let profiles = crate::profile::load()?;
-    let mut who = verify::runner(profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p), tier);
-    let mut env = crate::auth::step_env(who.agent, &t.worktree)?;
-    who.resolve(&env)?;
+    let mut who = verify::runner(crate::profile::default_of(profiles.as_ref())?, tier);
+    let mut env = who.env(&t.worktree)?;
     env.extend(verify::ENV.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     // 回ごとに新しく作るので、前の回の証拠は混ざらない
     let evidence = at.join(EVIDENCE);
