@@ -842,6 +842,60 @@
                       "null"
                     ]
                   },
+                  "human": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "paused",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "human": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "t": {
+                    "const": "unpaused",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "n": {
                     "format": "uint32",
                     "minimum": 0,
@@ -2881,6 +2935,60 @@
                   "null"
                 ]
               },
+              "human": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "paused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "human": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "t": {
+                "const": "unpaused",
+                "type": "string"
+              }
+            },
+            "required": [
+              "t"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "by": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "n": {
                 "format": "uint32",
                 "minimum": 0,
@@ -4887,7 +4995,9 @@
         "started の pick の sent",
         "started の pick の ran",
         "started の pick の why の start",
-        "started の skills"
+        "started の skills",
+        "started の quit",
+        "stopped の quit"
       ],
       "line": 1,
       "name": "sessions.jsonl",
@@ -5102,6 +5212,10 @@
               },
               "pty_sock": {
                 "type": "string"
+              },
+              "quit": {
+                "type": "boolean",
+                "x-record-only": true
               },
               "read_only": {
                 "type": "boolean"
@@ -5348,6 +5462,9 @@
             "properties": {
               "id": {
                 "type": "string"
+              },
+              "quit": {
+                "type": "boolean"
               },
               "t": {
                 "const": "stopped",

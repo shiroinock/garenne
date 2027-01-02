@@ -271,32 +271,6 @@ fn asking_twice_does_not_start_two() {
     assert_eq!(l.sessions().iter().filter(|s| s["state"] == "running").count(), 1);
 }
 
-/// `dir` の PTY ホストに、コマンド `cmd` を動かすセッションを作る(シェルのペインの代わり)
-fn spawn(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
-    let dir = &l.core.dir;
-    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
-    let home = std::env::var("HOME").unwrap_or_default();
-    let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
-    let env = [
-        ("PATH", path.as_str()),
-        ("HOME", home.as_str()),
-        ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
-        ("GARENNE_DATA_DIR", data.to_str().unwrap()),
-        IDLE,
-        ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
-    ];
-    let op = garenne_pty::proto::Op::Spawn {
-        cmd: [&[env!("CARGO_BIN_EXE_garenne")], cmd].concat().iter().map(|c| c.to_string()).collect(),
-        cwd: Some(dir.to_string_lossy().into()),
-        env: Some(env.map(|(k, v)| (k.to_string(), v.to_string())).into()),
-        cols: 80,
-        rows: 24,
-        status_token: None,
-    };
-    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
-    v["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_string()
-}
-
 /// PTY ホストの中のセッション `pty` の様子
 fn held(sock: &Path, pty: &str) -> serde_json::Value {
     let op = garenne_pty::proto::Op::List;
@@ -310,7 +284,7 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
     let l = Launcher::new();
     ok(&l.cli(&["skill", "install"]));
     let pane = Pane::new(&l.core.dir);
-    let pty = spawn(&l, &pane.1, &["wrap", "claude", "--model", "opus", "最初の頼み"]);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--model", "opus", "最初の頼み"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -344,7 +318,7 @@ fn a_session_in_a_shell_pane_is_relaunched_in_the_same_pane() {
 fn a_failed_relaunch_in_a_shell_pane_is_told() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    spawn(&l, &pane.1, &["wrap", "claude"]);
+    spawn_in_pane(&l, &pane.1, &["wrap", "claude"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -370,7 +344,7 @@ fn a_session_with_nothing_said_is_not_stopped() {
 fn a_pane_session_with_options_that_would_be_lost_is_not_stopped() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    spawn(&l, &pane.1, &["wrap", "claude", "--disallowedTools", "Bash"]);
+    spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--disallowedTools", "Bash"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -419,7 +393,7 @@ fn an_attached_screen_follows_the_relaunched_session() {
     let l = Launcher::new();
     let id = idle(&l, "lead");
     let (pane, sock) = (Pane::new(&l.core.dir), l.core.dir.join("pty.sock"));
-    let screen = spawn(&l, &pane.1, &["attach", &id]);
+    let screen = spawn_in_pane(&l, &pane.1, &["attach", &id]);
     let shown = || held(&sock, view(&l, &id)["pty"].as_str().unwrap())["attached"] == 1;
     until("つながらない", shown);
     let was = view(&l, &id)["pty"].clone();
@@ -444,11 +418,13 @@ impl Pane {
     }
 
     fn resume(&self, l: &Launcher, conv: &str) -> serde_json::Value {
-        self.adopt(l, conv, Some(std::process::id()))
+        let v = self.adopt(l, Some(conv), Some(std::process::id()));
+        assert_eq!(v["ok"], true, "{v}");
+        v
     }
 
     /// `wrapper` は、ラッパーの PID(古いバージョンのラッパーは届けない)
-    fn adopt(&self, l: &Launcher, conv: &str, wrapper: Option<u32>) -> serde_json::Value {
+    fn adopt(&self, l: &Launcher, conv: Option<&str>, wrapper: Option<u32>) -> serde_json::Value {
         let dir = l.core.dir.to_string_lossy().into_owned();
         let spawn = garenne_pty::proto::Op::Spawn {
             cmd: vec!["sleep".into(), "600".into()],
@@ -467,14 +443,12 @@ impl Pane {
             codex_home: None,
             token: format!("{:032x}", 7),
             wrapper_pid: wrapper,
-            resume: Some(conv.into()),
+            resume: conv.map(String::from),
             relaunch: false,
         };
         let v = garenne::proto::VERSION;
         let req = Request { v, from: None, data: None, from_dir: None, via: Default::default(), op };
-        let v = raw(&l.core.sock(), &req);
-        assert_eq!(v["ok"], true, "{v}");
-        v
+        raw(&l.core.sock(), &req)
     }
 }
 
@@ -591,6 +565,9 @@ fn a_stopped_desk_is_resumed_without_taking_the_role_from_the_new_desk() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("ロール:無し"), "{o:?}");
     assert_eq!((view(&l, &old)["state"].as_str(), view(&l, &old)["role"].as_str()), (Some("running"), None));
     assert_eq!(view(&l, &new)["role"], "desk");
+    // 同じ仕事を、2つのセッションで進めない
+    let got = ok(&cli(&l, None, &["inbox", "--peek", "--session", &old, "--json"]));
+    assert!(got.contains("話しかけられるまで続けない") && !got.contains("そのまま続ける"), "{got}");
 }
 
 /// シェルのペインで動いているものには、何もしない
@@ -598,7 +575,7 @@ fn a_stopped_desk_is_resumed_without_taking_the_role_from_the_new_desk() {
 fn a_session_alive_in_a_shell_pane_is_not_started_twice() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    let pty = spawn(&l, &pane.1, &["wrap", "claude"]);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude"]);
     until("始まらない", || !l.sessions().is_empty());
     let id = l.sessions()[0]["id"].as_str().unwrap().to_string();
     ready(&l, &id);
@@ -669,14 +646,384 @@ fn the_ended_pty_is_removed_even_when_the_resumed_one_ends_at_once() {
 fn a_stopped_pane_session_without_a_wrapper_pid_is_resumed_while_its_shell_is_alive() {
     let l = Launcher::new();
     let pane = Pane::new(&l.core.dir);
-    let id = pane.adopt(&l, "conv-x", None)["session"].as_str().unwrap().to_string();
+    let id = pane.adopt(&l, Some("conv-x"), None)["session"].as_str().unwrap().to_string();
     ok(&l.cli_as(Some(&id), &["conversation", &format!("conv-{id}")]));
     let talks = l.core.dir.join("claude-home/projects/work");
     std::fs::create_dir_all(&talks).unwrap();
     std::fs::write(talks.join(format!("conv-{id}.jsonl")), "").unwrap();
     let (v, from) = (garenne::proto::VERSION, Some(id.clone()));
-    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release };
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op: Op::Release { quit: false } };
     assert_eq!(raw(&l.core.sock(), &req)["ok"], true);
     ok(&resume(&l, &id));
     assert_eq!(view(&l, &id)["state"], "running");
+}
+
+/// サーバーと同じ作業フォルダで始めて、終わった、会話の記録のあるセッション
+fn ended_here(l: &Launcher) -> String {
+    let env = env(l);
+    let env = env.each_ref().map(|(k, v)| (*k, v.as_str()));
+    let id = ok(&l.cli_at(&l.core.dir, None, &["start", "claude", "--role", "lead", "x"], &env)).trim().to_string();
+    ready(l, &id);
+    stop(l, &id);
+    id
+}
+
+/// 古いバージョンの記録(ラッパーの PID も会話も無い)が残っていても、そのペインがもう無ければ、戻せる
+#[test]
+fn a_pane_that_is_gone_does_not_block_a_resume_in_the_same_folder() {
+    let l = Launcher::new();
+    let id = ended_here(&l);
+    let pane = Pane::new(&l.core.dir);
+    let other = pane.adopt(&l, None, None)["session"].as_str().unwrap().to_string();
+    // 動いているあいだは、どの会話か分からないので、待つ
+    refused(resume(&l, &id), &other);
+    drop(pane);
+    ok(&resume(&l, &id));
+}
+
+/// ラッパーが生きているなら、PTY ホストのソケットだけが消えていても、ペインは動いているとみなす
+#[test]
+fn a_pane_whose_socket_is_gone_still_blocks_a_resume_in_the_same_folder() {
+    let l = Launcher::new();
+    let id = ended_here(&l);
+    let pane = Pane::new(&l.core.dir);
+    let other = pane.adopt(&l, None, Some(std::process::id()))["session"].as_str().unwrap().to_string();
+    std::fs::remove_file(&pane.1).unwrap();
+    refused(resume(&l, &id), &other);
+}
+
+/// 読むだけの道具で始めたものには、実行できないコマンドを勧めない
+#[test]
+fn a_resumed_read_only_session_is_not_told_to_run_commands() {
+    let l = Launcher::new();
+    let id = idle(&l, "review");
+    ready(&l, &id);
+    stop(&l, &id);
+    ok(&resume(&l, &id));
+    let got = ok(&cli(&l, None, &["inbox", "--peek", "--session", &id, "--json"]));
+    assert!(got.contains("続きから始めた") && !got.contains("git status") && !got.contains("garenne inbox"), "{got}");
+}
+
+/// ペインのエージェントを人が終わらせたか(自分から終わったか、ラッパーに HUP が届いたか)が、記録に残る
+#[test]
+fn how_an_agent_in_a_shell_pane_ended_is_recorded() {
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let quit = |id: &str| {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        let end = lines.filter(|v| v["t"] == "stopped" && v["id"] == id).last();
+        end.map(|v| v["quit"] == true)
+    };
+    let start = |word: &str| {
+        let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", word]);
+        let mut id = String::new();
+        until("始まらない", || {
+            id = l
+                .sessions()
+                .iter()
+                .find(|s| s["pty"] == *pty)
+                .map_or(String::new(), |s| s["id"].as_str().unwrap().into());
+            !id.is_empty() && !l.out_of("claude", &id).is_empty()
+        });
+        let pid = held(&pane.1, &pty)["pid"].as_i64().unwrap();
+        (id, pid, pty)
+    };
+    let (by_hand, ..) = start("exit-soon");
+    until("終わらない", || quit(&by_hand).is_some());
+    assert_eq!(quit(&by_hand), Some(true));
+    // HUP を受けると、片付けて 0 で終わるエージェント。ラッパーに届いたものは、エージェントにも回る
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replace("\nexec sleep 600\n", "\ntrap 'exit 0' HUP\nwhile :; do sleep 0.1; done\n"))
+        .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let (closed, wrapper, pty) = start("待つ");
+    // 受ける用意ができるまで待つ
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(unsafe { libc::kill(wrapper as i32, libc::SIGHUP) }, 0);
+    until("終わらない", || quit(&closed).is_some());
+    until("ラッパーが終わらない", || !held(&pane.1, &pty)["exit"].is_null());
+    assert_eq!(held(&pane.1, &pty)["exit"], 0);
+    assert_eq!(quit(&closed), Some(false));
+}
+
+/// PTY ホストが答えないあいだに、サーバーが先に「止まった」と記録しても、人が終わらせたことは、あとから記録に残る
+#[test]
+fn how_an_agent_ended_is_recorded_even_after_it_was_found_dead() {
+    struct Frozen(i32);
+    impl Drop for Frozen {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGCONT) };
+        }
+    }
+    let l = Launcher::new();
+    let pane = Pane::new(&l.core.dir);
+    let mut wrapper = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+    let id = pane.adopt(&l, None, Some(wrapper.id()))["session"].as_str().unwrap().to_string();
+    let pid = pane.0.id() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+    // 確かめに失敗しても、後片付けで待ち続けないように
+    let frozen = Frozen(pid);
+    let (v, from, sock) = (garenne::proto::VERSION, Some(id.clone()), l.core.sock());
+    let op = Op::Release { quit: true };
+    let req = Request { v, from, data: None, from_dir: None, via: Default::default(), op };
+    let asked = std::thread::spawn(move || raw(&sock, &req));
+    std::thread::sleep(Duration::from_millis(500));
+    // ラッパーは、答えを待ちきれずに終わる
+    wrapper.kill().unwrap();
+    wrapper.wait().unwrap();
+    let ends = || {
+        let log = std::fs::read_to_string(l.core.dir.join("data/sessions.jsonl")).unwrap();
+        let lines = log.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap());
+        lines.filter(|v| v["t"] == "stopped" && v["id"] == *id).map(|v| v["quit"] == true).collect::<Vec<_>>()
+    };
+    until("止まったと記録されない", || {
+        l.sessions();
+        !ends().is_empty()
+    });
+    assert_eq!(ends(), [false]);
+    drop(frozen);
+    assert_eq!(asked.join().unwrap()["ok"], true);
+    assert_eq!(ends(), [false, true]);
+}
+
+/// タスクを作り、そのタスクリードを、シグナル `sig` で終わらせる
+fn ended_lead(l: &Launcher, repo: &Path, title: &str, sig: i32) -> String {
+    let task = ok(&cli(l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), title])).trim().to_string();
+    let id = task_json(l, &task)["lead"].as_str().unwrap().to_string();
+    ready(l, &id);
+    let pty = view(l, &id)["pty"].as_str().unwrap().to_string();
+    let pid = held(&l.core.dir.join("pty.sock"), &pty)["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(pid as i32, sig) }, 0);
+    until("終わらない", || view(l, &id)["state"] == "exited");
+    id
+}
+
+/// サーバーが始めたタスクリードを、人が開いて `/exit` などで終わらせたら(終了コード 0)、まとめて戻さない
+#[test]
+fn a_lead_that_a_person_exited_is_left_out_of_resuming_all() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(&new, text.replace("\nexec sleep 600\n", "\ntrap 'exit 0' USR1\nwhile :; do sleep 0.1; done\n"))
+        .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let by_hand = ended_lead(&l, &repo, "a", libc::SIGUSR1);
+    let killed = ended_lead(&l, &repo, "b", libc::SIGTERM);
+    let o = cli(&l, None, &["resume", "--all"]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("garenne resume {by_hand}")), "{o:?}");
+    assert_eq!(
+        (view(&l, &by_hand)["state"].as_str(), view(&l, &killed)["state"].as_str()),
+        (Some("exited"), Some("running"))
+    );
+}
+
+/// 戻したばかりで、まだ作業を始めていないものも、タスクリードの上限に数える
+#[test]
+fn resuming_all_stops_at_the_most_leads_even_before_they_begin_to_work() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let ids = ["a", "b", "c"].map(|t| ended_lead(&l, &repo, t, libc::SIGTERM));
+    std::fs::write(l.core.dir.join("config/garenne/tickets.toml"), "max_leads = 2\n[room]\ngap_minutes = 0\n").unwrap();
+    let o = cli(&l, None, &["resume", "--all"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(ids.iter().filter(|id| view(&l, id)["state"] == "running").count(), 2, "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("上限(2 人)"), "{o:?}");
+}
+
+/// 続きから始める用意をしているあいだに `garenne stop` されたら、始めない
+#[test]
+fn a_lead_stopped_while_getting_ready_is_not_resumed() {
+    let l = Launcher::new();
+    let id = ended_lead(&l, &repo_with_origin(&l.core.dir), "a", libc::SIGTERM);
+    let (asked, out) = (l.core.dir.join("asked"), forget(&l, &id));
+    // 認証を聞かれたら、印を置いて、しばらく答えない
+    std::fs::write(l.core.dir.join("auth.sh"), format!("echo x > '{}'; sleep 3\n", asked.display())).unwrap();
+    std::thread::scope(|s| {
+        let all = s.spawn(|| cli(&l, None, &["resume", "--all"]));
+        until("認証を聞かない", || asked.exists());
+        ok(&l.cli(&["stop", &id]));
+        let o = all.join().unwrap();
+        assert_eq!(o.status.code(), Some(1), "{o:?}");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("止められた"), "{o:?}");
+    });
+    assert_ne!(view(&l, &id)["state"], "running");
+    assert!(!out.exists(), "止めたのに、起動した");
+}
+
+/// `lead` がタスクリードのタスク
+fn task_of(l: &Launcher, lead: &str) -> String {
+    let all = ok(&l.cli(&["task", "list"]));
+    let line = all.lines().find(|t| t.contains(lead)).unwrap_or_else(|| panic!("{lead} のタスクが無い: {all}"));
+    line.split('\t').next().unwrap().to_string()
+}
+
+/// 中断しているタスクのタスクリードは、メインエージェントが、人の言葉無しでは戻せない(ID を指しても)
+#[test]
+fn a_desk_does_not_resume_a_paused_lead_without_the_words_of_a_person() {
+    let l = Launcher::new();
+    let id = ended_lead(&l, &repo_with_origin(&l.core.dir), "a", libc::SIGTERM);
+    let desk = idle(&l, "desk");
+    let task = task_of(&l, &id);
+    let out = forget(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    refused(cli(&l, Some(&desk), &["resume", &id]), &format!("garenne task resume {task}"));
+    refused(cli(&l, Some(&desk), &["task", "resume", &task]), "--human");
+    assert!(!out.exists() && !task_json(&l, &task)["paused"].is_null());
+    ok(&cli(&l, Some(&desk), &["task", "resume", &task, "--human", "続けて"]));
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    // 中断していないものは、いままでどおり、人の言葉が無くても戻せる
+    stop(&l, &id);
+    ok(&cli(&l, Some(&desk), &["resume", &id]));
+}
+
+/// 中断したあとに、人がペインで始めたものは、`garenne task resume` で中断だけが解ける(もう1つ始めない)
+#[test]
+fn a_paused_lead_started_again_in_a_pane_is_only_unpaused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    let pane = Pane::new(&l.core.dir);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--resume", &format!("conv-{id}")]);
+    until("始まらない", || view(&l, &id)["pty"] == *pty && view(&l, &id)["state"] == "running");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+    refused(relaunch(&l, &id), &format!("garenne task resume {task}"));
+    let o = cli(&l, None, &["task", "resume", &task]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("もう動いている"), "{o:?}");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    assert_eq!(view(&l, &id)["pty"], *pty);
+}
+
+/// タスクを2つ持つタスクリードは、1つを中断しても止まり、ほかのタスクも止まったことが出る。始めると、両方の中断が解ける
+#[test]
+fn a_lead_with_two_tasks_stops_when_one_of_them_is_paused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let at = repo.to_str().unwrap();
+    let a = ok(&cli(&l, None, &["task", "new", "--cwd", at, "ひとつめ"])).trim().to_string();
+    let t = task_json(&l, &a);
+    let id = t["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let more = ok(&l.cli(&["ticket", "add", "ふたつめ", "--cwd", at])).trim().to_string();
+    let slot = Path::new(t["worktree"].as_str().unwrap());
+    let b = ok(&l.cli_at(slot, Some(&id), &["ticket", "take", &more, "--why", "x"], &[])).trim().to_string();
+    let o = cli(&l, None, &["task", "pause", &a]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ほかのタスクも止まった:「ふたつめ」"), "{o:?}");
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    assert!(task_json(&l, &b)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "pause", &b]));
+    // 始めずに解くのは、指したタスクだけ
+    ok(&cli(&l, None, &["task", "resume", &a, "--no-start"]));
+    assert!(task_json(&l, &a)["paused"].is_null() && !task_json(&l, &b)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "pause", &a]));
+    ok(&cli(&l, None, &["task", "resume", &a]));
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!([&a, &b].iter().all(|t| task_json(&l, t)["paused"].is_null()));
+}
+
+/// 会話の ID が届く前に止めると続きから始められないので、中断しない。止めず、記録も付けない
+#[test]
+fn a_lead_without_a_conversation_yet_is_not_paused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    assert!(view(&l, &id)["conversation"].is_null(), "{}", view(&l, &id));
+    refused(cli(&l, None, &["task", "pause", &task]), "会話がまだ残っていない");
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    ready(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    // 違うわけで頼み直しても、初めの記録のまま。そのことを出す
+    let o = cli(&l, None, &["task", "pause", &task, "--reason", "別のわけ"]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("初めの記録のまま"), "{o:?}");
+    assert!(task_json(&l, &task)["paused"]["reason"].is_null());
+}
+
+/// 起動し直しているあいだは、中断しない(記録も付けない)。始まってから頼めば、止まる
+#[test]
+fn a_task_paused_while_its_lead_is_relaunched_does_not_go_on() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    // 止めても、しばらく終わらない claude
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(
+        &new,
+        text.replace("\nexec sleep 600\n", "\ntrap 'sleep 2; exit 0' HUP TERM\nwhile :; do sleep 0.1; done\n"),
+    )
+    .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    std::thread::scope(|s| {
+        let again = s.spawn(|| cli(&l, None, &["relaunch", &id]));
+        until("止まらない", || view(&l, &id)["stopped"] == true || again.is_finished());
+        assert!(!again.is_finished(), "{:?}", again.join());
+        refused(cli(&l, None, &["task", "pause", &task]), "少し待って、もう一度頼む");
+        assert!(task_json(&l, &task)["paused"].is_null());
+        ok(&again.join().unwrap());
+    });
+    assert_eq!(view(&l, &id)["state"], "running");
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    until("中断したのに、動いている", || view(&l, &id)["state"] != "running");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+}
+
+/// 実装のセッションを続きから始める用意をしているあいだに中断されたら、始めない
+#[test]
+fn an_agent_is_not_resumed_into_a_task_paused_while_getting_ready() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &lead);
+    let id = ok(&cli(&l, Some(&lead), &["start", "claude", "--role", "implement"])).trim().to_string();
+    ready(&l, &id);
+    stop(&l, &id);
+    let (asked, out) = (l.core.dir.join("asked"), forget(&l, &id));
+    // 認証を聞かれたら、印を置いて、しばらく答えない
+    std::fs::write(l.core.dir.join("auth.sh"), format!("echo x > '{}'; sleep 3\n", asked.display())).unwrap();
+    std::thread::scope(|s| {
+        let again = s.spawn(|| resume(&l, &id));
+        until("認証を聞かない", || asked.exists());
+        ok(&cli(&l, None, &["task", "pause", &task]));
+        refused(again.join().unwrap(), "中断しているので、始めることも");
+    });
+    assert_ne!(view(&l, &id)["state"], "running");
+    assert!(!out.exists(), "中断したのに、起動した");
+}
+
+/// 会話が残っていなくて始められないタスクリードでも、中断だけを解ける
+#[test]
+fn a_pause_can_be_ended_without_starting_the_lead() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    stop(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    refused(cli(&l, None, &["task", "resume", &task]), "--no-start");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "resume", &task, "--no-start"]));
+    assert!(task_json(&l, &task)["paused"].is_null());
+    assert_ne!(view(&l, &id)["state"], "running");
 }

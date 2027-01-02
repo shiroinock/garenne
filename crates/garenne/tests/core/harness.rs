@@ -76,6 +76,24 @@ impl Drop for PauseAfter {
     }
 }
 
+/// 標準入力に書いて閉じる。読まずに終わるもの(garenne の外の hook など)もあり、書く前に終わっていると書けないが、失敗にしない
+pub fn feed(child: &mut Child, text: &str) {
+    match child.stdin.take().unwrap().write_all(text.as_bytes()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+        r => r.unwrap(),
+    }
+}
+
+#[test]
+fn a_program_that_ends_without_reading_can_be_fed() {
+    let mut c = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+    // 標準入力は閉じずに、終わるのを待つ
+    while c.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    feed(&mut c, "読まれない");
+}
+
 pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&str>) -> Output {
     let _after = PauseAfter;
     let mut c = garenne();
@@ -100,7 +118,7 @@ pub fn cli_at(dir: &Path, session: Option<&str>, args: &[&str], stdin: Option<&s
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     if let Some(s) = stdin {
-        child.stdin.take().unwrap().write_all(s.as_bytes()).unwrap();
+        feed(&mut child, s);
     }
     drop(child.stdin.take());
     child.wait_with_output().unwrap()
@@ -200,7 +218,7 @@ pub fn codex_hook(dir: &Path, bin: &Path, input: &str) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    feed(&mut child, input);
     child.wait_with_output().unwrap()
 }
 
@@ -209,8 +227,48 @@ pub struct Launcher {
     pub core: Core,
 }
 
+/// ペインで動かした garenne の、標準エラー([`spawn_in_pane`])
+const WRAP_ERR: &str = "wrap.err";
+
+/// PTY ホスト `sock` に、`garenne <cmd>` を動かすセッションを作る(シェルのペインの代わり)。標準エラーはファイルに残し、テストが失敗した
+/// ときに出す(登録できないとラッパーはつながずに始めるので、一覧からは、わけが分からない)
+pub fn spawn_in_pane(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
+    let dir = &l.core.dir;
+    let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let home = std::env::var("HOME").unwrap_or_default();
+    let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
+    let env = [
+        ("PATH", path.as_str()),
+        ("HOME", home.as_str()),
+        ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
+        ("GARENNE_DATA_DIR", data.to_str().unwrap()),
+        ("GARENNE_FAKE_IDLE", "1"),
+        ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
+    ];
+    let script = format!("exec \"$0\" \"$@\" 2>> '{}'", dir.join(WRAP_ERR).display());
+    let op = garenne_pty::proto::Op::Spawn {
+        cmd: [&["/bin/sh", "-c", &script, env!("CARGO_BIN_EXE_garenne")], cmd]
+            .concat()
+            .iter()
+            .map(|c| c.to_string())
+            .collect(),
+        cwd: Some(dir.to_string_lossy().into()),
+        env: Some(env.map(|(k, v)| (k.to_string(), v.to_string())).into()),
+        cols: 80,
+        rows: 24,
+        status_token: None,
+    };
+    let v = raw(sock, &garenne_pty::proto::Request { v: garenne_pty::proto::VERSION, op });
+    v["id"].as_str().unwrap_or_else(|| panic!("{v}")).to_string()
+}
+
 impl Drop for Launcher {
     fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Ok(err) = std::fs::read_to_string(self.core.dir.join(WRAP_ERR))
+        {
+            eprintln!("ペインの garenne の標準エラー:\n{err}\nサーバーの記録:\n{}", self.log());
+        }
         // 持ち手は本体と別に立つので、ここで止める
         if let Ok(pid) = std::fs::read_to_string(self.core.dir.join("pty.pid")) {
             let _ = Command::new("kill").arg(pid.trim()).status();

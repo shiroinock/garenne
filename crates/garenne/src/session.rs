@@ -65,6 +65,10 @@ pub struct SessionRec {
     pub started_ms: u64,
     #[serde(default)]
     pub stopped: bool,
+    /// シェルのペインのエージェントを、人が自分から終わらせた([`quit_by_hand`])。まとめて続きから始めるときに、外すため
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(extend("x-record-only" = true))]
+    pub quit: bool,
     /// 人がシェルのペインで立てたエージェント(ラッパーが届け出た)。持ち手のセッションはシェルのもので、
     /// エージェントが終わってもシェルは残る。本体はこのセッションを止めない(止めるとシェルごと止まる)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -133,6 +137,7 @@ impl SessionRec {
             cwd,
             started_ms: now_ms(),
             stopped: false,
+            quit: false,
             pane: false,
             status_token: None,
             wrapper_pid: None,
@@ -158,6 +163,7 @@ impl SessionRec {
             pty_sock,
             started_ms: now_ms().max(self.started_ms + 1),
             stopped: false,
+            quit: false,
             last_role: None,
             stage: None,
             skills,
@@ -248,6 +254,9 @@ enum Event {
     Started(SessionRec),
     Stopped {
         id: String,
+        /// [`SessionRec::quit`]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quit: bool,
     },
     /// 役を付ける(`None` は外す)。窓口を付けると、ほかのセッションの窓口は外れる(1つの行で移す)
     Role {
@@ -341,9 +350,9 @@ pub(crate) fn parse(path: &Path, buf: &[u8], skipped: impl Fn(String)) -> BTreeM
         }
         match line.ev {
             Event::Started(r) => put(&mut list, r),
-            Event::Stopped { id } => {
+            Event::Stopped { id, quit } => {
                 if let Some(r) = list.get_mut(&id) {
-                    stop(r);
+                    stop(r, quit);
                 }
             }
             Event::Role { id, role } => {
@@ -436,6 +445,13 @@ impl Sessions {
         self.pending_conversation.remove(id);
         self.pending_model.remove(id);
         self.pending_stage.remove(id);
+    }
+
+    /// ほかのセッションがメインエージェントになっていれば、これから記録する `rec` から、その役を外す
+    pub fn keep_desk(&self, rec: &mut SessionRec) {
+        if rec.role == Some(Role::Desk) && self.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
+            rec.role = None;
+        }
     }
 
     pub fn started(&mut self, rec: SessionRec) -> Result<()> {
@@ -594,9 +610,15 @@ impl Sessions {
     }
 
     pub fn stopped(&mut self, id: &str) -> Result<()> {
-        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev: Event::Stopped { id: id.to_string() } })?;
+        self.ended(id, false)
+    }
+
+    /// 止まったものにする。`quit` は、人が自分から終わらせたか
+    pub fn ended(&mut self, id: &str, quit: bool) -> Result<()> {
+        let ev = Event::Stopped { id: id.to_string(), quit };
+        append_json(&self.path, &Line { v: LINE_VERSION, at_ms: now_ms(), ev })?;
         if let Some(r) = self.list.get_mut(id) {
-            stop(r);
+            stop(r, quit);
         }
         self.revision += 1;
         Ok(())
@@ -635,9 +657,18 @@ fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conver
 }
 
 /// 止まったものにする。役も外す(終わったエージェントに、窓口などの役が残って見えないように)。外した役は覚えておく
-fn stop(r: &mut SessionRec) {
+fn stop(r: &mut SessionRec, quit: bool) {
+    // 終わり方が分からないまま止まったと記録したあとに、ラッパーから届くことがある。逆には変えない
+    r.quit |= quit;
     r.stopped = true;
     lapse(r);
+}
+
+/// シェルのペインのエージェントを、人が自分から終わらせたか。`code` は終了コード(シグナルなら 128 を足したもの)。`told` は、
+/// ラッパーに HUP か TERM が届いたか(Mac の再起動や、ウィンドウを閉じたとき。エージェントが片付けて 0 で終わっても、人が終わらせた
+/// とはみなさない)
+pub fn quit_by_hand(code: i32, told: bool) -> bool {
+    !told && (code == 0 || code == 128 + libc::SIGINT)
 }
 
 /// エージェントが終わったので役を外し、resume で戻せるよう覚えておく(役が無ければ、前に覚えたものを残す)
@@ -1171,6 +1202,7 @@ mod tests {
             cwd: "/".into(),
             started_ms: 0,
             stopped: false,
+            quit: false,
             pane: false,
             status_token: None,
             wrapper_pid: None,
@@ -1217,6 +1249,55 @@ mod tests {
         assert_eq!(s.get("c").unwrap().last_role, Some(Role::Lead));
         // 新しく書く行も、同じ値で書く(前のバージョンに戻しても読める)
         assert_eq!(serde_json::to_value([Role::Desk, Role::Lead]).unwrap(), serde_json::json!(["desk", "lead"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_an_agent_that_ended_by_itself_or_by_ctrl_c_was_quit_by_hand() {
+        assert!(quit_by_hand(0, false) && quit_by_hand(130, false));
+        // エラー・HUP・KILL・TERM
+        assert!([1, 127, 129, 137, 143].iter().all(|c| !quit_by_hand(*c, false)));
+        // 終わるよう言われて、片付けて 0 で終わった
+        assert!(!quit_by_hand(0, true));
+    }
+
+    #[test]
+    fn how_a_session_ended_is_kept_until_it_starts_again() {
+        let dir = tmp("quit");
+        let mut s = Sessions::load(&dir).unwrap();
+        let rec = |id: &str| SessionRec::new(id.into(), Agent::Claude, "p".into(), "/s".into(), "/".into());
+        for id in ["a", "b", "c"] {
+            s.started(rec(id)).unwrap();
+            s.ended(id, id == "a").unwrap();
+        }
+        // 人が終わらせたことは、消えない。あとから届いても、記録する
+        s.stopped("a").unwrap();
+        s.ended("b", true).unwrap();
+        let quit = |s: &Sessions| ["a", "b", "c"].map(|id| s.get(id).unwrap().quit);
+        assert_eq!((quit(&s), quit(&Sessions::load(&dir).unwrap())), ([true, true, false], [true, true, false]));
+        let again = s.get("a").unwrap().clone().again("q".into(), "/s".into(), "c".into(), None);
+        s.started(again).unwrap();
+        s.stopped("a").unwrap();
+        assert_eq!(quit(&Sessions::load(&dir).unwrap()), [false, true, false]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_returning_desk_gives_way_to_another_one() {
+        let dir = tmp("keep-desk");
+        let mut s = Sessions::load(&dir).unwrap();
+        let back = |s: &Sessions, role| {
+            let mut r = SessionRec { role: Some(role), ..rec("a") };
+            s.keep_desk(&mut r);
+            r.role
+        };
+        s.started(SessionRec { role: Some(Role::Desk), ..rec("a") }).unwrap();
+        s.started(rec("b")).unwrap();
+        // 前の自分の記録は、ほかのセッションに数えない
+        assert_eq!(back(&s, Role::Desk), Some(Role::Desk));
+        s.set_role("b", Some(Role::Desk)).unwrap();
+        assert_eq!(back(&s, Role::Desk), None);
+        assert_eq!(back(&s, Role::Lead), Some(Role::Lead));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -38,6 +38,11 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             bail!("CODEX_HOME が本体({mine:?})と違う({codex_home:?})。リマインドが届かないので、garenne につながない");
         }
     }
+    // `garenne resume` が、同じ会話を始めているところなら、登録しない
+    let _claim = match resume.as_deref().map(|c| claim::pane(core, agent, c)).transpose() {
+        Ok(c) => c,
+        Err(id) => return Ok(Response { ok: true, opening: Some(id), ..Default::default() }),
+    };
     // resume なら、その会話を最後に持っていた、止まったセッションの ID と、終わって外れた役を引き継ぐ
     // (済んでいない知らせは ID ごとに記録にあるので、そのまま届く)。動いているものは引き継がない
     let mut carried: Option<(SessionRec, Option<session::Role>)> = None;
@@ -117,12 +122,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let mut args = match got {
         Ok(a) => a,
         Err(e) => {
-            let id = id.clone();
-            with_sessions(core, move |s, _| {
-                s.release(&id);
-                Ok(())
-            })
-            .await?;
+            release_id(core, &id).await?;
             return Err(e);
         }
     };
@@ -164,11 +164,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         if resumed {
             rec.role = s.get(&rec.id).and_then(|r| r.role.or(r.last_role)).filter(|r| *r != session::Role::Review);
         }
-        if rec.role == Some(session::Role::Desk)
-            && s.all().any(|r| r.id != rec.id && r.role == Some(session::Role::Desk))
-        {
-            rec.role = None;
-        }
+        s.keep_desk(&mut rec);
         let role = rec.role;
         s.started(rec)?;
         Ok(role)
@@ -205,7 +201,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
 }
 
 /// シェルのペインのエージェントが終わったと、ラッパーが知らせる
-pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
+pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) -> Result<Response> {
     use garenne_pty::proto::Op as PtyOp;
     let id = from.context("セッションの ID が無い")?;
     core.relaunch.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
@@ -218,15 +214,18 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>) -> Result<Re
         bail!("シェルのペインで立てたエージェントではない: {id}");
     }
     // 自分の付けた印のときだけ外す(シェルが先に終わっていれば、外す印も無い)
-    let _ = pty_request(
-        core,
-        Path::new(&rec.pty_sock),
-        PtyOp::SetToken { id: rec.pty, token: None, expect: rec.status_token },
-    )
-    .await;
-    if !rec.stopped {
-        with_sessions(core, move |s, _| s.stopped(&id)).await?;
-    }
+    let token = rec.status_token;
+    let clear = PtyOp::SetToken { id: rec.pty, token: None, expect: token.clone() };
+    let _ = pty_request(core, Path::new(&rec.pty_sock), clear).await;
+    // PTY ホストを待つあいだに、ほかの所([`reclaim`] など)が先に、終わり方の分からない「止まった」を記録していることがある
+    with_sessions(core, move |s, _| {
+        match s.get(&id) {
+            // 待つあいだに、始め直されていれば、書かない
+            Some(r) if r.status_token == token && (!r.stopped || quit && !r.quit) => s.ended(&id, quit),
+            _ => Ok(()),
+        }
+    })
+    .await?;
     Ok(Response { ok: true, ..Default::default() })
 }
 

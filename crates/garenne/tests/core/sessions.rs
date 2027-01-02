@@ -268,7 +268,7 @@ fn resume_carries_the_id_role_and_unread_notices() {
                 data: None,
                 from_dir: None,
                 via: Default::default(),
-                op: Op::Release,
+                op: Op::Release { quit: false },
             },
         );
         assert_eq!(v["ok"], true, "{v}");

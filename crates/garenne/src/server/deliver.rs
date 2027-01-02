@@ -333,10 +333,14 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::Sessions
         | Op::Stop { .. }
         | Op::Adopt { .. }
-        | Op::Release
+        | Op::Release { .. }
         | Op::Relaunch
         | Op::RelaunchSession { .. }
         | Op::ResumeSession { .. }
+        | Op::EndedLeads
+        | Op::ResumeLead { .. }
+        | Op::PauseTask { .. }
+        | Op::ResumeTask { .. }
         | Op::SetRole { .. } => {
             unreachable!()
         }

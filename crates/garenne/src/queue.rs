@@ -209,6 +209,31 @@ impl Which {
 }
 
 impl Job {
+    pub fn new(place: String, cmd: String, weight: Weight, priority: Priority, queued_ms: u64) -> Self {
+        Self {
+            id: 0,
+            by: None,
+            task: None,
+            place,
+            cmd,
+            weight,
+            priority,
+            queued_ms,
+            started_ms: None,
+            proc: None,
+            short: false,
+            aside: false,
+            guess_ms: None,
+            alone: false,
+            first_ms: None,
+            needs: Vec::new(),
+            wish: None,
+            avoid: Vec::new(),
+            sent: None,
+            host: None,
+        }
+    }
+
     /// 前に流した長さを引くためのキー。ほかの実行先での長さを、この機械のものと混ぜない
     fn key(&self) -> (String, String) {
         let cmd = match &self.sent {

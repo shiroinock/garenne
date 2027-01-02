@@ -559,12 +559,40 @@ pub enum Op {
     Subagents { report: crate::subagents::Report },
     /// 呼び手(from)のエージェントが終わった(ラッパーが、本物が終わったあとに呼ぶ)。持ち手のセッションから
     /// 印を外し(状態も消える)、記録を止まったものにする
-    Release,
+    Release {
+        /// 人が自分から終わらせた(前のバージョンのラッパーは付けない)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quit: bool,
+    },
     // 足しただけなので、番号は上げない(前のバージョンのサーバーは、この頼みを読めずにエラーを返す)
     /// 動いているセッションを止め、同じ ID・同じ会話・同じロールで起動し直す。手が空いているときだけ。人だけが頼める
     RelaunchSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
     /// 終わったセッションを、同じ ID・同じ会話・同じロールで、続きから始める。動いているものには何もしない。人とメインエージェントが頼める
     ResumeSession { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
+    /// 開いているタスクのタスクリードで、終わっているもの。人とメインエージェントが頼める
+    EndedLeads,
+    /// 終わっているタスクリード1つを、人が止めたものでなく、空きもあれば、続きから始める(まとめて戻すときに、1つずつ頼む)
+    ResumeLead { id: String, env: std::collections::BTreeMap<String, String>, cols: u16, rows: u16 },
+    /// タスクを中断し、そのタスクのエージェントを全部止める。人と、人の言葉 `human` を添えたメインエージェントが頼める
+    PauseTask {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<String>,
+    },
+    /// タスクの中断を解き、タスクリードを会話の続きから始める。頼めるのは `PauseTask` と同じ
+    ResumeTask {
+        id: String,
+        /// 中断を解くだけで、タスクリードを始めない
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        human: Option<String>,
+        env: std::collections::BTreeMap<String, String>,
+        cols: u16,
+        rows: u16,
+    },
     // SetRole も足しただけなので、口の版は上げない(Start の role・no_role も、無ければ前と同じに読む)
     /// セッションに役を付ける(`None` は外す)。人だけが頼める(エージェントの中からは断る)
     SetRole {
@@ -718,6 +746,28 @@ pub struct Status {
     pub held: bool,
 }
 
+/// 終わっているタスクリード(EndedLeads の答え)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct EndedLead {
+    pub session: String,
+    /// 持っているタスクの題
+    pub title: String,
+}
+
+/// 終わっているタスクリードを、どうしたか(ResumeLead の答え)
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Back {
+    /// 続きから始めた
+    Started,
+    /// もう動いている
+    Running,
+    /// 人が止めたもの(中断したタスクのものも)なので、始めていない
+    Left,
+    /// 空きが足りないので、始めていない
+    Waiting,
+}
+
 #[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Response {
     pub ok: bool,
@@ -730,6 +780,15 @@ pub struct Response {
     pub notices: Option<Vec<Notice>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<Status>,
+    /// EndedLeads の答え
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Vec<EndedLead>>,
+    /// ResumeLead の答え:どうしたか(始めなかったわけと、始めたことに添える注意は `hint`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Back>,
+    /// ResumeLead の答え:中断しているので始めなかった、タスクの ID
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// 作業環境の一覧(Environments の答え)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments: Option<Vec<crate::environment::View>>,
@@ -759,6 +818,10 @@ pub struct Response {
     /// Adopt の答え:resume で、前の garenne の ID を引き継いだ
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub resumed: bool,
+    /// Adopt の答え:その会話は、`garenne resume` が、このセッションで始めているところ。登録していないので、ラッパーは始めずに終わる
+    /// (前のバージョンのラッパーは、答えが足りないとみて、つながずに始める)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<String>,
     /// TakeSummary の答え:添える要約(渡すものが無ければ無い)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,

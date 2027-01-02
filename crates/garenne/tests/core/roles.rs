@@ -332,7 +332,7 @@ fn review_role_relaunches_a_pane_agent_read_only() {
 
     // 立て直す前に終わったら、頼みは消える
     ok(&l.cli(&["role", &a, "review", "--relaunch"]));
-    assert_eq!(as_session(&a, Op::Release)["ok"], true);
+    assert_eq!(as_session(&a, Op::Release { quit: false })["ok"], true);
     assert_eq!(as_session(&a, Op::Relaunch)["ok"], false);
 
     // 人が立てた resume では、レビューの役を戻さない(道具を絞っていないので)
@@ -344,11 +344,11 @@ fn review_role_relaunches_a_pane_agent_read_only() {
     assert_eq!(as_session(&b, Op::Relaunch)["ok"], true);
     idle(&b);
     assert_eq!(role(&b), "review");
-    assert_eq!(as_session(&b, Op::Release)["ok"], true);
+    assert_eq!(as_session(&b, Op::Release { quit: false })["ok"], true);
     let v = adopt(&p1, Some("conv-b"), true);
     assert_eq!((v["session"].as_str(), v["resumed"].as_bool()), (Some(b.as_str()), Some(true)));
     assert!(v["role"].is_null(), "{v}");
-    assert_eq!(as_session(&b, Op::Release)["ok"], true);
+    assert_eq!(as_session(&b, Op::Release { quit: false })["ok"], true);
 
     // 立て直しを受けられない前の版のラッパーには頼まない(送ると終わってしまうので)
     let c = adopt(&p1, None, false)["session"].as_str().unwrap().to_string();

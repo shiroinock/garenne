@@ -438,7 +438,14 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     let resume = resume_target(agent, &lossy);
     let adopted = rt.block_on(within(ADOPT_WAIT, adopt(agent, &pty, &token, sock, data, resume.clone())));
     let (id, extra) = match adopted {
-        Ok(v) => v,
+        Ok(Adopted::Opening(id)) => {
+            restore_signals(&old);
+            eprintln!(
+                "garenne: その会話は、{id} で始めているところなので、ここでは始めない。`garenne attach {id}` で開ける"
+            );
+            std::process::exit(1);
+        }
+        Ok(Adopted::Joined(id, args)) => (id, args),
         Err(e) => {
             eprintln!("garenne: 本体に届け出られないので、garenne につながずに立てる: {}", shown(&e));
             // 本体が印を付けたあとに答えが途切れたときのために、持ち手から自分の印を外す(付いていなければ何もしない)
@@ -501,8 +508,9 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
             }
         }
     };
+    let quit = crate::session::quit_by_hand(code, told_to_end());
     let released = rt.block_on(within(RELEASE_WAIT, async {
-        crate::client::request_as(sock, Some(id.clone()), Op::Release).await.map(|_| ())
+        crate::client::request_as(sock, Some(id.clone()), Op::Release { quit }).await.map(|_| ())
     }));
     if let Err(e) = released {
         eprintln!("garenne: 終わったことを本体に知らせられない({id}): {}", shown(&e));
@@ -512,6 +520,14 @@ pub fn run(agent: &str, args: &[std::ffi::OsString], sock: &Path, data: &Path) -
     std::process::exit(code);
 }
 
+/// 登録を頼んだ答え
+enum Adopted {
+    /// 登録した:セッションの ID と、エージェントに足す引数
+    Joined(String, Vec<String>),
+    /// その会話は、`garenne resume` が、このセッションで始めているところ
+    Opening(String),
+}
+
 async fn adopt(
     agent: Agent,
     pty: &str,
@@ -519,7 +535,7 @@ async fn adopt(
     sock: &Path,
     data: &Path,
     resume: Option<String>,
-) -> Result<(String, Vec<String>)> {
+) -> Result<Adopted> {
     let cwd = std::env::current_dir()?
         .into_os_string()
         .into_string()
@@ -548,6 +564,9 @@ async fn adopt(
         },
     )
     .await?;
+    if let Some(id) = res.opening {
+        return Ok(Adopted::Opening(id));
+    }
     // 前の ID を引き継いだら、人に知らせる(役と、済んでいない知らせが続くことが分かるように)
     if res.resumed
         && let Some(id) = &res.session
@@ -559,7 +578,7 @@ async fn adopt(
         eprintln!("garenne: {}", crate::visible(h));
     }
     match (res.session, res.args) {
-        (Some(id), Some(a)) => Ok((id, a)),
+        (Some(id), Some(a)) => Ok(Adopted::Joined(id, a)),
         _ => bail!("本体の答えが足りない"),
     }
 }
@@ -657,6 +676,7 @@ fn launch(
                 install(*s);
             }
             for s in pending {
+                told(s);
                 libc::kill(pid, s);
             }
         }
@@ -840,9 +860,27 @@ pub fn lost_args(args: &[String]) -> Vec<String> {
 /// 立てた子の PID(シグナルを回す先)
 static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
+/// ラッパーに HUP か TERM が届いた
+static TOLD_TO_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 終わるよう言われたか。止めているあいだに届いて、まだ受けていないものも見る(子を始めずに終わるとき)
+fn told_to_end() -> bool {
+    TOLD_TO_END.load(std::sync::atomic::Ordering::SeqCst)
+        || pending_signal_is(libc::SIGHUP)
+        || pending_signal_is(libc::SIGTERM)
+}
+
+/// ラッパーに届いた `sig` が、終わるよう言うものなら、覚えておく(シグナルの処理の中から呼ぶ)
+fn told(sig: libc::c_int) {
+    if sig == libc::SIGHUP || sig == libc::SIGTERM {
+        TOLD_TO_END.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// ほかのプロセスが送ったシグナルを子に回す。端末が送ったもの(送り手の PID が 0)は、子も同じものを受けているので
 /// 回さない(Ctrl+C が子に2回届かないように)。端末が無くなったときの HUP は回す(Linux は、ラッパーにだけ送ることがある)
 extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+    told(sig);
     let child = CHILD.load(std::sync::atomic::Ordering::SeqCst);
     let sender = if info.is_null() { 0 } else { unsafe { sender_pid(info) } };
     // 同じプロセスグループの送り手(シェルのジョブの制御。`kill -INT %1` など)は、グループごとに送っていて子も

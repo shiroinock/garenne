@@ -426,28 +426,18 @@ pub(super) async fn queue_run(
         Ok((rec.map(|t| t.id.clone()), repo.unwrap_or(cwd)))
     })
     .await?;
+    let by = from.clone();
+    // 時計のずれや戻りで、先頭に割り込まないように
+    let queued_ms = queued_ms.min(crate::store::now_ms());
     let job = Job {
-        id: 0,
-        by: from.clone(),
+        by,
         task,
-        place,
-        cmd,
-        weight,
-        priority,
-        // 時計のずれや戻りで、先頭に割り込まないように
-        queued_ms: queued_ms.min(crate::store::now_ms()),
-        started_ms: None,
         proc,
-        short: false,
-        aside: false,
-        guess_ms: None,
         alone,
-        first_ms: None,
         needs,
         wish: at,
         avoid: avoid.clone(),
-        sent: None,
-        host: None,
+        ..Job::new(place, cmd, weight, priority, queued_ms)
     };
     let add = move |q: &mut Queue| {
         let got = q.add(job);
@@ -586,28 +576,16 @@ pub(super) async fn step_turn(
 ) -> Result<Option<Turn>> {
     use crate::queue::{Priority, Weight};
     let job = Job {
-        id: 0,
         by: None,
         task: Some(t.id.clone()),
-        place: t.repo.clone(),
-        cmd: name,
-        weight: Weight::Heavy,
-        priority: Priority::Normal,
-        queued_ms: crate::store::now_ms(),
-        started_ms: None,
         // 本体が止まれば段も止まるので、立て直したあとに枠を戻さない
         proc: None,
-        short: false,
-        aside: false,
-        guess_ms: None,
         alone: false,
-        first_ms: None,
         // 段は、まだこの機械だけで流す
         needs: vec![],
         wish: Some(crate::places::HERE.into()),
         avoid: vec![],
-        sent: None,
-        host: None,
+        ..Job::new(t.repo.clone(), name, Weight::Heavy, Priority::Normal, crate::store::now_ms())
     };
     let (id, mut started) = with_queue(core, move |q| q.add(job)).await?;
     let turn = Turn { core: core.clone(), id };
