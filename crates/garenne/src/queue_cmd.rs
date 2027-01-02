@@ -82,8 +82,7 @@ impl Ask {
             (name.starts_with("CARGO_TARGET_") && name != "CARGO_TARGET_DIR")
                 || ENVS.iter().any(|e| name == *e || (e.ends_with('_') && name.starts_with(e)))
         };
-        let xcode = std::env::var("DEVELOPER_DIR").is_ok_and(|d| picks_xcode(&d, &needs));
-        if xcode || stdin_may_have_data() || std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(matters)) {
+        if stdin_may_have_data() || std::env::vars_os().any(|(k, _)| k.to_str().is_some_and(matters)) {
             let own: Need = "human-files".parse().expect("決まった言葉");
             if !needs.contains(&own) {
                 needs.push(own);
@@ -91,11 +90,6 @@ impl Ask {
         }
         needs
     }
-}
-
-/// 環境変数 `DEVELOPER_DIR` の `dir` で、`needs` に要る Xcode を選んでいるか(Nix の開発環境が自分の SDK に向けたものは数えない)
-fn picks_xcode(dir: &str, needs: &[Need]) -> bool {
-    !dir.is_empty() && !dir.starts_with("/nix/") && needs.iter().any(|n| n.to_string().starts_with("xcode"))
 }
 
 /// 標準入力に、読めるものがありうるか(ファイルか、書く側の開いているパイプ)
@@ -399,18 +393,5 @@ fn print(q: &QueueView) {
     }
     if let Some(w) = &q.warning {
         eprintln!("garenne: 注意:{}", garenne::visible(w));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_chosen_xcode_keeps_the_work_here() {
-        let needs = |n: &str| vec![n.parse().unwrap()];
-        let app = "/Applications/Xcode_27.app/Contents/Developer";
-        assert!(picks_xcode(app, &needs("xcode >= 1")) && !picks_xcode(app, &needs("tool.cargo >= 1")));
-        assert!(!picks_xcode("/nix/store/x-apple-sdk", &needs("xcode >= 1")) && !picks_xcode("", &needs("xcode >= 1")));
     }
 }

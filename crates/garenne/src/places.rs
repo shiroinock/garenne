@@ -302,12 +302,10 @@ fn read(name: &str, mut t: toml::Table) -> Result<Place> {
 
 impl Place {
     /// 調べた事実 `found` と、書いたものを合わせる。事実は調べたほうを、決めごと(渡してよいデータ)は書いたものだけを使う。
-    /// Xcode は、選ばれていないだけのこともあるので、見つからなくても、書いた版を使う。
     /// 書いていなければ、この機械のほかには、公開のものしか渡さない
     pub fn facts(&self, found: &Facts) -> Facts {
         let mut f = self.written.clone();
-        let missed = |k: &str, v: &str| k == "xcode" && v == "0" && self.written.contains_key(k);
-        f.extend(found.iter().filter(|(k, v)| *k != "data" && !missed(k, v)).map(|(k, v)| (k.clone(), v.clone())));
+        f.extend(found.iter().filter(|(k, _)| *k != "data").map(|(k, v)| (k.clone(), v.clone())));
         let data = if self.connect == Connect::Local { "private" } else { "public" };
         f.entry("data".into()).or_insert_with(|| data.into());
         f.extend(self.except.iter().map(|w| (w.clone(), "false".into())));
@@ -568,10 +566,9 @@ mod tests {
             let text = format!("[place.a]\nconnect = \"handoff\"\nxcode = {zero}");
             assert_eq!(parse(&text).unwrap()[1].written["xcode"], "0");
         }
-        // 書いた版は、見つからないだけでは消えず、見つかった版には替わる
+        // 版を書いてあっても、選んである Xcode が無ければ、`swift` はコマンドラインツールのものになるので、無いとみなす
         let p = &parse("[place.a]\nconnect = \"handoff\"\nxcode = \"26.1\"").unwrap()[1];
-        assert_eq!(p.facts(&none)["xcode"], "26.1");
-        assert_eq!(p.facts(&facts(&[("xcode", "27.0")]))["xcode"], "27.0");
+        assert_eq!(p.facts(&none)["xcode"], "0");
     }
 
     #[test]
