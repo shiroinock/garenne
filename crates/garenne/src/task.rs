@@ -44,6 +44,9 @@ pub struct TaskRec {
     /// リードのセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// 会話が移って、タスクリードでなくなったセッション(記録には書かず、タスクリードが替わった行から読み取る)
+    #[serde(skip)]
+    pub past_leads: Vec<String>,
     /// タスクの中のセッション(リードを含む)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<String>,
@@ -860,6 +863,11 @@ impl Tasks {
         self.record(id, Event::Joined { session: session.to_string(), lead })
     }
 
+    /// 開いているタスクの、前のタスクリードか(宛てた通知は、いまのタスクリードに移る)
+    pub fn was_lead(&self, session: &str) -> bool {
+        self.list.values().any(|t| !t.closed && t.past_leads.iter().any(|s| s == session))
+    }
+
     /// タスクリード `old` の開いているタスクを、`new` に持たせられるか(別の開いているタスクに入っているものには、持たせない)
     pub fn can_hand_over(&self, old: &str, new: &str) -> bool {
         // 2つのうち1つだけを替えたところで止まり、会話がさらに移っていても、同じタスクリードが持っていたものと分かるように、
@@ -1443,6 +1451,11 @@ pub struct Concern {
 }
 
 impl TaskRec {
+    /// `told` に知らせたことは、`to` にも届くか。同じセッションか、`told` が前のタスクリードで、通知が `to` に移るもの
+    pub fn reaches(&self, told: &str, to: &str) -> bool {
+        told == to || self.lead.as_deref() == Some(to) && self.past_leads.iter().any(|s| s == told)
+    }
+
     /// 進めてよいか(終わっても、中断してもいない)
     pub fn goes_on(&self) -> bool {
         !self.closed && self.paused.is_none()
@@ -1649,6 +1662,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         by: c.by,
         created_ms: at_ms,
         lead: None,
+        past_leads: Vec::new(),
         sessions: Vec::new(),
         closed: false,
         closed_reason: None,
@@ -1944,8 +1958,9 @@ fn apply_join(t: &mut TaskRec, session: &str, lead: bool) {
     if !t.sessions.iter().any(|s| s == session) {
         t.sessions.push(session.to_string());
     }
-    if lead {
-        t.lead = Some(session.to_string());
+    if lead && let Some(old) = t.lead.replace(session.to_string()).filter(|old| old != session) {
+        t.past_leads.push(old);
+        t.past_leads.retain(|s| s != session);
     }
 }
 
@@ -2210,7 +2225,10 @@ mod tests {
         for t in [&t, &Tasks::load(&d).unwrap()] {
             let lead = |id: &String| t.get(id).unwrap().lead.clone().unwrap();
             assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
+            assert_eq!([&a, &b, &done].map(|id| t.get(id).unwrap().past_leads.concat()), ["old", "old", ""]);
         }
+        let of = |told, to| t.get(&a).unwrap().reaches(told, to);
+        assert!(of("old", "new") && of("new", "new") && !of("new", "old") && !of("busy", "new") && !of("old", "desk"));
         // 開いているタスクが残っていなければ、渡すものは無い
         assert!(!t.can_hand_over("old", "free"));
         // 1つめだけを替えたところで止まり、そのあいだに会話がさらに移っても、両方を替える

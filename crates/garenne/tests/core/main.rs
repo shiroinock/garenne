@@ -27,6 +27,7 @@ mod policy;
 mod profile;
 mod queue;
 mod rebind_accept;
+mod rebind_inbox_accept;
 mod relaunch;
 mod remind;
 mod requests;

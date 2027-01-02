@@ -556,10 +556,8 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
     let Ok(Some(t)) = with_tasks(core, move |t| Ok(t.get(&i).cloned())).await else { return false };
     for (n, a) in t.answers.iter().enumerate().filter(|(_, a)| a.to_tell()) {
         if let Some(told) = a.told.clone() {
-            let c = core.clone();
-            let read = tokio::task::spawn_blocking(move || {
-                Ok::<_, anyhow::Error>(c.lock().status(&told.to)?.read >= told.upto)
-            });
+            let (c, leads) = (core.clone(), t.past_leads.iter().chain(&t.lead).cloned().collect::<Vec<_>>());
+            let read = tokio::task::spawn_blocking(move || c.lock().was_read(&told.to, told.upto, &leads));
             // 確かめられなければ、読んだとみなす(同じ答えを、見張りのたびに知らせ直さないように)
             if !matches!(read.await, Ok(Ok(false))) {
                 continue;
@@ -567,7 +565,7 @@ pub(super) async fn tell_answers(core: &Arc<Core>, id: &str) -> bool {
         }
         let Some(to) = contact(core, &t).await else { return false };
         // 伝えた本人(窓口が人の言葉を伝えた、など)には送り返さない
-        if a.told.as_ref().is_some_and(|told| told.to == to) {
+        if a.told.as_ref().is_some_and(|told| t.reaches(&told.to, &to)) {
             continue;
         }
         if a.by.as_ref() == Some(&to) {
