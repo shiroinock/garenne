@@ -15,10 +15,15 @@ impl Drop for Core {
     /// 起動したものを全部止めてから、フォルダを消す。garenne の CLI は、サーバーがいなければ自分で始めるので、残すと、だれも
     /// 止めないサーバーができる
     fn drop(&mut self) {
-        // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)
+        // 止めているあいだに、新しいサーバーを始めさせない(記録のファイルを開けなければ、始めずにエラーになる)。ちょうど始めようと
+        // しているものが、ファイルを作り直すことがあるので、フォルダにできるまで、何度か試す
         let log = self.dir.join("core.sock.log");
-        let _ = std::fs::remove_file(&log);
-        let _ = std::fs::create_dir(&log);
+        for _ in 0..100 {
+            if std::fs::create_dir(&log).is_ok() || log.is_dir() {
+                break;
+            }
+            let _ = std::fs::remove_file(&log);
+        }
         // 時間で決めるわけ:止められないもの(OS の中で待っているものなど)を、いつまでも待たない。残れば、CI の left-procs.sh が
         // 失敗させる
         garenne::stop_started_by_test("GARENNE_DATA_DIR", &self.dir, Duration::from_secs(10));
@@ -32,11 +37,12 @@ impl Drop for Core {
 fn nothing_a_test_started_is_left_behind() {
     let l = Launcher::new();
     let dir = l.core.dir.clone();
-    // ペインが閉じても終わらず、garenne を呼び続けるもの。環境は、macOS の /bin/sh では読めない。もう1つは、環境を空にしたもの
+    // ペインが閉じても終わらず、garenne を呼び続けるもの。環境は、macOS の /bin/sh では読めない。もう1つは、環境を空にしたもの。
+    // 止められなかったときも、いつかは自分で終わる
     let (script, pids) = (dir.join("caller"), dir.join("pids"));
     let body = format!(
-        "trap '' HUP TERM\nenv -i \"$(command -v sleep)\" 609 &\necho $$ $! > '{p}.new'; mv '{p}.new' '{p}'\n\
-         while :; do '{}' asks; sleep 0.05; done\n",
+        "trap '' HUP TERM\nenv -i \"$(command -v sleep)\" 60 &\necho $$ $! > '{p}.new'; mv '{p}.new' '{p}'\n\
+         n=0; while [ $n -lt 300 ]; do '{}' asks; sleep 0.1; n=$((n+1)); done\n",
         env!("CARGO_BIN_EXE_garenne"),
         p = pids.display()
     );
@@ -58,7 +64,6 @@ fn nothing_a_test_started_is_left_behind() {
     // 失敗したときも、ここで残さない
     let _ = queue.kill();
     let _ = queue.wait();
-    started.iter().filter(|p| alive(**p)).for_each(|p| unsafe { _ = libc::kill(*p as i32, libc::SIGKILL) });
     garenne::stop_started_by_test("GARENNE_DATA_DIR", &dir, Duration::from_secs(10));
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!((left, made_again), (0, false));

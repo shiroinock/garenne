@@ -223,8 +223,15 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
 /// 引数や作業フォルダでは選ばない:中を開いている人のエディタなどを止めないように。`dir` は、そのテストだけのフォルダにする
 pub fn stop_started_by_test(name: &str, dir: &std::path::Path, wait: std::time::Duration) -> bool {
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
+    let here = |at: &std::path::Path| at.starts_with(dir) || at.starts_with(&real);
     let (me, begin) = (std::process::id(), std::time::Instant::now());
+    let send = |(pid, start): (u32, u64), signal| {
+        if process_start(pid) == Some(start) {
+            unsafe { libc::kill(pid as i32, signal) };
+        }
+    };
     let mut family = Family::new(None, None);
+    let mut paused = std::collections::HashSet::new();
     let mut none = 0;
     loop {
         let all = running();
@@ -232,7 +239,6 @@ pub fn stop_started_by_test(name: &str, dir: &std::path::Path, wait: std::time::
         let mut guards = std::collections::HashSet::new();
         for r in all.iter().filter(|r| r.pid != me) {
             let Some(p) = see(*r) else { continue };
-            let here = |at: &std::path::Path| at.starts_with(dir) || at.starts_with(&real);
             let mine = r.parent == me
                 && (p.cwd.as_deref().is_some_and(here) || p.argv.iter().any(|a| here(std::path::Path::new(a))));
             if mine || p.env(name).is_some_and(|v| here(&v)) {
@@ -248,12 +254,14 @@ pub fn stop_started_by_test(name: &str, dir: &std::path::Path, wait: std::time::
         if none == 2 || begin.elapsed() >= wait {
             return none > 0;
         }
-        for (pid, start) in family.parents_first(&all) {
-            if !guards.contains(&pid) && process_start(pid) == Some(start) {
-                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
-            }
+        let found: Vec<_> = family.parents_first(&all).into_iter().filter(|(pid, _)| !guards.contains(pid)).collect();
+        // 先に全部を一時停止し、新しい子が見つからなくなってから止める。親を先に止めると、一覧のあとに生まれた子をたどれない
+        let new: Vec<_> = found.iter().filter(|p| paused.insert(**p)).collect();
+        if new.is_empty() {
+            found.iter().for_each(|p| send(*p, libc::SIGKILL));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        new.into_iter().for_each(|p| send(*p, libc::SIGSTOP));
     }
 }
 
