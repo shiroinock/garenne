@@ -61,9 +61,12 @@ pub(super) struct StepCtx<'a> {
     pub(super) f: &'a Flow,
 }
 
-/// 今も `n` 番を動かしているか(やめられた・タスクが終わったら偽)
+/// 今も `n` 番を動かしているか(やめられた・タスクが終わった・中断したら偽)。中断のときは「動かしている」という記録を残すので、解くと、
+/// サーバーが落ちたときと同じく流し直す。マージを頼んだあとは取り消せないので、中断しても、結果を見届ける(そのあいだにサーバーが
+/// 落ちたら、解いたあとに見る)
 pub(super) fn running(t: Option<&TaskRec>, n: u32) -> bool {
-    t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| f.status == FlowStatus::Running { run: n }))
+    let on = |t: &TaskRec, f: &Flow| f.status == FlowStatus::Running { run: n } && (t.paused.is_none() || f.merging());
+    t.is_some_and(|t| !t.closed && t.flow.as_ref().is_some_and(|f| on(t, f)))
 }
 
 /// 順番を待つあいだに worktree が変わったので、流さなかった(段が落ちたのではないので、回数に数えない)
@@ -100,10 +103,18 @@ impl<'a> StepCtx<'a> {
         PathBuf::from(&self.t.worktree)
     }
 
-    /// 様子を見たときから変わっていなければ書く(あいだにやめられていたら、書かない)
+    /// 様子を見たときから変わっていなければ書く(あいだにやめられたか、中断されていたら、書かない)
     pub(super) async fn write(&self, ev: FlowEvent) -> Result<TaskRec> {
         let (id, seen) = (self.t.id.clone(), self.f.clone());
-        with_tasks(self.core, move |t| t.flow(&id, |t| Ok((t.flow.as_ref() == Some(&seen)).then_some(ev)))).await
+        with_tasks(self.core, move |t| {
+            t.flow(&id, |t| Ok((t.goes_on() && t.flow.as_ref() == Some(&seen)).then_some(ev)))
+        })
+        .await
+    }
+
+    /// まだ進めてよいか(次にすることを決めたあとで、終わったか中断されたら偽)
+    pub(super) fn goes_on(&self) -> bool {
+        self.core.tasks.lock().unwrap_or_else(|e| e.into_inner()).get(&self.t.id).is_some_and(|t| t.goes_on())
     }
 
     /// 本体の子として流す段を始め、番号と、流す commit を返す。流さないとき(今の worktree では流せないので聞いた・
@@ -143,7 +154,7 @@ impl<'a> StepCtx<'a> {
         n: u32,
         head: &str,
         run: Run,
-        before: Option<&mut Option<Option<crate::shared::Shared>>>,
+        before: Option<&mut Option<Option<crate::git_drift::Shared>>>,
         read: impl FnOnce(&Path, &Path) -> T + Send + 'static,
     ) -> Result<(Result<Ended>, T)> {
         // 順番を待つ長さは、時間切れに数えない。待つあいだにやめられたか、worktree が
@@ -197,6 +208,10 @@ impl<'a> StepCtx<'a> {
             }
             let mark = crate::process::new_mark()?;
             let lock = || c.tasks.lock().unwrap_or_else(|e| e.into_inner());
+            // 用意しているあいだにやめられたか中断されたら、立てない
+            if !running(lock().get(&id), n) {
+                return Ok((Ok(Ended::Cancelled), read(&c.data_dir, &file)));
+            }
             let ended = crate::runner::run(
                 cmd,
                 &mark,
@@ -268,7 +283,7 @@ pub(super) async fn agent_step(s: &StepCtx<'_>) -> Result<bool> {
     let n = s.f.next_run();
     let Some(to) = contact(s.core, s.t).await else { return Ok(false) };
     let (kind, body) = flow_notice(s.t, s.f, n, &to);
-    if !tell(s.core, s.t, &to, kind, body).await {
+    if !s.goes_on() || !tell(s.core, s.t, &to, kind, body).await {
         return Ok(false);
     }
     s.write(FlowEvent::Run { n, head, to: Some(to) }).await.map(|_| true)
@@ -865,10 +880,10 @@ impl StepCtx<'_> {
     /// worktree で共用しているものの、いまの様子(分からなければ、比べない)。`since` は、比べる前の様子(一緒に返す)
     async fn shared(
         &self,
-        since: Option<crate::shared::Shared>,
-    ) -> Option<(crate::shared::Shared, Option<crate::shared::Shared>)> {
+        since: Option<crate::git_drift::Shared>,
+    ) -> Option<(crate::git_drift::Shared, Option<crate::git_drift::Shared>)> {
         let d = self.dir();
-        let look = move || crate::shared::Shared::look(&d, since.as_ref()).map(|now| (now, since));
+        let look = move || crate::git_drift::Shared::look(&d, since.as_ref()).map(|now| (now, since));
         tokio::task::spawn_blocking(look)
             .await
             .map_err(anyhow::Error::from)
@@ -878,7 +893,7 @@ impl StepCtx<'_> {
     }
 
     /// `before` から変わったもの(変わっていないか、流していなければ None)
-    async fn shared_changed(&self, before: Option<Option<crate::shared::Shared>>) -> Option<Vec<String>> {
+    async fn shared_changed(&self, before: Option<Option<crate::git_drift::Shared>>) -> Option<Vec<String>> {
         let Some(before) = before? else {
             return Some(vec!["分からない(流す前の共用の設定を読めなかった)".into()]);
         };
@@ -895,7 +910,7 @@ impl StepCtx<'_> {
         let why = format!("流しているあいだに、worktree で共用しているものが変わった:{}", what.join("・"));
         // だれにも届かなくても、本体の記録には残す
         eprintln!("garenne: タスク {} の段 {}: {why}", self.t.id, self.f.at);
-        let body = crate::shared::told(&self.t.id, &self.f.at, &self.t.repo, what);
+        let body = crate::git_drift::told(&self.t.id, &self.f.at, &self.t.repo, what);
         let desk = holder_of(self.core, crate::session::Role::Desk)
             .await
             .ok()

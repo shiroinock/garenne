@@ -1,4 +1,7 @@
-use super::cmd_common::{attach_to, description, print_asks, task_act, task_id, task_id_for, text_of};
+use super::ask_cmd::print_asks;
+use super::session_cmd::{attach_to, own_env};
+use super::task_request::{task_act, task_id, task_id_for};
+use super::text_arg::{description, text_of};
 use super::{FlowCmd, HoldCmd, PrCmd, TaskCmd};
 use anyhow::{Context, Result, bail};
 use garenne::ask::Of;
@@ -229,6 +232,31 @@ pub(crate) async fn task_cmd(sock: &std::path::Path, cmd: TaskCmd) -> Result<()>
                 false => TaskAct::LeftRaise { ask, note, can_word },
             };
             print_raised(&task_act(sock, id, act).await?);
+            Ok(())
+        }
+        TaskCmd::Pause { id, reason, human } => {
+            let (res, _) = client::request(sock, Op::PauseTask { id: id.clone(), reason, human }).await?;
+            eprintln!("garenne: タスク {id} を中断した。続きから始めるなら `garenne task resume {id}`");
+            if let Some(h) = res.hint {
+                eprintln!("garenne: {}", visible(&h));
+            }
+            Ok(())
+        }
+        TaskCmd::Resume { id, no_start, human } => {
+            let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
+            let (res, _) =
+                client::request(sock, Op::ResumeTask { id: id.clone(), only: no_start, human, env, cols, rows })
+                    .await?;
+            let lead = res.session.context("本体の答えが足りない")?;
+            match res.resumed {
+                true => eprintln!(
+                    "garenne: タスク {id} の中断を解いて、会話の続きから始めた。開くなら `garenne attach {lead}`"
+                ),
+                false => eprintln!("garenne: タスク {id} の中断を解いた"),
+            }
+            if let Some(h) = res.hint {
+                eprintln!("garenne: {}", visible(&h));
+            }
             Ok(())
         }
         TaskCmd::Clean { id } => {

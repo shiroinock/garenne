@@ -153,7 +153,7 @@ fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
     let f = Far::new("disk");
     let (slot, gc) = (f.dir.join("home/garenne-far/slots/0"), f.dir.join("gc"));
     // 空きがあれば、作業場所は残り、Nix には触らない
-    ok(&f.run("mkdir target; echo t > target/t"));
+    ok(&f.run("mkdir target; echo t > target/t; [ \"$CARGO_INCREMENTAL\" = 0 ]"));
     assert!(slot.join("target/t").exists() && !gc.exists());
 
     // 許されていなければ、足りなくても、上限を超えても、何も消さない

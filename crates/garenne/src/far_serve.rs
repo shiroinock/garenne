@@ -574,6 +574,8 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
     let cwd = std::fs::canonicalize(at.join(&s.dir)).context("流す場所が、送られてきた中身に無い")?;
     let mut c = Command::new(&s.argv[0]);
     c.args(&s.argv[1..]).current_dir(&cwd).env("PATH", path()).env("PWD", &cwd);
+    // 差分ビルドの用意は、`target` の半分より多くを使い、流すたびに増える。検査では、ライブラリのビルドだけを使い回す
+    c.env("CARGO_INCREMENTAL", "0");
     for k in ["SSH_ORIGINAL_COMMAND", "SSH_CLIENT", "SSH_CONNECTION", "SSH_AUTH_SOCK", "GARENNE_FAR_ALIVE"] {
         c.env_remove(k);
     }

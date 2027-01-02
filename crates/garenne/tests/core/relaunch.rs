@@ -857,3 +857,224 @@ fn a_lead_stopped_while_getting_ready_is_not_resumed() {
     assert_ne!(view(&l, &id)["state"], "running");
     assert!(!out.exists(), "止めたのに、起動した");
 }
+
+/// `lead` がタスクリードのタスク
+fn task_of(l: &Launcher, lead: &str) -> String {
+    let all = ok(&l.cli(&["task", "list"]));
+    let line = all.lines().find(|t| t.contains(lead)).unwrap_or_else(|| panic!("{lead} のタスクが無い: {all}"));
+    line.split('\t').next().unwrap().to_string()
+}
+
+/// 中断しているタスクのタスクリードは、メインエージェントが、人の言葉無しでは戻せない(ID を指しても)
+#[test]
+fn a_desk_does_not_resume_a_paused_lead_without_the_words_of_a_person() {
+    let l = Launcher::new();
+    let id = ended_lead(&l, &repo_with_origin(&l.core.dir), "a", libc::SIGTERM);
+    let desk = idle(&l, "desk");
+    let task = task_of(&l, &id);
+    let out = forget(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    refused(cli(&l, Some(&desk), &["resume", &id]), &format!("garenne task resume {task}"));
+    refused(cli(&l, Some(&desk), &["task", "resume", &task]), "--human");
+    assert!(!out.exists() && !task_json(&l, &task)["paused"].is_null());
+    ok(&cli(&l, Some(&desk), &["task", "resume", &task, "--human", "続けて"]));
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    // 中断していないものは、いままでどおり、人の言葉が無くても戻せる
+    stop(&l, &id);
+    ok(&cli(&l, Some(&desk), &["resume", &id]));
+}
+
+/// 中断したあとに、人がペインで始めたものは、`garenne task resume` で中断だけが解ける(もう1つ始めない)
+#[test]
+fn a_paused_lead_started_again_in_a_pane_is_only_unpaused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    let pane = Pane::new(&l.core.dir);
+    let pty = spawn_in_pane(&l, &pane.1, &["wrap", "claude", "--resume", &format!("conv-{id}")]);
+    until("始まらない", || view(&l, &id)["pty"] == *pty && view(&l, &id)["state"] == "running");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+    refused(relaunch(&l, &id), &format!("garenne task resume {task}"));
+    let o = cli(&l, None, &["task", "resume", &task]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("もう動いている"), "{o:?}");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    assert_eq!(view(&l, &id)["pty"], *pty);
+}
+
+/// タスクを2つ持つタスクリードは、1つを中断しても止まり、ほかのタスクも止まったことが出る。始めると、両方の中断が解ける
+#[test]
+fn a_lead_with_two_tasks_stops_when_one_of_them_is_paused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let at = repo.to_str().unwrap();
+    let a = ok(&cli(&l, None, &["task", "new", "--cwd", at, "ひとつめ"])).trim().to_string();
+    let t = task_json(&l, &a);
+    let id = t["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let more = ok(&l.cli(&["ticket", "add", "ふたつめ", "--cwd", at])).trim().to_string();
+    let slot = Path::new(t["worktree"].as_str().unwrap());
+    let b = ok(&l.cli_at(slot, Some(&id), &["ticket", "take", &more, "--why", "x"], &[])).trim().to_string();
+    let o = cli(&l, None, &["task", "pause", &a]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ほかのタスクも止まった:「ふたつめ」"), "{o:?}");
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    assert!(task_json(&l, &b)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "pause", &b]));
+    // 始めずに解くのは、指したタスクだけ
+    ok(&cli(&l, None, &["task", "resume", &a, "--no-start"]));
+    assert!(task_json(&l, &a)["paused"].is_null() && !task_json(&l, &b)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "pause", &a]));
+    ok(&cli(&l, None, &["task", "resume", &a]));
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!([&a, &b].iter().all(|t| task_json(&l, t)["paused"].is_null()));
+}
+
+/// 会話の ID が届く前に止めると続きから始められないので、中断しない。止めず、記録も付けない
+#[test]
+fn a_lead_without_a_conversation_yet_is_not_paused() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    assert!(view(&l, &id)["conversation"].is_null(), "{}", view(&l, &id));
+    refused(cli(&l, None, &["task", "pause", &task]), "会話がまだ残っていない");
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(task_json(&l, &task)["paused"].is_null());
+    ready(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    // 違うわけで頼み直しても、初めの記録のまま。そのことを出す
+    let o = cli(&l, None, &["task", "pause", &task, "--reason", "別のわけ"]);
+    ok(&o);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("初めの記録のまま"), "{o:?}");
+    assert!(task_json(&l, &task)["paused"]["reason"].is_null());
+}
+
+/// 起動し直しているあいだは、中断しない(記録も付けない)。始まってから頼めば、止まる
+#[test]
+fn a_task_paused_while_its_lead_is_relaunched_does_not_go_on() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    // 止めても、しばらく終わらない claude
+    let (bin, new) = (l.core.dir.join("bin/claude"), l.core.dir.join("claude.new"));
+    let text = std::fs::read_to_string(&bin).unwrap();
+    assert!(text.contains("\nexec sleep 600\n"), "{text}");
+    std::fs::copy(&bin, &new).unwrap();
+    std::fs::write(
+        &new,
+        text.replace("\nexec sleep 600\n", "\ntrap 'sleep 2; exit 0' HUP TERM\nwhile :; do sleep 0.1; done\n"),
+    )
+    .unwrap();
+    std::fs::rename(&new, &bin).unwrap();
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    std::thread::scope(|s| {
+        let again = s.spawn(|| cli(&l, None, &["relaunch", &id]));
+        until("止まらない", || view(&l, &id)["stopped"] == true || again.is_finished());
+        assert!(!again.is_finished(), "{:?}", again.join());
+        refused(cli(&l, None, &["task", "pause", &task]), "少し待って、もう一度頼む");
+        assert!(task_json(&l, &task)["paused"].is_null());
+        ok(&again.join().unwrap());
+    });
+    assert_eq!(view(&l, &id)["state"], "running");
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    until("中断したのに、動いている", || view(&l, &id)["state"] != "running");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+}
+
+/// 実装のセッションを続きから始める用意をしているあいだに中断されたら、始めない
+#[test]
+fn an_agent_is_not_resumed_into_a_task_paused_while_getting_ready() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let lead = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &lead);
+    let id = ok(&cli(&l, Some(&lead), &["start", "claude", "--role", "implement"])).trim().to_string();
+    ready(&l, &id);
+    stop(&l, &id);
+    let (asked, out) = (l.core.dir.join("asked"), forget(&l, &id));
+    // 認証を聞かれたら、印を置いて、しばらく答えない
+    std::fs::write(l.core.dir.join("auth.sh"), format!("echo x > '{}'; sleep 3\n", asked.display())).unwrap();
+    std::thread::scope(|s| {
+        let again = s.spawn(|| resume(&l, &id));
+        until("認証を聞かない", || asked.exists());
+        ok(&cli(&l, None, &["task", "pause", &task]));
+        refused(again.join().unwrap(), "中断しているので、始めることも");
+    });
+    assert_ne!(view(&l, &id)["state"], "running");
+    assert!(!out.exists(), "中断したのに、起動した");
+}
+
+/// 会話が残っていなくて始められないタスクリードでも、中断だけを解ける
+#[test]
+fn a_pause_can_be_ended_without_starting_the_lead() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    stop(&l, &id);
+    ok(&cli(&l, None, &["task", "pause", &task]));
+    refused(cli(&l, None, &["task", "resume", &task]), "--no-start");
+    assert!(!task_json(&l, &task)["paused"].is_null());
+    ok(&cli(&l, None, &["task", "resume", &task, "--no-start"]));
+    assert!(task_json(&l, &task)["paused"].is_null());
+    assert_ne!(view(&l, &id)["state"], "running");
+}
+
+/// アプリの一覧のタスクに、リポジトリと、いま受け持っているチケットの題が出る
+#[test]
+fn the_app_shows_what_a_task_is_working_on() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let at = repo.to_str().unwrap();
+    let add = |title: &str| ok(&l.cli(&["ticket", "add", title, "--cwd", at])).trim().to_string();
+    let (first, next) = (add("ひとつめ"), add("ふたつめ"));
+    let task = ok(&cli(&l, None, &["ticket", "start", &first, "--why", "x"])).trim().to_string();
+    let titles = || {
+        let all = Screen::subscribed(&l.core.dir).until("tasks", "一覧", |_| true);
+        all.iter().find(|t| t["id"] == *task).unwrap()["tickets"].clone()
+    };
+    assert_eq!(titles(), serde_json::json!(["ひとつめ"]));
+    ok(&cli(&l, None, &["ticket", "give", &next, "--to", &task, "--why", "x"]));
+    let both = titles();
+    assert!(both.as_array().unwrap().len() == 2 && both.to_string().contains("ふたつめ"), "{both}");
+}
+
+/// アプリから中断すると、一覧のタスクに中断中だと出て、続きから始めると消える
+#[test]
+fn the_app_pauses_and_resumes_a_task() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let id = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &id);
+    let mut s = Screen::subscribed(&l.core.dir);
+    // 新しくつないだ画面に、はじめに届く一覧
+    let shown = |l: &Launcher| {
+        let all = Screen::subscribed(&l.core.dir).until("tasks", "一覧", |_| true);
+        let t = all.iter().find(|t| t["id"] == *task).unwrap();
+        assert!(t["repo"].as_str().is_some_and(|r| repo.ends_with(r)) && t["tickets"].is_null(), "{t}");
+        t["paused"].clone()
+    };
+    assert!(shown(&l).is_null());
+    let r = s.ask(serde_json::json!({"op": "task_pause", "task": task, "reason": "急ぎを先に"}));
+    assert_eq!(r["ok"], true, "{r}");
+    until("止まらない", || view(&l, &id)["state"] != "running");
+    let p = shown(&l);
+    assert!(p["reason"] == "急ぎを先に" && p["at_ms"].as_u64().unwrap() > 0, "{p}");
+    let path = format!("{}:{}", l.core.dir.join("bin").display(), std::env::var("PATH").unwrap());
+    let own = [("PATH", path), ("HOME", std::env::var("HOME").unwrap_or_default())];
+    let env: serde_json::Map<_, _> =
+        own.into_iter().chain(env(&l)).map(|(k, v)| (k.to_string(), serde_json::Value::from(v))).collect();
+    let r = s.ask(serde_json::json!({"op": "task_resume", "task": task, "env": env, "cols": 80, "rows": 24}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(view(&l, &id)["state"], "running");
+    assert!(shown(&l).is_null());
+}
