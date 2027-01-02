@@ -4,7 +4,7 @@
 
 ## 用意
 
-1. 向こうの Mac に、検査専用の、管理者でない利用者を用意する。手で作るなら、ログインシェルは `/bin/sh` にする(標準の zsh は、受けるコマンドより先に、送ったコードが書き換えられる `~/.zshenv` を読む)。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
+1. 向こうの Mac に、検査専用の、管理者でない利用者を用意する。手で作るなら、名前は `check` にし(下の設定の例と同じ名前)、ログインシェルは `/bin/sh` にする(標準の zsh は、受けるコマンドより先に、送ったコードが書き換えられる `~/.zshenv` を読む)。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
 
    向こうの Mac でする用意は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてする(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と鍵のファイル)。**スクリプトを使うなら、利用者を先に作らない。** 先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。
 
@@ -20,11 +20,12 @@
    PasswordAuthentication no
    KbdInteractiveAuthentication no
    AllowUsers check
+   AuthenticationMethods publickey
    AuthorizedKeysFile /etc/ssh/garenne-check.keys
    ```
 3. 向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
 4. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
-5. この Mac で、検査のためだけの SSH の鍵を作る。向こうの `/etc/ssh/garenne-check.keys` に、この口だけを許す形で書く(送ったコードは向こうの利用者として動くので、その利用者が書き換えられる `~/.ssh` には置かない)。シェルは開けず、転送もできない。garenne も、先に管理者で `sudo -H nix profile add --profile /nix/var/nix/profiles/garenne github:shiroinock/garenne` として入れておき、その場所(`/nix/var/nix/profiles/garenne/bin/garenne`)を書く。
+5. この Mac で、検査のためだけの SSH の鍵を作る。向こうの `/etc/ssh/garenne-check.keys` に、この口だけを許す形で書く(送ったコードは向こうの利用者として動くので、その利用者が書き換えられる `~/.ssh` には置かない)。シェルは開けず、転送もできない。garenne も、先に管理者で `sudo -H nix profile add --profile /nix/var/nix/profiles/garenne github:shiroinock/garenne#garenne` として入れておき、その場所(`/nix/var/nix/profiles/garenne/bin/garenne`)を書く。
 
    ```text
    restrict,from="100.64.0.0/10,fd7a:115c:a1e0::/48",command="<garenne の場所> far serve" ssh-ed25519 …

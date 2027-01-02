@@ -11,6 +11,8 @@
 set -euo pipefail
 # 変数は、すぐあとに日本語が続くと、macOS の bash 3.2 が名前の続きと読むので、いつも波括弧で囲む
 umask 022
+# 管理者の環境変数でだけ flakes が有効だと、sudo で動かすときに効かない
+unset NIX_CONFIG NIX_CONF_DIR
 
 R="${FAR_MAC_ROOT:-}"
 who=check
@@ -30,6 +32,7 @@ home="${R}/Users/${who}"
 # 受けるコマンドも、検査のユーザーが差し替えられない場所に入れる
 profile="${R}/nix/var/nix/profiles/garenne"
 garenne="${profile}/bin/garenne"
+source=github:shiroinock/garenne
 kept="${HOME}/garenne-far-setup"
 
 die() { echo "far-mac: $*" >&2; exit 1; }
@@ -68,10 +71,18 @@ save_edit() {
   echo "いまの中身を ${to} に残した"
 }
 
-# $2 が、このスクリプトの作ったもの(記録 $1 がある、リンクでないもの)か、まだ無いか
+# $2 を、このスクリプトが作ったか。記録 $1 は作り終えてから付けるので、そのあいだに止まったものは中身で見る
+wrote() {
+  ! changed "$1" || return 0
+  case "$1" in
+    garenne) changed adding && grep -qF "${source}" "$2/manifest.json" 2>/dev/null ;;
+    *) [ -s "${kept}/$1.written" ] && same "$2" "$(cat "${kept}/$1.written")" ;;
+  esac
+}
+# $2 が、このスクリプトの作ったもので、リンクに替わっていないか、まだ無いか
 mine() {
   [ -e "$2" ] || [ -L "$2" ] || return 0
-  changed "$1" && { [ "$1" = garenne ] || [ ! -L "$2" ]; } ||
+  wrote "$1" "$2" && { [ "$1" = garenne ] || [ ! -L "$2" ]; } ||
     die "$2 が、もうある。このスクリプトが作ったものでないので、書き換えない。要らなければ、ほかの場所に移してから、もう一度実行する"
 }
 
@@ -119,6 +130,11 @@ sleeps_before() {
     fi
     echo "${power} ${minutes}"
   done <<< "${now}"
+  # いまつながっていない電源の値も、落とさない
+  [ -e "${kept}/sleep.before" ] || return 0
+  while read -r power minutes; do
+    printf '%s\n' "${now}" | grep -q "^${power} " || echo "${power} ${minutes}"
+  done < "${kept}/sleep.before"
 }
 # 入っていて、前の回のインストールが途中で止まったものでもない
 nix_ok() {
@@ -158,30 +174,35 @@ check_match() {
 }
 # ほかのファイルの設定と合わせて、思ったとおりに効くか。$1 は、確かめる設定のファイル
 check_sshd() {
-  local all
+  local all see="/etc/ssh/sshd_config と sshd_config.d を見直す"
   check_match
   root "${R}/usr/sbin/sshd" -t -f "$1" || die "sshd の設定に誤りがある。上のエラーを直してから、もう一度実行する(戻すなら ${kept}/undo.sh)"
   all="$(root "${R}/usr/sbin/sshd" -T -f "$1")"
-  [ "$(printf '%s\n' "${all}" | awk '$1=="allowusers"' | sort -u)" = "allowusers ${who}" ] ||
-    die "${who} のほかにも、SSH で入れるユーザーが設定されている。/etc/ssh/sshd_config と sshd_config.d の AllowUsers を見直す"
-  [ "$(printf '%s\n' "${all}" | awk '$1=="passwordauthentication" || $1=="kbdinteractiveauthentication" {print $2}' | sort -u)" = no ] ||
-    die "ほかの設定で、パスワードでも SSH で入れるようになっている。/etc/ssh/sshd_config と sshd_config.d を見直す"
-  check_keys "$1"
+  has() { printf '%s\n' "${all}" | awk -v names=" $1 " 'index(names, " " $1 " ")' | sort -u; }
+  [ "$(has allowusers)" = "allowusers ${who}" ] || die "${who} のほかにも、SSH で入れるユーザーが設定されている。AllowUsers がほかに無いか、${see}"
+  [ -z "$(has "denyusers allowgroups denygroups")" ] ||
+    die "ほかの設定(DenyUsers・AllowGroups・DenyGroups)で、${who} が SSH で入れないことがある。${see}"
+  [ "$(has "passwordauthentication kbdinteractiveauthentication" | awk '{print $2}' | sort -u)" = no ] ||
+    die "ほかの設定で、パスワードでも SSH で入れるようになっている。${see}"
+  # 鍵のほかの方法や、ほかの場所の鍵で入ると、実行できるコマンドの制限が付かない
+  [ "$(has "authenticationmethods authorizedkeysfile authorizedkeyscommand trustedusercakeys pubkeyauthentication")" = "$(
+    printf '%s\n' "authenticationmethods publickey" "authorizedkeyscommand none" "authorizedkeysfile ${keys}" "pubkeyauthentication yes" "trustedusercakeys none"
+  )" ] || die "ほかの設定で、${keys} の鍵のほかでも SSH で入れるか、鍵では入れないようになっている。${see}"
 }
-# 鍵を受け付ける場所が、このスクリプトの書くファイルだけか(ほかの場所の鍵には、実行できるコマンドの制限が付かない)
-check_keys() {
-  local all
-  all="$(root "${R}/usr/sbin/sshd" -T -f "$1")"
-  [ "$(printf '%s\n' "${all}" | awk '$1=="authorizedkeysfile" || $1=="authorizedkeyscommand" || $1=="trustedusercakeys" || $1=="pubkeyauthentication"' | sort)" = "$(
-    printf '%s\n' "authorizedkeyscommand none" "authorizedkeysfile ${keys}" "pubkeyauthentication yes" "trustedusercakeys none"
-  )" ] || die "ほかの設定で、${keys} のほかの鍵でも SSH で入れるか、鍵では入れないようになっている。/etc/ssh/sshd_config と sshd_config.d を見直す"
-}
-# $1 を書いたあとと同じ順で読む設定を作る。macOS の sshd_config は、Include で sshd_config.d を読む
+# $1 を ${sshd_conf} に書いたあとと同じ中身を、1つにまとめて出す。いまの ${sshd_conf} は読まない
 try_text() {
-  awk -v new="$1" '
-    !done && tolower($1) == "include" { while ((getline line < new) > 0) print line; done = 1 }
-    { print }
-  ' "${R}/etc/ssh/sshd_config"
+  local line f dir="${R}/etc/ssh/sshd_config.d" name="${sshd_conf##*/}"
+  while IFS= read -r line || [ -n "${line}" ]; do
+    if ! printf '%s\n' "${line}" | grep -qiE '^[[:space:]]*Include[[:space:]]'; then
+      printf '%s\n' "${line}"
+      continue
+    fi
+    { ls "${dir}"; echo "${name}"; } | LC_ALL=C sort -u | while IFS= read -r f; do
+      case "${line}" in *.conf*) case "${f}" in *.conf) ;; *) continue ;; esac ;; esac
+      if [ "${f}" = "${name}" ]; then cat "$1"; else cat "${dir}/${f}"; fi
+      echo
+    done
+  done < "${R}/etc/ssh/sshd_config"
 }
 host_key() { [ -e "${R}/etc/ssh/ssh_host_ed25519_key.pub" ]; }
 sshd_text() {
@@ -190,6 +211,7 @@ sshd_text() {
   echo "KbdInteractiveAuthentication no"
   echo "AllowUsers ${who}"
   echo "PubkeyAuthentication yes"
+  echo "AuthenticationMethods publickey"
   echo "AuthorizedKeysFile ${keys}"
   echo "AuthorizedKeysCommand none"
   echo "TrustedUserCAKeys none"
@@ -262,6 +284,11 @@ setup() {
     mv "${kept}/before.txt.new" "${kept}/before.txt"
   fi
 
+  # 手で消してあれば、そのあとに人が作ったものを自分のものと間違えないように、記録も消す
+  [ -e "${sshd_conf}" ] || forget sshd
+  [ -e "${keys}" ] || forget key
+  [ -e "${profile}" ] || [ -L "${profile}" ] || forget garenne
+
   # /bin/sh にするのは、macOS の標準の zsh だと、受けるコマンドより先に、${who} が書き換えられる ~/.zshenv を読むため
   if ! has_user; then
     say "ユーザー ${who} を作る。新しいユーザーのパスワードを決めて打つ"
@@ -320,19 +347,23 @@ setup() {
 
   if [ ! -e "${garenne}" ]; then
     say "garenne を入れる"
-    note garenne
-    root -H "${nix}" profile add --profile "${profile}" --refresh github:shiroinock/garenne < /dev/null
+    note adding
+    # 名前を付けないと、別のコマンド(設計のモデルの検査)が入る
+    root -H "${nix}" profile add --profile "${profile}" --refresh "${source}#garenne" < /dev/null
+    [ -x "${garenne}" ] || die "garenne が入っていない: ${garenne}"
   fi
+  note garenne
+  forget adding
 
   local line
   line="$(key_text)"
   if ! same "${keys}" "${line}"; then
     say "この Mac を使う相手の公開鍵を書く"
     save_edit key "$(cat "${keys}" 2>/dev/null || true)"
-    note key
     printf '%s\n' "${line}" > "${kept}/key.written"
     printf '%s\n' "${line}" | put "${keys}"
   fi
+  note key
   # SSH を絞るのは、最後にする(途中で失敗して、だれも入れないまま残らないように)
   # 鍵が無いと、設定が正しくても sshd の確かめが失敗する
   host_key || root "${R}/usr/bin/ssh-keygen" -A
@@ -343,11 +374,11 @@ setup() {
     try_text "${kept}/sshd.new" > "${kept}/sshd.try"
     check_sshd "${kept}/sshd.try"
     save_edit sshd "$(cat "${sshd_conf}" 2>/dev/null || true)"
-    note sshd
     cp "${kept}/sshd.new" "${kept}/sshd.written"
     put "${sshd_conf}" < "${kept}/sshd.new"
     rm -f "${kept}/sshd.new" "${kept}/sshd.try"
   fi
+  note sshd
   # あとからほかの設定が足されていることもあるので、書き換えなくても見る
   check_sshd "${R}/etc/ssh/sshd_config"
   finish
@@ -375,16 +406,19 @@ finish() {
 undo() {
   [ -s "${kept}/changed" ] || die "戻すものの記録が無い: ${kept}/changed"
   # 設定を先に消すと、手で切るまでのあいだ、だれでもパスワードで SSH に入れるようになる
-  if changed sshd && grep -qxF "リモートログイン: 切" "${kept}/before.txt" && remote_login; then
+  if wrote sshd "${sshd_conf}" && grep -qxF "リモートログイン: 切" "${kept}/before.txt" && remote_login; then
     die "先に「システム設定」→「一般」→「共有」→「リモートログイン」を切ってから、もう一度実行する(用意する前は切だった)。まだ何も戻していない"
   fi
   echo "このスクリプトが変えたものを戻す:"
-  if changed key; then echo "  - ${keys} を消す(この Mac に検査を送れなくなる)"; fi
-  if changed sshd; then echo "  - ${sshd_conf} を消す(${who} のほかのユーザーも、パスワードでも、SSH で入れるように戻る)"; fi
+  if wrote key "${keys}"; then echo "  - ${keys} を消す(この Mac に検査を送れなくなる)"; fi
+  if wrote sshd "${sshd_conf}"; then echo "  - ${sshd_conf} を消す(${who} のほかのユーザーも、パスワードでも、SSH で入れるように戻る)"; fi
   if changed sleep; then echo "  - スリープまでの時間を前の値に戻す($(tr '\n' ' ' < "${kept}/sleep.before"))"; fi
   if changed nix-conf; then echo "  - ${nix_conf} から「${nix_line}」を消す"; fi
-  if changed garenne; then echo "  - ${profile} の garenne を外す"; fi
+  if wrote garenne "${profile}"; then echo "  - ${profile} の garenne を外す"; fi
   if ours || half_made; then echo "  - ユーザー ${who} と、そのホームを消す(別に、もう一度聞く)"; fi
+  if wrote sshd "${sshd_conf}" && { ours || half_made; } && remote_login; then
+    echo "リモートログインが入っているので、${who} を残すと答えたら、何も戻さずに終わる(戻すと、${who} もパスワードで SSH に入れる)"
+  fi
   ask "進める?" || die "何も戻さずに終わった"
 
   if half_made; then own_user; fi
@@ -395,16 +429,16 @@ undo() {
       root "${R}/usr/sbin/sysadminctl" -deleteUser "${who}"
       ! has_user || die "ユーザー ${who} を消せていない。「システム設定」→「ユーザとグループ」で消す"
       forget user
+    elif wrote sshd "${sshd_conf}" && remote_login; then
+      die "${who} を残すなら、先に「システム設定」→「一般」→「共有」→「リモートログイン」を切ってから、もう一度実行する。まだ何も戻していない"
     fi
   fi
-  if changed key; then
+  if wrote key "${keys}"; then
     save_edit key "$(cat "${keys}" 2>/dev/null || true)"
     root "${R}/bin/rm" -f "${keys}"
     forget key
   fi
-  if changed sshd && ours && remote_login; then
-    echo "ユーザー ${who} を残すあいだは、SSH の設定を戻さない(戻すと、${who} もパスワードで SSH に入れる)。リモートログインを切るか、${who} を消してから、もう一度実行する"
-  elif changed sshd; then
+  if wrote sshd "${sshd_conf}"; then
     save_edit sshd "$(cat "${sshd_conf}" 2>/dev/null || true)"
     root "${R}/bin/rm" -f "${sshd_conf}"
     forget sshd
@@ -440,10 +474,17 @@ undo() {
     fi
     forget nix-conf
   fi
-  if changed garenne; then
-    root "${R}/bin/rm" -f "${profile}" "${profile}"-*-link
+  if wrote garenne "${profile}"; then
+    # 世代のリンク(garenne-1-link)だけ。garenne-dev のような、ほかの名前のものは消さない
+    local link number
+    for link in "${profile}"-*-link; do
+      number="${link#"${profile}"-}"
+      case "${number%-link}" in "" | *[!0-9]*) ;; *) root "${R}/bin/rm" -f "${link}" ;; esac
+    done
+    root "${R}/bin/rm" -f "${profile}"
     forget garenne
   fi
+  forget adding
   say "手ですること"
   if changed nix; then echo "  Nix を消すなら、公式の手順で消す: ${nix_remove}"; fi
   if changed clt; then echo "  コマンドラインツールを消すなら、ほかで使っていないことを確かめて「sudo rm -rf /Library/Developer/CommandLineTools」(Apple の説明: https://developer.apple.com/library/archive/technotes/tn2339/_index.html)。"; fi

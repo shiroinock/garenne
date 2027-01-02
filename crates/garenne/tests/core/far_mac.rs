@@ -17,8 +17,9 @@ case "$name" in
   dscl) case "$4" in RealName) echo "RealName: $(sed -n 2p "$R/user")";; *) echo "GeneratedUID: $(sed -n 1p "$R/user")";; esac;;
   nc) [ -e "$R/remote" ];;
   pmset) case "$1" in
-      -g) printf 'AC Power:\n sleep %s\n displaysleep 5\nUPS Power:\n sleep %s\n' "$(cat "$R/sleep")" "$(cat "$R/ups")";;
-      -a) echo "$3" > "$R/sleep"; echo "$3" > "$R/ups";;
+      -g) printf 'AC Power:\n sleep %s\n displaysleep 5\n' "$(cat "$R/sleep")"
+        [ ! -s "$R/ups" ] || printf 'UPS Power:\n sleep %s\n' "$(cat "$R/ups")";;
+      -a) echo "$3" > "$R/sleep"; [ ! -s "$R/ups" ] || echo "$3" > "$R/ups";;
       -c) echo "$3" > "$R/sleep";;
       -u) echo "$3" > "$R/ups";;
     esac;;
@@ -30,15 +31,17 @@ case "$name" in
   sh) d="$R/nix/var/nix/profiles/default/bin"; mkdir -p "$d" "$R/etc/nix"; cp "$0" "$d/nix"; printf 'build-users-group = nixbld' > "$R/etc/nix/nix.conf";;
   nix) case "$*" in *"config show"*) grep -q '^extra-.*flakes' "$R/etc/nix/nix.conf" && echo "flakes nix-command"; exit 0;; esac
     case "$*" in --version) echo "nix (Nix) $(cat "$R/nixver")"; exit;; *"store info"*) [ ! -e "$R/broken" ]; exit;; esac
-    d="$R/nix/store/garenne/bin"; mkdir -p "$d"; touch "$d/garenne"; p="$R/nix/var/nix/profiles/garenne"; rm -f "$p" "$p-1-link"
+    [ ! -e "$R/offline" ] || exit 1
+    d="$R/nix/store/garenne"; mkdir -p "$d/bin"; echo "$*" > "$d/manifest.json"
+    # 本物と同じく、名前を付けなければ別のコマンドが入る
+    case "$*" in *"/garenne#garenne") b=garenne;; *) b=garenne-spec-check;; esac; touch "$d/bin/$b"; chmod +x "$d/bin/$b"; p="$R/nix/var/nix/profiles/garenne"; rm -f "$p" "$p-1-link"
     ln -s "$R/nix/store/garenne" "$p-1-link"; ln -s garenne-1-link "$p";;
   sed) ! sed --version >/dev/null 2>&1 || [ "$1" != -i ] || { shift 2; set -- -i "$@"; }; exec sed "$@";;
   ssh-keygen) [ "$1" = -A ] && touch "$R/etc/ssh/ssh_host_ed25519_key.pub" || { ! grep -q "ssh-ed25519 AAAAAAAA" "$2" && echo "256 SHA256:host (ED25519)"; };;
   sshd) [ -e "$R/etc/ssh/ssh_host_ed25519_key.pub" ] || { echo "no hostkeys available" >&2; exit 1; }
     [ "$1" = -t ] && exit
-    conf=$3; grep -q AllowUsers "$conf" || conf="$R/etc/ssh/sshd_config.d/000-garenne.conf"
-    [ ! -e "$R/etc/ssh/sshd_config.d/other" ] || echo "allowusers admin"
-    awk '/^[A-Z]/{$1=tolower($1); if ($1 != "include") print}' "$3" "$conf" | awk '$1 == "allowusers" || !seen[$1]++';;
+    while IFS= read -r l; do case "$l" in Include*) cat "$R"/etc/ssh/sshd_config.d/*;; *) echo "$l";; esac; done < "$3" |
+      awk '/^[A-Z]/{$1=tolower($1); print}' | awk '$1 ~ /^(allow|deny)/ || !seen[$1]++';;
   tee|cat|mv|mkdir|chmod|rm|test) exec "$name" "$@";;
 esac
 "#;
@@ -244,13 +247,27 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert!(m.run(&args, "y\n").status.success());
     assert!(m.run(&["--undo"], "y\nn\n").status.success());
     assert_eq!(m.read("sleep").unwrap(), "20\n");
-    // リモートログインが前から入っていれば、ユーザーを残すあいだは、SSH の設定を戻さない
+    // リモートログインが前から入っていれば、ユーザーを残すなら、何も戻さない(だれも入れない形や、パスワードで入れる形にしない)
     m.write("remote", "");
     assert!(m.run(&args, "y\n").status.success());
+    m.changes();
     let o = m.run(&["--undo"], "y\nn\n");
-    assert!(o.status.success() && said(&o).contains("SSH の設定を戻さない"), "{}", said(&o));
-    assert!(m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
+    assert!(!o.status.success() && said(&o).contains("まだ何も戻していない"), "{}", said(&o));
+    assert!(m.changes().is_empty());
+    // 手で書き足したものは、残してから書き直す。つながっていない電源の前の値も、落とさない
+    let conf = "etc/ssh/sshd_config.d/000-garenne.conf";
+    m.write(conf, "AllowUsers check me\n");
+    m.write("ups", "");
+    m.write("sleep", "40\n");
+    let o = m.run(&args, "y\n");
+    assert!(o.status.success() && !m.read(conf).unwrap().contains(" me"), "{}", said(&o));
+    assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 40\nUPS 5\n");
+    // 名前の似た、人のプロファイルは消さない
+    m.write("nix/var/nix/profiles/garenne-dev-1-link", "");
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
+    assert!(m.0.join("nix/var/nix/profiles/garenne-dev-1-link").exists());
+    assert!(!m.0.join("nix/var/nix/profiles/garenne-1-link").is_symlink());
+    m.write("ups", "5\n");
 
     // 用意したあとに消されて、同じ名前の別の人のユーザーができていたら、用意にも使わず、戻すときも触らない
     assert!(m.run(&args, "y\n").status.success());
@@ -289,6 +306,25 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     assert!(!m.run(&["k.pub"], "y\ny\n").status.success() && m.0.join("user").exists());
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("user").exists());
     assert!(m.run(&["k.pub"], "y\ny\n").status.success());
+
+    // garenne を入れるのに失敗したあと、人が同じ場所に作ったものは、上書きも削除もしない
+    assert!(m.run(&["--undo"], "y\ny\n").status.success());
+    m.write("offline", "");
+    assert!(!m.run(&["k.pub"], "y\ny\n").status.success() && !garenne.exists());
+    std::fs::remove_file(m.0.join("offline")).unwrap();
+    m.write("nix/var/nix/profiles/garenne/manifest.json", "mine");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("が、もうある"), "{}", said(&o));
+    assert!(m.run(&["--undo"], "y\ny\n").status.success() && garenne.exists());
+    std::fs::remove_dir_all(&garenne).unwrap();
+    assert!(m.run(&["k.pub"], "y\ny\n").status.success());
+    // 作ったすぐあとに止まって、記録が付いていなくても、自分のものと分かる
+    let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
+    let cut = changed.replace("garenne\n", "adding\n").replace("key\n", "").replace("sshd\n", "");
+    m.write("Users/me/garenne-far-setup/changed", &cut);
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(m.read("Users/me/garenne-far-setup/changed").unwrap().contains("sshd\n"));
 
     // Nix のインストールが途中で止まった
     let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
@@ -358,13 +394,24 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     assert!(!m.changes().iter().any(|l| l.starts_with("sh ")));
     // ほかのユーザーも SSH で入れる設定が残っていれば、やり直しても、済んだと言わない
     m.write("sha", &m.pinned());
-    m.write("etc/ssh/sshd_config.d/other", "");
+    m.write("etc/ssh/sshd_config.d/other", "AllowUsers admin\n");
     for _ in 0..2 {
         let o = m.run(&["k.pub"], "y\ny\n");
         assert!(!o.status.success() && said(&o).contains("ほかにも、SSH で入れるユーザー"), "{}", said(&o));
         // ぶつかるなら、SSH の設定には触らない
         assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
     }
+    m.changes();
+    // 検査のユーザーが入れなくなる設定や、鍵のほかでも入れる設定が残っていても、書く前に止まる
+    for (other, why) in [("AllowGroups admin\n", "AllowGroups"), ("", "鍵のほかでも")] {
+        m.write("etc/ssh/sshd_config.d/other", other);
+        let early = if other.is_empty() { "AuthenticationMethods any\n" } else { "" };
+        m.write("etc/ssh/sshd_config", &format!("{early}Include /etc/ssh/sshd_config.d/*\n"));
+        let o = m.run(&["k.pub"], "y\ny\n");
+        assert!(!o.status.success() && said(&o).contains(why), "{}", said(&o));
+        assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
+    }
+    m.write("etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*\n");
     m.changes();
     std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/other")).unwrap();
     assert!(m.run(&["k.pub"], "y\n").status.success());

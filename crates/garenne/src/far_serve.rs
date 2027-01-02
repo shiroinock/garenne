@@ -181,11 +181,10 @@ fn repo(root: &Path) -> Result<PathBuf> {
     Ok(at)
 }
 
-/// SSH から来ると、Nix の場所が入っていない
+/// SSH から来ると、Nix の場所が入っていない。ホームの `.nix-profile` は、前に送られたコードが `nix` や `git` を置けるので見ない
 fn path() -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
     let now = std::env::var("PATH").unwrap_or_default();
-    format!("{home}/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:{now}")
+    format!("/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin:{now}")
 }
 
 fn valid(job: &str) -> bool {
