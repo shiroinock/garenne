@@ -132,14 +132,14 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 番号 | ドメイン | 目的 | 開始者と契機 | 主なファイルと関数 |
 |---:|---|---|---|---|
 | 52 | セッション | シェル連携を設定する | 人 shell-setup | [`wrap.rs` の `setup`](../crates/garenne/src/wrap.rs#L253) |
-| 53 | セッション | シェルの登録を解除・再開する | ラッパー Release・Relaunch | [`server/adopt.rs` の `release`](../crates/garenne/src/server/adopt.rs#L206)、[`server/adopt.rs` の `relaunch`](../crates/garenne/src/server/adopt.rs#L254) |
+| 53 | セッション | シェルの登録を解除・再開する | ラッパー Release・Relaunch | [`server/adopt.rs` の `release`](../crates/garenne/src/server/adopt.rs#L206)、[`server/adopt.rs` の `relaunch`](../crates/garenne/src/server/adopt.rs#L258) |
 | 54 | セッション | ターミナルに接続する | 人 attach | [`session_cmd.rs` の `attach_to`](../crates/garenne/src/session_cmd.rs#L305) |
 | 55 | セッション | Codex の起動引数と hook を設定する | 人・hook codex args/session-start/hook | [`codex.rs` の `args`](../crates/garenne/src/codex.rs#L215)、[`codex_cmd.rs` の `codex_session_start`](../crates/garenne/src/codex_cmd.rs#L165) |
 | 56 | セッション | 会話 ID とモデルを更新する | hook conversation/model | [`server/sessions.rs` の `sessions_op`](../crates/garenne/src/server/sessions.rs#L205) |
 | 57 | セッション | ターンとサブエージェントの状態を記録する | hook turn/subagents | [`server/sessions.rs` の `sessions_op`](../crates/garenne/src/server/sessions.rs#L205)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195) |
 | 58 | セッション | PTY に状態を送信する | hook status | [`status.rs` の `send`](../crates/garenne/src/status.rs#L53) |
-| 59 | セッション | Codex の待機列にメッセージを追加する | サーバー CodexQueue | [`server/codex_queue.rs` の `run_codex_queue`](../crates/garenne/src/server/codex_queue.rs#L279) |
-| 60 | セッション | PTY 一覧と終了状態を同期する | サーバー watch_pty | [`server/pty.rs` の `settle_ended`](../crates/garenne/src/server/pty.rs#L170) |
+| 59 | セッション | Codex の待機列にメッセージを追加する | サーバー CodexQueue | [`server/codex_queue.rs` の `run_codex_queue`](../crates/garenne/src/server/codex_queue.rs#L292) |
+| 60 | セッション | PTY 一覧と終了状態を同期する | サーバー watch_pty | [`server/pty.rs` の `settle_ended`](../crates/garenne/src/server/pty.rs#L184) |
 | 61 | セッション | 残存プロセスを停止する | 定期 leftover | [`server/leftover.rs` の `sweep`](../crates/garenne/src/server/leftover.rs#L47) |
 | 62 | セッション | 人の画面を奪うアプリを停止する | 定期 windows | [`server/windows.rs` の `watch_windows`](../crates/garenne/src/server/windows.rs#L60) |
 | 63 | チケット | チケットと候補リードを照会する | メイン ticket list/show/leads、画面 Board | [`server/tickets.rs` の `leads`](../crates/garenne/src/server/tickets.rs#L874)、[`server/board.rs` の `board`](../crates/garenne/src/server/board.rs#L209) |

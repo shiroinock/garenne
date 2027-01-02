@@ -65,6 +65,13 @@ enum Want {
     AsIs,
 }
 
+/// 片付けた結果
+struct Tidied {
+    /// 残すものが、キューにあった
+    kept: bool,
+    all_deleted: bool,
+}
+
 /// 決めるのに見るもの
 #[derive(Clone, Copy, Default)]
 struct Seen {
@@ -139,11 +146,16 @@ impl CodexQueue {
     /// 起動 `started_ms` のセッションが、動いているのを見た。この起動を見たのが初めてなら true
     pub(super) fn runs(&self, session: &str, started_ms: u64) -> bool {
         // 終わったと分かった起動を、遅れて読んだ一覧で、動いていることにしない
-        let first = self.lock().runs.get(session).is_none_or(|r| r.started_ms < started_ms);
+        let first = self.is_new(session, started_ms);
         if first {
             self.began(session, started_ms);
         }
         first
+    }
+
+    /// 起動 `started_ms` のセッションを、まだ見ていないか
+    pub(super) fn is_new(&self, session: &str, started_ms: u64) -> bool {
+        self.lock().runs.get(session).is_none_or(|r| r.started_ms < started_ms)
     }
 
     /// 起動 `started_ms` のセッションを、動いていると覚えているか
@@ -226,9 +238,9 @@ impl Worker {
         if let Err(e) = &tidied {
             eprintln!("garenne: Codex のキューに残った声かけを片付けられない({session}、{thread}): {e}");
         }
-        let Some(nudge) = keep else { return tidied.is_ok() || !ended };
+        let Some(nudge) = keep else { return !ended || tidied.is_ok_and(|t| t.all_deleted) };
         // 一覧を待つあいだに、メインエージェントになった・読まれた・終わったなら、足さない
-        tidied == Ok(true)
+        tidied.is_ok_and(|t| t.kept)
             || self.look(state, session, thread).is_ok_and(|s| s.want() != Want::One)
             || run_codex_queue(&self.bin, thread, &nudge)
     }
@@ -247,23 +259,24 @@ impl Worker {
         Ok(Seen { unread, current, desk, known, ended })
     }
 
-    /// キューにある `session` あての声かけを消す。`keep` と同じ文は、1つだけ残す。残したか
+    /// キューにある `session` あての声かけを消す。`keep` と同じ文は、1つだけ残す
     /// (前のバージョンの garenne を指す文は、もう実行できないことがあるので、残すものに数えない)
-    fn tidy(&self, session: &str, thread: &str, keep: Option<&str>) -> Result<bool, String> {
+    fn tidy(&self, session: &str, thread: &str, keep: Option<&str>) -> Result<Tidied, String> {
         let mut cmd = std::process::Command::new(&self.bin);
         cmd.arg("app-server");
         let mut server = crate::codex::app_server::AppServer::open(cmd, TIDY_TIMEOUT)?;
-        let mut kept = false;
+        let mut done = Tidied { kept: false, all_deleted: true };
         for q in server.queued(thread)? {
             let Some(text) = q.text.filter(|t| crate::codex::is_nudge(t, session, &self.data)) else { continue };
-            if !kept && keep == Some(&text) {
-                kept = true;
+            if !done.kept && keep == Some(&text) {
+                done.kept = true;
             } else if let Err(e) = server.unqueue(thread, &q.id) {
                 // 消せなくても、残りは消す
+                done.all_deleted = false;
                 eprintln!("garenne: Codex のキューの声かけを消せない({session}、{thread}): {e}");
             }
         }
-        Ok(kept)
+        Ok(done)
     }
 }
 
@@ -504,5 +517,20 @@ done
         q.ended("a".into(), 1, "t".into());
         q.began("a", 1);
         assert!(q.saw("a", 2));
+    }
+
+    #[test]
+    fn what_an_ended_session_could_not_delete_is_tried_again() {
+        let (d, w) = Dummy::new("ended");
+        let target = ("a".to_string(), "t".to_string());
+        let run = Run { started_ms: 0, ended: true };
+        let state = Mutex::new(QueueState { runs: [("a".to_string(), run)].into(), ..Default::default() });
+        d.list(0, &[("q1", &nudge())], serde_json::Value::Null);
+        std::fs::write(d.0.join("fail-delete"), "").unwrap();
+        notice(&w);
+        assert!(!w.settle(&state, &target, false));
+        std::fs::remove_file(d.0.join("fail-delete")).unwrap();
+        assert!(w.settle(&state, &target, false));
+        assert_eq!(d.calls(), ["delete q1", "delete q1"]);
     }
 }

@@ -203,7 +203,7 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
     // 窓口には、Codex のキューに声かけを積まない(人が次に送ったときに、要約を添える)
     let desk = match (&req.op, &req.from) {
         (Op::Notify { to, .. }, _) => role_of(to) == Some(crate::session::Role::Desk),
-        (Op::RegisterCodex { .. } | Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
+        (Op::TakeSummary, Some(me)) => role_of(me) == Some(crate::session::Role::Desk),
         _ => false,
     };
     // 会話の移った、前のタスクリードにも積まない(通知を移したときに、いまのタスクリードに積む)
@@ -274,12 +274,13 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             }
             let me = need_from(&req.from, "Codex の届け出")?;
             let before = store.codex_thread(&me)?.filter(|t| *t != thread);
-            let (st, q) = store.register_codex(&me, &thread)?;
-            // いまの会話も見る(読んだあと、消す前に本体が止まっていると、読むものの無い声かけが残っている)
-            tidy.extend(before.into_iter().chain([thread.clone()]).map(|t| (me.clone(), t)));
+            let st = store.register_codex(&me, &thread)?;
+            tidy.extend(before.map(|t| (me.clone(), t)));
             began = Some(me.clone());
             conversation = Some((me.clone(), thread.clone()));
-            queue = if desk { None } else { q.map(|t| (me, t)) };
+            // 読むものがあるか・窓口かは、下で動いていると覚えたあとに、作業スレッドが見る(ここで見たあとに届いた知らせを
+            // 落とさないように)。読むものが無ければ、残っていた声かけを消す
+            queue = Some((me, thread));
             (st, None)
         }
         Op::TakeSummary => {

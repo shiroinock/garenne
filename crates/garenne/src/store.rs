@@ -398,15 +398,13 @@ impl Store {
         self.status(session)
     }
 
-    /// Codex のスレッドを覚える。返すのは、声かけを積む先(済んでいない知らせがあれば)
-    pub fn register_codex(&mut self, session: &str, thread: &str) -> Result<(Status, Option<String>)> {
+    /// Codex のスレッドを覚える
+    pub fn register_codex(&mut self, session: &str, thread: &str) -> Result<Status> {
         if self.inbox(session)?.codex.as_deref() != Some(thread) {
             self.write(session, Event::Codex { thread: thread.to_string() })?;
             self.inbox(session)?.codex = Some(thread.to_string());
         }
-        let st = self.status(session)?;
-        let queue = (st.arrived > st.read).then(|| thread.to_string());
-        Ok((st, queue))
+        self.status(session)
     }
 
     /// 声かけを積む先(この宛て先が Codex のセッションなら、そのスレッド)

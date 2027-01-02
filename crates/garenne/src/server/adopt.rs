@@ -245,8 +245,12 @@ pub(super) async fn unhold(core: &Arc<Core>, id: &str) {
         let _ = core.changed.send(st);
     }
     let me = id.to_string();
-    if let Ok(Some(at)) = with_sessions(core, move |s, _| Ok(s.get(&me).map(|r| r.started_ms))).await {
-        see_run(core, id, at).await;
+    if let Ok(Some(rec)) = with_sessions(core, move |s, _| Ok(s.get(&me).cloned())).await {
+        see_run(core, id, rec.started_ms).await;
+        // 覚える前に終わっていると、見張りの知らせはもう済んでいるので、覚えたあとで1度聞き直す
+        if let Some(list) = ask_pty(&rec.pty_sock).await {
+            note_runs(core, &rec.pty_sock, &list).await;
+        }
     }
 }
 

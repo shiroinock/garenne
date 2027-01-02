@@ -120,8 +120,10 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
     let (mut over, mut gone) = (Vec::new(), Vec::new());
     for r in recs {
         match pty_state(&r, Some(list)).0 {
-            // シェルのペインは、エージェントが終わっても動いている
-            "running" if !r.pane || wrapper_alive(&r) => see_run(core, &r.id, r.started_ms).await,
+            // シェルのペインは、エージェントが終わっても動いている。ラッパーの PID が無い記録(前の版)は、届け出るまで分からない
+            "running" if !r.pane || (r.wrapper_pid.is_some() && wrapper_alive(&r)) => {
+                see_run(core, &r.id, r.started_ms).await
+            }
             "exited" => over.push(r),
             "gone" if core.queue.saw(&r.id, r.started_ms) => gone.push(r),
             _ => {}
@@ -141,14 +143,26 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
 /// 起動 `started_ms` のセッション `id` が動いているのを見た。初めて見た Codex のものなら、キューにある声かけを、済んでいない通知が
 /// あるかに合わせる(始め直したとき・本体が途中で止まって合っていないときのため)
 pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
-    if !core.queue.runs(id, started_ms) {
+    if !core.queue.is_new(id, started_ms) {
         return;
     }
     let (c, me) = (core.clone(), id.to_string());
-    match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {
-        Ok(Some(thread)) => core.queue.push(id.to_string(), thread),
-        Ok(None) => {}
-        Err(e) => eprintln!("garenne: 動いているセッションの、Codex のキューを合わせられない({id}): {e:#}"),
+    let thread =
+        match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {
+            Ok(t) => t,
+            // 見たことにしない(次の一覧で、また試す)
+            Err(e) => return eprintln!("garenne: 動いているセッションの、Codex のキューを合わせられない({id}): {e:#}"),
+        };
+    if !core.queue.runs(id, started_ms) {
+        return;
+    }
+    let me = id.to_string();
+    // 覚える前に終わっていたら、終わったときの片付けは、もう済んだあと。ここで片付ける
+    let over = with_sessions(core, move |s, _| Ok(s.get(&me).is_some_and(|r| r.started_ms == started_ms && r.stopped)));
+    if over.await.unwrap_or(false) {
+        clear_nudges(core, id, started_ms).await;
+    } else if let Some(thread) = thread {
+        core.queue.push(id.to_string(), thread);
     }
 }
 
