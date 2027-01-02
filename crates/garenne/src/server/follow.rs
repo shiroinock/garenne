@@ -87,8 +87,11 @@ fn move_from(core: &Core, old: &str, lead: &str) -> Result<()> {
     let mut store = core.lock();
     let Some((status, nudge)) = store.hand_over(old, lead)? else { return Ok(()) };
     let thread = if nudge || core.queue.failed(lead) { store.codex_thread(lead)? } else { None };
+    let left = store.status(old);
     drop(store);
-    let _ = core.changed.send(status);
+    for status in [left?, status] {
+        let _ = core.changed.send(status);
+    }
     core.touch();
     if let Some((bin, thread)) = core.codex.clone().zip(thread) {
         core.queue.push(bin, lead.to_string(), thread);

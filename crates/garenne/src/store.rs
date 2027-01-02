@@ -238,7 +238,7 @@ impl Store {
             return Ok(None);
         }
         for n in &mut left {
-            n.once.get_or_insert_with(|| format!("moved:{old}:{}", n.seq));
+            n.once = Some(moved_mark(old, n));
         }
         // 途中まで移して止まったときは、まだ促していないので、移した分は「もう読まれていないものがある」に数えない
         let moving = |n: &Notice| left.iter().any(|l| l.once == n.once);
@@ -250,6 +250,24 @@ impl Store {
         }
         self.ack(old, upto)?;
         Ok(Some((self.status(new)?, nudge)))
+    }
+
+    /// `to` に置いた、通し番号 `upto` の手前の通知を読んだか。`leads`(前のものから順に、いまのものまで)に移していれば
+    /// ([`Store::hand_over`])、移した先で読んだか
+    pub fn was_read(&mut self, to: &str, upto: u64, leads: &[String]) -> Result<bool> {
+        let b = self.inbox(to)?;
+        if b.read < upto {
+            return Ok(false);
+        }
+        let Some(n) = upto.checked_sub(1).and_then(|i| b.notices.get(i as usize)) else { return Ok(true) };
+        let mark = Some(moved_mark(to, n));
+        for lead in leads.iter().rev().filter(|l| *l != to) {
+            let b = self.inbox(lead)?;
+            if let Some(n) = b.notices.iter().find(|n| n.once == mark) {
+                return Ok(n.seq < b.read || b.given.contains(&n.seq));
+            }
+        }
+        Ok(true)
     }
 
     fn put(&mut self, to: &str, n: Notice) -> Result<Status> {
@@ -315,7 +333,7 @@ impl Store {
         }
         // 前のタスクリードから移したもの([`Store::hand_over`])は、両方の受信箱にある
         let mut seen = BTreeSet::new();
-        out.retain(|n| seen.insert((n.at_ms, n.from.clone(), n.body.clone())));
+        out.retain(|n| seen.insert((n.at_ms, n.from.clone(), n.body.clone(), n.ticket.clone(), n.about.clone())));
         out.sort_by_key(|n| std::cmp::Reverse(n.at_ms));
         Ok(out)
     }
@@ -404,6 +422,11 @@ impl Store {
         }
         self.status(session)
     }
+}
+
+/// `old` の通知 `n` を移すときに付ける印(もとから印があれば、それ)
+fn moved_mark(old: &str, n: &Notice) -> String {
+    n.once.clone().unwrap_or_else(|| format!("moved:{old}:{}", n.seq))
 }
 
 /// これから置く知らせ(通し番号は、置くときに付ける)
@@ -776,12 +799,16 @@ mod tests {
         assert!(s.peek_unread("old").unwrap().0.is_empty());
         let got: Vec<_> = s.take_unread("new").unwrap().0.into_iter().map(|n| (n.from, n.kind, n.body)).collect();
         assert_eq!(got, [("x".into(), Kind::Report, "一".into()), ("x".into(), Kind::Info, "二".to_string())]);
+        // 前の受信箱で読んだことになっていても、移した先で読むまでは、読んでいない
+        let leads = ["old".to_string(), "new".to_string()];
+        assert!(s.was_read("old", 1, &leads).unwrap() && s.was_read("old", 2, &leads).unwrap());
         // 印のあるものは、移したあとも、同じ印で重ねて置かない
         s.notify_once("new", "x", Kind::Info, "二".into(), "mark".into()).unwrap();
         // あとから届いたものも移り、読むよう促す
         send(&mut s, "三");
         let (status, nudge) = s.hand_over("old", "new").unwrap().unwrap();
         assert_eq!((status.arrived, status.read, nudge), (3, 2, true));
+        assert!(s.was_read("old", 4, &["old".to_string()]).unwrap() && !s.was_read("old", 4, &leads).unwrap());
         // ほかに読まれていないものがあれば、重ねて促さない
         send(&mut s, "四");
         assert!(!s.hand_over("old", "new").unwrap().unwrap().1);
