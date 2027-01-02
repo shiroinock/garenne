@@ -443,7 +443,7 @@ fn size(p: &Path, seen: &mut HashSet<(u64, u64)>) -> (u64, u32) {
     (sum, unread)
 }
 
-/// `p` の中のファイルが、ディスクで使っている量
+/// `p` の中のファイルが、ディスクで使っている量(読めないものは数えない)
 pub fn size_of(p: &Path) -> u64 {
     size(p, &mut HashSet::new()).0
 }

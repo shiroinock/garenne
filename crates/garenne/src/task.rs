@@ -44,6 +44,9 @@ pub struct TaskRec {
     /// リードのセッション
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// 会話が移って、タスクリードでなくなったセッション(記録には書かず、タスクリードが替わった行から読み取る)
+    #[serde(skip)]
+    pub past_leads: Vec<String>,
     /// タスクの中のセッション(リードを含む)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sessions: Vec<String>,
@@ -860,6 +863,30 @@ impl Tasks {
         self.record(id, Event::Joined { session: session.to_string(), lead })
     }
 
+    /// 開いているタスクの、前のタスクリードか(宛てた通知は、いまのタスクリードに移る)
+    pub fn was_lead(&self, session: &str) -> bool {
+        self.list.values().any(|t| !t.closed && t.past_leads.iter().any(|s| s == session))
+    }
+
+    /// タスクリード `old` の開いているタスクを、`new` に持たせられるか(別の開いているタスクに入っているものには、持たせない)
+    pub fn can_hand_over(&self, old: &str, new: &str) -> bool {
+        // 2つのうち1つだけを替えたところで止まり、会話がさらに移っていても、同じタスクリードが持っていたものと分かるように、
+        // 前のタスクリードも見る
+        let led = self.held(old).into_iter().filter(|t| t.lead.as_deref() == Some(old));
+        let kin: BTreeSet<&String> = led.flat_map(|t| &t.sessions).collect();
+        !kin.is_empty() && self.held(new).iter().all(|t| t.sessions.iter().any(|s| kin.contains(s)))
+    }
+
+    /// タスクリード `old` の開いているタスクを、全部 `new` に持たせる
+    pub fn hand_over(&mut self, old: &str, new: &str) -> Result<Vec<TaskRec>> {
+        if !self.can_hand_over(old, new) {
+            return Ok(Vec::new());
+        }
+        let led = self.held(old).into_iter().filter(|t| t.lead.as_deref() == Some(old));
+        let ids: Vec<String> = led.map(|t| t.id.clone()).collect();
+        ids.iter().map(|id| self.record(id, Event::Joined { session: new.to_string(), lead: true })).collect()
+    }
+
     /// セッションをタスクから出す(入れたあとに立てられなかったとき)
     pub fn leave(&mut self, id: &str, session: &str) -> Result<TaskRec> {
         let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
@@ -1424,6 +1451,11 @@ pub struct Concern {
 }
 
 impl TaskRec {
+    /// `told` に知らせたことは、`to` にも届くか。同じセッションか、`told` が前のタスクリードで、通知が `to` に移るもの
+    pub fn reaches(&self, told: &str, to: &str) -> bool {
+        told == to || self.lead.as_deref() == Some(to) && self.past_leads.iter().any(|s| s == told)
+    }
+
     /// 進めてよいか(終わっても、中断してもいない)
     pub fn goes_on(&self) -> bool {
         !self.closed && self.paused.is_none()
@@ -1630,6 +1662,7 @@ fn from_created(id: &str, at_ms: u64, c: Created) -> TaskRec {
         by: c.by,
         created_ms: at_ms,
         lead: None,
+        past_leads: Vec::new(),
         sessions: Vec::new(),
         closed: false,
         closed_reason: None,
@@ -1925,8 +1958,9 @@ fn apply_join(t: &mut TaskRec, session: &str, lead: bool) {
     if !t.sessions.iter().any(|s| s == session) {
         t.sessions.push(session.to_string());
     }
-    if lead {
-        t.lead = Some(session.to_string());
+    if lead && let Some(old) = t.lead.replace(session.to_string()).filter(|old| old != session) {
+        t.past_leads.push(old);
+        t.past_leads.retain(|s| s != session);
     }
 }
 
@@ -2166,6 +2200,43 @@ mod tests {
         // 取りやめたものの下がまだ開いていれば、外させずに、付け直させる
         made.prs[4].state = PrState::Open;
         assert!(made.stack_blocker(&made.prs[2]).unwrap().contains("stack 3 --on 5"));
+    }
+
+    #[test]
+    fn every_open_task_of_a_lead_goes_to_the_new_one() {
+        let d = std::env::temp_dir().join(format!("garenne-tasks-hand-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let add = |t: &mut Tasks, n: &str| {
+            let id = t.mint_id().unwrap();
+            t.create(&id, created(n)).unwrap().id
+        };
+        let (a, b, done, other) = (add(&mut t, "1"), add(&mut t, "2"), add(&mut t, "3"), add(&mut t, "4"));
+        t.join(&done, "old", true).unwrap();
+        t.close(&done, "x").unwrap();
+        t.join(&a, "old", true).unwrap();
+        t.take(&b, "old").unwrap();
+        t.join(&other, "busy", true).unwrap();
+        // 別の開いているタスクに入っているものには、持たせない
+        assert!(t.hand_over("old", "busy").unwrap().is_empty());
+        // 1つめだけ替えたところで止まっていても、残りを替える
+        t.record(&a, Event::Joined { session: "new".into(), lead: true }).unwrap();
+        assert_eq!(t.hand_over("old", "new").unwrap().len(), 1);
+        for t in [&t, &Tasks::load(&d).unwrap()] {
+            let lead = |id: &String| t.get(id).unwrap().lead.clone().unwrap();
+            assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
+            assert_eq!([&a, &b, &done].map(|id| t.get(id).unwrap().past_leads.concat()), ["old", "old", ""]);
+        }
+        let of = |told, to| t.get(&a).unwrap().reaches(told, to);
+        assert!(of("old", "new") && of("new", "new") && !of("new", "old") && !of("busy", "new") && !of("old", "desk"));
+        // 開いているタスクが残っていなければ、渡すものは無い
+        assert!(!t.can_hand_over("old", "free"));
+        // 1つめだけを替えたところで止まり、そのあいだに会話がさらに移っても、両方を替える
+        t.record(&a, Event::Joined { session: "next".into(), lead: true }).unwrap();
+        assert_eq!(t.hand_over("new", "last").unwrap().len(), 1);
+        assert_eq!(t.hand_over("next", "last").unwrap().len(), 1);
+        assert_eq!([&a, &b].map(|id| t.get(id).unwrap().lead.clone().unwrap()), ["last", "last"]);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -103,6 +103,7 @@
 //!
 //! # 負荷と実行先
 //! - `queue` — 重い処理の同時実行数を制限し、順番を決める
+//! - `command_needs` — コマンドの文から、実行先に要ることを決める
 //! - `places` — 検査などの処理を実行する場所を選ぶ
 //! - `far` — 別の Mac に検査を依頼する
 //! - `far_serve` — 別の Mac から依頼された検査を実行する
@@ -140,6 +141,7 @@ pub mod client;
 pub mod cloud;
 pub mod codex;
 pub mod codex_gate;
+pub mod command_needs;
 mod discard;
 pub mod disk;
 pub mod doctor;
@@ -168,6 +170,8 @@ pub mod phone;
 pub mod pick;
 pub mod places;
 pub mod policy;
+#[cfg(feature = "test-support")]
+pub use process::test_support;
 mod process;
 pub mod profile;
 pub mod proto;

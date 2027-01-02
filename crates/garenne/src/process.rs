@@ -21,10 +21,26 @@ pub(crate) fn process_start(pid: u32) -> Option<u64> {
 /// プロセスが立った時刻の、そのままの値(`/proc/<PID>/stat` の 22 番目の欄。起動からの刻み)
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn process_start(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    start_in(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn start_in(stat: &str) -> Option<u64> {
     // 名前(括弧の中)に空白が入りうるので、最後の ')' のあとから数える
     let rest = &stat[stat.rfind(')')? + 2..];
     rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// 自分のプロセスについての [`process_start`]。メモリを取らないので、fork したあと、exec するまでのあいだにも呼べる
+pub(crate) fn my_start() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    return process_start(std::process::id());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut b = [0u8; 1024];
+        let n = std::io::Read::read(&mut std::fs::File::open("/proc/self/stat").ok()?, &mut b).ok()?;
+        start_in(std::str::from_utf8(&b[..n]).ok()?)
+    }
 }
 
 /// 記録したプロセス(PID と立った時刻)が、もう動いていないか
@@ -214,6 +230,44 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
     let set =
         |e: &Vec<u8>| e.strip_prefix(name.as_bytes()).and_then(|e| e.strip_prefix(b"=")).is_some_and(|v| !v.is_empty());
     args_env(pid).is_some_and(|(_, env)| env.iter().any(set))
+}
+
+/// 結合テストの片付け(tests/core/teardown.rs)に、プロセスの一覧を渡す
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub struct Proc {
+        pub pid: u32,
+        pub parent: u32,
+        /// 立った時刻(番号を使い回した別のものと見分けるため)
+        pub start: u64,
+        pub argv: Vec<String>,
+        pub cwd: Option<std::path::PathBuf>,
+        env: super::Seen,
+    }
+
+    impl Proc {
+        /// 立てたときの環境変数(macOS の標準のものは読めない)
+        pub fn env(&self, name: &str) -> Option<std::path::PathBuf> {
+            self.env.env(name)
+        }
+    }
+
+    /// 今動いている、自分のユーザーのプロセス(自分と、引数の読めないものは除く)
+    pub fn processes() -> Vec<Proc> {
+        let one = |r: super::Running| {
+            let p = super::see(r)?;
+            let (argv, cwd) = (p.argv.clone(), p.cwd.clone());
+            Some(Proc { pid: r.pid, parent: r.parent, start: r.start, argv, cwd, env: p })
+        };
+        super::running().into_iter().filter(|r| r.pid != std::process::id()).filter_map(one).collect()
+    }
+
+    /// `pid` が、`start` に立ったもののままなら、シグナルを送る
+    pub fn signal(pid: u32, start: u64, signal: i32) {
+        if super::process_start(pid) == Some(start) {
+            unsafe { libc::kill(pid as i32, signal) };
+        }
+    }
 }
 
 /// 今動いている、自分のユーザーのプロセスと、立てたときの引数・環境(読めないものは除く)
@@ -701,7 +755,7 @@ pub(crate) mod tests {
     #[test]
     fn process_start_is_stable_for_the_same_process() {
         let me = process_start(std::process::id()).expect("自分の立った時刻が分からない");
-        assert_eq!(process_start(std::process::id()), Some(me));
+        assert_eq!((process_start(std::process::id()), my_start()), (Some(me), Some(me)));
         let mut child = Command::new("sleep").arg("5").spawn().unwrap();
         let other = process_start(child.id());
         let _ = child.kill();

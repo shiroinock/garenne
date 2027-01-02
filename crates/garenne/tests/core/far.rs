@@ -35,11 +35,14 @@ impl Far {
             &format!(
                 "#!/bin/sh\nd='{d}'\n[ -e \"$d/down\" ] && exit 255\n\
                  while [ $# -gt 0 ]; do case \"$1\" in -o|-i|-p) shift 2;; -*) shift;; *) break;; esac; done\n\
-                 [ \"$1\" = ci@mini ] || exit 254\nshift\necho \"$*\" >> \"$d/calls\"\n\
+                 [ \"$1\" = ci@mini ] || exit 254\nshift\n\
+                 echo \"$*\" >> \"$d/calls\"\n\
+                 case \"$*\" in git-receive-pack*) [ -e \"$d/full\" ] && {{ echo 'Error: {full}空きが足りない' >&2; exit 1; }};; esac\n\
                  export SSH_ORIGINAL_COMMAND=\"$*\" HOME=\"$d/home\"\n\
                  if [ -e \"$d/cut\" ]; then ( sleep \"$(cat \"$d/cut\")\"; kill $$ ) >/dev/null 2>&1 </dev/null & fi\n\
                  exec '{g}' far serve $(cat \"$d/tidy\")\n",
                 d = f.dir.display(),
+                full = garenne::far::FULL,
                 g = env!("CARGO_BIN_EXE_garenne")
             ),
         );
@@ -199,7 +202,10 @@ fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
     f.write("tidy", "--room-gb 0 --slot-gb 0 --clean-slots");
     ok(&f.run("true"));
     let seen = text(&f.command(&["check", "studio"]).output().unwrap()).0;
-    assert!(!slot.exists() && seen.contains("上限を超えたので消した") && seen.contains("disk.free = "), "{seen}");
+    assert!(
+        !slot.exists() && seen.contains("上限を超えたか、空きが足りないので消した") && seen.contains("disk.free = "),
+        "{seen}"
+    );
 
     // Nix の片付けが失敗したら、片付けたとは言わない
     f.write("nix", "#!/bin/sh\nexit 1\n");
@@ -210,6 +216,140 @@ fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
     f.write("tidy", "--room-gb 0");
     std::os::unix::fs::symlink(f.dir.join("nai"), &slot).unwrap();
     ok(&f.run("true"));
+    // 行き先があっても、先のものには触らずに、リンクだけを外す。片付けも止まらない
+    let link = || {
+        std::fs::remove_dir_all(&slot).unwrap();
+        std::os::unix::fs::symlink(f.dir.join("home"), &slot).unwrap();
+    };
+    link();
+    f.write("home/mine", "x");
+    assert!(text(&f.run("pwd -P")).0.trim_end().ends_with("slots/0"));
+    link();
+    f.write("tidy", &format!("{lots} --clean-slots"));
+    assert!(text(&f.run("true")).1.contains("作業場所を片付けた"));
+    assert!(std::fs::symlink_metadata(&slot).is_err() && f.dir.join("home/mine").exists());
+}
+
+#[test]
+fn cleaning_there_never_runs_beside_a_check() {
+    let f = Far::new("beside");
+    let d = f.dir.display();
+    let lots = format!("--room-gb {}", u64::MAX);
+    // 流す側(`far work`)だけを落とす。流していたものは残る
+    let kill_work = |job: &str| {
+        let pid = f.jobs().into_iter().find(|j| std::fs::read_to_string(j.join("start.json")).unwrap().contains(job));
+        let pid = std::fs::read_to_string(pid.unwrap().join("pid")).unwrap();
+        assert_eq!(unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) }, 0);
+    };
+
+    // 消してよいものが無ければ、ほかの検査を待たずに、すぐ断る
+    let mut first =
+        f.spawn(&format!("touch '{d}/began'; for i in $(seq 600); do [ -e '{d}/go' ] && break; sleep 0.05; done"));
+    f.wait("began");
+    f.write("tidy", &lots);
+    assert_eq!(f.run("true").status.code(), Some(125));
+    assert!(first.try_wait().unwrap().is_none(), "先の検査が終わるのを待った");
+    f.write("go", "");
+    ok(&first.wait_with_output().unwrap());
+
+    // 流す側だけが落ちて残ったものは、Nix の片付けの前に落とす
+    f.write("tidy", "--room-gb 0");
+    let left = f.spawn(&format!("while :; do echo x >> '{d}/beat'; sleep 0.02; done"));
+    f.wait("beat");
+    kill_work("beat");
+    assert_eq!(left.wait_with_output().unwrap().status.code(), Some(125));
+    let nix = format!(
+        "#!/bin/sh\na=$(wc -c < '{d}/beat'); sleep 0.5; [ \"$a\" = \"$(wc -c < '{d}/beat')\" ] || touch '{d}/beside'\ntouch '{d}/gc'\n"
+    );
+    f.write("nix", &nix);
+    f.write("tidy", &format!("{lots} --clean-nix {d}/nix"));
+    assert!(f.dir.join("home/garenne-far/slots/0.group").exists());
+    assert_eq!(f.run("true").status.code(), Some(125));
+    assert!(f.dir.join("gc").exists() && !f.dir.join("beside").exists());
+
+    // 検査が別のプロセスグループに残したものは、終わるときに止める
+    f.write("tidy", "--room-gb 0");
+    std::fs::remove_file(f.dir.join("beat")).unwrap();
+    let away = format!("set -m; (while :; do echo x >> '{d}/beat'; sleep 0.02; done) >/dev/null 2>&1 </dev/null &");
+    ok(&f.run(&format!("{away} while [ ! -e '{d}/beat' ]; do sleep 0.02; done; sleep 1")));
+    let size = || std::fs::metadata(f.dir.join("beat")).unwrap().len();
+    let was = size();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(size(), was);
+
+    // 止められないものが残っていれば、その作業場所は消さないし、Nix も片付けない。ほかの作業場所では流せる
+    std::fs::remove_file(f.dir.join("gc")).unwrap();
+    let slot = f.dir.join("home/garenne-far/slots/0");
+    let refused = || {
+        f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
+        let err = text(&f.run("true")).1;
+        assert!(err.contains("まだ使っている") && slot.exists() && !f.dir.join("gc").exists(), "{err}");
+        // 使っていない作業場所は、消す
+        assert!(!slot.with_file_name("1").exists());
+        f.write("tidy", "--room-gb 0");
+        assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/1"));
+    };
+    // 引き継いだロックを持っている
+    let users = std::fs::File::open(slot.with_extension("users")).unwrap();
+    assert_eq!(unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&users), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+    refused();
+    drop(users);
+    // ロックは閉じたが、中を作業フォルダにしている
+    assert!(!slot.with_extension("group").exists(), "終わった検査の記録が残っている");
+    let mut inside = Command::new("sleep").arg("600").current_dir(&slot).spawn().unwrap();
+    refused();
+    inside.kill().unwrap();
+    inside.wait().unwrap();
+    assert!(text(&f.run("pwd")).0.trim_end().ends_with("slots/0"));
+
+    // 片付けている途中で流す側が落ちても、片付けが終わるまで、次の検査は始まらない
+    f.write("tidy", &format!("{lots} --clean-nix {d}/nix"));
+    f.write("nix", &format!("#!/bin/sh\ntouch '{d}/cleaning'\nwhile [ ! -e '{d}/cleaned' ]; do sleep 0.05; done\n"));
+    let cut = f.spawn("echo cleaner");
+    f.wait("cleaning");
+    kill_work("cleaner");
+    assert_eq!(cut.wait_with_output().unwrap().status.code(), Some(125));
+    f.write("tidy", "--room-gb 0");
+    let next = f.spawn(&format!("touch '{d}/next'"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!f.dir.join("next").exists());
+    f.write("cleaned", "");
+    ok(&next.wait_with_output().unwrap());
+
+    // 片付けが始められなくても、空きが足りないことは伝わる
+    f.write("tidy", &format!("{lots} --clean-nix {d}/nai"));
+    let err = text(&f.run("true")).1;
+    assert!(err.contains("空きが足りない") && err.contains("Nix の片付けは失敗した: "), "{err}");
+
+    // 作業場所を消したあとに止められたら、Nix の片付けは始めない
+    std::fs::remove_file(f.dir.join("cleaning")).unwrap();
+    f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));
+    let slot = f.dir.join("home/garenne-far/slots/0");
+    assert!(slot.exists());
+    let c = f.spawn("true");
+    let end = Instant::now() + Duration::from_secs(30);
+    while slot.exists() {
+        assert!(Instant::now() < end, "作業場所が消えない");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    unsafe { libc::kill(c.id() as i32, libc::SIGINT) };
+    assert_eq!(c.wait_with_output().unwrap().status.signal(), Some(libc::SIGINT));
+    assert!(!f.dir.join("cleaning").exists());
+
+    // 置き場が外へのリンクに替わっていれば、リンクの先は、消さないし、権限も変えない
+    let (slots, out) = (f.dir.join("home/garenne-far/slots"), f.dir.join("out"));
+    std::fs::create_dir_all(out.join("0")).unwrap();
+    f.write("out/0/x", "x");
+    std::fs::set_permissions(out.join("0/x"), std::fs::Permissions::from_mode(0o400)).unwrap();
+    std::fs::rename(&slots, f.dir.join("old")).unwrap();
+    std::os::unix::fs::symlink(&out, &slots).unwrap();
+    f.write("out/1.group", "");
+    for may in ["--clean-slots".into(), format!("--clean-nix {d}/nix")] {
+        f.write("tidy", &format!("{lots} {may}"));
+        assert_eq!(f.run("true").status.code(), Some(125));
+    }
+    assert!(out.join("1.group").exists() && !f.dir.join("cleaning").exists());
+    assert_eq!(std::fs::metadata(out.join("0/x")).unwrap().permissions().mode() & 0o777, 0o400);
 }
 
 #[test]
@@ -405,8 +545,20 @@ fn the_queue_sends_what_cannot_run_here() {
         c.current_dir(f.repo()).env("XDG_CONFIG_HOME", &config).env("GARENNE_SSH", &ssh);
         c.spawn().unwrap()
     };
+    // 流せる先が無いと、いつまでも待つ。テストの書き間違いや不具合で、そうなったままにしない
+    let within = |mut c: Child| {
+        let end = Instant::now() + Duration::from_secs(60);
+        while c.try_wait().unwrap().is_none() {
+            if Instant::now() > end {
+                c.kill().unwrap();
+                panic!("終わらない: {:?}", text(&c.wait_with_output().unwrap()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.wait_with_output().unwrap()
+    };
     let out = |c: Child| {
-        let o = c.wait_with_output().unwrap();
+        let o = within(c);
         (o.status.code(), text(&o).0)
     };
     // 検査と分かるもの(cargo test)は送る。ほかは、ここで流す
@@ -425,20 +577,48 @@ fn the_queue_sends_what_cannot_run_here() {
     let nested = format!("sh '{}'", script.display());
     assert_eq!(out(run(&[], &nested)), (Some(0), format!("{}\n", slot.display())));
 
-    // どこで、どの中身を流したかが残る
     let lines = || -> Vec<serde_json::Value> {
         let text = std::fs::read_to_string(l.core.data().join("queue.jsonl")).unwrap();
         text.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     };
-    let end = Instant::now() + Duration::from_secs(20);
-    let done = loop {
-        let done = lines().into_iter().find(|e| e["t"] == "ended" && e["cmd"].as_str().unwrap().contains("a.txt"));
-        if let Some(d) = done {
-            break d;
+    let ended = |what: &str| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let done = lines().into_iter().find(|e| e["t"] == "ended" && e["cmd"].as_str().unwrap().contains(what));
+            if let Some(d) = done {
+                return d;
+            }
+            assert!(Instant::now() < end, "終わりが残らない");
+            std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(Instant::now() < end, "終わりが残らない");
-        std::thread::sleep(Duration::from_millis(50));
     };
+    // 向こうの空きが足りなければ、頼み直さない。はっきり指した先なら終わり、そうでなければほかの先で流す
+    let had = f.jobs().len();
+    f.write("tidy", &format!("--room-gb {}", u64::MAX));
+    let o = within(run(&["--at", "studio"], "false && cargo test; echo full"));
+    let err = text(&o).1;
+    assert!(o.status.code() == Some(125) && err.contains("ディスクの空きが足りない"), "{err}");
+    assert!(f.jobs().len() == had + 1, "{err}");
+    // 使っていた枠が空くのを待つ(空くまでは、ほかの先が選ばれる)
+    ended("echo full");
+    let both = format!("order = [\"studio\", \"here\"]\n{}", places.replace("except = [\"build\"]\n", ""));
+    std::fs::write(config.join("garenne/places.toml"), both).unwrap();
+    assert_eq!(out(run(&[], "false && cargo test; pwd -P")), (Some(0), format!("{}\n", here.display())));
+    assert_eq!(f.jobs().len(), had + 2);
+    std::fs::write(config.join("garenne/places.toml"), places).unwrap();
+    // 中身を受け取れないほど足りないときも、同じ
+    f.write("full", "");
+    let calls = || std::fs::read_to_string(f.dir.join("calls")).unwrap().matches("git-receive-pack").count();
+    let was = calls();
+    let o = within(run(&["--at", "studio"], "false && cargo test"));
+    assert!(o.status.code() == Some(125) && text(&o).1.contains("空きが足りない"), "{}", text(&o).1);
+    // 1度しか頼まない
+    assert_eq!(calls(), was + 1);
+    std::fs::remove_file(f.dir.join("full")).unwrap();
+    f.write("tidy", "--room-gb 0");
+
+    // どこで、どの中身を流したかが残る
+    let done = ended("a.txt");
     let tree = git_in(&f.repo(), &["rev-parse", "HEAD^{tree}"]);
     assert!(
         done["at"]["at"] == "studio" && done["at"]["tree"] == tree.as_str() && done["at"]["ref"].is_string(),

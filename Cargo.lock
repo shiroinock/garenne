@@ -378,6 +378,7 @@ dependencies = [
  "base64ct",
  "clap",
  "futures-util",
+ "garenne",
  "garenne-pty",
  "globset",
  "http-body-util",

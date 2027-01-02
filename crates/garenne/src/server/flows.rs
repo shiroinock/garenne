@@ -609,7 +609,10 @@ pub(super) async fn watch_fixed(core: Arc<Core>) {
 /// 番や質問を知らせた相手がいなくなっていたら、今の宛て先に知らせ直す
 pub(super) async fn retell_flow(core: &Arc<Core>, t: &crate::task::TaskRec) {
     let Some(f) = t.flow.as_ref().filter(|f| f.waiting()) else { return };
-    let Some(to) = contact(core, t).await.filter(|to| f.told_to.as_ref() != Some(to)) else { return };
+    let Some(to) = contact(core, t).await.filter(|to| !f.told_to.as_ref().is_some_and(|told| t.reaches(told, to)))
+    else {
+        return;
+    };
     let (kind, body) = flow_notice(t, f, f.runs.last().map_or(0, |r| r.n), &to);
     if !tell(core, t, &to, kind, body).await {
         return;

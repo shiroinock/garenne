@@ -12,6 +12,22 @@ use crate::task::TaskRec;
 
 const BUSY: &str = "タスクリードを始めている途中か、止めている途中なので、何もしていない。少し待って、もう一度頼む";
 
+/// 会話が別のセッションに移っていれば付け替えてから、いまのタスクリードと、ほかの操作を待たせる予約
+async fn hold_lead<'a>(core: &'a Arc<Core>, id: &str) -> Result<Option<(String, Hold<'a>)>> {
+    let busy = super::follow::follow(core).await;
+    let Some(lead) = open_task(core, id).await?.lead else { return Ok(None) };
+    // 会話を続けているのは別のセッションなので、前のタスクリードを止めても、止まらない
+    if busy.contains(&lead) {
+        bail!(BUSY);
+    }
+    let one = Hold::new(core, &lead).await.context(BUSY)?;
+    // 予約するまでに付け替わったか(予約しているあいだは、付け替わらない)
+    if open_task(core, id).await?.lead.as_ref() != Some(&lead) {
+        bail!(BUSY);
+    }
+    Ok(Some((lead, one)))
+}
+
 /// タスクを中断し、そのタスクのエージェントを全部止める
 pub(super) async fn pause(
     core: &Arc<Core>,
@@ -22,13 +38,13 @@ pub(super) async fn pause(
 ) -> Result<Response> {
     let (reason, human) = (crate::ask::check_note(reason)?, crate::ask::check_note(human)?);
     access::ticket_by_human(&caller(core, &from).await?, human.as_deref(), "タスクを中断する")?;
+    // 作っている途中のタスクには、まだいない(ここで中断すると、そのあとにタスクリードが始まる)
+    let (lead, _one) = hold_lead(core, &id)
+        .await?
+        .context("タスクリードがまだ始まっていないので、中断していない。少し待って、もう一度頼む")?;
     let t = open_task(core, &id).await?;
     let again = t.paused.is_some().then(|| "もう中断していたので、初めの記録のまま変えていない".to_string());
-    // 作っている途中のタスクには、まだいない(ここで中断すると、そのあとにタスクリードが始まる)
-    let lead =
-        t.lead.as_ref().context("タスクリードがまだ始まっていないので、中断していない。少し待って、もう一度頼む")?;
-    let _one = Hold::new(core, lead).context(BUSY)?;
-    let rec = get(core, lead).await?;
+    let rec = get(core, &lead).await?;
     let going = agent_running(core, &rec).await;
     if matches!(going, Ok(true)) {
         can_go_on(&rec)?;
@@ -100,7 +116,7 @@ async fn halt_member(core: &Arc<Core>, id: &str) -> Result<Option<String>> {
     let Some(rec) = with_sessions(core, move |t, _| Ok(t.get(&s).filter(|r| !r.stopped).cloned())).await? else {
         return Ok(None);
     };
-    let _one = Hold::new(core, id)?;
+    let _one = Hold::new(core, id).await?;
     match agent_running(core, &rec).await? {
         true => halt(core, &rec).await,
         false => Ok(None),
@@ -138,12 +154,12 @@ pub(super) async fn resume(
     let human = crate::ask::check_note(human)?;
     access::ticket_by_human(&caller(core, &from).await?, human.as_deref(), "タスクの中断を解く")?;
     let t = open_task(core, &id).await?;
-    let lead = t.lead.clone().context("このタスクには、タスクリードがいない")?;
     if t.paused.is_none() {
+        let lead = t.lead.context("このタスクには、タスクリードがいない")?;
         bail!("タスク {id} は、中断していない。終わったタスクリードを続きから始めるなら `garenne resume {lead}`");
     }
     // 止めている途中に解いて、中断の記録が無いまま止まることのないように
-    let one = Hold::new(core, &lead).context(BUSY)?;
+    let (lead, one) = hold_lead(core, &id).await?.context("このタスクには、タスクリードがいない")?;
     let rec = get(core, &lead).await?;
     let going = agent_running(core, &rec).await;
     if only || going? {
