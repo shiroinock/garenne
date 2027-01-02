@@ -117,7 +117,12 @@ is_admin() {
   # 67 は「入っていない」。ほかは、調べられなかった
   case "${rc}" in 0) ;; 67) return 1 ;; *) die "ユーザー ${who} が管理者かを調べられない(dseditgroup が ${rc})。もう一度実行する" ;; esac
 }
-remote_login() { "${R}/usr/bin/nc" -z -G 2 127.0.0.1 22 >/dev/null 2>&1; }
+remote_login() {
+  local rc=0
+  "${R}/bin/launchctl" print system/com.openssh.sshd >/dev/null 2>&1 || rc=$?
+  # 113 は「登録が無い」(切)。ほかは、調べられなかった
+  case "${rc}" in 0) ;; 113) return 1 ;; *) die "リモートログインが入っているかを調べられない(launchctl が ${rc})。もう一度実行する" ;; esac
+}
 # 電源ごとの、スリープまでの分。`AC 10` の形で、あるものだけ
 sleeps() {
   "${R}/usr/bin/pmset" -g custom | awk '/^Battery Power/{p="Battery"} /^AC Power/{p="AC"} /^UPS Power/{p="UPS"} $1=="sleep"{print p, $2}'
@@ -261,9 +266,9 @@ setup() {
   if [ -x "${nix}" ] && ! nix_ok; then
     die "前の回に、Nix のインストールが途中で止まっている。公式の手順で消してから、もう一度実行する: ${nix_remove}"
   fi
-  # 管理者が読めないなら、検査のユーザーも読めず、flakes が有効にならない
-  [ ! -e "${nix_conf}" ] || [ -r "${nix_conf}" ] ||
-    die "${nix_conf} を読めない。だれでも読めるようにしてから、もう一度実行する(トークンが書いてあるなら、先に、root だけが読める別のファイルへ移して !include で読む)"
+  # 検査のユーザーが読めないと、flakes が有効にならない
+  [ ! -e "${nix_conf}" ] || [ -n "$(find -L "${nix_conf}" -perm -004)" ] ||
+    die "${nix_conf} を、検査のユーザーが読めない。だれでも読めるようにしてから、もう一度実行する(トークンが書いてあるなら、先に、root だけが読める別のファイルへ移して !include で読む)"
   if [ -L "${nix_conf}" ] && ! flakes; then
     die "${nix_conf} がリンクになっている(nix-darwin など)。その設定のほうで flakes を有効にしてから実行する"
   fi

@@ -15,7 +15,7 @@ case "$name" in
   id) [ $# = 1 ] && echo 501 && exit; [ -e "$R/user" ];;
   dseditgroup) [ ! -e "$R/unknown" ] || exit 64; [ -e "$R/admin" ] || exit 67;;
   dscl) case "$4" in UserShell) echo "UserShell: $(cat "$R/shell" 2>/dev/null || echo /bin/sh)";; RealName) echo "RealName: $(sed -n 2p "$R/user")";; *) echo "GeneratedUID: $(sed -n 1p "$R/user")";; esac;;
-  nc) [ -e "$R/remote" ];;
+  launchctl) [ "$1" != print ] || { [ ! -e "$R/lost" ] || exit 1; [ -e "$R/remote" ] || exit 113; };;
   pgrep) [ -e "$R/busy" ];;
   pkill) rm "$R/busy";;
   pmset) case "$1" in
@@ -70,7 +70,6 @@ impl Mac {
             "usr/bin/sudo",
             "usr/bin/id",
             "usr/bin/uname",
-            "usr/bin/nc",
             "usr/bin/dscl",
             "usr/bin/pgrep",
             "usr/bin/pkill",
@@ -147,7 +146,7 @@ impl Mac {
         let log = self.read("log").unwrap_or_default();
         let _ = std::fs::remove_file(self.0.join("log"));
         let reads = [
-            "nc ",
+            "launchctl print",
             "dscl ",
             "pgrep ",
             "pmset -g",
@@ -480,11 +479,20 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\n");
     assert!(!o.status.success() && said(&o).contains("ログインシェルが /bin/sh でない"), "{}", said(&o));
     std::fs::remove_file(m.0.join("shell")).unwrap();
-    std::fs::set_permissions(m.0.join("etc/nix/nix.conf"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(m.0.join("etc/nix/nix.conf"), std::fs::Permissions::from_mode(0o600)).unwrap();
     m.changes();
     let o = m.run(&["k.pub"], "y\n");
-    assert!(!o.status.success() && said(&o).contains("nix.conf を読めない") && m.changes().is_empty(), "{}", said(&o));
+    assert!(
+        !o.status.success() && said(&o).contains("nix.conf を、検査のユーザーが読めない") && m.changes().is_empty(),
+        "{}",
+        said(&o)
+    );
     std::fs::set_permissions(m.0.join("etc/nix/nix.conf"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    // リモートログインの状態が分からなければ、切になっているとみなさない
+    m.write("lost", "");
+    let o = m.run(&["--undo"], "y\ny\n");
+    assert!(!o.status.success() && said(&o).contains("調べられない") && m.changes().is_empty(), "{}", said(&o));
+    std::fs::remove_file(m.0.join("lost")).unwrap();
     m.write("unknown", "");
     let o = m.run(&["k.pub"], "y\n");
     assert!(
