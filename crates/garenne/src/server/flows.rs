@@ -263,7 +263,7 @@ pub(super) fn kick_flow(core: &Arc<Core>, id: String) {
                     None
                 } else {
                     let tasks = c.tasks.lock().unwrap_or_else(|e| e.into_inner());
-                    tasks.get(&i).filter(|t| !t.closed).and_then(|t| Some((t.clone(), t.flow.as_ref()?.action()?)))
+                    tasks.get(&i).filter(|t| t.goes_on()).and_then(|t| Some((t.clone(), t.flow.as_ref()?.action()?)))
                 };
                 if next.is_none() {
                     flows.remove(&i);
@@ -638,7 +638,7 @@ pub(super) async fn flow_step(core: &Arc<Core>, t: &crate::task::TaskRec, action
             // 知らせられなければ、知らせたことにしない(見張りの次の回に、もう一度知らせる)
             let Some(to) = contact(core, t).await else { return Ok(false) };
             let (kind, body) = flow_notice(t, s.f, 0, &to);
-            if !tell(core, t, &to, kind, body).await {
+            if !s.goes_on() || !tell(core, t, &to, kind, body).await {
                 return Ok(false);
             }
             s.write(FlowEvent::Told { to }).await.map(|_| true)
