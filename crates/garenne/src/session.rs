@@ -447,6 +447,13 @@ impl Sessions {
         self.pending_stage.remove(id);
     }
 
+    /// ほかのセッションがメインエージェントになっていれば、これから記録する `rec` から、その役を外す
+    pub fn keep_desk(&self, rec: &mut SessionRec) {
+        if rec.role == Some(Role::Desk) && self.all().any(|r| r.id != rec.id && r.role == Some(Role::Desk)) {
+            rec.role = None;
+        }
+    }
+
     pub fn started(&mut self, rec: SessionRec) -> Result<()> {
         self.reserved.remove(&rec.id);
         let id = rec.id.clone();
@@ -1272,6 +1279,25 @@ mod tests {
         s.started(again).unwrap();
         s.stopped("a").unwrap();
         assert_eq!(quit(&Sessions::load(&dir).unwrap()), [false, true, false]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_returning_desk_gives_way_to_another_one() {
+        let dir = tmp("keep-desk");
+        let mut s = Sessions::load(&dir).unwrap();
+        let back = |s: &Sessions, role| {
+            let mut r = SessionRec { role: Some(role), ..rec("a") };
+            s.keep_desk(&mut r);
+            r.role
+        };
+        s.started(SessionRec { role: Some(Role::Desk), ..rec("a") }).unwrap();
+        s.started(rec("b")).unwrap();
+        // 前の自分の記録は、ほかのセッションに数えない
+        assert_eq!(back(&s, Role::Desk), Some(Role::Desk));
+        s.set_role("b", Some(Role::Desk)).unwrap();
+        assert_eq!(back(&s, Role::Desk), None);
+        assert_eq!(back(&s, Role::Lead), Some(Role::Lead));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
