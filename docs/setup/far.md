@@ -8,7 +8,7 @@
 
    向こうの Mac でする用意は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてする(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と鍵のファイル)。**スクリプトを使うなら、利用者を先に作らない。下の 2〜5 は、次に「手ですること」として挙げたものだけをする。** 先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。
 
-   リモートログインが入っていれば、先に切っておく(済んでから入れる)。スクリプトのほかに、手ですることは次だけ:SSH の鍵を作る・リモートログインを入れる・終わりに出る指紋と照らし合わせて、向こうのホストの鍵を、この Mac の `~/.ssh/known_hosts` に足す(検査のときは聞かずに断るので、先に1度つないでおく)・`/etc/nix/nix.conf` に `min-free` と `max-free` があれば消す(終わりに出る)・Xcode を入れる(入れたあとに `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える)・Tailscale・この Mac の `places.toml`。スクリプトの作る利用者の名前は `check` なので、`places.toml` の `host` は `check@<向こうの Mac の名前>` になる。
+   リモートログインが入っていれば、先に切っておく(済んでから入れる)。スクリプトのほかに、手ですることは次だけ:SSH の鍵を作る・リモートログインを入れる・終わりに出る指紋と照らし合わせて、向こうのホストの鍵を、この Mac の `~/.ssh/known_hosts` に足す(検査のときは聞かずに断るので、先に1度つないでおく)・`/etc/nix/nix.conf` に `min-free` と `max-free` があれば消す(終わりに出る)・要るなら Xcode を入れる(手順 3)・Tailscale・この Mac の `places.toml`。スクリプトの作る利用者の名前は `check` なので、`places.toml` の `host` は `check@<向こうの Mac の名前>` になる。
 
    ```sh
    bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない
@@ -23,7 +23,9 @@
    AuthenticationMethods publickey
    AuthorizedKeysFile /etc/ssh/garenne-check.keys
    ```
-3. 向こうの Mac に、Xcode(iOS と Metal の部品も)と Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free` と `max-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
+3. 向こうの Mac に Nix を入れ、`/etc/nix/nix.conf` で flakes を有効にする。空きが減ると自分で片付け始める設定(`min-free` と `max-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
+
+   Xcode は、Mac の `swift build`・`swift test` と `scripts/ios.sh check` も送るときだけ入れる(iOS と Metal の部品も)。ディスクを多く使うので、Nix と cargo の検査だけを送るなら、入れなくてよい。cargo は向こうに入れないので、`nix develop -c cargo test` のように、Nix の開発環境の中で動かすものだけが送られる。入れなければ、コマンドラインツールだけを入れておく(git が要る)。`swift` と iOS の検査は、Xcode の無い Mac へは自動では送られず、この Mac で動く(iOS の検査には、この Mac に Xcode 26 以上が要る。`places.toml` で、この Mac でのビルドを止めていれば、どちらも始まらずに待つ)。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える(選んでいなければ、無いとみなす)。
 4. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
 5. この Mac で、検査のためだけの SSH の鍵を作る。向こうの `/etc/ssh/garenne-check.keys` に、この口だけを許す形で書く(送ったコードは向こうの利用者として動くので、その利用者が書き換えられる `~/.ssh` には置かない)。シェルは開けず、転送もできない。garenne も、先に管理者で `sudo -H nix profile add --profile /nix/var/nix/profiles/garenne github:shiroinock/garenne#garenne` として入れておき、その場所(`/nix/var/nix/profiles/garenne/bin/garenne`)を書く。
 
