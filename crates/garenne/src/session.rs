@@ -94,6 +94,9 @@ pub struct SessionRec {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     #[schemars(extend("x-record-only" = true))]
     pub talks: std::collections::BTreeSet<String>,
+    /// 最後に持っていて、別のセッションに移った会話(記録には書かず、[`Event::Conversation`] から読み取る)
+    #[serde(skip)]
+    pub lost: Option<String>,
     /// エージェントが終わって外れた役(resume で立て直したときに戻す)。人が外したり付け替えたりしたら無くなる
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_role: Option<Role>,
@@ -145,6 +148,7 @@ impl SessionRec {
             role: None,
             conversation: None,
             talks: Default::default(),
+            lost: None,
             last_role: None,
             relaunchable: false,
             read_only: false,
@@ -604,6 +608,12 @@ impl Sessions {
             .max_by_key(|r| r.started_ms)
     }
 
+    /// `id` が最後に持っていた会話が、別のセッションに移っていれば、いまそれを持つセッション
+    pub fn heir(&self, id: &str) -> Option<&SessionRec> {
+        let old = self.get(id)?;
+        self.by_conversation(old.agent, old.lost.as_deref()?).filter(|r| r.id != id)
+    }
+
     /// 記録にある ID を、立て直すために予約する(同時に同じ会話を立て直す頼みが、同じ ID を取り合わないように)
     pub fn reserve(&mut self, id: &str) -> bool {
         self.list.contains_key(id) && self.reserved.insert(id.to_string())
@@ -629,7 +639,9 @@ impl Sessions {
 fn put(list: &mut BTreeMap<String, SessionRec>, mut r: SessionRec) {
     if let Some(old) = list.get(&r.id).filter(|o| o.pty == r.pty && o.pty_sock == r.pty_sock) {
         r.talks.extend(old.talks.iter().cloned());
+        r.lost = old.lost.clone();
     }
+    r.lost = r.lost.filter(|_| r.conversation.is_none());
     r.talks.extend(r.conversation.clone());
     list.insert(r.id.clone(), r);
 }
@@ -650,8 +662,9 @@ fn assign_conversation(list: &mut BTreeMap<String, SessionRec>, id: &str, conver
         if r.id == id {
             r.conversation = Some(conversation.to_string());
             r.talks.insert(conversation.to_string());
+            r.lost = None;
         } else if r.agent == agent && r.conversation.as_deref() == Some(conversation) {
-            r.conversation = None;
+            r.lost = r.conversation.take();
         }
     }
 }
@@ -1211,6 +1224,7 @@ mod tests {
             conversation: None,
             model: None,
             talks: Default::default(),
+            lost: None,
             last_role: None,
             relaunchable: false,
             read_only: false,
@@ -1431,6 +1445,39 @@ mod tests {
         for s in [&s, &Sessions::load(&dir).unwrap()] {
             assert_eq!((talks(s, "a"), talks(s, "b"), talks(s, "c")), ("xy".into(), "xz".into(), "t".into()));
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_conversation_leads_to_the_session_that_took_it() {
+        let dir = tmp("heir");
+        let mut s = Sessions::load(&dir).unwrap();
+        for id in ["a", "b", "c"] {
+            s.started(rec(id)).unwrap();
+        }
+        let heir = |s: &Sessions| s.heir("a").map(|r| r.id.clone());
+        let both = |s: &Sessions| {
+            let again = heir(&Sessions::load(&dir).unwrap());
+            assert_eq!(again, heir(s));
+            again
+        };
+        s.set_conversation("a", "x").unwrap();
+        assert_eq!(both(&s), None);
+        s.set_conversation("b", "x").unwrap();
+        // 止まっても、書き直しても、忘れない
+        s.set_read_only("a", true).unwrap();
+        s.stopped("a").unwrap();
+        assert_eq!(both(&s).as_deref(), Some("b"));
+        // さらに移ったら、いま持つもの
+        s.set_conversation("c", "x").unwrap();
+        assert_eq!(both(&s).as_deref(), Some("c"));
+        // 別の会話に替えたら、もう誰も持っていない
+        s.set_conversation("c", "y").unwrap();
+        assert_eq!(both(&s), None);
+        // 自分が別の会話を始めたあとでは、前の会話が移った先は見ない
+        s.set_conversation("b", "x").unwrap();
+        s.set_conversation("a", "z").unwrap();
+        assert_eq!(both(&s), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -860,6 +860,21 @@ impl Tasks {
         self.record(id, Event::Joined { session: session.to_string(), lead })
     }
 
+    /// タスクリード `old` の開いているタスクを、`new` に持たせられるか(別の開いているタスクに入っているものには、持たせない)
+    pub fn can_hand_over(&self, old: &str, new: &str) -> bool {
+        self.held(new).iter().all(|t| t.sessions.iter().any(|s| s == old))
+    }
+
+    /// タスクリード `old` の開いているタスクを、全部 `new` に持たせる
+    pub fn hand_over(&mut self, old: &str, new: &str) -> Result<Vec<TaskRec>> {
+        if !self.can_hand_over(old, new) {
+            return Ok(Vec::new());
+        }
+        let led = self.held(old).into_iter().filter(|t| t.lead.as_deref() == Some(old));
+        let ids: Vec<String> = led.map(|t| t.id.clone()).collect();
+        ids.iter().map(|id| self.record(id, Event::Joined { session: new.to_string(), lead: true })).collect()
+    }
+
     /// セッションをタスクから出す(入れたあとに立てられなかったとき)
     pub fn leave(&mut self, id: &str, session: &str) -> Result<TaskRec> {
         let t = self.list.get(id).with_context(|| format!("タスク {id} が無い"))?;
@@ -2166,6 +2181,33 @@ mod tests {
         // 取りやめたものの下がまだ開いていれば、外させずに、付け直させる
         made.prs[4].state = PrState::Open;
         assert!(made.stack_blocker(&made.prs[2]).unwrap().contains("stack 3 --on 5"));
+    }
+
+    #[test]
+    fn every_open_task_of_a_lead_goes_to_the_new_one() {
+        let d = std::env::temp_dir().join(format!("garenne-tasks-hand-over-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut t = Tasks::load(&d).unwrap();
+        let add = |t: &mut Tasks, n: &str| {
+            let id = t.mint_id().unwrap();
+            t.create(&id, created(n)).unwrap().id
+        };
+        let (a, b, done, other) = (add(&mut t, "1"), add(&mut t, "2"), add(&mut t, "3"), add(&mut t, "4"));
+        t.join(&done, "old", true).unwrap();
+        t.close(&done, "x").unwrap();
+        t.join(&a, "old", true).unwrap();
+        t.take(&b, "old").unwrap();
+        t.join(&other, "busy", true).unwrap();
+        // 別の開いているタスクに入っているものには、持たせない
+        assert!(t.hand_over("old", "busy").unwrap().is_empty());
+        // 1つめだけ替えたところで止まっていても、残りを替える
+        t.record(&a, Event::Joined { session: "new".into(), lead: true }).unwrap();
+        assert_eq!(t.hand_over("old", "new").unwrap().len(), 1);
+        for t in [&t, &Tasks::load(&d).unwrap()] {
+            let lead = |id: &String| t.get(id).unwrap().lead.clone().unwrap();
+            assert_eq!([&a, &b, &done, &other].map(lead), ["new", "new", "old", "busy"]);
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

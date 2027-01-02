@@ -224,6 +224,7 @@ fn left_out(r: &SessionRec, exit: Option<u32>) -> Option<&'static str> {
 /// 開いているタスクのタスクリードで、終わっているもの
 pub(super) async fn ended_leads(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
     access::resume(&caller(core, &from).await?)?;
+    super::follow::follow(core).await;
     let mut ended: Vec<EndedLead> = Vec::new();
     for t in super::tickets::open_tasks(core).await? {
         // タスクを2つ持つタスクリードも、1回だけ

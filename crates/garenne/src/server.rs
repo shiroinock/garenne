@@ -38,6 +38,7 @@
 //! - `task_new` — タスクを開始する
 //! - `tasks` — タスクの一覧や詳細を取得し、予定の PR や決定を記録する
 //! - `flows` — タスクのワークフローを進め、修正後の変更を確認する
+//! - `follow` — タスクリードの会話が別の ID のセッションに移ったら、タスクのタスクリードもそちらに替える
 //! - `steps` — 工程の種類に応じてコマンドやレビューを実行する
 //! - `gate_steps` — PR を提出し、次の工程に進めるか検査する
 //! - `merge_steps` — マージを実行し、残る指摘を issue にする
@@ -94,6 +95,7 @@ mod codex_queue;
 mod deliver;
 mod disk;
 mod flows;
+mod follow;
 mod gate_steps;
 mod leftover;
 mod load;
@@ -462,6 +464,7 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     tokio::spawn(tell_scope_reset(core.clone()));
     tokio::spawn(tell_changes(core.clone()));
     tokio::spawn(watch_fixed(core.clone()));
+    tokio::spawn(follow::watch(core.clone()));
     tokio::spawn(keep_acted(core.clone()));
     tokio::spawn(wake_desk(core.clone()));
     tokio::spawn(wake_for_reports(core.clone()));
