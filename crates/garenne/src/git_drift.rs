@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn what_the_worktrees_share_is_watched() {
-        let d = std::env::temp_dir().join(format!("garenne shared {}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("garenne git drift {}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         let run = |dir: &Path, args: &[&str]| {
