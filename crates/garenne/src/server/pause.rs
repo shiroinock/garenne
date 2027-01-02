@@ -14,8 +14,12 @@ const BUSY: &str = "タスクリードを始めている途中か、止めてい
 
 /// 会話が別のセッションに移っていれば付け替えてから、いまのタスクリードと、ほかの操作を待たせる予約
 async fn hold_lead<'a>(core: &'a Arc<Core>, id: &str) -> Result<Option<(String, Hold<'a>)>> {
-    super::follow::follow(core).await;
+    let busy = super::follow::follow(core).await;
     let Some(lead) = open_task(core, id).await?.lead else { return Ok(None) };
+    // 会話を続けているのは別のセッションなので、前のタスクリードを止めても、止まらない
+    if busy.contains(&lead) {
+        bail!(BUSY);
+    }
     let one = Hold::new(core, &lead).await.context(BUSY)?;
     // 予約するまでに付け替わったか(予約しているあいだは、付け替わらない)
     if open_task(core, id).await?.lead.as_ref() != Some(&lead) {

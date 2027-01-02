@@ -45,32 +45,24 @@ pub(super) struct Place {
 }
 
 /// 起動し直している印。同じセッションを、2つ同時に起動し直さない
-pub(super) struct Hold<'a>(&'a Core, String, bool);
+pub(super) struct Hold<'a>(&'a Core, String);
 
 impl<'a> Hold<'a> {
     pub(super) async fn new(core: &'a Core, id: &str) -> Result<Self> {
-        // タスクリードの付け替えも、短いあいだ印を付けるので、済むのを待つ
+        // タスクリードを付け替えている途中なら、済むのを待つ
         let _done = core.following.lock().await;
         if !core.again.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
             bail!("もう起動し直している");
         }
         core.touch();
-        Ok(Hold(core, id.to_string(), true))
-    }
-
-    /// ほかで持っていれば無し。画面には知らせない(変わったと知らされて動く処理が、自分をまた動かさないように)
-    pub(super) fn quiet(core: &'a Core, id: &str) -> Option<Self> {
-        let free = core.again.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string());
-        free.then(|| Hold(core, id.to_string(), false))
+        Ok(Hold(core, id.to_string()))
     }
 }
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
         self.0.again.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
-        if self.2 {
-            self.0.touch();
-        }
+        self.0.touch();
     }
 }
 
