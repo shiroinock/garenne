@@ -73,8 +73,8 @@ impl AppServer {
                 continue;
             }
             if let Some(e) = v.get("error") {
-                let why = e["message"].as_str().unwrap_or("わけが書かれていない");
-                return Err(format!("codex app-server の {method} が失敗した: {why}"));
+                // わけの文は出さない(利用枠の答えは、記録と画面に渡る。何が入るかを、こちらでは決められない)
+                return Err(format!("codex app-server の {method} が失敗した({})", e["code"]));
             }
             return Ok(v["result"].take());
         }
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn a_refused_or_missing_answer_is_an_error() {
         let refused = r#"{"error":{"code":-32603,"message":"no rollout found"},"id":2}"#;
-        assert!(dummy(&[refused]).unwrap().unqueue("t", "q1").unwrap_err().contains("no rollout found"));
+        assert!(dummy(&[refused]).unwrap().unqueue("t", "q1").unwrap_err().ends_with("(-32603)"));
         // 答えずに終わったら、期限を待たない
         let began = Instant::now();
         assert!(dummy(&[]).unwrap().queued("t").is_err());

@@ -125,7 +125,7 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
                 see_run(core, &r.id, r.started_ms).await
             }
             "exited" => over.push(r),
-            "gone" if core.queue.saw(&r.id, r.started_ms) => gone.push(r),
+            "gone" if core.queue.saw(&r.id, r.started_ms) || core.queue.is_new(&r.id, r.started_ms) => gone.push(r),
             _ => {}
         }
     }
@@ -147,8 +147,8 @@ pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
         return;
     }
     let (c, me) = (core.clone(), id.to_string());
-    let thread =
-        match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {
+    let (thread, before) =
+        match tokio::task::spawn_blocking(move || c.lock().codex_threads(&me)).await.map_err(Into::into).flatten() {
             Ok(t) => t,
             // 見たことにしない(次の一覧で、また試す)
             Err(e) => return eprintln!("garenne: 動いているセッションの、Codex のキューを合わせられない({id}): {e:#}"),
@@ -161,7 +161,13 @@ pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
     let over = with_sessions(core, move |s, _| Ok(s.get(&me).is_some_and(|r| r.started_ms == started_ms && r.stopped)));
     if over.await.unwrap_or(false) {
         clear_nudges(core, id, started_ms).await;
-    } else if let Some(thread) = thread {
+        return;
+    }
+    // 会話が替わったあと、前の会話の分を消す前に本体が止まっていることがある
+    if let Some(before) = before {
+        core.queue.tidy(id.to_string(), before);
+    }
+    if let Some(thread) = thread {
         core.queue.push(id.to_string(), thread);
     }
 }
@@ -170,7 +176,7 @@ pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
 /// 声かけを消す
 pub(super) async fn clear_nudges(core: &Arc<Core>, id: &str, started_ms: u64) {
     if !core.queue.saw(id, started_ms) {
-        return;
+        return core.queue.ended_before(id, started_ms);
     }
     let (c, me) = (core.clone(), id.to_string());
     match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {

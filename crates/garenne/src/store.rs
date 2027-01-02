@@ -82,6 +82,8 @@ struct Inbox {
     held: bool,
     /// 声かけを積む先(Codex のスレッド)
     codex: Option<String>,
+    /// その前のスレッド
+    codex_before: Option<String>,
     /// mod が窓口に中身を渡し始めた知らせ(2度渡さない)
     shown: BTreeSet<u64>,
     /// 渡し終えた知らせ。前に読んでいないものがあって `read` を進められなくても、済んだものとして扱う
@@ -89,6 +91,12 @@ struct Inbox {
 }
 
 impl Inbox {
+    fn change_codex(&mut self, thread: String) {
+        if self.codex.as_ref() != Some(&thread) {
+            self.codex_before = self.codex.replace(thread);
+        }
+    }
+
     /// 済んだところを進める。まだ届いていない番号は入れない(入れると、済んでいない数が合わなくなり、あとで届くものが隠れる)
     fn done(&mut self, upto: u64, shown: Vec<u64>, given: Vec<u64>) {
         let arrived = self.notices.len() as u64;
@@ -402,7 +410,7 @@ impl Store {
     pub fn register_codex(&mut self, session: &str, thread: &str) -> Result<Status> {
         if self.inbox(session)?.codex.as_deref() != Some(thread) {
             self.write(session, Event::Codex { thread: thread.to_string() })?;
-            self.inbox(session)?.codex = Some(thread.to_string());
+            self.inbox(session)?.change_codex(thread.to_string());
         }
         self.status(session)
     }
@@ -410,6 +418,12 @@ impl Store {
     /// 声かけを積む先(この宛て先が Codex のセッションなら、そのスレッド)
     pub fn codex_thread(&mut self, session: &str) -> Result<Option<String>> {
         Ok(self.inbox(session)?.codex.clone())
+    }
+
+    /// いまのスレッドと、その前のスレッド
+    pub fn codex_threads(&mut self, session: &str) -> Result<(Option<String>, Option<String>)> {
+        let b = self.inbox(session)?;
+        Ok((b.codex.clone(), b.codex_before.clone()))
     }
 
     pub fn set_held(&mut self, session: &str, held: bool) -> Result<Status> {
@@ -600,6 +614,7 @@ fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> R
         read: 0,
         held: false,
         codex: None,
+        codex_before: None,
         shown: BTreeSet::new(),
         given: BTreeSet::new(),
     };
@@ -646,7 +661,7 @@ fn parse(path: PathBuf, buf: &[u8], mut skipped: impl FnMut(usize, String)) -> R
                 b.done(upto, shown, given);
             }
             Event::Held { held } => b.held = held,
-            Event::Codex { thread } => b.codex = Some(thread),
+            Event::Codex { thread } => b.change_codex(thread),
         }
     }
     Ok(b)

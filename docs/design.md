@@ -113,8 +113,8 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 36 | ワークフロー内でレビューする | サーバー | レビューステップ | [`server/steps.rs` の `review_step`](../crates/garenne/src/server/steps.rs#L515)、[`server/steps.rs` の `prepare_review`](../crates/garenne/src/server/steps.rs#L610)、[`review.rs` の `ready`](../crates/garenne/src/review.rs#L558) | レビュー・タスク・設定 | Git、CLI、実行ログ |
 | 37 | 動作を確認して証拠を保存する | サーバー | 動作確認ステップ | [`server/steps.rs` の `verify_step`](../crates/garenne/src/server/steps.rs#L718)、[`server/steps.rs` の `prepare_verify`](../crates/garenne/src/server/steps.rs#L686)、[`verify.rs` の `receive`](../crates/garenne/src/verify.rs#L410) | レビュー・タスク | CLI、成果物 |
 | 38 | 指摘の採否を登録する | リード | task flow judge | [`server/flows.rs` の `flow_act`](../crates/garenne/src/server/flows.rs#L6)、[`flow.rs` の `apply`](../crates/garenne/src/flow.rs#L614) | レビュー・タスク | タスク記録 |
-| 39 | 通知を送信する | エージェント | notify | [`server.rs` の `handle_op`](../crates/garenne/src/server.rs#L697)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `notify`](../crates/garenne/src/store.rs#L178) | 記録・セッション | ソケット、通知記録 |
-| 40 | 未読の通知を取得する | エージェント | inbox | [`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `take_unread`](../crates/garenne/src/store.rs#L342) | 記録・セッション | 通知記録 |
+| 39 | 通知を送信する | エージェント | notify | [`server.rs` の `handle_op`](../crates/garenne/src/server.rs#L697)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `notify`](../crates/garenne/src/store.rs#L186) | 記録・セッション | ソケット、通知記録 |
+| 40 | 未読の通知を取得する | エージェント | inbox | [`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195)、[`store.rs` の `take_unread`](../crates/garenne/src/store.rs#L350) | 記録・セッション | 通知記録 |
 | 41 | 前回読んだ後の変更を取得する | 人・メイン | since、画面 Unread | [`server/questions.rs` の `since_op`](../crates/garenne/src/server/questions.rs#L67)、[`server/questions.rs` の `slides`](../crates/garenne/src/server/questions.rs#L84) | 記録・チケット・タスク | 記録、既読位置 |
 | 42 | 記録の互換性を比較する | 人 | records --compare | [`records.rs` の `ask`](../crates/garenne/src/records.rs#L357)、[`records.rs` の `compare_toward`](../crates/garenne/src/records.rs#L287) | 記録・設定 | 形式の JSON、旧版の実行ファイル |
 | 43 | 重い処理の順番を予約する | リード・サブ | queue run | [`queue_cmd.rs` の `run_in_turn`](../crates/garenne/src/queue_cmd.rs#L127)、[`server/queue.rs` の `queue_run`](../crates/garenne/src/server/queue.rs#L395)、[`server/queue.rs` の `pump`](../crates/garenne/src/server/queue.rs#L196) | 資源・タスク | プロセス、キュー記録 |
@@ -138,8 +138,8 @@ CLI は先頭の `garenne` を省いた。関数は調べる場所を示し、�
 | 56 | セッション | 会話 ID とモデルを更新する | hook conversation/model | [`server/sessions.rs` の `sessions_op`](../crates/garenne/src/server/sessions.rs#L205) |
 | 57 | セッション | ターンとサブエージェントの状態を記録する | hook turn/subagents | [`server/sessions.rs` の `sessions_op`](../crates/garenne/src/server/sessions.rs#L205)、[`server/deliver.rs` の `answer`](../crates/garenne/src/server/deliver.rs#L195) |
 | 58 | セッション | PTY に状態を送信する | hook status | [`status.rs` の `send`](../crates/garenne/src/status.rs#L53) |
-| 59 | セッション | Codex の待機列にメッセージを追加する | サーバー CodexQueue | [`server/codex_queue.rs` の `run_codex_queue`](../crates/garenne/src/server/codex_queue.rs#L292) |
-| 60 | セッション | PTY 一覧と終了状態を同期する | サーバー watch_pty | [`server/pty.rs` の `settle_ended`](../crates/garenne/src/server/pty.rs#L184) |
+| 59 | セッション | Codex の待機列にメッセージを追加する | サーバー CodexQueue | [`server/codex_queue.rs` の `run_codex_queue`](../crates/garenne/src/server/codex_queue.rs#L333) |
+| 60 | セッション | PTY 一覧と終了状態を同期する | サーバー watch_pty | [`server/pty.rs` の `settle_ended`](../crates/garenne/src/server/pty.rs#L190) |
 | 61 | セッション | 残存プロセスを停止する | 定期 leftover | [`server/leftover.rs` の `sweep`](../crates/garenne/src/server/leftover.rs#L47) |
 | 62 | セッション | 人の画面を奪うアプリを停止する | 定期 windows | [`server/windows.rs` の `watch_windows`](../crates/garenne/src/server/windows.rs#L60) |
 | 63 | チケット | チケットと候補リードを照会する | メイン ticket list/show/leads、画面 Board | [`server/tickets.rs` の `leads`](../crates/garenne/src/server/tickets.rs#L874)、[`server/board.rs` の `board`](../crates/garenne/src/server/board.rs#L209) |

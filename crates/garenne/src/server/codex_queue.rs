@@ -29,19 +29,37 @@ type Target = (String, String);
 
 #[derive(Default)]
 struct QueueState {
-    /// 順番を待っている頼み。値は、足してよいか(通知が届いた・届け出た)。false なら、片付けるだけ
-    waiting: std::collections::HashMap<Target, bool>,
+    /// 順番を待っている頼み
+    waiting: std::collections::HashMap<Target, Why>,
     /// 直前に積めなかったセッション
     failed: std::collections::HashSet<String>,
     /// この本体が動いているのを見た、セッションごとのいちばん新しい起動
     runs: std::collections::HashMap<String, Run>,
 }
 
+/// 頼んだわけ(どちらでもなければ、片付けるだけ)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Why {
+    /// 足してよい(通知が届いた・動いているのを見た)
+    add: bool,
+    /// そのセッションが、自分で受信箱を読んだ
+    read: bool,
+}
+
 /// セッションの1回の起動。同じ ID で始め直すことがあるので、終わりがどの起動のものかを見分ける
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Run {
     started_ms: u64,
-    ended: bool,
+    life: Life,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Life {
+    Running,
+    /// 動いているのをこの本体が見ていて、終わった
+    Ended,
+    /// この本体が見たときには、もう終わっていた(前から残っている文を消すかは、人が決める)
+    EndedBefore,
 }
 
 /// 作業スレッドが、足すか消すかを決めるのに使うもの
@@ -81,17 +99,23 @@ struct Seen {
     desk: bool,
     /// セッションの記録がある
     known: bool,
-    /// いまの起動が終わったか(この本体が見ていなければ None)
-    ended: Option<bool>,
+    /// いまの起動の様子(分からなければ None)
+    life: Option<Life>,
+    /// 頼んだわけが、そのセッションが受信箱を読んだこと
+    read: bool,
 }
 
 impl Seen {
     fn want(self) -> Want {
         match self {
-            // 動いていると分からないものには触らない(本体が止まっているあいだに終わったものかもしれない)。動いているのを初めて
-            // 見たときに、合わせ直す
-            Seen { known: true, ended: None, .. } => Want::AsIs,
-            Seen { ended: Some(true), .. } | Seen { unread: false, .. } | Seen { current: false, .. } => Want::Nothing,
+            // 自分で読んだのだから、読むものの無い声かけは、どの起動が積んだものでも要らない(終わった会話を人が開いて、残っていた
+            // 声かけが実行されたときも、残りを続けて実行させない)
+            Seen { read: true, unread: false, .. } => Want::Nothing,
+            Seen { life: Some(Life::EndedBefore), .. } => Want::AsIs,
+            Seen { life: Some(Life::Ended), .. } => Want::Nothing,
+            // 動いているか分からないものは、消さない。読むものがあれば足す(通知が読まれないままになるほうが困るので)
+            Seen { known: true, life: None, unread, current, desk, .. } if !unread || !current || desk => Want::AsIs,
+            Seen { unread: false, .. } | Seen { current: false, .. } => Want::Nothing,
             // メインエージェントには、人が次に送ったときに要約を添える
             Seen { desk: true, .. } => Want::AsIs,
             _ => Want::One,
@@ -122,24 +146,36 @@ impl CodexQueue {
     /// 直前に積めず、次の頼みも待っていない
     pub(super) fn failed(&self, session: &str) -> bool {
         let s = self.lock();
-        s.failed.contains(session) && !s.waiting.iter().any(|((id, _), add)| id == session && *add)
+        s.failed.contains(session) && !s.waiting.iter().any(|((id, _), why)| id == session && why.add)
     }
 
     /// 通知が届いた・届け出たので、声かけを1つ積む(もうあれば足さない)
     pub(super) fn push(&self, session: String, thread: String) {
-        self.ask((session, thread), true);
+        self.ask((session, thread), Why { add: true, read: false });
     }
 
-    /// 通知が読まれた・会話が替わったので、要らなくなった声かけを消す
+    /// 会話が替わった・通知を移した・終わったので、要らなくなった声かけを消す
     pub(super) fn tidy(&self, session: String, thread: String) {
-        self.ask((session, thread), false);
+        self.ask((session, thread), Why::default());
+    }
+
+    /// セッションが、自分の通知を読んだ。読むものが無くなっていれば、声かけを消す
+    pub(super) fn read(&self, session: String, thread: String) {
+        self.ask((session, thread), Why { add: false, read: true });
     }
 
     /// 起動 `started_ms` のセッションが、会話を届け出た(一覧で終わって見えていても、動いている)
     pub(super) fn began(&self, session: &str, started_ms: u64) {
         let mut s = self.lock();
         if s.runs.get(session).is_none_or(|r| r.started_ms <= started_ms) {
-            s.runs.insert(session.to_string(), Run { started_ms, ended: false });
+            s.runs.insert(session.to_string(), Run { started_ms, life: Life::Running });
+        }
+    }
+
+    /// 起動 `started_ms` のセッションは、初めて見たときには、もう終わっていた
+    pub(super) fn ended_before(&self, session: &str, started_ms: u64) {
+        if self.is_new(session, started_ms) {
+            self.lock().runs.insert(session.to_string(), Run { started_ms, life: Life::EndedBefore });
         }
     }
 
@@ -160,7 +196,7 @@ impl CodexQueue {
 
     /// 起動 `started_ms` のセッションを、動いていると覚えているか
     pub(super) fn saw(&self, session: &str, started_ms: u64) -> bool {
-        self.lock().runs.get(session) == Some(&Run { started_ms, ended: false })
+        self.lock().runs.get(session) == Some(&Run { started_ms, life: Life::Running })
     }
 
     /// 起動 `started_ms` のセッションが終わった。会話 `thread` に残った声かけを消す(人があとで会話を開いても、実行されないように)
@@ -168,20 +204,24 @@ impl CodexQueue {
         {
             let mut s = self.lock();
             // 調べるあいだに始め直されていたら、触らない
-            let Some(run) = s.runs.get_mut(&session).filter(|r| r.started_ms == started_ms && !r.ended) else { return };
-            run.ended = true;
+            let Some(run) = s.runs.get_mut(&session).filter(|r| r.started_ms == started_ms && r.life == Life::Running)
+            else {
+                return;
+            };
+            run.life = Life::Ended;
         }
         self.tidy(session, thread);
     }
 
-    fn ask(&self, target: Target, add: bool) {
+    fn ask(&self, target: Target, why: Why) {
         use std::collections::hash_map::Entry;
         match self.lock().waiting.entry(target.clone()) {
             Entry::Occupied(mut e) => {
-                *e.get_mut() |= add;
+                let was = *e.get();
+                e.insert(Why { add: was.add || why.add, read: was.read || why.read });
                 return;
             }
-            Entry::Vacant(e) => drop(e.insert(add)),
+            Entry::Vacant(e) => drop(e.insert(why)),
         }
         let _ = self.tx.send(target);
     }
@@ -194,7 +234,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Worker {
     fn run(&self, state: &Mutex<QueueState>, target: &Target) {
         // 先に外す(このあとに変わったことは、次の頼みとして入る)
-        let Some(add) = lock(state).waiting.remove(target) else { return };
+        let Some(why) = lock(state).waiting.remove(target) else { return };
         // 失敗したら、間を置いて数回やり直す(そのあいだに届いた知らせでは積まないので、ここで諦めると次の知らせまで
         // 声かけが無いまま残る)
         let mut done = false;
@@ -203,13 +243,13 @@ impl Worker {
                 std::thread::sleep(CODEX_QUEUE_RETRY);
             }
             // 待つあいだに読まれた・メインエージェントになった、などがあるので、毎回見る
-            done = self.settle(state, target, add);
+            done = self.settle(state, target, why);
             if done {
                 break;
             }
         }
         // 片付けるだけの頼みは、積めたかを変えない
-        if !add {
+        if !why.add {
             return;
         }
         let mut s = lock(state);
@@ -220,17 +260,17 @@ impl Worker {
         }
     }
 
-    /// キューを、いまの様子に合わせる。足せなかったか、終わったセッションの分を消せなかったら(次に消す機会が無い)false
-    fn settle(&self, state: &Mutex<QueueState>, (session, thread): &Target, add: bool) -> bool {
-        let (want, ended) = match self.look(state, session, thread) {
-            Ok(seen) => (seen.want(), seen.ended == Some(true)),
+    /// キューを、いまの様子に合わせる。様子を読めなかったか、足せなかったか、終わったセッションの分を消せなかったら(次に消す機会が無い)false
+    fn settle(&self, state: &Mutex<QueueState>, (session, thread): &Target, why: Why) -> bool {
+        let (want, ended) = match self.look(state, session, thread, why) {
+            Ok(seen) => (seen.want(), seen.life == Some(Life::Ended)),
             Err(e) => {
                 eprintln!("garenne: 通知の様子を読めないので、Codex のキューに触らない({session}): {e:#}");
-                return true;
+                return false;
             }
         };
         // 片付けるだけの頼みでは足さない(あいだに届いた知らせの分は、別の頼みが入っている)
-        if want == Want::AsIs || (want == Want::One && !add) {
+        if want == Want::AsIs || (want == Want::One && !why.add) {
             return true;
         }
         let keep = (want == Want::One).then(|| crate::codex::nudge(session, &self.sock, &self.data, &garenne_exe()));
@@ -241,22 +281,23 @@ impl Worker {
         let Some(nudge) = keep else { return !ended || tidied.is_ok_and(|t| t.all_deleted) };
         // 一覧を待つあいだに、メインエージェントになった・読まれた・終わったなら、足さない
         tidied.is_ok_and(|t| t.kept)
-            || self.look(state, session, thread).is_ok_and(|s| s.want() != Want::One)
+            || self.look(state, session, thread, why).is_ok_and(|s| s.want() != Want::One)
             || run_codex_queue(&self.bin, thread, &nudge)
     }
 
-    fn look(&self, state: &Mutex<QueueState>, session: &str, thread: &str) -> Result<Seen> {
+    fn look(&self, state: &Mutex<QueueState>, session: &str, thread: &str, why: Why) -> Result<Seen> {
         // 鍵は1つずつ取る(重ねると、ほかの所と取る順が違って止まることがある)
         let (unread, current) = {
             let mut store = lock(&self.store);
             let st = store.status(session)?;
             (st.arrived > st.read, store.codex_thread(session)?.as_deref() == Some(thread))
         };
-        let (desk, known, at) = lock(&self.sessions)
-            .get(session)
-            .map_or((false, false, 0), |r| (r.role == Some(crate::session::Role::Desk), true, r.started_ms));
-        let ended = lock(state).runs.get(session).filter(|r| r.started_ms == at).map(|r| r.ended);
-        Ok(Seen { unread, current, desk, known, ended })
+        let rec = lock(&self.sessions).get(session).map(|r| {
+            (r.role == Some(crate::session::Role::Desk), r.started_ms, r.stopped.then_some(Life::EndedBefore))
+        });
+        let (desk, at, recorded) = rec.unwrap_or_default();
+        let life = lock(state).runs.get(session).filter(|r| r.started_ms == at).map(|r| r.life).or(recorded);
+        Ok(Seen { unread, current, desk, known: rec.is_some(), life, read: why.read })
     }
 
     /// キューにある `session` あての声かけを消す。`keep` と同じ文は、1つだけ残す
@@ -352,6 +393,8 @@ fn run_codex_queue(bin: &std::path::Path, thread: &str, message: &str) -> bool {
 mod tests {
     use super::*;
 
+    const ADD: Why = Why { add: true, read: false };
+
     #[test]
     fn what_to_do_with_the_nudges_in_the_queue() {
         let live = Seen { unread: true, current: true, ..Default::default() };
@@ -359,12 +402,22 @@ mod tests {
         assert_eq!(Seen { unread: false, ..live }.want(), Want::Nothing);
         assert_eq!(Seen { current: false, ..live }.want(), Want::Nothing);
         assert_eq!(Seen { desk: true, ..live }.want(), Want::AsIs);
-        // 終わったのを見たら、読んでいない通知があっても消す。始め直して届け出たら、また積む
-        assert_eq!(Seen { ended: Some(true), ..live }.want(), Want::Nothing);
-        assert_eq!(Seen { known: true, ended: Some(false), ..live }.want(), Want::One);
-        // 動いているのを見ていないものは、通知が届いても、読まれても(移されても)触らない
-        assert_eq!(Seen { known: true, ..live }.want(), Want::AsIs);
-        assert_eq!(Seen { known: true, unread: false, ..live }.want(), Want::AsIs);
+        let on = |life| Seen { known: true, life, ..live };
+        // 終わったのを見たら、読んでいない通知があっても消す。始め直したら、また積む
+        assert_eq!(on(Some(Life::Ended)).want(), Want::Nothing);
+        assert_eq!(on(Some(Life::Running)).want(), Want::One);
+        // 前から終わっていたものには、通知が届いても、移されても触らない
+        let before = on(Some(Life::EndedBefore));
+        assert_eq!(before.want(), Want::AsIs);
+        assert_eq!(Seen { unread: false, ..before }.want(), Want::AsIs);
+        // 分からないものには、届いた通知の分だけを足す
+        assert_eq!(on(None).want(), Want::One);
+        assert_eq!(Seen { unread: false, ..on(None) }.want(), Want::AsIs);
+        assert_eq!(Seen { desk: true, ..on(None) }.want(), Want::AsIs);
+        // 自分で読んだなら、どれでも消す
+        for life in [None, Some(Life::EndedBefore), Some(Life::Running)] {
+            assert_eq!(Seen { unread: false, read: true, ..on(life) }.want(), Want::Nothing);
+        }
     }
 
     /// ダミーの codex のフォルダ。`list-<ページ>` にその答えの `result` を置く。呼ばれた中身は `calls` に残る
@@ -448,11 +501,11 @@ done
         let n = nudge();
         d.list(0, &[("q1", &n), ("q2", "人の文")], "1".into());
         d.list(1, &[("q3", &n)], serde_json::Value::Null);
-        assert!(w.settle(&state, &target, false));
+        assert!(w.settle(&state, &target, Why::default()));
         assert_eq!(d.calls(), ["delete q1", "delete q3"]);
         // 読んでいない通知があれば、2ページめにあるものも数えて1つだけ残し、足さない
         notice(&w);
-        assert!(w.settle(&state, &target, true));
+        assert!(w.settle(&state, &target, ADD));
         assert_eq!(d.calls(), ["delete q3"]);
     }
 
@@ -464,10 +517,10 @@ done
         std::fs::write(d.0.join("fail-delete"), "").unwrap();
         d.list(0, &[("q1", &n), ("q2", &n)], serde_json::Value::Null);
         // 1つ消せなくても、残りも消そうとする
-        assert!(w.settle(&state, &target, false));
+        assert!(w.settle(&state, &target, Why::default()));
         assert_eq!(d.calls(), ["delete q1", "delete q2"]);
         notice(&w);
-        assert!(w.settle(&state, &target, true));
+        assert!(w.settle(&state, &target, ADD));
         assert_eq!(d.calls(), ["delete q2"]);
     }
 
@@ -479,10 +532,10 @@ done
         d.list(0, &[], serde_json::Value::Null);
         notice(&w);
         lock(&state).failed.insert("a".into());
-        lock(&state).waiting.insert(target.clone(), false);
+        lock(&state).waiting.insert(target.clone(), Why::default());
         w.run(&state, &target);
         assert!(d.calls().is_empty() && lock(&state).failed.contains("a"));
-        lock(&state).waiting.insert(target.clone(), true);
+        lock(&state).waiting.insert(target.clone(), ADD);
         w.run(&state, &target);
         assert!(d.calls() == ["add"] && !lock(&state).failed.contains("a"));
     }
@@ -495,7 +548,7 @@ done
         let elsewhere = crate::codex::nudge("a", "/s2", "/d2", &garenne_exe());
         d.list(0, &[("q1", &older), ("q2", &elsewhere)], serde_json::Value::Null);
         notice(&w);
-        assert!(w.settle(&state, &target, true));
+        assert!(w.settle(&state, &target, ADD));
         assert_eq!(d.calls(), ["delete q1", "add"]);
     }
 
@@ -508,7 +561,7 @@ done
         assert!(run("a").is_none() && q.lock().waiting.is_empty());
         assert!(q.runs("a", 1) && !q.runs("a", 1));
         q.ended("a".into(), 1, "t".into());
-        assert_eq!(run("a"), Some(Run { started_ms: 1, ended: true }));
+        assert_eq!(run("a"), Some(Run { started_ms: 1, life: Life::Ended }));
         assert_eq!(q.lock().waiting.len(), 1);
         // 遅れて読んだ一覧では戻らず、始め直したら戻る。前の起動の終わりが遅れて来ても、変わらない
         q.runs("a", 1);
@@ -523,14 +576,21 @@ done
     fn what_an_ended_session_could_not_delete_is_tried_again() {
         let (d, w) = Dummy::new("ended");
         let target = ("a".to_string(), "t".to_string());
-        let run = Run { started_ms: 0, ended: true };
+        let run = Run { started_ms: 0, life: Life::Ended };
         let state = Mutex::new(QueueState { runs: [("a".to_string(), run)].into(), ..Default::default() });
         d.list(0, &[("q1", &nudge())], serde_json::Value::Null);
         std::fs::write(d.0.join("fail-delete"), "").unwrap();
         notice(&w);
-        assert!(!w.settle(&state, &target, false));
+        assert!(!w.settle(&state, &target, Why::default()));
         std::fs::remove_file(d.0.join("fail-delete")).unwrap();
-        assert!(w.settle(&state, &target, false));
+        assert!(w.settle(&state, &target, Why::default()));
         assert_eq!(d.calls(), ["delete q1", "delete q1"]);
+    }
+
+    #[test]
+    fn a_nudge_is_tried_again_when_the_inbox_cannot_be_read() {
+        let (_d, w) = Dummy::new("unread");
+        let broken = ("../x".to_string(), "t".to_string());
+        assert!(!w.settle(&Mutex::default(), &broken, ADD));
     }
 }
