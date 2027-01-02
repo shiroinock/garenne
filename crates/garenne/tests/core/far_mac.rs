@@ -29,14 +29,16 @@ case "$name" in
   shasum) echo "$(cat "$R/sha")  -";;
   sh) d="$R/nix/var/nix/profiles/default/bin"; mkdir -p "$d" "$R/etc/nix"; cp "$0" "$d/nix"; printf 'build-users-group = nixbld' > "$R/etc/nix/nix.conf";;
   nix) case "$*" in *"config show"*) grep -q '^extra-.*flakes' "$R/etc/nix/nix.conf" && echo "flakes nix-command"; exit 0;; esac
-    d="$R/Users/check/.nix-profile/bin"; mkdir -p "$d"; cp "$0" "$d/garenne";;
+    case "$*" in --version) echo "nix (Nix) $(cat "$R/nixver")"; exit;; *"store info"*) [ ! -e "$R/broken" ]; exit;; esac
+    d="$R/nix/store/garenne/bin"; mkdir -p "$d"; touch "$d/garenne"; p="$R/nix/var/nix/profiles/garenne"; rm -f "$p" "$p-1-link"
+    ln -s "$R/nix/store/garenne" "$p-1-link"; ln -s garenne-1-link "$p";;
   sed) ! sed --version >/dev/null 2>&1 || [ "$1" != -i ] || { shift 2; set -- -i "$@"; }; exec sed "$@";;
-  garenne) echo "  --clean-slots";;
   ssh-keygen) [ "$1" = -A ] && touch "$R/etc/ssh/ssh_host_ed25519_key.pub" || { ! grep -q "ssh-ed25519 AAAAAAAA" "$2" && echo "256 SHA256:host (ED25519)"; };;
   sshd) [ -e "$R/etc/ssh/ssh_host_ed25519_key.pub" ] || { echo "no hostkeys available" >&2; exit 1; }
     [ "$1" = -t ] && exit
+    conf=$3; grep -q AllowUsers "$conf" 2>/dev/null || conf="$R/etc/ssh/sshd_config.d/000-garenne.conf"
     [ ! -e "$R/etc/ssh/sshd_config.d/other" ] || echo "allowusers admin"
-    awk '/^[A-Z]/{$1=tolower($1); print}' "$R/etc/ssh/sshd_config.d/000-garenne.conf";;
+    awk '/^[A-Z]/{$1=tolower($1); if ($1 != "include") print}' "$conf";;
   tee|cat|mkdir|chmod|rm|test) exec "$name" "$@";;
 esac
 "#;
@@ -93,6 +95,7 @@ impl Mac {
         }
         m.write("sleep", "10\n");
         m.write("ups", "5\n");
+        m.write("nixver", "2.35.6");
         m.write("sha", &m.pinned());
         m.write("Users/me/k.pub", &format!("{KEY} me@example.com\n"));
         m
@@ -142,9 +145,10 @@ impl Mac {
             "dseditgroup",
             "cat ",
             "test ",
-            "garenne ",
             "ssh-keygen -l",
             "nix config show",
+            "nix --version",
+            "nix --extra-experimental-features nix-command store info",
             "sshd ",
             "df ",
             "createhomedir",
@@ -182,7 +186,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(m.read("sleep").unwrap(), "0\n");
     assert!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap().contains("PasswordAuthentication no\n"));
     let door = format!(
-        "restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"{r}/Users/check/.nix-profile/bin/garenne far serve --clean-slots \
+        "restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"{r}/nix/var/nix/profiles/garenne/bin/garenne far serve --clean-slots \
          --clean-nix {r}/nix/var/nix/profiles/default/bin/nix\" {KEY} garenne-check\n"
     );
     assert_eq!(m.read(KEYS).unwrap(), door);
@@ -264,8 +268,8 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     assert!(o.status.success(), "{}", said(&o));
     assert_eq!(m.read("Users/me/garenne-far-setup/user.id").unwrap(), "made\n");
     // 用意したあとでユーザーや garenne が消えていれば、入れ直す
-    let garenne = m.0.join("Users/check/.nix-profile/bin/garenne");
-    for gone in ["Users/check/.nix-profile", "Users/check"] {
+    let garenne = m.0.join("nix/var/nix/profiles/garenne");
+    for gone in ["nix/store/garenne", "Users/check"] {
         std::fs::remove_dir_all(m.0.join(gone)).unwrap();
         if gone == "Users/check" {
             std::fs::remove_file(m.0.join("user")).unwrap();
@@ -274,7 +278,7 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
         assert!(o.status.success() && garenne.exists(), "{gone}: {}", said(&o));
     }
     // ユーザーを作った直後に止まっても、戻せる
-    assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("user").exists());
+    assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("user").exists() && !garenne.exists());
     m.write("stop", "");
     assert!(!m.run(&["k.pub"], "y\ny\n").status.success() && m.0.join("user").exists());
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("user").exists());
@@ -283,6 +287,9 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     // Nix のインストールが途中で止まった
     let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
     m.write("Users/me/garenne-far-setup/changed", &changed.replace("nix-done\n", ""));
+    // 人が自分で入れ直して動いているなら、進む
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    m.write("broken", "");
     m.changes();
     let o = m.run(&["k.pub"], "y\n");
     assert!(!o.status.success() && said(&o).contains("途中で止まっている") && m.changes().is_empty(), "{}", said(&o));
@@ -313,6 +320,11 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("(Include)") && m.changes().is_empty(), "{}", said(&o));
     m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\n");
+    // 人の作った鍵のファイルは、書き換えない
+    m.write(KEYS, "ssh-ed25519 mine\n");
+    let o = m.run(&["k.pub"], "y\ny\n");
+    assert!(!o.status.success() && said(&o).contains("garenne-check.keys が、もうある") && m.changes().is_empty());
+    std::fs::remove_file(m.0.join(KEYS)).unwrap();
     // 先頭に空行があっても、制限と鍵が別の行にならない
     m.write("Users/me/k.pub", &format!("\n{KEY} me@example.com\n"));
 
@@ -327,12 +339,18 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     for _ in 0..2 {
         let o = m.run(&["k.pub"], "y\ny\n");
         assert!(!o.status.success() && said(&o).contains("ほかにも、SSH で入れるユーザー"), "{}", said(&o));
+        // ぶつかるなら、SSH の設定には触らない
+        assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists());
     }
     m.changes();
     std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/other")).unwrap();
     assert!(m.run(&["k.pub"], "y\n").status.success());
     assert_eq!(m.read(KEYS).unwrap().lines().count(), 1);
     m.changes();
+    m.write("nixver", "2.28.0");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("Nix が古い") && m.changes().is_empty());
+    m.write("nixver", "2.35.6");
     // 管理者になっているユーザーは、使わない
     m.write("admin", "");
     let o = m.run(&["k.pub"], "y\n");
