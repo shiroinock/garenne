@@ -1,6 +1,5 @@
-use super::{
-    FlowCmd, HoldCmd, PrCmd, TaskCmd, attach_to, description, print_asks, task_act, task_id, task_id_for, text_of,
-};
+use super::cmd_common::{attach_to, description, print_asks, task_act, task_id, task_id_for, text_of};
+use super::{FlowCmd, HoldCmd, PrCmd, TaskCmd};
 use anyhow::{Context, Result, bail};
 use garenne::ask::Of;
 use garenne::proto::Op;
