@@ -241,17 +241,12 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
 /// Codex は、最初のターンが始まるまで会話を届け出ないので、読んでいない通知の声かけも、ここで積む(終わったときに消してある)
 pub(super) async fn unhold(core: &Arc<Core>, id: &str) {
     let (c, me) = (core.clone(), id.to_string());
-    let done = tokio::task::spawn_blocking(move || {
-        let mut store = c.lock();
-        let st = store.set_held(&me, false)?;
-        let thread = if st.arrived > st.read { store.codex_thread(&me)? } else { None };
-        anyhow::Ok((st, thread))
-    });
-    if let Ok(Ok((st, thread))) = done.await {
+    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&me, false)).await {
         let _ = core.changed.send(st);
-        if let Some(thread) = thread {
-            core.queue.push(id.to_string(), thread);
-        }
+    }
+    let me = id.to_string();
+    if let Ok(Some(at)) = with_sessions(core, move |s, _| Ok(s.get(&me).map(|r| r.started_ms))).await {
+        see_run(core, id, at).await;
     }
 }
 

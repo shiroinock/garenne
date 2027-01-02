@@ -72,6 +72,9 @@ pub(super) fn watch_pty(core: &Arc<Core>, sock: &str) {
                 Ok(Err(e))
                     if ["頼みごとが読めない", "口の版が合わない"].iter().any(|p| e.to_string().starts_with(p)) =>
                 {
+                    if let Some(list) = ask_pty(&sock).await {
+                        note_runs(&core, &sock, &list).await;
+                    }
                     WATCH_RETRY_REFUSED
                 }
                 _ => WATCH_RETRY,
@@ -118,7 +121,7 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
     for r in recs {
         match pty_state(&r, Some(list)).0 {
             // シェルのペインは、エージェントが終わっても動いている
-            "running" if !r.pane || wrapper_alive(&r) => core.queue.runs(&r.id, r.started_ms),
+            "running" if !r.pane || wrapper_alive(&r) => see_run(core, &r.id, r.started_ms).await,
             "exited" => over.push(r),
             "gone" if core.queue.saw(&r.id, r.started_ms) => gone.push(r),
             _ => {}
@@ -132,6 +135,20 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
     }
     for r in over {
         clear_nudges(core, &r.id, r.started_ms).await;
+    }
+}
+
+/// 起動 `started_ms` のセッション `id` が動いているのを見た。初めて見た Codex のものなら、キューにある声かけを、済んでいない通知が
+/// あるかに合わせる(始め直したとき・本体が途中で止まって合っていないときのため)
+pub(super) async fn see_run(core: &Arc<Core>, id: &str, started_ms: u64) {
+    if !core.queue.runs(id, started_ms) {
+        return;
+    }
+    let (c, me) = (core.clone(), id.to_string());
+    match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {
+        Ok(Some(thread)) => core.queue.push(id.to_string(), thread),
+        Ok(None) => {}
+        Err(e) => eprintln!("garenne: 動いているセッションの、Codex のキューを合わせられない({id}): {e:#}"),
     }
 }
 

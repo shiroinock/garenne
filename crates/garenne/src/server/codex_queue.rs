@@ -72,8 +72,8 @@ struct Seen {
     /// スレッドが、いまのこのセッションの会話か
     current: bool,
     desk: bool,
-    /// セッションの記録で、止まっている
-    stopped: bool,
+    /// セッションの記録がある
+    known: bool,
     /// いまの起動が終わったか(この本体が見ていなければ None)
     ended: Option<bool>,
 }
@@ -81,9 +81,12 @@ struct Seen {
 impl Seen {
     fn want(self) -> Want {
         match self {
+            // 動いていると分からないものには触らない(本体が止まっているあいだに終わったものかもしれない)。動いているのを初めて
+            // 見たときに、合わせ直す
+            Seen { known: true, ended: None, .. } => Want::AsIs,
             Seen { ended: Some(true), .. } | Seen { unread: false, .. } | Seen { current: false, .. } => Want::Nothing,
-            // メインエージェントには、人が次に送ったときに要約を添える。前から止まっているものには、始め直して届け出たときに積む
-            Seen { desk: true, .. } | Seen { stopped: true, ended: None, .. } => Want::AsIs,
+            // メインエージェントには、人が次に送ったときに要約を添える
+            Seen { desk: true, .. } => Want::AsIs,
             _ => Want::One,
         }
     }
@@ -133,12 +136,14 @@ impl CodexQueue {
         }
     }
 
-    /// 起動 `started_ms` のセッションが、動いているのを見た
-    pub(super) fn runs(&self, session: &str, started_ms: u64) {
+    /// 起動 `started_ms` のセッションが、動いているのを見た。この起動を見たのが初めてなら true
+    pub(super) fn runs(&self, session: &str, started_ms: u64) -> bool {
         // 終わったと分かった起動を、遅れて読んだ一覧で、動いていることにしない
-        if self.lock().runs.get(session).is_none_or(|r| r.started_ms < started_ms) {
+        let first = self.lock().runs.get(session).is_none_or(|r| r.started_ms < started_ms);
+        if first {
             self.began(session, started_ms);
         }
+        first
     }
 
     /// 起動 `started_ms` のセッションを、動いていると覚えているか
@@ -203,10 +208,10 @@ impl Worker {
         }
     }
 
-    /// キューを、いまの様子に合わせる。足そうとして失敗したら false
+    /// キューを、いまの様子に合わせる。足せなかったか、終わったセッションの分を消せなかったら(次に消す機会が無い)false
     fn settle(&self, state: &Mutex<QueueState>, (session, thread): &Target, add: bool) -> bool {
-        let want = match self.look(state, session, thread) {
-            Ok(seen) => seen.want(),
+        let (want, ended) = match self.look(state, session, thread) {
+            Ok(seen) => (seen.want(), seen.ended == Some(true)),
             Err(e) => {
                 eprintln!("garenne: 通知の様子を読めないので、Codex のキューに触らない({session}): {e:#}");
                 return true;
@@ -217,11 +222,15 @@ impl Worker {
             return true;
         }
         let keep = (want == Want::One).then(|| crate::codex::nudge(session, &self.sock, &self.data, &garenne_exe()));
-        let left = self.tidy(session, thread, keep.as_deref()).unwrap_or_else(|e| {
+        let tidied = self.tidy(session, thread, keep.as_deref());
+        if let Err(e) = &tidied {
             eprintln!("garenne: Codex のキューに残った声かけを片付けられない({session}、{thread}): {e}");
-            false
-        });
-        keep.is_none_or(|nudge| left || run_codex_queue(&self.bin, thread, &nudge))
+        }
+        let Some(nudge) = keep else { return tidied.is_ok() || !ended };
+        // 一覧を待つあいだに、メインエージェントになった・読まれた・終わったなら、足さない
+        tidied == Ok(true)
+            || self.look(state, session, thread).is_ok_and(|s| s.want() != Want::One)
+            || run_codex_queue(&self.bin, thread, &nudge)
     }
 
     fn look(&self, state: &Mutex<QueueState>, session: &str, thread: &str) -> Result<Seen> {
@@ -231,11 +240,11 @@ impl Worker {
             let st = store.status(session)?;
             (st.arrived > st.read, store.codex_thread(session)?.as_deref() == Some(thread))
         };
-        let (desk, stopped, at) = lock(&self.sessions)
+        let (desk, known, at) = lock(&self.sessions)
             .get(session)
-            .map_or((false, false, 0), |r| (r.role == Some(crate::session::Role::Desk), r.stopped, r.started_ms));
+            .map_or((false, false, 0), |r| (r.role == Some(crate::session::Role::Desk), true, r.started_ms));
         let ended = lock(state).runs.get(session).filter(|r| r.started_ms == at).map(|r| r.ended);
-        Ok(Seen { unread, current, desk, stopped, ended })
+        Ok(Seen { unread, current, desk, known, ended })
     }
 
     /// キューにある `session` あての声かけを消す。`keep` と同じ文は、1つだけ残す。残したか
@@ -339,9 +348,10 @@ mod tests {
         assert_eq!(Seen { desk: true, ..live }.want(), Want::AsIs);
         // 終わったのを見たら、読んでいない通知があっても消す。始め直して届け出たら、また積む
         assert_eq!(Seen { ended: Some(true), ..live }.want(), Want::Nothing);
-        assert_eq!(Seen { stopped: true, ended: Some(false), ..live }.want(), Want::One);
-        // この本体が始まる前から止まっているものは、通知が届いても触らない
-        assert_eq!(Seen { stopped: true, ..live }.want(), Want::AsIs);
+        assert_eq!(Seen { known: true, ended: Some(false), ..live }.want(), Want::One);
+        // 動いているのを見ていないものは、通知が届いても、読まれても(移されても)触らない
+        assert_eq!(Seen { known: true, ..live }.want(), Want::AsIs);
+        assert_eq!(Seen { known: true, unread: false, ..live }.want(), Want::AsIs);
     }
 
     /// ダミーの codex のフォルダ。`list-<ページ>` にその答えの `result` を置く。呼ばれた中身は `calls` に残る
@@ -483,7 +493,7 @@ done
         // 動いているのを見ていないもの(本体が止まっているあいだに終わった)
         q.ended("a".into(), 1, "t".into());
         assert!(run("a").is_none() && q.lock().waiting.is_empty());
-        q.runs("a", 1);
+        assert!(q.runs("a", 1) && !q.runs("a", 1));
         q.ended("a".into(), 1, "t".into());
         assert_eq!(run("a"), Some(Run { started_ms: 1, ended: true }));
         assert_eq!(q.lock().waiting.len(), 1);
