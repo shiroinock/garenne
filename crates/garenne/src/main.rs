@@ -15,10 +15,12 @@ mod routine_cmd;
 mod scope_cmd;
 mod session_cmd;
 mod task_cmd;
+mod task_request;
+mod text_arg;
 mod ticket_cmd;
 mod workflow_cmd;
 
-use cmd_common::text_of;
+use text_arg::text_of;
 
 /// garenne の本体と CLI
 #[derive(Parser)]
