@@ -48,7 +48,9 @@ pub(super) struct Place {
 pub(super) struct Hold<'a>(&'a Core, String);
 
 impl<'a> Hold<'a> {
-    pub(super) fn new(core: &'a Core, id: &str) -> Result<Self> {
+    pub(super) async fn new(core: &'a Core, id: &str) -> Result<Self> {
+        // タスクリードを付け替えている途中なら、済むのを待つ
+        let _done = core.following.lock().await;
         if !core.again.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string()) {
             bail!("もう起動し直している");
         }
@@ -72,7 +74,7 @@ pub(super) async fn relaunch_session(
     exe: PathBuf,
 ) -> Result<Response> {
     access::relaunch(from.as_deref())?;
-    let _one = Hold::new(core, &id)?;
+    let _one = Hold::new(core, &id).await?;
     unpaused(core, &id).await?;
     let rec = get(core, &id).await?;
     // 止める前に、始められることを全部確かめ、起動するコマンドまで作っておく
@@ -130,7 +132,7 @@ pub(super) async fn resume_session(
 ) -> Result<Response> {
     let who = caller(core, &from).await?;
     access::resume(&who)?;
-    let _one = Hold::new(core, &id)?;
+    let _one = Hold::new(core, &id).await?;
     // 人が中断すると決めたタスクを、メインエージェントが、人の言葉無しで始めない。まとめて戻すとき(`seen`)は、だれが頼んでも始めない
     if let Some(t) = pause::of_lead(core, &id).await?.first() {
         if seen.is_some() {
@@ -224,6 +226,7 @@ fn left_out(r: &SessionRec, exit: Option<u32>) -> Option<&'static str> {
 /// 開いているタスクのタスクリードで、終わっているもの
 pub(super) async fn ended_leads(core: &Arc<Core>, from: Option<String>) -> Result<Response> {
     access::resume(&caller(core, &from).await?)?;
+    super::follow::follow(core).await;
     let mut ended: Vec<EndedLead> = Vec::new();
     for t in super::tickets::open_tasks(core).await? {
         // タスクを2つ持つタスクリードも、1回だけ
