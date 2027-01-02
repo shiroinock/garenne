@@ -1,12 +1,10 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use garenne::proto::{Kind, Op};
+use garenne::proto::{Kind, MAX_BODY, Op};
 use garenne::{client, data_dir, server, socket_path, visible};
 
-mod app_cmd;
 mod ask_cmd;
 mod auth_cmd;
-mod cmd_common;
 mod codex_cmd;
 mod decision_cmd;
 mod env_cmd;
@@ -16,14 +14,19 @@ mod policy_cmd;
 mod profile_cmd;
 mod queue_cmd;
 mod report_cmd;
-mod review_once_cmd;
+mod restart_stale_core_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod session_cmd;
+mod shell_setup_cmd;
 mod since_cmd;
 mod task_cmd;
+mod task_request;
+mod text_arg;
 mod ticket_cmd;
 mod workflow_cmd;
+
+use text_arg::text_of;
 
 /// garenne の本体と CLI
 #[derive(Parser)]
@@ -1156,11 +1159,22 @@ async fn run() -> Result<()> {
         | Cmd::Doctor { .. }
         | Cmd::Skill { .. }
         | Cmd::Setup { .. } => return report_cmd::run(&data, &cli.cmd).await,
-        Cmd::Review { .. } => return review_once_cmd::run(&data, &cli.cmd).await,
+        Cmd::Review { agent, tier, base, purpose, timeout, json } => {
+            let purpose = text_of(purpose.clone(), "目的", MAX_BODY)?;
+            let ask = garenne::review_cmd::Ask {
+                agent: *agent,
+                tier: *tier,
+                base: base.clone(),
+                purpose: purpose.into_iter().filter(|p| !p.trim().is_empty()).collect(),
+                timeout: std::time::Duration::from_secs(timeout.saturating_mul(60)),
+            };
+            return garenne::review_cmd::run_and_show(&data, ask, *json).await;
+        }
         Cmd::Far { cmd } => return far_cmd::run(cmd),
         // 本体を使えなくても流す
         Cmd::Queue { cmd: Some(cmd), .. } => return queue_cmd::run(&sock, &data, cmd).await,
-        Cmd::ShellSetup { .. } | Cmd::RestartStaleCore { .. } => return app_cmd::run(&sock, &data, &cli.cmd).await,
+        Cmd::ShellSetup { current } => return shell_setup_cmd::run(&data, *current),
+        Cmd::RestartStaleCore { newer_too } => return restart_stale_core_cmd::run(&sock, &data, *newer_too).await,
         // 定義のファイルを読むだけなので、本体を立てない
         Cmd::Workflow { cmd } => return workflow_cmd::workflow(cmd),
         Cmd::Policy { cmd } => return policy_cmd::policy(cmd),

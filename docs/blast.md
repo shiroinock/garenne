@@ -44,10 +44,10 @@
 | 4 | `windows.rs`・`windows/garenne-headless.cjs` | エージェントに許していない操作が通る |
 | 4 | `access.rs`・`ask_cmd.rs`・`ask_stop.rs`・`auth.rs`・`auth_cmd.rs`・`codex_gate.rs`・`git_gate.rs`・`permission.rs`・`scope.rs`・`scope_cmd.rs`・`shared.rs` | 依頼元や人の返事を取り違え、許可していない操作を通す |
 | 4 | `gate.rs`・`merge.rs`・`permit.rs`・`policy.rs`・`recall.rs` | 承認や検査が足りないままマージできる |
-| 4 | `cloud.rs`・`far.rs`・`far_cmd.rs`・`far_serve.rs`・`github.rs`・`naming.rs`・`operate.rs`・`phone.rs`・`places.rs`・`policy_cmd.rs`・`push.rs`・`review.rs`・`review_cmd.rs`・`review_once_cmd.rs`・`runs.rs`・`tailscale.rs`・`usage.rs` | 外部サービスや別の端末に作業内容が渡る |
+| 4 | `cloud.rs`・`far.rs`・`far_cmd.rs`・`far_serve.rs`・`github.rs`・`naming.rs`・`operate.rs`・`phone.rs`・`places.rs`・`policy_cmd.rs`・`push.rs`・`review.rs`・`review_cmd.rs`・`runs.rs`・`tailscale.rs`・`usage.rs` | 外部サービスや別の端末に作業内容が渡る |
 | 4 | `adapter.rs`・`codex.rs`・`codex_cmd.rs`・`duties.rs`・`mcp.rs`・`report_cmd.rs`・`skill_pack.rs`・`skill_pack/claude.rs`・`skills.rs`・`wrap.rs` | エージェントに渡す指示や使える道具が変わる |
-| 4 | `app_cmd.rs`・`queue_cmd.rs`・`routine.rs`・`routine_cmd.rs`・`runner.rs`・`session.rs`・`session_cmd.rs`・`target.rs`・`verify.rs`・`workflow.rs` | 実行するコマンドやビルド先が変わる |
-| 4 | `client.rs`・`cmd_common.rs`・`main.rs`・`proto.rs`・`server.rs`・`task_cmd.rs`・`ticket_cmd.rs` | サーバーへの依頼や設定を通じて許可の範囲が変わる |
+| 4 | `queue_cmd.rs`・`restart_stale_core_cmd.rs`・`routine.rs`・`routine_cmd.rs`・`runner.rs`・`session.rs`・`session_cmd.rs`・`shell_setup_cmd.rs`・`target.rs`・`verify.rs`・`workflow.rs` | 実行するコマンドやビルド先が変わる |
+| 4 | `client.rs`・`main.rs`・`proto.rs`・`server.rs`・`task_cmd.rs`・`task_request.rs`・`text_arg.rs`・`ticket_cmd.rs` | サーバーへの依頼や設定を通じて許可の範囲が変わる |
 
 ## `crates/garenne/src/server/`
 
