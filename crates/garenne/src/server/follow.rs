@@ -35,6 +35,8 @@ pub(super) async fn follow(core: &Arc<Core>) {
 }
 
 async fn hand_over(core: &Arc<Core>, old: &SessionRec, new: &str) -> Result<()> {
+    // 中断か再開をしている途中なら、替えない(終わると知らされるので、また見る)
+    let Some(_one) = super::relaunch::Hold::quiet(core, &old.id) else { return Ok(()) };
     // PTY ホストに聞けないあいだは、動いているとみなす(次に何かが変わったときに、また見る)
     if agent_running(core, old).await.unwrap_or(true) {
         return Ok(());
@@ -50,9 +52,7 @@ async fn hand_over(core: &Arc<Core>, old: &SessionRec, new: &str) -> Result<()> 
             if matches!(heir.role.or(heir.last_role), Some(Role::Desk | Role::Review)) {
                 return Ok(false);
             }
-            if !heir.stopped && heir.role != Some(Role::Lead) {
-                s.set_role(&to, Some(Role::Lead))?;
-            }
+            s.make_lead(&to)?;
             Ok(true)
         })
         .await?;

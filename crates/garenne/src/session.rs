@@ -543,6 +543,18 @@ impl Sessions {
         Ok(apply_role(&mut self.list, id, role))
     }
 
+    /// タスクリードのロールを付ける。止まっているものには、始めたときに戻るロールとして覚えさせる
+    pub fn make_lead(&mut self, id: &str) -> Result<()> {
+        let Some(rec) = self.list.get(id) else { bail!("サーバーが知らないセッション: {id}") };
+        if rec.stopped && rec.last_role != Some(Role::Lead) {
+            let rec = SessionRec { last_role: Some(Role::Lead), ..rec.clone() };
+            self.started(rec)?;
+        } else if !rec.stopped && rec.role != Some(Role::Lead) {
+            self.set_role(id, Some(Role::Lead))?;
+        }
+        Ok(())
+    }
+
     /// 役を外す(持ち手で終わっていると分かったセッションから。止まったものにはしない)。外した役は覚えておく。
     /// `started_ms` は終わりを確かめた起動のもの(あいだに resume で同じ ID が立て直されていたら、外さない)
     pub fn clear_role(&mut self, id: &str, started_ms: u64) -> Result<()> {
@@ -1470,6 +1482,14 @@ mod tests {
         assert_eq!(both(&s).as_deref(), Some("b"));
         // さらに移ったら、いま持つもの
         s.set_conversation("c", "x").unwrap();
+        assert_eq!(both(&s).as_deref(), Some("c"));
+        // 止まっているものも、タスクリードとして始まる
+        s.stopped("c").unwrap();
+        s.make_lead("c").unwrap();
+        for s in [&s, &Sessions::load(&dir).unwrap()] {
+            let c = s.get("c").unwrap();
+            assert_eq!((c.stopped, c.role, c.last_role), (true, None, Some(Role::Lead)));
+        }
         assert_eq!(both(&s).as_deref(), Some("c"));
         // 別の会話に替えたら、もう誰も持っていない
         s.set_conversation("c", "y").unwrap();
