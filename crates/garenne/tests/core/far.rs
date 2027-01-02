@@ -198,13 +198,18 @@ fn a_full_disk_there_is_cleaned_first_and_never_taken_as_passed() {
     // 上限を超えた作業場所は、次に残さない。前後の空きは、残る
     f.write("tidy", "--room-gb 0 --slot-gb 0 --clean-slots");
     ok(&f.run("true"));
-    let end = Instant::now() + Duration::from_secs(30);
-    let seen = || text(&f.command(&["check", "studio"]).output().unwrap()).0;
-    while !seen().contains("上限を超えたので消した") {
-        assert!(Instant::now() < end, "{}", seen());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(!slot.exists() && seen().contains("disk.free = "));
+    let seen = text(&f.command(&["check", "studio"]).output().unwrap()).0;
+    assert!(!slot.exists() && seen.contains("上限を超えたので消した") && seen.contains("disk.free = "), "{seen}");
+
+    // Nix の片付けが失敗したら、片付けたとは言わない
+    f.write("nix", "#!/bin/sh\nexit 1\n");
+    f.write("tidy", &format!("{lots} --clean-nix {d}/nix"));
+    let err = text(&f.run("true")).1;
+    assert!(err.contains("Nix の片付けは失敗した") && !err.contains("作業場所を片付けた"), "{err}");
+    // 作業場所が、行き先の無いリンクに替わっていても、作り直して流す
+    f.write("tidy", "--room-gb 0");
+    std::os::unix::fs::symlink(f.dir.join("nai"), &slot).unwrap();
+    ok(&f.run("true"));
 }
 
 #[test]

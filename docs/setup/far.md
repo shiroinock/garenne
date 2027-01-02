@@ -11,14 +11,12 @@
    PasswordAuthentication no
    KbdInteractiveAuthentication no
    ```
-3. 向こうの Mac に、コマンドラインツール(`xcode-select --install`。git が入る)と Nix を入れる。`/etc/nix/nix.conf` に次の行を足し、再起動する。下の2行は、ビルドの途中で空きが 50 GB を切ったら、使っていないものを空きが 100 GB になるまで消す設定。
+3. 向こうの Mac に、コマンドラインツール(`xcode-select --install`。git が入る)と Nix を入れる。`/etc/nix/nix.conf` に次の行を足し、再起動する。空きが減ると自分で片付け始める設定(`min-free`)は入れない(検査の途中で動くと、ほかの検査が使っている `nix develop` の中のものが消えることがあるため)。
 
    ```text
    experimental-features = nix-command flakes
-   min-free = 53687091200
-   max-free = 107374182400
    ```
-4. `swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなければ、要るものは送られない。
+4. `swift build`・`swift test`・`scripts/ios.sh check` も送るなら、向こうの Mac に Xcode(iOS も)を入れる。ディスクを多く使うので、Nix と cargo の検査だけを送るなら入れない。入れなければ、要るものは送られない。入れたら `sudo xcode-select -s /Applications/Xcode.app` で、コマンドラインツールから切り替える。
 5. 向こうの Mac を眠らせない。`pmset -g custom` で、電源ごとの**いまの値を控えてから**、`sudo pmset -a sleep 0` を流す。
 6. この Mac で、検査のためだけの SSH の鍵を作る。向こうの利用者の `~/.ssh/authorized_keys` に、この口だけを許す形で書く。シェルは開けず、転送もできない。向こうの利用者には、先に `nix profile add github:shiroinock/garenne` で garenne を入れておき、その場所(`~/.nix-profile/bin/garenne`)を書く。
 
@@ -35,6 +33,7 @@
    connect = "ssh"
    host = "ci@studio"
    key = "<SSH の鍵のファイル>"
+   data = "private" # 検査は、いつも非公開のものとして送る。書かないと、送る先に選ばれない
    ```
 
 ## 片付け

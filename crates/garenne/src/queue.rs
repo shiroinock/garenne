@@ -1106,9 +1106,10 @@ pub fn needs_of(cmd: &str) -> Vec<Need> {
         format!("arch = {}", std::env::consts::ARCH),
     ];
     needs.extend((k.build || seems_to_build(cmd)).then(|| "build".into()));
-    // Mac では、コマンドラインツールだけの `swift` にはテストのライブラリが無い
-    let swift = if cfg!(target_os = "macos") { "xcode >= 26" } else { "tool.swift >= 5" };
-    needs.extend(k.xcode.then(|| "xcode >= 26".into()).or(k.swift.then(|| swift.into())));
+    // Mac では、コマンドラインツールだけの `swift` に、テストのライブラリも、アプリ向けの SDK の一部も無い。Nix の開発環境の
+    // 中でも、Xcode のものを使う
+    let swift = (k.swift && cfg!(target_os = "macos")).then(|| "xcode >= 1".into());
+    needs.extend(k.xcode.then(|| "xcode >= 26".into()).or(swift));
     needs.extend(k.nix.then(|| "tool.nix >= 2".into()));
     needs.extend(k.cargo.then(|| "tool.cargo >= 1".into()));
     needs.extend(known.is_none().then(|| "human-files".into()));
@@ -1837,8 +1838,9 @@ mod tests {
         assert!(has("make test", "build") && has("cargo build", "build") && !has("rg cargo", "build"));
         assert!(has("cargo test", "tool.cargo") && !has("nix develop -c cargo test", "tool.cargo"));
         assert!(has("scripts/ios.sh check", "xcode") && !has("cargo test", "xcode"));
-        let swift = if cfg!(target_os = "macos") { "xcode" } else { "tool.swift" };
-        assert!(has("swift test", swift) && has("swift build --package-path app", swift));
+        for cmd in ["swift test", "swift build --package-path app", "nix develop -c swift test"] {
+            assert_eq!(has(cmd, "xcode"), cfg!(target_os = "macos"), "{cmd}");
+        }
     }
 
     #[test]

@@ -30,14 +30,16 @@ const KEEP_JOBS: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// 止める知らせを送ってから、落とすまで
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
+/// 消したあと、空きの数に出るのを待つ長さ
+const SETTLE: Duration = Duration::from_secs(5);
+
 const LOOK: Duration = Duration::from_millis(50);
 
 /// ディスクの決まり。`authorized_keys` に書くコマンドの引数で受ける。消すものは、書いてあるものだけ(何も書かなければ、足りないと
 /// 知らせるだけで、何も消さない)。消すのに使う Nix の場所も、ここでは決めずに受け取る(試すつもりで、本物を動かさないように)
 #[derive(clap::Args, Clone, Debug)]
 pub struct Tidy {
-    /// 空きがこれより少なければ、検査を始めない。Nix が自分で片付け始める空き(用意の手順の `min-free`)より大きくし、検査の途中で
-    /// 片付けが始まりにくいようにする
+    /// 空きがこれより少なければ、検査を始めない。1回の検査で使い切らないように、余裕を見る
     #[arg(long, default_value_t = 60)]
     pub room_gb: u64,
     /// 作業場所1つの上限
@@ -352,7 +354,6 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     std::fs::write(dir.join("pid"), std::process::id().to_string())?;
     let log = OpenOptions::new().create_new(true).append(true).open(dir.join("log"))?;
     let log = Arc::new(Mutex::new(Log(log, 0)));
-    // 作業場所は、終わりを伝えたあとの片付けが済むまで、持ち続ける
     let mut used = None;
     let done = slot(root, &dir, tidy).and_then(|slot| match slot {
         Some((held, at, before)) => {
@@ -364,17 +365,19 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
         // 場所を待っているあいだに止められた
         None => Ok(None),
     });
+    // 終わりを伝える前に片付けて、作業場所を放す。あとにすると、すぐ次に届いた頼みが、前にビルドしたものの無い別の場所で流れる。
+    // 片付けや記録ができなくても、流したものの結果は変えない
+    if let Some((_held, at, before)) = used
+        && let Err(e) = trim(root, &at, job, before, tidy)
+    {
+        eprintln!("garenne: 流したあとの片付けができない: {e:#}");
+    }
     let mut log = log.lock().unwrap();
-    let told = match done {
+    match done {
         Ok(Some(st)) => log.add(|n| Line::End { n, code: st.code(), signal: st.signal() }),
         Ok(None) => log.add(|n| Line::End { n, code: None, signal: Some(stopped(&dir).unwrap_or(libc::SIGINT)) }),
         Err(e) => log.add(|n| Line::Failed { n, why: format!("{e:#}") }),
-    };
-    drop(log);
-    if let Some((_held, at, before)) = used {
-        trim(root, &at, job, before, tidy)?;
     }
-    told
 }
 
 /// 流し終わった作業場所が上限を超えていれば消し(消してよいときだけ)、前後の空きを記録する
@@ -391,7 +394,8 @@ fn trim(root: &Path, at: &Path, job: &str, before: u64, tidy: &Tidy) -> Result<(
 }
 
 fn drop_slot(root: &Path, at: &Path) -> Result<()> {
-    if !at.exists() {
+    // 行き先の無いリンクに替えられていても、リンクを外す(`exists` は、リンクの先を見る)
+    if std::fs::symlink_metadata(at).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return Ok(());
     }
     // 書けないフォルダが残っていても、消せるように
@@ -423,28 +427,40 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                 }
             }
             let free = || crate::disk::free(root).context("ディスクの空きが分からない");
+            // 消しても、空きの数に出るまで少しかかることがある(APFS)
+            let settled = || {
+                let until = Instant::now() + SETTLE;
+                loop {
+                    let n = free()?;
+                    if n >= need || Instant::now() > until || stopped(dir).is_some() {
+                        return anyhow::Ok(n);
+                    }
+                    std::thread::sleep(LOOK * 4);
+                }
+            };
             let mut now = free()?;
             if now < need && held.len() == SLOTS {
-                for (_, at) in held.iter().filter(|_| tidy.clean_slots) {
-                    clear_left(&at.with_extension("group"));
-                    drop_slot(root, at)?;
+                let mut done = Vec::new();
+                if tidy.clean_slots {
+                    for (_, at) in &held {
+                        clear_left(&at.with_extension("group"));
+                        drop_slot(root, at)?;
+                    }
+                    now = settled()?;
+                    done.push("作業場所を片付けた");
                 }
-                now = free()?;
                 if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need) {
                     // 次のたびに片付けなくてよいように、多めに空ける
-                    nix_gc(nix, dir, (need - now).saturating_add(need))?;
-                    now = free()?;
+                    let ok = nix_gc(nix, dir, (need - now).saturating_add(need))?;
+                    now = settled()?;
+                    done.push(if ok { "Nix を片付けた" } else { "Nix の片付けは失敗した" });
                 }
                 if stopped(dir).is_some() {
                     return Ok(None);
                 }
                 if now < need {
-                    let done = match (tidy.clean_slots, &tidy.clean_nix) {
-                        (true, Some(_)) => "作業場所と Nix を片付けた",
-                        (true, None) => "作業場所だけを片付けた",
-                        (false, Some(_)) => "Nix だけを片付けた",
-                        (false, None) => "片付けは許されていない",
-                    };
+                    let done =
+                        if done.is_empty() { "片付けは許されていない".into() } else { done.join("。") };
                     bail!("向こうのディスクの空きが足りない({}。{} 要る。{done})", gb(now), gb(need));
                 }
             }
@@ -457,25 +473,23 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
     }
 }
 
-/// Nix の、どこからも使われていないものを `max` バイトまで消す
-fn nix_gc(nix: &Path, dir: &Path, max: u64) -> Result<()> {
+/// Nix の、どこからも使われていないものを `max` バイトまで消す。返すのは、成功したか(わけは、標準エラーから `work.err` に残る)
+fn nix_gc(nix: &Path, dir: &Path, max: u64) -> Result<bool> {
     let mut c = Command::new(nix);
     c.args(["--extra-experimental-features", "nix-command", "store", "gc", "--max", &max.to_string()]);
-    c.env("PATH", path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    let mut child = match c.spawn() {
-        Ok(c) => c,
-        Err(e) => return Err(e).context("Nix の片付けを始められない"),
-    };
-    // 失敗しても、空きを量り直して決めるので、終わり方は見ない
-    while child.try_wait()?.is_none() {
+    c.env("PATH", path()).stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = c.spawn().context("Nix の片付けを始められない")?;
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(st.success());
+        }
         if stopped(dir).is_some() {
             let _ = child.kill();
             let _ = child.wait();
-            break;
+            return Ok(false);
         }
         std::thread::sleep(LOOK);
     }
-    Ok(())
 }
 
 /// 作業場所を、送られてきた中身とちょうど同じにする(`keep` だけは、前に流したときのものを残す)
