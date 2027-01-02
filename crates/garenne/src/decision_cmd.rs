@@ -1,4 +1,5 @@
-use super::{DecisionCmd, task_id, text_of};
+use super::DecisionCmd;
+use super::cmd_common::{task_id, text_of};
 use anyhow::{Context, Result};
 use garenne::proto::{MAX_BODY, Op};
 use garenne::{client, visible};
