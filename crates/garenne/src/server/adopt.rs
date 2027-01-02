@@ -141,21 +141,21 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     };
     // 同じペインの前のエージェントで、終わりを知らせられなかったもの(本体が止まっていた、など)を、ここで
     // 止まったものにする(持ち手の印は、もう無いと確かめてある)
-    let stale: Vec<String> = with_sessions(core, {
+    let stale: Vec<(String, u64)> = with_sessions(core, {
         let (pty, sock) = (rec.pty.clone(), rec.pty_sock.clone());
         move |s, _| {
             Ok(s.all()
                 .filter(|r| r.pane && !r.stopped && r.pty == pty && r.pty_sock == sock)
-                .map(|r| r.id.clone())
+                .map(|r| (r.id.clone(), r.started_ms))
                 .collect())
         }
     })
     .await
     .unwrap_or_default();
-    for old in stale {
+    for (old, at) in stale {
         let gone = old.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
-        clear_nudges(core, &gone).await;
+        clear_nudges(core, &gone, at).await;
     }
     // 戻す窓口は、記録するのと同じ鍵の中で決める(待つあいだに人がほかに窓口を付けていたら、戻さない)
     let recorded = with_sessions(core, move |s, _| {
@@ -223,24 +223,35 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
     let me = id.clone();
     let over = with_sessions(core, move |s, _| {
         // 待つあいだに、始め直されていれば、書かない
-        let Some(r) = s.get(&id).filter(|r| r.status_token == token) else { return Ok(false) };
+        let Some(r) = s.get(&id).filter(|r| r.status_token == token) else { return Ok(None) };
+        let at = r.started_ms;
         if !r.stopped || quit && !r.quit {
             s.ended(&id, quit)?;
         }
-        Ok(true)
+        Ok(Some(at))
     })
     .await?;
-    if over {
-        clear_nudges(core, &me).await;
+    if let Some(at) = over {
+        clear_nudges(core, &me, at).await;
     }
     Ok(Response { ok: true, ..Default::default() })
 }
 
-/// 始め直したエージェントが、前の割り込みの待ちを受け継がないようにする(読んでいない通知を、また知らせられるように)
+/// 始め直したエージェントが、前の割り込みの待ちを受け継がないようにする(読んでいない通知を、また知らせられるように)。
+/// Codex は、最初のターンが始まるまで会話を届け出ないので、読んでいない通知の声かけも、ここで積む(終わったときに消してある)
 pub(super) async fn unhold(core: &Arc<Core>, id: &str) {
-    let (c, id) = (core.clone(), id.to_string());
-    if let Ok(Ok(st)) = tokio::task::spawn_blocking(move || c.lock().set_held(&id, false)).await {
+    let (c, me) = (core.clone(), id.to_string());
+    let done = tokio::task::spawn_blocking(move || {
+        let mut store = c.lock();
+        let st = store.set_held(&me, false)?;
+        let thread = if st.arrived > st.read { store.codex_thread(&me)? } else { None };
+        anyhow::Ok((st, thread))
+    });
+    if let Ok(Ok((st, thread))) = done.await {
         let _ = core.changed.send(st);
+        if let Some(thread) = thread {
+            core.queue.push(id.to_string(), thread);
+        }
     }
 }
 
@@ -329,7 +340,7 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         .await;
         let id = r.id.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
-        clear_nudges(core, &r.id).await;
+        clear_nudges(core, &r.id, r.started_ms).await;
     }
 }
 

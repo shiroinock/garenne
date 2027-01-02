@@ -54,6 +54,10 @@ impl AppServer {
 
     /// `method` を呼び、`result` を返す。`params` が null なら付けない
     pub fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        // 期限のあとは送らない(相手が読まないまま送り続けると、書き込みが戻らなくなる)
+        if Instant::now() >= self.until {
+            return Err(format!("codex app-server の期限が過ぎたので、{method} を送らない"));
+        }
         let id = self.next;
         self.next += 1;
         let mut call = json!({ "id": id, "method": method });

@@ -84,23 +84,29 @@ pub fn untrusted<'a>(home: &Path, dirs: &[&'a Path]) -> Option<&'a Path> {
 /// 読めるように)。garenne も絶対パスで書く(Codex のシェルはログインシェルで PATH を作り直すので、
 /// 本体が子の PATH の頭に置いた garenne が消える)。ほかのセッションが書いた文は入れない
 pub fn nudge(session: &str, sock: &str, data: &str, exe: &str) -> String {
-    let q = |v: &str| format!("'{}'", v.replace('\'', r"'\''"));
     format!(
         "本体から通知が届いた。`{}={session} GARENNE_CORE_SOCK={} GARENNE_DATA_DIR={} {} inbox` で読む。",
         crate::SESSION_ENV,
-        q(sock),
-        q(data),
-        q(exe)
+        quote(sock),
+        quote(data),
+        quote(exe)
     )
 }
 
-/// `text` が、セッション `session` への声かけの文面([`nudge`])か。前のバージョンが積んだものも当たるように、変わりうる場所(ソケット・
-/// データ・garenne)は見ない。人が書いた文に当たらないように、文の始まりと終わりの両方を見る
-pub fn is_nudge(text: &str, session: &str) -> bool {
+/// シェルの1つの語になるように、引用符で囲む
+fn quote(v: &str) -> String {
+    format!("'{}'", v.replace('\'', r"'\''"))
+}
+
+/// `text` が、セッション `session` への声かけの文面([`nudge`])か。前のバージョンが積んだものも当たるように、変わりうる場所(ソケットと
+/// garenne)は見ない。データの置き場 `data` は、別の garenne が積んだものと見分けるために見る。人が書いた文に当たらないように、
+/// 文の始まりと終わりの両方を見る
+pub fn is_nudge(text: &str, session: &str, data: &str) -> bool {
+    let data = format!(" GARENNE_DATA_DIR={} ", quote(data));
     // 「知らせ」は、2026-12-31 より前の文面
     let body = ["通知", "知らせ"].iter().find_map(|w| text.strip_prefix(&format!("本体から{w}が届いた。`")));
     body.and_then(|b| b.strip_prefix(&format!("{}={session} GARENNE_CORE_SOCK=", crate::SESSION_ENV)))
-        .is_some_and(|b| b.ends_with(" inbox` で読む。"))
+        .is_some_and(|b| b.contains(&data) && b.ends_with(" inbox` で読む。"))
 }
 
 /// hook として走らせるコマンド(Codex はシェルを介して起動する)
@@ -366,14 +372,15 @@ mod tests {
     #[test]
     fn only_a_nudge_to_the_same_session_is_a_nudge() {
         let now = nudge("lead-a", "/it's/core.sock", "/d", "/g/garenne");
-        assert!(is_nudge(&now, "lead-a"));
-        assert!(is_nudge(&now.replace("通知", "知らせ"), "lead-a"));
+        assert!(is_nudge(&now, "lead-a", "/d"));
+        assert!(is_nudge(&now.replace("通知", "知らせ"), "lead-a", "/d"));
         for id in ["lead", "lead-a2", "ead-a"] {
-            assert!(!is_nudge(&now, id), "{id}");
+            assert!(!is_nudge(&now, id, "/d"), "{id}");
         }
+        assert!(!is_nudge(&now, "lead-a", "/d2"));
         // 人が、文の前後に書き足したもの
-        assert!(!is_nudge(&format!("{now}\n終わったら報告して"), "lead-a"));
-        assert!(!is_nudge(&format!("次のとおりに: {now}"), "lead-a"));
+        assert!(!is_nudge(&format!("{now}\n終わったら報告して"), "lead-a", "/d"));
+        assert!(!is_nudge(&format!("次のとおりに: {now}"), "lead-a", "/d"));
     }
 
     #[test]

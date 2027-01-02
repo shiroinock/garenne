@@ -430,23 +430,32 @@ fn a_nudge_is_deleted_when_notices_are_acked_or_the_conversation_changes() {
     std::fs::create_dir_all(&dir).unwrap();
     let (bin, log) = (dir.join("codex"), dir.join("deleted"));
     // どの会話のキューにも、いつも `impl-x` あての声かけが1つあると答える。消した会話の ID を残す
-    let nudge = "本体から通知が届いた。`GARENNE_SESSION_ID=impl-x GARENNE_CORE_SOCK=x inbox` で読む。";
+    let nudge = dir.join("nudge");
     let script = format!(
         r#"#!/bin/sh
 [ "$1" = app-server ] || exit 0
 while read -r l; do
   id=$(printf '%s' "$l" | sed -n 's/^{{"id":\([0-9]*\),.*/\1/p')
   case "$l" in
-  *thread/queue/list*) printf '%s\n' '{{"id":'"$id"',"result":{{"data":[{{"id":"q","input":[{{"type":"text","text":"{nudge}"}}]}}],"nextCursor":null}}}}';;
+  *thread/queue/list*) printf '%s\n' '{{"id":'"$id"',"result":{{"data":[{{"id":"q","input":[{{"type":"text","text":"'"$(cat '{nudge}')"'"}}]}}],"nextCursor":null}}}}';;
   *thread/queue/delete*) printf '%s\n' "$l" | sed 's/.*"threadId":"\([^"]*\)".*/\1/' >> '{log}'; echo '{{"id":'"$id"',"result":{{"deleted":true}}}}';;
   esac
 done
 "#,
-        log = log.display()
+        log = log.display(),
+        nudge = nudge.display()
     );
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let l = Launcher::with_env(&[("GARENNE_CODEX_BIN", bin.to_str().unwrap())]);
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_garenne")).unwrap();
+    let text = format!(
+        "本体から通知が届いた。`GARENNE_SESSION_ID=impl-x GARENNE_CORE_SOCK='{}' GARENNE_DATA_DIR='{}' '{}' inbox` で読む。",
+        l.core.sock().display(),
+        l.core.data().display(),
+        exe.display()
+    );
+    std::fs::write(&nudge, text).unwrap();
     let deleted = |want: &[&str]| {
         let end = Instant::now() + Duration::from_secs(30);
         loop {
@@ -459,17 +468,19 @@ done
         }
     };
     ok(&codex_hook(&l.core.dir, &bin, r#"{"session_id":"t-1","source":"startup"}"#));
+    // 読むものが無いのに残っていたもの(読んだあと、消す前に本体が止まった、など)は、届け出たときに消す
+    deleted(&["t-1"]);
     for n in ["one", "two"] {
         ok(&l.core.cli(Some("lead"), &["notify", "--to", "impl-x", n]));
     }
     // 途中までなら、まだ読むものがあるので消さない
     ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "1"]));
     std::thread::sleep(Duration::from_millis(300));
-    deleted(&[]);
-    ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "2"]));
     deleted(&["t-1"]);
+    ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "2"]));
+    deleted(&["t-1", "t-1"]);
     ok(&l.core.cli(Some("lead"), &["notify", "--to", "impl-x", "three"]));
     ok(&codex_hook(&l.core.dir, &bin, r#"{"session_id":"t-2","source":"clear"}"#));
-    deleted(&["t-1", "t-1"]);
+    deleted(&["t-1", "t-1", "t-1"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

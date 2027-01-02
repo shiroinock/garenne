@@ -33,8 +33,15 @@ struct QueueState {
     waiting: std::collections::HashMap<Target, bool>,
     /// 直前に積めなかったセッション
     failed: std::collections::HashSet<String>,
-    /// この本体が見た、セッションの終わりと始まり(true なら終わった)。無いものは、セッションの記録で決める
-    ended: std::collections::HashMap<String, bool>,
+    /// この本体が動いているのを見た、セッションごとのいちばん新しい起動
+    runs: std::collections::HashMap<String, Run>,
+}
+
+/// セッションの1回の起動。同じ ID で始め直すことがあるので、終わりがどの起動のものかを見分ける
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Run {
+    started_ms: u64,
+    ended: bool,
 }
 
 /// 作業スレッドが、足すか消すかを決めるのに使うもの
@@ -67,7 +74,7 @@ struct Seen {
     desk: bool,
     /// セッションの記録で、止まっている
     stopped: bool,
-    /// この本体が見た終わり([`QueueState::ended`])
+    /// いまの起動が終わったか(この本体が見ていなければ None)
     ended: Option<bool>,
 }
 
@@ -118,17 +125,36 @@ impl CodexQueue {
         self.ask((session, thread), false);
     }
 
-    /// セッションが始まって、会話を届け出た
-    pub(super) fn began(&self, session: &str) {
-        self.lock().ended.insert(session.to_string(), false);
+    /// 起動 `started_ms` のセッションが、会話を届け出た(一覧で終わって見えていても、動いている)
+    pub(super) fn began(&self, session: &str, started_ms: u64) {
+        let mut s = self.lock();
+        if s.runs.get(session).is_none_or(|r| r.started_ms <= started_ms) {
+            s.runs.insert(session.to_string(), Run { started_ms, ended: false });
+        }
     }
 
-    /// セッションが終わった。会話 `thread` に残った声かけを消す(人があとで会話を開いても、実行されないように)
-    pub(super) fn ended(&self, session: String, thread: String) {
-        // 重ねて知らせられても、片付けるのは1回
-        if self.lock().ended.insert(session.clone(), true) != Some(true) {
-            self.tidy(session, thread);
+    /// 起動 `started_ms` のセッションが、動いているのを見た
+    pub(super) fn runs(&self, session: &str, started_ms: u64) {
+        // 終わったと分かった起動を、遅れて読んだ一覧で、動いていることにしない
+        if self.lock().runs.get(session).is_none_or(|r| r.started_ms < started_ms) {
+            self.began(session, started_ms);
         }
+    }
+
+    /// 起動 `started_ms` のセッションを、動いていると覚えているか
+    pub(super) fn saw(&self, session: &str, started_ms: u64) -> bool {
+        self.lock().runs.get(session) == Some(&Run { started_ms, ended: false })
+    }
+
+    /// 起動 `started_ms` のセッションが終わった。会話 `thread` に残った声かけを消す(人があとで会話を開いても、実行されないように)
+    pub(super) fn ended(&self, session: String, started_ms: u64, thread: String) {
+        {
+            let mut s = self.lock();
+            // 調べるあいだに始め直されていたら、触らない
+            let Some(run) = s.runs.get_mut(&session).filter(|r| r.started_ms == started_ms && !r.ended) else { return };
+            run.ended = true;
+        }
+        self.tidy(session, thread);
     }
 
     fn ask(&self, target: Target, add: bool) {
@@ -190,11 +216,12 @@ impl Worker {
         if want == Want::AsIs || (want == Want::One && !add) {
             return true;
         }
-        let left = self.tidy(session, thread, usize::from(want == Want::One)).unwrap_or_else(|e| {
+        let keep = (want == Want::One).then(|| crate::codex::nudge(session, &self.sock, &self.data, &garenne_exe()));
+        let left = self.tidy(session, thread, keep.as_deref()).unwrap_or_else(|e| {
             eprintln!("garenne: Codex のキューに残った声かけを片付けられない({session}、{thread}): {e}");
-            0
+            false
         });
-        want == Want::Nothing || left > 0 || run_codex_queue(&self.bin, session, thread, &self.sock, &self.data)
+        keep.is_none_or(|nudge| left || run_codex_queue(&self.bin, thread, &nudge))
     }
 
     fn look(&self, state: &Mutex<QueueState>, session: &str, thread: &str) -> Result<Seen> {
@@ -204,26 +231,30 @@ impl Worker {
             let st = store.status(session)?;
             (st.arrived > st.read, store.codex_thread(session)?.as_deref() == Some(thread))
         };
-        let (desk, stopped) = lock(&self.sessions)
+        let (desk, stopped, at) = lock(&self.sessions)
             .get(session)
-            .map_or((false, false), |r| (r.role == Some(crate::session::Role::Desk), r.stopped));
-        Ok(Seen { unread, current, desk, stopped, ended: lock(state).ended.get(session).copied() })
+            .map_or((false, false, 0), |r| (r.role == Some(crate::session::Role::Desk), r.stopped, r.started_ms));
+        let ended = lock(state).runs.get(session).filter(|r| r.started_ms == at).map(|r| r.ended);
+        Ok(Seen { unread, current, desk, stopped, ended })
     }
 
-    /// キューにある `session` あての声かけを、`keep` 個まで残して消す。残した数を返す
-    fn tidy(&self, session: &str, thread: &str, keep: usize) -> Result<usize, String> {
+    /// キューにある `session` あての声かけを消す。`keep` と同じ文は、1つだけ残す。残したか
+    /// (前のバージョンの garenne を指す文は、もう実行できないことがあるので、残すものに数えない)
+    fn tidy(&self, session: &str, thread: &str, keep: Option<&str>) -> Result<bool, String> {
         let mut cmd = std::process::Command::new(&self.bin);
         cmd.arg("app-server");
         let mut server = crate::codex::app_server::AppServer::open(cmd, TIDY_TIMEOUT)?;
-        let mut ours = server.queued(thread)?;
-        ours.retain(|q| q.text.as_deref().is_some_and(|t| crate::codex::is_nudge(t, session)));
-        for q in ours.iter().skip(keep) {
-            // 消せなくても、残りは消す。1つは残っているので、重ねては足さない
-            if let Err(e) = server.unqueue(thread, &q.id) {
+        let mut kept = false;
+        for q in server.queued(thread)? {
+            let Some(text) = q.text.filter(|t| crate::codex::is_nudge(t, session, &self.data)) else { continue };
+            if !kept && keep == Some(&text) {
+                kept = true;
+            } else if let Err(e) = server.unqueue(thread, &q.id) {
+                // 消せなくても、残りは消す
                 eprintln!("garenne: Codex のキューの声かけを消せない({session}、{thread}): {e}");
             }
         }
-        Ok(ours.len().min(keep))
+        Ok(kept)
     }
 }
 
@@ -236,18 +267,13 @@ pub(super) fn garenne_exe() -> String {
 }
 
 /// `codex queue` を呼び、積めたかを返す。CODEX_HOME などは本体の環境のまま
-pub(super) fn run_codex_queue(bin: &std::path::Path, session: &str, thread: &str, sock: &str, data: &str) -> bool {
+fn run_codex_queue(bin: &std::path::Path, thread: &str, message: &str) -> bool {
     use std::os::unix::process::CommandExt;
     let child = std::process::Command::new(bin)
         // 期限で止めるときに、子が立てた孫(npm 版のランチャーの先の本体など)も一緒に止められるよう、組を分ける
         .process_group(0)
         // ID が - で始まってもオプションと読まれないよう、= でつなぐ
-        .args([
-            "queue",
-            &format!("--thread={thread}"),
-            "--message",
-            &crate::codex::nudge(session, sock, data, &garenne_exe()),
-        ])
+        .args(["queue", &format!("--thread={thread}"), "--message", message])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -389,7 +415,7 @@ done
     }
 
     fn nudge() -> String {
-        crate::codex::nudge("a", "/s", "/d", "/g")
+        crate::codex::nudge("a", "/s", "/d", &garenne_exe())
     }
 
     #[test]
@@ -436,5 +462,37 @@ done
         lock(&state).waiting.insert(target.clone(), true);
         w.run(&state, &target);
         assert!(d.calls() == ["add"] && !lock(&state).failed.contains("a"));
+    }
+
+    #[test]
+    fn a_nudge_of_an_older_garenne_is_replaced() {
+        let (d, w) = Dummy::new("older");
+        let (target, state) = (("a".to_string(), "t".to_string()), Mutex::default());
+        let older = crate::codex::nudge("a", "/s", "/d", "/nix/store/gone/garenne");
+        let elsewhere = crate::codex::nudge("a", "/s2", "/d2", &garenne_exe());
+        d.list(0, &[("q1", &older), ("q2", &elsewhere)], serde_json::Value::Null);
+        notice(&w);
+        assert!(w.settle(&state, &target, true));
+        assert_eq!(d.calls(), ["delete q1", "add"]);
+    }
+
+    #[test]
+    fn an_end_counts_only_for_the_run_that_was_seen() {
+        let q = CodexQueue::start(None);
+        let run = |id: &str| q.lock().runs.get(id).copied();
+        // 動いているのを見ていないもの(本体が止まっているあいだに終わった)
+        q.ended("a".into(), 1, "t".into());
+        assert!(run("a").is_none() && q.lock().waiting.is_empty());
+        q.runs("a", 1);
+        q.ended("a".into(), 1, "t".into());
+        assert_eq!(run("a"), Some(Run { started_ms: 1, ended: true }));
+        assert_eq!(q.lock().waiting.len(), 1);
+        // 遅れて読んだ一覧では戻らず、始め直したら戻る。前の起動の終わりが遅れて来ても、変わらない
+        q.runs("a", 1);
+        assert!(!q.saw("a", 1));
+        q.runs("a", 2);
+        q.ended("a".into(), 1, "t".into());
+        q.began("a", 1);
+        assert!(q.saw("a", 2));
     }
 }

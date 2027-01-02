@@ -116,6 +116,12 @@ pub(super) async fn views(core: &Arc<Core>) -> Result<Vec<proto::SessionView>> {
             live.insert(r.pty_sock.clone(), got);
         }
     }
+    // 見張りを知らない持ち手(前の版)のセッションの終わりは、ここで分かる
+    for (sock, list) in &live {
+        if let Some(list) = list {
+            note_runs(core, sock, list).await;
+        }
+    }
     let ids: Vec<String> = recs.iter().map(|r| r.id.clone()).collect();
     let c = core.clone();
     let mut statuses = tokio::task::spawn_blocking(move || {
@@ -310,7 +316,7 @@ pub(super) async fn stop(core: &Arc<Core>, id: String) -> Result<Response> {
         let id = id.clone();
         with_sessions(core, move |s, _| s.stopped(&id)).await?;
     }
-    clear_nudges(core, &id).await;
+    clear_nudges(core, &id, rec.started_ms).await;
     // 裏で立てて残したものは、答えを返したあとに止める(枠を空ける片付けは、別に待つ)
     let c = core.clone();
     tokio::spawn(async move { leftover::after_stop(&c, vec![id]).await });
