@@ -16,8 +16,10 @@ case "$name" in
   dseditgroup) [ -e "$R/admin" ];;
   nc) [ -e "$R/remote" ];;
   pmset) case "$1" in
-      -g) printf 'AC Power:\n sleep %s\n displaysleep 5\n' "$(cat "$R/sleep")";;
-      -a|-c) echo "$3" > "$R/sleep";;
+      -g) printf 'AC Power:\n sleep %s\n displaysleep 5\nUPS Power:\n sleep %s\n' "$(cat "$R/sleep")" "$(cat "$R/ups")";;
+      -a) echo "$3" > "$R/sleep"; echo "$3" > "$R/ups";;
+      -c) echo "$3" > "$R/sleep";;
+      -u) echo "$3" > "$R/ups";;
     esac;;
   xcode-select) [ "$1" = -p ] && { [ -e "$R/clt" ]; exit; }; touch "$R/clt";;
   sysadminctl) case "$1" in -addUser) touch "$R/user";; -deleteUser) rm -r "$R/user" "$R/Users/check";; esac;;
@@ -33,7 +35,7 @@ case "$name" in
     [ "$1" = -t ] && exit
     [ ! -e "$R/etc/ssh/sshd_config.d/other" ] || echo "allowusers admin"
     awk '/^[A-Z]/{$1=tolower($1); print}' "$R/etc/ssh/sshd_config.d/000-garenne.conf";;
-  sed|tee|cat|mkdir|chmod|rm) exec "$name" "$@";;
+  sed|tee|cat|mkdir|chmod|rm|test) exec "$name" "$@";;
 esac
 "#;
 
@@ -73,6 +75,7 @@ impl Mac {
             "bin/mkdir",
             "bin/chmod",
             "bin/rm",
+            "bin/test",
             "bin/df",
             "bin/launchctl",
         ] {
@@ -83,6 +86,7 @@ impl Mac {
             std::fs::create_dir_all(m.0.join(d)).unwrap();
         }
         m.write("sleep", "10\n");
+        m.write("ups", "5\n");
         m.write("sha", &m.pinned());
         m.write("Users/me/k.pub", &format!("{KEY} me@example.com\n"));
         m
@@ -130,6 +134,7 @@ impl Mac {
             "xcode-select -p",
             "dseditgroup",
             "cat ",
+            "test ",
             "garenne ",
             "ssh-keygen -l",
             "nix --extra-experimental-features nix-command config show",
@@ -166,7 +171,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     }
     let r = m.0.display();
     let conf = m.read("etc/nix/nix.conf").unwrap();
-    assert_eq!(conf, "build-users-group = nixbld\nextra-experimental-features = nix-command flakes\n");
+    assert_eq!(conf, "build-users-group = nixbld\nextra-experimental-features = nix-command flakes # far-mac.sh\n");
     assert_eq!(m.read("sleep").unwrap(), "0\n");
     assert!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap().contains("PasswordAuthentication no\n"));
     let door = format!(
@@ -179,7 +184,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     // もう1度でも、何も変わらない。控えた前の値も、変えたあとの値で上書きしない
     let o = m.run(&args, "y\n");
     assert!(o.status.success() && m.changes().is_empty(), "{}", said(&o));
-    assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 10\n");
+    assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 10\nUPS 5\n");
     // 消してよいものを減らすと、その行だけが変わる
     assert!(m.run(&["k.pub"], "y\n").status.success());
     assert!(
@@ -187,26 +192,45 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
             && !m.read("Users/check/.ssh/authorized_keys").unwrap().contains("--clean")
     );
 
-    // 戻す。ユーザーを消すかは、別に聞く
+    // 手で足した鍵は、上書きする前に残す
+    let keys = "Users/check/.ssh/authorized_keys";
+    m.write(keys, "ssh-ed25519 mine\n");
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    let kept = || {
+        let all = std::fs::read_dir(m.0.join("Users/me/garenne-far-setup")).unwrap().map(|e| e.unwrap().path());
+        let all: Vec<_> = all.filter(|p| p.to_str().unwrap().contains("/key.2")).collect();
+        all
+    };
+    assert_eq!(kept().len(), 1);
+    assert_eq!(std::fs::read_to_string(&kept()[0]).unwrap(), "ssh-ed25519 mine\n");
+    m.changes();
+
+    // リモートログインを切るまでは、設定を戻さない(パスワードで入れる間を作らない)
+    m.write("remote", "");
+    let o = m.run(&["--undo"], "y\nn\n");
+    assert!(!o.status.success() && said(&o).contains("リモートログイン」を切ってから") && m.changes().is_empty());
+    std::fs::remove_file(m.0.join("remote")).unwrap();
+    // 戻す。ユーザーを消すかは、別に聞く。前からある同じ内容の行は、消さない
+    let same = "extra-experimental-features = nix-command flakes\n";
+    m.write("etc/nix/nix.conf", &format!("{same}{conf}"));
     assert!(!m.run(&["--undo"], "n\n").status.success() && m.changes().is_empty());
     let o = m.run(&["--undo"], "y\nn\n");
-    assert!(o.status.success() && said(&o).contains("「リモートログイン」を切る"), "{}", said(&o));
+    assert!(o.status.success() && said(&o).contains("CommandLineTools"), "{}", said(&o));
     assert_eq!(m.read("sleep").unwrap(), "10\n");
-    assert_eq!(m.read("etc/nix/nix.conf").unwrap(), "build-users-group = nixbld\n");
+    assert_eq!(m.read("ups").unwrap(), "5\n");
+    assert_eq!(m.read("etc/nix/nix.conf").unwrap(), format!("{same}build-users-group = nixbld\n"));
     assert!(
         !m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists()
             && !m.0.join("Users/check/.ssh/authorized_keys").exists()
     );
     assert!(m.0.join("Users/check").exists());
-    // 人が変えてから、もう1度用意して戻すと、そのときの値に戻る。前からある公開鍵も戻す
+    // 人が変えてから、もう1度用意して戻すと、そのときの値に戻る
     m.write("sleep", "30\n");
     m.write("etc/ssh/sshd_config.d/000-garenne.conf", "# mine\n");
-    m.write("Users/check/.ssh/authorized_keys", "ssh-ed25519 mine\n");
     assert!(m.run(&args, "y\n").status.success());
     assert!(m.run(&["--undo"], "y\nn\n").status.success());
     assert_eq!(m.read("sleep").unwrap(), "30\n");
     assert_eq!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap(), "# mine\n");
-    assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap(), "ssh-ed25519 mine\n");
     assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
 }
 
@@ -220,6 +244,19 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
         let o = m.run(&[bad], "y\ny\n");
         assert!(!o.status.success() && m.changes().is_empty(), "{bad}: {}", said(&o));
     }
+    // 前からいる人のユーザーは、使わない
+    m.write("user", "");
+    let o = m.run(&["k.pub"], "y\ny\n");
+    assert!(!o.status.success() && said(&o).contains("このスクリプトが作ったものでない") && m.changes().is_empty());
+    std::fs::remove_file(m.0.join("user")).unwrap();
+    // 条件付きの SSH の設定は、確かめられない
+    m.write("etc/ssh/sshd_config.d/match", "  match address 10.0.0.0/8\n  PasswordAuthentication yes\n");
+    let o = m.run(&["k.pub"], "y\ny\n");
+    assert!(!o.status.success() && said(&o).contains("(Match)") && m.changes().is_empty());
+    std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/match")).unwrap();
+    // 先頭に空行があっても、制限と鍵が別の行にならない
+    m.write("Users/me/k.pub", &format!("\n{KEY} me@example.com\n"));
+
     // ダウンロードしたインストーラーが違えば、実行しない
     m.write("sha", "0000");
     let o = m.run(&["k.pub"], "y\ny\n");
@@ -232,6 +269,10 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
         let o = m.run(&["k.pub"], "y\ny\n");
         assert!(!o.status.success() && said(&o).contains("ほかにも、SSH で入れるユーザー"), "{}", said(&o));
     }
+    m.changes();
+    std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/other")).unwrap();
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap().lines().count(), 1);
     m.changes();
     // 管理者になっているユーザーは、使わない
     m.write("admin", "");
