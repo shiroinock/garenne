@@ -1078,3 +1078,25 @@ fn the_app_pauses_and_resumes_a_task() {
     assert_eq!(view(&l, &id)["state"], "running");
     assert!(shown(&l).is_null());
 }
+
+/// 終わったタスクリードの会話を持つセッションが、もう止まっていても、タスクリードとして覚え、始めるとロールが戻る
+#[test]
+fn a_stopped_session_that_took_the_conversation_comes_back_as_the_lead() {
+    let l = Launcher::new();
+    let repo = repo_with_origin(&l.core.dir);
+    let task = ok(&cli(&l, None, &["task", "new", "--cwd", repo.to_str().unwrap(), "a"])).trim().to_string();
+    let old = task_json(&l, &task)["lead"].as_str().unwrap().to_string();
+    ready(&l, &old);
+    let talk = view(&l, &old)["conversation"].as_str().unwrap().to_string();
+    // 前のバージョンで、人がペインで続けたときのように、ロールを持たせない
+    let new = idle(&l, "implement");
+    ok(&l.cli(&["role", &new, "none"]));
+    // 前のタスクリードが動いているあいだは、替わらない
+    ok(&cli(&l, Some(&new), &["conversation", &talk]));
+    stop(&l, &new);
+    assert_eq!(task_json(&l, &task)["lead"], *old);
+    stop(&l, &old);
+    until("替わらない", || task_json(&l, &task)["lead"] == *new);
+    ok(&resume(&l, &new));
+    assert_eq!(view(&l, &new)["role"], "lead");
+}
