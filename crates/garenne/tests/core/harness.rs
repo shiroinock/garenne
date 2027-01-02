@@ -52,6 +52,8 @@ pub fn garenne() -> Command {
 pub fn clean(exe: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new(exe);
     c.env_clear().env("HOME", "/nonexistent");
+    // 残ったプロセスが、どのテストのものかを、scripts/left-procs.sh が出せるように(スレッドの名前は、テストの名前)
+    c.env("TEST_NAME", std::thread::current().name().unwrap_or("?"));
     for k in ["PATH", "TMPDIR", "GARENNE_PTY_BIN"] {
         if let Some(v) = std::env::var_os(k) {
             c.env(k, v);

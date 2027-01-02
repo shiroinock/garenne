@@ -220,9 +220,25 @@ struct ClaudeStatus {
     subscription_type: Option<String>,
 }
 
+/// 読めなかったわけ。答えの中身と serde のエラーの文は、メールアドレスなどが入りうるので出さない
+fn unread(a: &Answer, e: &serde_json::Error) -> String {
+    use serde_json::error::Category;
+    let end = a.code.map_or("シグナルで終わった".into(), |c| format!("終了コード {c}"));
+    let why = match e.classify() {
+        Category::Eof if a.out.is_empty() => "答えが空",
+        Category::Eof => "途中で切れている",
+        Category::Syntax => "JSON でない",
+        Category::Data => "項目の形が違う",
+        Category::Io => "読み込みの失敗",
+    };
+    let (out, err) = (a.out.len(), a.err.len());
+    format!("{why}。{} 行 {} 文字目、{end}、標準出力 {out} バイト、標準エラー {err} バイト", e.line(), e.column())
+}
+
 fn claude_answer(a: &Answer) -> Auth {
-    let Ok(s) = serde_json::from_slice::<ClaudeStatus>(&a.out) else {
-        return Auth::Unknown("claude auth status の答えを読めない".into());
+    let s = match serde_json::from_slice::<ClaudeStatus>(&a.out) {
+        Ok(s) => s,
+        Err(e) => return Auth::Unknown(format!("claude auth status の答えを読めない。{}", unread(a, &e))),
     };
     if !s.logged_in {
         return Auth::LoggedOut;
@@ -448,6 +464,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_answer_tells_how_it_ended_but_not_what_it_said() {
+        let why = |code, out: &str| {
+            claude_answer(&Answer { ok: false, code, out: out.into(), err: b"sk-secret".into() })
+                .refusal(Agent::Claude)
+                .unwrap()
+        };
+        for (code, out, want) in [
+            (Some(0), "", "答えが空。1 行 0 文字目、終了コード 0、標準出力 0 バイト、標準エラー 9 バイト"),
+            (None, r#"{"loggedIn":true,"email":"a@exa"#, "途中で切れている。1 行 31 文字目、シグナルで終わった"),
+            (Some(1), "sk-secret", "JSON でない"),
+            (Some(0), r#"{"loggedIn":"a@example.com"}"#, "項目の形が違う"),
+        ] {
+            let got = why(code, out);
+            assert!(got.contains(want), "{got}");
+            assert!(!got.contains("sk-secret") && !got.contains("a@exa"), "{got}");
+        }
+    }
+
+    #[test]
     fn codex_kinds() {
         assert_eq!(codex(true, "Logged in using ChatGPT\n"), Auth::Subscription);
         assert_eq!(codex(true, "WARN 何か\nLogged in using ChatGPT\n"), Auth::Subscription);
@@ -518,7 +553,7 @@ mod tests {
             let why = refused("odd", agent, sh, Duration::from_secs(30)).expect("断らない");
             let name = agent.name();
             for want in [
-                format!("{name} の認証の種類を確かめられない({of} の答えを読めない)"),
+                format!("{name} の認証の種類を確かめられない({of} の答えを読めない"),
                 format!("`garenne auth check {name}`"),
                 format!("`{}`", login_command(agent)),
             ] {
