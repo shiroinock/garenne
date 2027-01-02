@@ -33,20 +33,21 @@
 | 段 | ファイル | 間違えたときに起きること |
 |---|---|---|
 | 2 | `ask_words.rs`・`monitor.rs`・`page.rs`・`spent.rs` | 質問の文や進み具合、集計の表示を誤る |
-| 3 | `ask.rs`・`question.rs`・`request.rs`・`waits.rs` | 質問やレビュー依頼が消え、返事を待ったままになる |
-| 3 | `blob.rs`・`doctor.rs`・`load.rs`・`records.rs`・`since.rs`・`stats.rs`・`store.rs`・`task.rs`・`ticket.rs` | 成果物や記録が壊れ、再開できなくなる |
+| 2 | `env_cmd.rs`・`profile_cmd.rs`・`workflow_cmd.rs` | 設定や定義のファイルの検査と表示を誤る |
+| 3 | `ask.rs`・`inbox_cmd.rs`・`question.rs`・`request.rs`・`waits.rs` | 質問やレビュー依頼が消え、返事を待ったままになる |
+| 3 | `blob.rs`・`decision_cmd.rs`・`doctor.rs`・`load.rs`・`records.rs`・`since.rs`・`since_cmd.rs`・`stats.rs`・`store.rs`・`task.rs`・`ticket.rs` | 成果物や記録が壊れ、再開できなくなる |
 | 3 | `disk.rs`・`flow.rs`・`pace.rs`・`pick.rs`・`profile.rs`・`queue.rs`・`room.rs`・`spare.rs`・`split.rs`・`status.rs` | 実行順や空きの判断を誤り、仕事が止まる |
 | 3 | `claude_tmp.rs`・`discard.rs`・`leftover.rs`・`process.rs`・`trial.rs`・`worktree.rs` | 作業中のファイルを消すか、動いているプロセスを止める |
 | 3 | `setup.rs` | 設定やその記録を消す |
 | 4 | `lib.rs` | 一時ファイルをほかの利用者が読める |
 | 3 | `screen.rs`・`screen/swift.rs`・`subagents.rs` | セッションの状態や画面からの操作を取り違える |
 | 4 | `windows.rs`・`windows/garenne-headless.cjs` | エージェントに許していない操作が通る |
-| 4 | `access.rs`・`ask_stop.rs`・`auth.rs`・`codex_gate.rs`・`git_gate.rs`・`permission.rs`・`scope.rs`・`scope_cmd.rs`・`shared.rs` | 依頼元や人の返事を取り違え、許可していない操作を通す |
+| 4 | `access.rs`・`ask_cmd.rs`・`ask_stop.rs`・`auth.rs`・`auth_cmd.rs`・`codex_gate.rs`・`git_gate.rs`・`permission.rs`・`scope.rs`・`scope_cmd.rs`・`shared.rs` | 依頼元や人の返事を取り違え、許可していない操作を通す |
 | 4 | `gate.rs`・`merge.rs`・`permit.rs`・`policy.rs`・`recall.rs` | 承認や検査が足りないままマージできる |
-| 4 | `cloud.rs`・`far.rs`・`far_serve.rs`・`github.rs`・`naming.rs`・`operate.rs`・`phone.rs`・`places.rs`・`push.rs`・`review.rs`・`review_cmd.rs`・`runs.rs`・`tailscale.rs`・`usage.rs` | 外部サービスや別の端末に作業内容が渡る |
-| 4 | `adapter.rs`・`codex.rs`・`duties.rs`・`mcp.rs`・`skill_pack.rs`・`skill_pack/claude.rs`・`skills.rs`・`wrap.rs` | エージェントに渡す指示や使える道具が変わる |
-| 4 | `routine.rs`・`routine_cmd.rs`・`runner.rs`・`session.rs`・`target.rs`・`verify.rs`・`workflow.rs` | 実行するコマンドやビルド先が変わる |
-| 4 | `client.rs`・`main.rs`・`proto.rs`・`server.rs`・`ticket_cmd.rs` | サーバーへの依頼や設定を通じて許可の範囲が変わる |
+| 4 | `cloud.rs`・`far.rs`・`far_cmd.rs`・`far_serve.rs`・`github.rs`・`naming.rs`・`operate.rs`・`phone.rs`・`places.rs`・`policy_cmd.rs`・`push.rs`・`review.rs`・`review_cmd.rs`・`runs.rs`・`tailscale.rs`・`usage.rs` | 外部サービスや別の端末に作業内容が渡る |
+| 4 | `adapter.rs`・`codex.rs`・`codex_cmd.rs`・`duties.rs`・`mcp.rs`・`report_cmd.rs`・`skill_pack.rs`・`skill_pack/claude.rs`・`skills.rs`・`wrap.rs` | エージェントに渡す指示や使える道具が変わる |
+| 4 | `queue_cmd.rs`・`restart_stale_core_cmd.rs`・`routine.rs`・`routine_cmd.rs`・`runner.rs`・`session.rs`・`session_cmd.rs`・`shell_setup_cmd.rs`・`target.rs`・`verify.rs`・`workflow.rs` | 実行するコマンドやビルド先が変わる |
+| 4 | `client.rs`・`main.rs`・`proto.rs`・`server.rs`・`task_cmd.rs`・`task_request.rs`・`text_arg.rs`・`ticket_cmd.rs` | サーバーへの依頼や設定を通じて許可の範囲が変わる |
 
 ## `crates/garenne/src/server/`
 

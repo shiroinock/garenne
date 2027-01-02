@@ -1,4 +1,5 @@
-use super::cmd_common::{print_link, text_of};
+use super::text_arg::text_of;
+use super::ticket_cmd::print_link;
 use super::{Cmd, TurnEvent};
 use anyhow::{Context, Result, bail};
 use garenne::proto::{Kind, MAX_BODY, Op, Status};

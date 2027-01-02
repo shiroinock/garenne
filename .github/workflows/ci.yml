@@ -88,6 +88,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The merge commit and its parents: the first one is the base, which the models are compared with.
+          fetch-depth: 2
           persist-credentials: false
 
       - name: Test CI scope
@@ -119,8 +121,38 @@ jobs:
           key: ${{ steps.key.outputs.key }}
 
       # Nix takes a part from the cache only if it carries our signature (.github/nix-cache.pub).
+      # A pull request skips the release build, which takes longer than anything else here, and what needs it. Those run
+      # after the merge: `nix flake check` below builds everything.
+      - name: Checks before the merge
+        if: env.DOCS_ONLY != 'true' && github.event_name == 'pull_request'
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: |
+          args=()
+          if [ "$HIT" = true ]; then
+            while IFS= read -r a; do args+=("$a"); done < <(scripts/ci-cache.sh args /tmp/garenne-nix-cache)
+          fi
+          nix flake check --no-build
+          nix build .#before-merge --no-link --print-build-logs ${args[@]+"${args[@]}"}
+
+      # Same inputs, same result (the seeds are fixed), so the models run only when one of them changed. After the merge they
+      # always run. If the two cannot be compared, they run. They also run for a PR on top of another PR: its first parent is
+      # that PR, not main, and nothing runs again when its base is changed to main.
+      - name: Did the design models change
+        id: spec
+        if: env.DOCS_ONLY != 'true' && github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: scripts/ci-spec-changed.sh "$SYSTEM" HEAD^1 >> "$GITHUB_OUTPUT"
+
+      - name: Check the design models
+        if: env.DOCS_ONLY != 'true' && github.event_name == 'pull_request' && steps.spec.outputs.run != 'false'
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: nix build ".#checks.$SYSTEM.spec" --no-link --print-build-logs
+
       - name: nix flake check
-        if: env.DOCS_ONLY != 'true'
+        if: env.DOCS_ONLY != 'true' && github.event_name != 'pull_request'
         env:
           HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
@@ -131,7 +163,7 @@ jobs:
           nix flake check --print-build-logs ${args[@]+"${args[@]}"}
 
       - name: nix build
-        if: env.DOCS_ONLY != 'true'
+        if: env.DOCS_ONLY != 'true' && github.event_name != 'pull_request'
         run: nix build --print-build-logs
 
       - name: Fail if the workflow was cancelled

@@ -259,6 +259,34 @@ fn a_key_is_taken_only_when_pairing() {
     }
 }
 
+/// 断るときも、本文が届くまで答えない(先に答えて閉じると、あとから届いた本文に RST が返り、断ったわけが届かないことがある)
+#[test]
+fn a_refusal_waits_for_the_body() {
+    use std::io::{ErrorKind, Read, Write};
+    let (l, _t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    for (path, token, want) in [("/api/stage", p.token.as_str(), "404"), ("/api/answer", "bad", "401")] {
+        let mut c = TcpStream::connect(&site.at).unwrap();
+        let (at, body) = (&site.at, r#"{"device":"x"}"#);
+        let head = format!(
+            "POST {path} HTTP/1.1\r\nhost: {at}\r\nconnection: close\r\nx-garenne: 1\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        );
+        c.write_all(head.as_bytes()).unwrap();
+        // 遅い機械では、先に答える不具合を見つけられないことはあるが、不具合が無いのに失敗することは無い
+        c.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let early = c.peek(&mut [0; 1]);
+        assert!(matches!(&early, Err(e) if e.kind() == ErrorKind::WouldBlock), "{path}: 本文の前に答えた: {early:?}");
+        c.write_all(body.as_bytes()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let mut all = String::new();
+        c.read_to_string(&mut all).unwrap();
+        assert_eq!(all.split(' ').nth(1), Some(want), "{path}: {all}");
+    }
+}
+
 /// 本体を入れ替えると操作は終わり、終わったことが残る。始めたことを書けないなら、始めない
 #[test]
 fn a_session_is_on_the_record_from_start_to_end() {

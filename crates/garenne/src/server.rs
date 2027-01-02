@@ -56,6 +56,7 @@
 //! - `screen_conn` — 画面との接続や通知の購読を維持する
 //! - `board` — 画面に出すチケットと定期作業の一覧を作る
 //! - `page` — 仕事の詳細画面に必要な記録を集める
+//! - `pause` — 人が決めた、タスクの中断と、その解除
 //! - `phone` — tailnet からスマホの HTTP リクエストを受ける
 //! - `operate` — スマホからターミナルにつないで操作する
 //!
@@ -100,6 +101,7 @@ mod merge_steps;
 mod naming;
 mod operate;
 mod page;
+mod pause;
 mod permits;
 mod phone;
 mod pty;
@@ -828,6 +830,8 @@ async fn handle_op(
         | Op::ResumeSession { .. }
         | Op::EndedLeads
         | Op::ResumeLead { .. }
+        | Op::PauseTask { .. }
+        | Op::ResumeTask { .. }
         | Op::SetRole { .. }
         | Op::Conversation { .. }
         | Op::Model { .. }

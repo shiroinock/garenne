@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// 口の版。形を変えたら上げる(上げ忘れと、ほかの枝との番号の重なりは、`schema/revisions.txt` と試験で見つける)
-pub const REVISION: u32 = 38;
+pub const REVISION: u32 = 39;
 /// 受け付ける最も古い版(足しただけの変更なら、前の版の画面もそのまま受け付ける)。ただし、列挙(Agent・Role・Kind
 /// など)に値を足すのは、足しただけに見えても前の版の画面が読めなくなるので、ここも上げる
 pub const MIN_REVISION: u32 = 5;
@@ -68,6 +68,17 @@ pub enum ScreenOp {
     Stop { session: String },
     /// 動いているセッションを、同じ会話・同じロールのまま起動し直す(手が空いているときだけ。`env` は画面の環境)
     Relaunch { session: String, env: BTreeMap<String, String>, cols: u16, rows: u16 },
+    /// タスクを中断する:中断したことを記録して、そのタスクのエージェントを全部止める。シェルのペインのものなど、止めていないものは
+    /// `hint` に出る(版 39 から。`task_resume` も)
+    TaskPause {
+        task: String,
+        /// 中断するわけ(1行)
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// 中断を解いて、タスクリードを会話の続きから始める(`env` は画面の環境)。始められなければ、中断したまま
+    /// 同じタスクリードが持つ、ほかのタスクの中断も解ける
+    TaskResume { task: String, env: BTreeMap<String, String>, cols: u16, rows: u16 },
     /// 役を付ける(`role` が無ければ外す)
     SetRole {
         session: String,
@@ -479,9 +490,26 @@ pub struct TaskView {
     /// 出す予定の PR(予定が無ければ無し)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prs: Option<PrsView>,
+    /// どのリポジトリの仕事か(名前だけ。版 39 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// いま受け持っているチケットの題(版 39 から)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tickets: Vec<String>,
+    /// 人が中断した(版 39 から)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<PausedView>,
     /// 記録が変わると変わる印(版 13 から)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<u32>,
+}
+
+/// タスクの中断
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct PausedView {
+    pub at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// 出す予定の PR の進み具合(取りやめたものと、置き換えたものは数えない)
@@ -640,6 +668,9 @@ impl TaskView {
             closed: t.closed,
             flow,
             prs,
+            repo: std::path::Path::new(&t.repo).file_name().and_then(|n| Some(n.to_str()?.to_string())),
+            tickets: Vec::new(),
+            paused: t.paused.as_ref().map(|p| PausedView { at_ms: p.at_ms, reason: p.reason.clone() }),
             stamp: Some(stamp(t)),
         }
     }
