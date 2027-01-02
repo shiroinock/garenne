@@ -74,6 +74,16 @@ pub(super) async fn with_sessions<T: Send + 'static>(
     .await?
 }
 
+/// 立てられなかったセッションの ID の予約を解く
+pub(super) async fn release_id(core: &Arc<Core>, id: &str) -> Result<()> {
+    let id = id.to_string();
+    with_sessions(core, move |s, _| {
+        s.release(&id);
+        Ok(())
+    })
+    .await
+}
+
 /// 頼んだ人(セッションなら、その今の役も)
 pub(super) async fn caller(core: &Arc<Core>, from: &Option<String>) -> Result<access::Caller> {
     let from = from.clone();

@@ -539,11 +539,11 @@ pub(super) async fn answer_on_screen(
 ) -> Result<()> {
     let note = crate::ask::check_note(note)?;
     let who = crate::task::Answering { screen: true, note, ..Default::default() };
-    if is_question(&ask) {
-        return answer_question(core, ask, choice, text, who).await;
-    }
-    let id = ask.split_once('/').map(|(t, _)| t.to_string());
-    let id = id.with_context(|| format!("聞かれたことの ID でない: {ask:?}"))?;
+    let id = match crate::ask::of(&ask) {
+        Some(crate::ask::Of::Question) => return answer_question(core, ask, choice, text, who).await,
+        Some(crate::ask::Of::Task(id)) => id.to_string(),
+        None => bail!("聞かれたことの ID でない: {ask:?}"),
+    };
     task_act_as(core, &id, crate::proto::TaskAct::Reply { ask, choice, text, said: None }, who).await.map(drop)
 }
 

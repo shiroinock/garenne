@@ -3,7 +3,7 @@
 use super::requests::request_review;
 use super::tickets::link_ticket;
 use super::*;
-use crate::question::{PREFIX, Questions};
+use crate::question::Questions;
 
 pub(super) async fn with_questions<T: Send + 'static>(
     core: &Arc<Core>,
@@ -25,11 +25,6 @@ pub(super) async fn with_questions_read<T: Send + 'static>(
 ) -> Result<T> {
     let c = core.clone();
     Ok(tokio::task::spawn_blocking(move || f(&c.questions.lock().unwrap_or_else(|e| e.into_inner()))).await?)
-}
-
-/// 質問の ID か(タスクの、答えを待っていることの ID でなく)
-pub(super) fn is_question(ask: &str) -> bool {
-    ask.starts_with(PREFIX)
 }
 
 /// 聞くセッションと、聞くことの付く先
