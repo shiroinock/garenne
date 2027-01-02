@@ -1,4 +1,4 @@
-//! 重い検査を、別の Mac から受けて流す(受ける側)。検査専用の利用者の `authorized_keys` に、この口だけを許す形で書く:
+//! 重い検査を、別の Mac から受けて流す(受ける側)。検査専用の利用者の鍵のファイルに、この口だけを許す形で書く:
 //!
 //! ```text
 //! restrict,command="<garenne> far serve" ssh-ed25519 …
@@ -39,7 +39,7 @@ const SETTLE: Duration = Duration::from_secs(5);
 
 const LOOK: Duration = Duration::from_millis(50);
 
-/// ディスクの決まり。`authorized_keys` に書くコマンドの引数で受ける。消すものは、書いてあるものだけ(何も書かなければ、足りないと
+/// ディスクの決まり。鍵のファイルに書くコマンドの引数で受ける。消すものは、書いてあるものだけ(何も書かなければ、足りないと
 /// 知らせるだけで、何も消さない)。消すのに使う Nix の場所も、ここでは決めずに受け取る(試すつもりで、本物を動かさないように)
 #[derive(clap::Args, Clone, Debug)]
 pub struct Tidy {

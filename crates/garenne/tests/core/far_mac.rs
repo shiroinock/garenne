@@ -23,7 +23,7 @@ case "$name" in
       -u) echo "$3" > "$R/ups";;
     esac;;
   xcode-select) [ "$1" = -p ] && { [ -e "$R/clt" ]; exit; }; touch "$R/clt";;
-  sysadminctl) case "$1" in -addUser) printf 'made\n%s\n' "$4" > "$R/user"; [ ! -e "$R/stop" ] || { rm "$R/stop"; kill $PPID; exit 1; };; -deleteUser) rm -r "$R/user" "$R/Users/check";; esac;;
+  sysadminctl) case "$1" in -addUser) printf 'made\n%s\n' "$4" > "$R/user"; [ ! -e "$R/stop" ] || { rm "$R/stop"; kill $PPID; exit 1; };; -deleteUser) rm -rf "$R/user" "$R/Users/check";; esac;;
   createhomedir) mkdir -p "$R/Users/check";;
   curl) echo installer > "$3";;
   shasum) echo "$(cat "$R/sha")  -";;
@@ -50,6 +50,9 @@ impl Drop for Mac {
 }
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+/// 検査のユーザーが書き換えられない場所
+const KEYS: &str = "etc/ssh/garenne-check.keys";
 
 impl Mac {
     fn new(name: &str) -> Self {
@@ -182,7 +185,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
         "restrict,from=\"100.64.0.0/10,fd7a:115c:a1e0::/48\",command=\"{r}/Users/check/.nix-profile/bin/garenne far serve --clean-slots \
          --clean-nix {r}/nix/var/nix/profiles/default/bin/nix\" {KEY} garenne-check\n"
     );
-    assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap(), door);
+    assert_eq!(m.read(KEYS).unwrap(), door);
     assert!(!m.changes().is_empty());
 
     // もう1度でも、何も変わらない。控えた前の値も、変えたあとの値で上書きしない
@@ -191,14 +194,10 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(m.read("Users/me/garenne-far-setup/sleep.before").unwrap(), "AC 10\nUPS 5\n");
     // 消してよいものを減らすと、その行だけが変わる
     assert!(m.run(&["k.pub"], "y\n").status.success());
-    assert!(
-        m.changes().iter().all(|l| l.contains("/.ssh"))
-            && !m.read("Users/check/.ssh/authorized_keys").unwrap().contains("--clean")
-    );
+    assert!(m.changes().iter().all(|l| l.contains(KEYS)) && !m.read(KEYS).unwrap().contains("--clean"));
 
     // 手で足した鍵は、上書きする前に残す
-    let keys = "Users/check/.ssh/authorized_keys";
-    m.write(keys, "ssh-ed25519 mine\n");
+    m.write(KEYS, "ssh-ed25519 mine\n");
     assert!(m.run(&["k.pub"], "y\n").status.success());
     let kept = || {
         let all = std::fs::read_dir(m.0.join("Users/me/garenne-far-setup")).unwrap().map(|e| e.unwrap().path());
@@ -232,10 +231,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     assert_eq!(edited.collect::<Vec<_>>(), ["# edited\n"]);
     assert_eq!(m.read("ups").unwrap(), "5\n");
     assert_eq!(m.read("etc/nix/nix.conf").unwrap(), format!("{same}build-users-group = nixbld\n"));
-    assert!(
-        !m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists()
-            && !m.0.join("Users/check/.ssh/authorized_keys").exists()
-    );
+    assert!(!m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists() && !m.0.join(KEYS).exists());
     assert!(m.0.join("Users/check").exists());
     // 人が変えてから、もう1度用意して戻すと、そのときの値に戻る
     m.write("sleep", "20\n");
@@ -253,7 +249,7 @@ fn the_other_mac_is_prepared_once_and_can_be_put_back() {
     let o = m.run(&args, "y\n");
     assert!(!o.status.success() && said(&o).contains("このスクリプトが作ったものでない") && m.changes().is_empty());
     assert!(m.run(&["--undo"], "y\ny\n").status.success());
-    assert!(m.0.join("user").exists() && m.0.join(keys).exists());
+    assert!(m.0.join("user").exists() && m.0.join("Users/check").exists());
 }
 
 /// 途中で止まっても、やり直せるか、どうすればよいかを言う
@@ -267,6 +263,23 @@ fn a_cut_preparation_of_the_other_mac_can_be_finished() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(o.status.success(), "{}", said(&o));
     assert_eq!(m.read("Users/me/garenne-far-setup/user.id").unwrap(), "made\n");
+    // 用意したあとでユーザーや garenne が消えていれば、入れ直す
+    let garenne = m.0.join("Users/check/.nix-profile/bin/garenne");
+    for gone in ["Users/check/.nix-profile", "Users/check"] {
+        std::fs::remove_dir_all(m.0.join(gone)).unwrap();
+        if gone == "Users/check" {
+            std::fs::remove_file(m.0.join("user")).unwrap();
+        }
+        let o = m.run(&["k.pub"], "y\ny\n");
+        assert!(o.status.success() && garenne.exists(), "{gone}: {}", said(&o));
+    }
+    // ユーザーを作った直後に止まっても、戻せる
+    assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("user").exists());
+    m.write("stop", "");
+    assert!(!m.run(&["k.pub"], "y\ny\n").status.success() && m.0.join("user").exists());
+    assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("user").exists());
+    assert!(m.run(&["k.pub"], "y\ny\n").status.success());
+
     // Nix のインストールが途中で止まった
     let changed = m.read("Users/me/garenne-far-setup/changed").unwrap();
     m.write("Users/me/garenne-far-setup/changed", &changed.replace("nix-done\n", ""));
@@ -296,7 +309,7 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("(Match)") && m.changes().is_empty());
     std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/match")).unwrap();
-    m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\nInclude /etc/ssh/corp/*.conf\n");
+    m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/corp/*.conf /etc/ssh/sshd_config.d/*\n");
     let o = m.run(&["k.pub"], "y\ny\n");
     assert!(!o.status.success() && said(&o).contains("(Include)") && m.changes().is_empty(), "{}", said(&o));
     m.write("etc/ssh/sshd_config", "# Include /x\nInclude /etc/ssh/sshd_config.d/*\n");
@@ -318,7 +331,7 @@ fn the_other_mac_is_not_touched_when_something_is_off() {
     m.changes();
     std::fs::remove_file(m.0.join("etc/ssh/sshd_config.d/other")).unwrap();
     assert!(m.run(&["k.pub"], "y\n").status.success());
-    assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap().lines().count(), 1);
+    assert_eq!(m.read(KEYS).unwrap().lines().count(), 1);
     m.changes();
     // 管理者になっているユーザーは、使わない
     m.write("admin", "");
