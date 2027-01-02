@@ -50,11 +50,10 @@ public struct StopLead: Equatable, Sendable {
         return ([w.repo.map { "\($0) の仕事" } ?? "リポジトリの分からない仕事"] + names).joined(separator: "\n")
     }
 
-    /// 入力欄のわけを、1行にする(空なら無し)
+    /// 入力欄のわけを、1行にする(空なら無し)。改行やタブは、空白1つにする
     public static func line(_ s: String) -> String? {
-        let one = s.split(whereSeparator: \.isNewline).joined(separator: " ")
-        let words = one.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-        return words.isEmpty ? nil : words
+        let words = s.unicodeScalars.split { $0.properties.isWhitespace || $0.properties.generalCategory == .control }
+        return words.isEmpty ? nil : words.map { String($0) }.joined(separator: " ")
     }
 
     /// 中断したタスクのエージェント

@@ -568,7 +568,7 @@ final class StopAsk: ObservableObject {
 
     /// 切り替えの画面の右クリックから、デタッチしたシェル
     func detached(_ key: String) {
-        if let s = agent(key), PauseAsk.shared.asks(s, after: { Workspace.shared.stopDetached(key) }, stop: { Workspace.shared.stopDetached(key) }) { return }
+        if let s = agent(key), PauseAsk.shared.asks(s, after: { [self] in if runs(s, in: key) { Workspace.shared.stopDetached(key) } }, stop: { Workspace.shared.stopDetached(key) }) { return }
         look([Pane(content: .shell(key))]) { [self] lines, idle in
             if idle { return Workspace.shared.stopDetached(key) }
             (title, self.lines, quick, panes, space, shell) = ("シェルごと止める", lines, true, [], nil, key)
@@ -586,7 +586,10 @@ final class StopAsk: ObservableObject {
         }
         // 中断すると、サーバーが始めたものはもう止まっているので、ペインを閉じるだけにする(もう一度止めると、出したわけも消える)。
         // シェルの中のものはサーバーが止めないので、シェルごと止める
-        if let s = inside, PauseAsk.shared.asks(s, after: { s.isPane ? ws.stopPane(p.id) : ws.close(pane: p.id) }, stop: { ws.stopPane(p.id) }) { return }
+        if let s = inside, PauseAsk.shared.asks(s, after: { [self] in
+            guard s.isPane else { return ws.close(pane: p.id) }
+            if case .shell(let key) = p.content, runs(s, in: key) { ws.stopPane(p.id) }
+        }, stop: { ws.stopPane(p.id) }) { return }
         look([p]) { [self] lines, idle in
             if lines.isEmpty || idle { return ws.stopPane(p.id) }
             (title, self.lines, quick, panes, space, shell) = ("中のものを止めて、ペインを閉じる", lines, true, [p.id], nil, nil)
@@ -623,6 +626,11 @@ final class StopAsk: ObservableObject {
         SessionsModel.shared.all.first { $0.isPane && !$0.isEnded && $0.pty == Launch.shellPty(key) }
     }
 
+    /// 聞いたタスクリードが、まだそのシェルで動いているか(中断を待つあいだに終わって、別のものが始まっていれば止めない)
+    private func runs(_ s: SessionView, in key: String) -> Bool {
+        agent(key).map { $0.id == s.id && $0.startedMs == s.startedMs } ?? false
+    }
+
     /// 止まるものの行と、シェルが待っているだけか(確かめられなければ false)
     private func look(_ list: [Pane], _ answer: @escaping @MainActor ([String], Bool) -> Void) {
         let keys = list.compactMap { p in if case .shell(let k) = p.content { k } else { nil } }
@@ -652,6 +660,8 @@ final class PauseAsk: ObservableObject {
     private(set) var ask: StopLead?
     /// 止めるだけのときの操作と、中断できたあとの操作
     private var stop: () -> Void = {}, after: () -> Void = {}
+    /// 中断できなかったときの、書いたわけ
+    private var failed: (task: String, reason: String)?
 
     /// 右クリックの「止める」。聞くことが無ければ、そのまま止める
     func stop(_ s: SessionView, _ stop: @escaping () -> Void) {
@@ -661,15 +671,20 @@ final class PauseAsk: ObservableObject {
     /// 中断するかを聞く。聞くことが無ければ、何もせずに false
     func asks(_ s: SessionView, after: @escaping () -> Void, stop: @escaping () -> Void) -> Bool {
         guard let a = SessionsModel.shared.pausing(s) else { return false }
-        (ask, self.stop, self.after, reason) = (a, stop, after, "")
+        // 前に中断できなかったときは、書いたわけを残す
+        (ask, self.stop, self.after, reason) = (a, stop, after, failed.map { a.ids.contains($0.task) ? $0.reason : "" } ?? "")
         isOpen = true
         return true
     }
 
     func pause() {
         guard let ask else { return }
-        let (reason, after) = (StopLead.line(reason), after)
-        Task { if await SessionsModel.shared.pause(ask.ids, reason: reason) { after() } }
+        let (written, after) = (reason, after)
+        Task {
+            let ok = await SessionsModel.shared.pause(ask.ids, reason: StopLead.line(written))
+            failed = ok ? nil : ask.ids.first.map { ($0, written) }
+            if ok { after() }
+        }
     }
 
     func stopOnly() { stop() }

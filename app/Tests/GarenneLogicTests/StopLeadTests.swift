@@ -35,6 +35,7 @@ struct StopLeadTests {
     @Test func theReasonIsOneLineOrNothing() {
         #expect(StopLead.line("  \n ") == nil)
         #expect(StopLead.line(" 急ぎを\n先に ") == "急ぎを 先に")
+        #expect(StopLead.line("表の\t値\u{0}を 待つ 👨‍👩‍👧") == "表の 値 を 待つ 👨‍👩‍👧")
         #expect(StopLead.mark(reason: nil) == "中断中")
         #expect(StopLead.mark(reason: "急ぎを先に") == "中断中:急ぎを先に")
     }
