@@ -47,12 +47,8 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         bail!("コミットしていない変更がある。見せるのはコミットしたものなので、コミットしてから流す");
     }
     let since = ask.base.as_deref().map_or(Since::Main, Since::From);
-    let m = review::gather(&dir, &head, since, ask.tier, crate::policy::user_file().as_deref())?;
-    let profiles = crate::profile::load()?;
-    let profile = profiles.as_ref().map(|p| p.pick(None)).transpose()?.map(|(_, p)| p);
-    let mut who = reviewer(profile, m.tier, &m.allowed, ask.agent);
-    let mut env = crate::auth::step_env(who.agent, &dir.to_string_lossy())?;
-    who.resolve(&env)?;
+    let choose = |p: Option<&Profile>, m: &review::Material| reviewer(p, m.tier, &m.allowed, ask.agent);
+    let review::Ready { material: m, mut who, mut env } = review::ready(&dir, &head, since, ask.tier, choose)?;
     garenne_pty::create_private_dir(data)?;
     // 見せた相手が、さらに codex を呼んだり窓を出したりしても、ほかのエージェントと同じに扱う
     let now = |k: &str| env.get(k).map(String::as_str);
@@ -63,9 +59,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     m.write(at.path())?;
     let place = at.path().to_path_buf();
     let file = |name: &str| place.join(name);
-    std::fs::write(file("schema.json"), review::schema().to_string())?;
-    std::fs::write(file("prompt.txt"), m.prompt(&place, &Purpose(ask.purpose), &[], false, &[]))?;
-    let argv = who.argv(&place, &file("schema.json"))?;
+    let argv = who.hand(&place, &m.prompt(&place, &Purpose(ask.purpose), &[], false, &[]))?;
     let (program, args) = argv.split_first().context("流すコマンドが無い")?;
     let model = who.model_arg().map(|m| format!("、モデル {m}")).unwrap_or_default();
     eprintln!("garenne: {}{model}、重さ {} に見せる(数分かかる)", who.agent.name(), m.tier.name());
@@ -74,8 +68,8 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         .env_clear()
         .envs(env)
         .current_dir(&dir)
-        .stdin(std::fs::File::open(file("prompt.txt"))?)
-        .stdout(std::fs::File::create(file("answer"))?)
+        .stdin(std::fs::File::open(file(review::PROMPT))?)
+        .stdout(std::fs::File::create(file(review::ANSWER))?)
         .stderr(std::fs::File::create(file("log"))?)
         .spawn()
         .with_context(|| format!("{} を立てられない", who.agent.name()))?;
@@ -100,7 +94,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         }
         std::thread::sleep(Duration::from_millis(200));
     };
-    let out = std::fs::read(file("answer")).unwrap_or_default();
+    let out = std::fs::read(file(review::ANSWER)).unwrap_or_default();
     let log = std::fs::read(file("log")).unwrap_or_default();
     // 出力には、読んだファイルの中身が入りうるので、エラーには写さず、場所だけを出す
     let kept = |at: crate::discard::Made| {
@@ -109,7 +103,7 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
     if !status.success() {
         bail!("{} が失敗した({status})。{}", who.agent.name(), kept(at));
     }
-    let report = match who.answer(&out, m.aspects.len()) {
+    let mut report = match who.answer(&out, m.aspects.len()) {
         Ok(r) => r,
         Err(e) => return Err(e.context(format!("答えを読めない。{}", kept(at)))),
     };
@@ -121,19 +115,9 @@ pub fn run(cwd: &Path, data: &Path, ask: Ask) -> Result<Review> {
         );
     }
     who.ran = who.used(&out);
-    let mut findings = report.findings;
-    findings.sort_by_key(|f| f.severity != review::Severity::Important);
-    Ok(Review {
-        agent: who.agent,
-        model: who.model.clone(),
-        tier: m.tier.name().into(),
-        pick: Some(who.pick(m.tier)),
-        aspects: m.aspects.into_iter().map(|(a, _)| a).collect(),
-        findings,
-        judgements: Vec::new(),
-        ask_human: report.ask_human.clone(),
-        usage: review::usage(who.agent, &out, &log),
-    })
+    report.findings.sort_by_key(|f| f.severity != review::Severity::Important);
+    let aspects = m.aspects.into_iter().map(|(a, _)| a).collect();
+    Ok(who.record(m.tier, aspects, report, review::usage(who.agent, &out, &log)))
 }
 
 #[cfg(test)]
