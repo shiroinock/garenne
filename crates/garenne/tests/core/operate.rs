@@ -259,6 +259,38 @@ fn a_key_is_taken_only_when_pairing() {
     }
 }
 
+/// 本文がヘッダーより遅れて届いても、断ったわけを受け取れる(読まずに閉じると、macOS では ConnectionReset になる)
+#[test]
+fn a_refusal_reaches_a_phone_whose_body_comes_late() {
+    use std::io::{Read, Write};
+    let (l, t) = launch();
+    let mut s = Screen::subscribed(&l.core.dir);
+    let site = on(&mut s);
+    let p = pair(&site, &mut s);
+    let late = |path: &str, token: &str| {
+        let mut c = TcpStream::connect(&site.at).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        let (at, body) = (&site.at, r#"{"device":"x"}"#);
+        write!(
+            c,
+            "POST {path} HTTP/1.1\r\nhost: {at}\r\nconnection: close\r\nx-garenne: 1\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        c.write_all(body.as_bytes()).unwrap();
+        // 閉じたつなぎに届いた本文への RST が、読む前に着くようにする
+        std::thread::sleep(Duration::from_millis(50));
+        let mut all = String::new();
+        c.read_to_string(&mut all).unwrap_or_else(|e| panic!("{path}: {e}"));
+        all.split(' ').nth(1).unwrap().to_string()
+    };
+    assert_eq!(late("/api/stage", &p.token), "404");
+    assert_eq!(late("/api/answer", "bad"), "401");
+    t.is(json!(null));
+    assert_eq!(late("/api/answer", &p.token), "403");
+}
+
 /// 本体を入れ替えると操作は終わり、終わったことが残る。始めたことを書けないなら、始めない
 #[test]
 fn a_session_is_on_the_record_from_start_to_end() {
