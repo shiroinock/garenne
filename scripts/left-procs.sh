@@ -16,10 +16,11 @@ case "$(id -un)" in
   ;;
 esac
 # 取れなかったことを、残ったものが無いことと取り違えないように、一覧を先に取り、自分が見えることを確かめる。
-# 状態(stat)は別に取る:macOS の ps は空で出すことがあり、同じ行に並べると、うしろの欄が1つずれる
+# 状態(stat)は別に取る:macOS の ps は空で出すことがあり、同じ行に並べると、うしろの欄が1つずれる。一覧のあとに取るので、
+# その間に終わったものは、状態が Z か、状態の一覧に無い
 left() {
-  stats="$(ps -A -o pid= -o stat=)" || return 1
   all="$(ps -A -ww -o pid= -o ppid= -o uid= -o args=)" || return 1
+  stats="$(ps -A -o pid= -o stat=)" || return 1
   printf '%s\n--\n%s\n' "$stats" "$all" | awk -v me="$$" -v uid="$(id -u)" '
     $0 == "--" { listed = 1; next }
     !listed { state[$1] = $2; next }
@@ -29,7 +30,7 @@ left() {
       for (p = me; p in parent && !(p in mine); p = parent[p]) mine[p] = 1
       for (p in parent) {
         # 終わって、回収を待つだけのもの(Z)は、出力を開いていない
-        if (user[p] != uid || p in mine || state[p] ~ /^Z/) continue
+        if (user[p] != uid || p in mine || !(p in state) || state[p] ~ /^Z/) continue
         # macOS が、ユーザーごとに裏で起動するもの(cfprefsd など)
         if (args[p] ~ /^ *\/(System|usr\/libexec|usr\/sbin)\//) continue
         # この関数が起動した ps と awk

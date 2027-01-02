@@ -231,8 +231,10 @@ fn unread(a: &Answer, e: &serde_json::Error) -> String {
         Category::Data => "項目の形が違う",
         Category::Io => "読み込みの失敗",
     };
-    let (out, err) = (a.out.len(), a.err.len());
-    format!("{why}。{} 行 {} 文字目、{end}、標準出力 {out} バイト、標準エラー {err} バイト", e.line(), e.column())
+    // 上限より長い分は読み捨てているので、全体の長さは分からない
+    let len = |b: &[u8]| format!("{} バイト{}", b.len(), if b.len() as u64 >= MAX_ANSWER { "以上" } else { "" });
+    let (out, err) = (len(&a.out), len(&a.err));
+    format!("{why}。{} 行 {} バイト目、{end}、標準出力 {out}、標準エラー {err}", e.line(), e.column())
 }
 
 fn claude_answer(a: &Answer) -> Auth {
@@ -471,8 +473,8 @@ mod tests {
                 .unwrap()
         };
         for (code, out, want) in [
-            (Some(0), "", "答えが空。1 行 0 文字目、終了コード 0、標準出力 0 バイト、標準エラー 9 バイト"),
-            (None, r#"{"loggedIn":true,"email":"a@exa"#, "途中で切れている。1 行 31 文字目、シグナルで終わった"),
+            (Some(0), "", "答えが空。1 行 0 バイト目、終了コード 0、標準出力 0 バイト、標準エラー 9 バイト"),
+            (None, r#"{"loggedIn":true,"email":"a@exa"#, "途中で切れている。1 行 31 バイト目、シグナルで終わった"),
             (Some(1), "sk-secret", "JSON でない"),
             (Some(0), r#"{"loggedIn":"a@example.com"}"#, "項目の形が違う"),
         ] {
@@ -480,6 +482,8 @@ mod tests {
             assert!(got.contains(want), "{got}");
             assert!(!got.contains("sk-secret") && !got.contains("a@exa"), "{got}");
         }
+        let cut = why(Some(0), &" ".repeat(MAX_ANSWER as usize));
+        assert!(cut.contains("標準出力 65536 バイト以上"), "{cut}");
     }
 
     #[test]
