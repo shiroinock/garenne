@@ -339,6 +339,8 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
         | Op::ResumeSession { .. }
         | Op::EndedLeads
         | Op::ResumeLead { .. }
+        | Op::PauseTask { .. }
+        | Op::ResumeTask { .. }
         | Op::SetRole { .. } => {
             unreachable!()
         }

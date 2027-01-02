@@ -97,7 +97,7 @@ fn role_of(r: RoleArg) -> Option<garenne::session::Role> {
 }
 
 /// この CLI の環境(UTF-8 で読めるもの)
-fn own_env() -> std::collections::BTreeMap<String, String> {
+pub(crate) fn own_env() -> std::collections::BTreeMap<String, String> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }
 
@@ -245,14 +245,15 @@ pub(crate) async fn run(sock: &Path, cmd: Cmd, starting: Option<Starting>) -> Re
                 let (env, (cols, rows)) = (own_env(), garenne_pty::client::terminal_size());
                 let id = l.session.clone();
                 let got = client::request(sock, Op::ResumeLead { id: id.clone(), env, cols, rows }).await;
-                let (back, why) = match got {
-                    Ok((res, _)) => (res.back, garenne::visible(&res.hint.unwrap_or_default())),
-                    Err(e) => (None, garenne::visible(&format!("{e:#}"))),
+                let (back, paused, why) = match got {
+                    Ok((res, _)) => (res.back, res.paused, garenne::visible(&res.hint.unwrap_or_default())),
+                    Err(e) => (None, None, garenne::visible(&format!("{e:#}"))),
                 };
+                let how = paused.map_or(format!("garenne resume {id}"), |t| format!("garenne task resume {t}"));
                 let what = match back {
                     Some(Back::Started) => format!("会話の続きから始めた。開くなら `garenne attach {id}`"),
                     Some(Back::Running) => "もう動いている".to_string(),
-                    Some(Back::Left) => format!("始めていない({why})。始めるなら `garenne resume {id}`"),
+                    Some(Back::Left) => format!("始めていない({why})。始めるなら `{how}`"),
                     Some(Back::Waiting) => format!("空きが足りないので、始めていない({why})"),
                     None => format!("始められなかった:{why}"),
                 };
