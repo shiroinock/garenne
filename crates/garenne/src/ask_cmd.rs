@@ -1,6 +1,8 @@
 //! `garenne ask`・`asks`・`answer`・`request-review`:人に聞くことと、その答え。
 
-use super::cmd_common::{print_asks, print_link, task_act, text_of};
+use super::task_request::task_act;
+use super::text_arg::text_of;
+use super::ticket_cmd::print_link;
 use super::{AskCmd, Cmd};
 use anyhow::{Context, Result, bail};
 use garenne::ask::Of;
@@ -152,5 +154,32 @@ pub(crate) async fn run(sock: &Path, cmd: Cmd) -> Result<()> {
             Ok(())
         }
         _ => unreachable!(),
+    }
+}
+
+pub(crate) fn print_asks(asks: &[garenne::ask::Ask]) {
+    for a in asks {
+        let title = a.title.as_ref().map(|t| format!("「{}」", visible(t))).unwrap_or_default();
+        let from = a.from.as_ref().map(|f| format!("({f} から)")).unwrap_or_default();
+        println!("{}\t{}{title}{from}", a.id, visible(&a.question));
+        for l in a.brief.as_ref().or(a.background.as_ref()).iter().flat_map(|b| b.lines()) {
+            println!("  {}", visible(l));
+        }
+        if let Some(d) = &a.detail {
+            println!("  くわしく:");
+            d.lines().for_each(|l| println!("    {}", visible(l)));
+        }
+        if a.human {
+            println!("  人が決める(画面で答えるか、人に言われたことを --human に添えて答える)");
+        }
+        if a.stuck {
+            println!("  タスクリードだけでは片付かないので、人にも出している(直せたら、タスクリードも答えられる)");
+        }
+        for c in &a.choices {
+            let text = c.text.as_ref().map(|t| format!(" <{}>", visible(t))).unwrap_or_default();
+            let human = if a.needs_human(&c.key) && !a.human { "(人が決める。--human が要る)" } else { "" };
+            let effect = c.effect.as_ref().map(|e| format!(":{}", visible(e))).unwrap_or_default();
+            println!("  - {}{text}\t{}{effect}{human}", c.key, visible(&c.label));
+        }
     }
 }

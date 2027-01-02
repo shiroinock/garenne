@@ -14,10 +14,13 @@ mod report_cmd;
 mod routine_cmd;
 mod scope_cmd;
 mod task_cmd;
+mod task_request;
+mod text_arg;
 mod ticket_cmd;
 mod workflow_cmd;
 
-use cmd_common::{attach_to, text_of};
+use cmd_common::attach_to;
+use text_arg::text_of;
 
 /// garenne の本体と CLI
 #[derive(Parser)]

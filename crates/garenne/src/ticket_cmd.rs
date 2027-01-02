@@ -1,6 +1,6 @@
 //! `garenne ticket` の CLI
 
-use crate::cmd_common::description;
+use crate::text_arg::description;
 use anyhow::{Context, Result, bail};
 use clap::Subcommand;
 use garenne::cloud::Where;
@@ -645,5 +645,18 @@ fn print_leads(l: &Leads, names: &Names) {
             l.cloud.len()
         );
         l.cloud.iter().for_each(|t| print_line(t, &[], names));
+    }
+}
+
+/// どのチケットのものかを付けられなかったことを出す。`wanted` は、指したチケット(前の版の本体は、読み飛ばして成功を返す)
+pub(crate) fn print_link(res: &garenne::proto::Response, wanted: Option<&str>) {
+    if let Some(id) = wanted.filter(|id| !client::ticket_recorded(res, id)) {
+        eprintln!(
+            "garenne: 頼んだことは済んだが、チケット {} のものだとは記録されていない(動いている本体が前の版)。本体を新しくしてから頼んだものに付く",
+            visible(id)
+        );
+    }
+    if let Some(h) = &res.hint {
+        eprintln!("garenne: {}", visible(h));
     }
 }
