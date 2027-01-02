@@ -1,0 +1,213 @@
+//! 別の Mac の用意をするスクリプト(scripts/far-mac.sh)。システムのコマンドは全部ダミーで、`FAR_MAC_ROOT` の下のものだけを使わせる
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+/// 1つのファイルを、コマンドごとの名前で置く。機械の状態は、ルートの下のファイルの有無で表す
+const FAKE: &str = r#"#!/bin/sh
+R='@R@'
+name=${0##*/}
+[ "$name" = sudo ] || [ "$name" = id ] || [ "$name" = uname ] || echo "$name $*" >> "$R/log"
+case "$name" in
+  sudo) while :; do case "$1" in -H) shift;; -u) shift 2;; *) break;; esac; done; exec "$@";;
+  uname) echo Darwin;;
+  id) [ $# = 1 ] && echo 501 && exit; [ -e "$R/user" ];;
+  dseditgroup) [ -e "$R/admin" ];;
+  nc) [ -e "$R/remote" ];;
+  pmset) case "$1" in
+      -g) printf 'AC Power:\n sleep %s\n displaysleep 5\n' "$(cat "$R/sleep")";;
+      -a|-c) echo "$3" > "$R/sleep";;
+    esac;;
+  xcode-select) [ "$1" = -p ] && { [ -e "$R/clt" ]; exit; }; touch "$R/clt";;
+  sysadminctl) case "$1" in -addUser) touch "$R/user";; -deleteUser) rm -r "$R/user" "$R/Users/check";; esac;;
+  createhomedir) mkdir -p "$R/Users/check";;
+  curl) echo installer > "$3";;
+  shasum) echo "$(cat "$R/sha")  -";;
+  sh) d="$R/nix/var/nix/profiles/default/bin"; mkdir -p "$d" "$R/etc/nix"; cp "$0" "$d/nix"; printf 'build-users-group = nixbld' > "$R/etc/nix/nix.conf";;
+  nix) d="$R/Users/check/.nix-profile/bin"; mkdir -p "$d"; cp "$0" "$d/garenne";;
+  garenne) echo "  --clean-slots";;
+  ssh-keygen) echo "256 SHA256:host (ED25519)";;
+  tee|cat|mkdir|chmod|rm) exec "$name" "$@";;
+esac
+"#;
+
+struct Mac(PathBuf);
+
+impl Drop for Mac {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+impl Mac {
+    fn new(name: &str) -> Self {
+        let m = Mac(std::env::temp_dir().join(format!("garenne-far-mac-{}-{name}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&m.0);
+        let fake = FAKE.replace("@R@", m.0.to_str().unwrap());
+        for at in [
+            "usr/bin/sudo",
+            "usr/bin/id",
+            "usr/bin/uname",
+            "usr/bin/nc",
+            "usr/bin/pmset",
+            "usr/bin/xcode-select",
+            "usr/bin/curl",
+            "usr/bin/shasum",
+            "usr/bin/tee",
+            "usr/bin/ssh-keygen",
+            "usr/sbin/dseditgroup",
+            "usr/sbin/sysadminctl",
+            "usr/sbin/createhomedir",
+            "usr/sbin/sshd",
+            "bin/sh",
+            "bin/cat",
+            "bin/mkdir",
+            "bin/chmod",
+            "bin/rm",
+            "bin/df",
+            "bin/launchctl",
+        ] {
+            m.write(at, &fake);
+            std::fs::set_permissions(m.0.join(at), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for d in ["etc/ssh/sshd_config.d", "Users/me"] {
+            std::fs::create_dir_all(m.0.join(d)).unwrap();
+        }
+        m.write("sleep", "10\n");
+        m.write("sha", &m.pinned());
+        m.write("etc/ssh/ssh_host_ed25519_key.pub", "x");
+        m.write("Users/me/k.pub", &format!("{KEY} me@example.com\n"));
+        m
+    }
+
+    fn script() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scripts/far-mac.sh")
+    }
+
+    /// スクリプトに書いてある、インストーラーの SHA-256
+    fn pinned(&self) -> String {
+        let text = std::fs::read_to_string(Self::script()).unwrap();
+        text.lines().find_map(|l| l.strip_prefix("nix_sha=")).unwrap().to_string()
+    }
+
+    fn write(&self, at: &str, text: &str) {
+        std::fs::create_dir_all(self.0.join(at).parent().unwrap()).unwrap();
+        std::fs::write(self.0.join(at), text).unwrap();
+    }
+
+    fn read(&self, at: &str) -> Option<String> {
+        std::fs::read_to_string(self.0.join(at)).ok()
+    }
+
+    fn run(&self, args: &[&str], say: &str) -> Output {
+        let mut c = Command::new("bash");
+        c.arg(Self::script()).args(args).current_dir(self.0.join("Users/me"));
+        c.env("FAR_MAC_ROOT", &self.0).env("HOME", self.0.join("Users/me"));
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        crate::harness::feed(&mut c, say);
+        c.wait_with_output().unwrap()
+    }
+
+    /// 前に聞いてから呼ばれたもののうち、状態を変えるもの
+    fn changes(&self) -> Vec<String> {
+        let log = self.read("log").unwrap_or_default();
+        let _ = std::fs::remove_file(self.0.join("log"));
+        let reads = [
+            "nc ",
+            "pmset -g",
+            "xcode-select -p",
+            "dseditgroup",
+            "cat ",
+            "garenne ",
+            "ssh-keygen",
+            "df ",
+            "createhomedir",
+        ];
+        log.lines().filter(|l| !reads.iter().any(|r| l.starts_with(r))).map(String::from).collect()
+    }
+}
+
+fn said(o: &Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn the_other_mac_is_prepared_once_and_can_be_put_back() {
+    let m = Mac::new("all");
+    // y と答えなければ、何も変えない
+    for say in ["n\n", ""] {
+        let o = m.run(&["k.pub"], say);
+        assert!(
+            !o.status.success() && m.changes().is_empty() && !m.0.join("Users/me/garenne-far-setup").exists(),
+            "{}",
+            said(&o)
+        );
+    }
+
+    let args = ["k.pub", "--clean-slots", "--clean-nix"];
+    let o = m.run(&args, "y\ny\n");
+    assert!(o.status.success(), "{}", said(&o));
+    for part in ["SHA256:host", "「リモートログイン」を入にし"] {
+        assert!(said(&o).contains(part), "{part}: {}", said(&o));
+    }
+    let r = m.0.display();
+    let conf = m.read("etc/nix/nix.conf").unwrap();
+    assert_eq!(conf, "build-users-group = nixbld\nextra-experimental-features = nix-command flakes\n");
+    assert_eq!(m.read("sleep").unwrap(), "0\n");
+    assert!(m.read("etc/ssh/sshd_config.d/000-garenne.conf").unwrap().contains("PasswordAuthentication no\n"));
+    let door = format!(
+        "restrict,from=\"100.64.0.0/10\",command=\"{r}/Users/check/.nix-profile/bin/garenne far serve --clean-slots \
+         --clean-nix {r}/nix/var/nix/profiles/default/bin/nix\" {KEY} garenne-check\n"
+    );
+    assert_eq!(m.read("Users/check/.ssh/authorized_keys").unwrap(), door);
+    assert!(!m.changes().is_empty());
+
+    // もう1度でも、何も変わらない。控えた前の値も、変えたあとの値で上書きしない
+    let o = m.run(&args, "y\n");
+    assert!(o.status.success() && m.changes().is_empty(), "{}", said(&o));
+    assert_eq!(m.read("Users/me/garenne-far-setup/sleep").unwrap(), "AC 10\n");
+    // 消してよいものを減らすと、その行だけが変わる
+    assert!(m.run(&["k.pub"], "y\n").status.success());
+    assert!(
+        m.changes().iter().all(|l| l.contains("/.ssh"))
+            && !m.read("Users/check/.ssh/authorized_keys").unwrap().contains("--clean")
+    );
+
+    // 戻す。ユーザーを消すかは、別に聞く
+    assert!(!m.run(&["--undo"], "n\n").status.success() && m.changes().is_empty());
+    let o = m.run(&["--undo"], "y\nn\n");
+    assert!(o.status.success() && said(&o).contains("「リモートログイン」を切る"), "{}", said(&o));
+    assert_eq!(m.read("sleep").unwrap(), "10\n");
+    assert_eq!(m.read("etc/nix/nix.conf").unwrap(), "build-users-group = nixbld\n");
+    assert!(
+        !m.0.join("etc/ssh/sshd_config.d/000-garenne.conf").exists()
+            && !m.0.join("Users/check/.ssh/authorized_keys").exists()
+    );
+    assert!(m.0.join("Users/check").exists());
+    assert!(m.run(&["--undo"], "y\ny\n").status.success() && !m.0.join("Users/check").exists());
+}
+
+#[test]
+fn the_other_mac_is_not_touched_when_something_is_off() {
+    let m = Mac::new("off");
+    m.write("Users/me/secret", "-----BEGIN OPENSSH PRIVATE KEY-----\n");
+    m.write("Users/me/two.pub", &format!("{KEY}\n{KEY}\n"));
+    m.write("Users/me/odd.pub", "ssh-ed25519 AAAA\",command=\"sh\n");
+    for bad in ["secret", "two.pub", "odd.pub", "nai.pub", "--nai"] {
+        let o = m.run(&[bad], "y\ny\n");
+        assert!(!o.status.success() && m.changes().is_empty(), "{bad}: {}", said(&o));
+    }
+    // ダウンロードしたインストーラーが違えば、実行しない
+    m.write("sha", "0000");
+    let o = m.run(&["k.pub"], "y\ny\n");
+    assert!(!o.status.success() && said(&o).contains("SHA-256 が違う"), "{}", said(&o));
+    assert!(!m.changes().iter().any(|l| l.starts_with("sh ")));
+    // 管理者になっているユーザーは、使わない
+    m.write("admin", "");
+    let o = m.run(&["k.pub"], "y\n");
+    assert!(!o.status.success() && said(&o).contains("管理者になっている") && m.changes().is_empty(), "{}", said(&o));
+}

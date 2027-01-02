@@ -5,6 +5,13 @@
 ## 用意
 
 1. 向こうの Mac に、検査専用の、管理者でない利用者を作り、1度ログインしておく。シークレットもログインの情報も置かない(送ったコードが、その利用者としてそのまま動くため)。
+
+   向こうの Mac でする用意(利用者・SSH の設定・コマンドラインツールと Nix・眠らせない・garenne と `authorized_keys`)は、[scripts/far-mac.sh](../../scripts/far-mac.sh) でまとめてできる。先に SSH の鍵を作り、`.pub` のファイルとスクリプトを向こうの Mac に置いて、管理者の利用者で次を流す。変えるものの一覧を出して聞いてから進み、変える前の値と、戻すスクリプト(`undo.sh`)を `~/garenne-far-setup` に残す。リモートログインを入れることは、スクリプトの終わりに出るとおり、手でする。Xcode・Tailscale・この Mac の `places.toml` は、含まない。
+
+   ```sh
+   bash far-mac.sh garenne-check.pub                              # 空きが足りなくても、何も消さない
+   bash far-mac.sh garenne-check.pub --clean-slots --clean-nix    # 足りないときに、作業場所と Nix の使っていないものを消す
+   ```
 2. 向こうの Mac で、リモートログインを入れ、検査の利用者だけに許す。`/etc/ssh/sshd_config.d/000-garenne.conf` に、パスワードでは入れない設定を書く。
 
    ```text

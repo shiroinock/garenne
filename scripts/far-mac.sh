@@ -1,0 +1,289 @@
+#!/bin/bash
+# 別の Mac を、garenne の検査専用に用意する。その Mac で、管理者のユーザーが自分で実行する(docs/setup/far.md)
+#
+#   bash far-mac.sh <公開鍵のファイル> [--clean-slots] [--clean-nix]   用意する。何度実行しても同じ結果になる
+#   bash far-mac.sh --undo                                            用意したときに変えたものを戻す
+#
+# 変える前に、変えるものの一覧を出して聞く。変える前の値は ~/garenne-far-setup に残す。秘密は読まず、書かない。sudo のパスワードは、
+# sudo が直に聞く。
+#
+# テストでは FAR_MAC_ROOT を付ける。システムのコマンドとファイルは、全部その下のものだけを使う(無ければ失敗し、本物には届かない)。
+set -euo pipefail
+umask 022
+
+R="${FAR_MAC_ROOT:-}"
+who=check
+nix_version=2.35.6
+# https://releases.nixos.org/nix/nix-<版>/install の SHA-256。中の書庫の SHA-256 は、この install が確かめる
+nix_sha=6f7bf206efb54cd4941fb274930dbc74fdfc16fcb06757ef261c8d7d69cfd60e
+nix="$R/nix/var/nix/profiles/default/bin/nix"
+nix_conf="$R/etc/nix/nix.conf"
+nix_line='extra-experimental-features = nix-command flakes'
+sshd_conf="$R/etc/ssh/sshd_config.d/000-garenne.conf"
+home="$R/Users/$who"
+garenne="$home/.nix-profile/bin/garenne"
+kept="$HOME/garenne-far-setup"
+
+die() { echo "far-mac: $*" >&2; exit 1; }
+say() { printf '\n== %s\n' "$*"; }
+root() { "$R/usr/bin/sudo" "$@"; }
+# 検査のユーザーとして実行する。そのユーザーが入れる場所から始める
+as_check() { (cd "$R/" && "$R/usr/bin/sudo" -H -u "$who" "$@"); }
+ask() {
+  local a
+  printf '%s [y/N] ' "$1"
+  read -r a || a=
+  [ "$a" = y ] || [ "$a" = Y ]
+}
+# 変えたことの記録。同じものは1度だけ
+note() { grep -qxF "$1" "$kept/changed" 2>/dev/null || echo "$1" >> "$kept/changed"; }
+changed() { grep -qxF "$1" "$kept/changed" 2>/dev/null; }
+forget() {
+  grep -vxF "$1" "$kept/changed" > "$kept/changed.new" || true
+  mv "$kept/changed.new" "$kept/changed"
+}
+
+has_user() { "$R/usr/bin/id" -u "$who" >/dev/null 2>&1; }
+is_admin() { "$R/usr/sbin/dseditgroup" -o checkmember -m "$who" admin >/dev/null 2>&1; }
+remote_login() { "$R/usr/bin/nc" -z -G 2 127.0.0.1 22 >/dev/null 2>&1; }
+# 電源ごとの、スリープまでの分。`AC 10` の形で、あるものだけ
+sleeps() {
+  "$R/usr/bin/pmset" -g custom | awk '/^Battery Power/{p="Battery"} /^AC Power/{p="AC"} $1=="sleep"{print p, $2}'
+}
+awake() { [ -z "$(sleeps | awk '$2 != 0')" ]; }
+sshd_text() {
+  echo "# garenne の検査用。scripts/far-mac.sh が書いた"
+  echo "PasswordAuthentication no"
+  echo "KbdInteractiveAuthentication no"
+  echo "AllowUsers $who"
+}
+key_text() {
+  local args=""
+  [ "$clean_slots" = 0 ] || args="$args --clean-slots"
+  [ "$clean_nix" = 0 ] || args="$args --clean-nix $nix"
+  echo "restrict,from=\"100.64.0.0/10\",command=\"$garenne far serve$args\" $key garenne-check"
+}
+
+# いまの中身が、書きたいものと同じか
+same() { [ "$(cat "$1" 2>/dev/null || true)" = "$2" ]; }
+same_key() { [ "$(root "$R/bin/cat" "$home/.ssh/authorized_keys" 2>/dev/null || true)" = "$1" ]; }
+
+setup() {
+  [ -f "$pub" ] || die "公開鍵のファイルが無い: $pub"
+  ! grep -q 'PRIVATE KEY' "$pub" || die "秘密鍵のファイルを渡している。.pub のほうを渡す"
+  [ "$(grep -c . "$pub")" = 1 ] || die "公開鍵は1行だけのファイルにする: $pub"
+  key="$(awk '{print $1, $2}' "$pub")"
+  printf '%s\n' "$key" | grep -qE '^ssh-ed25519 [A-Za-z0-9+/]{68}$' || die "ed25519 の公開鍵でない: $pub"
+  if has_user && is_admin; then die "ユーザー $who が管理者になっている。「通常」に変えてから、もう一度実行する"; fi
+  [ ! -L "$nix_conf" ] || die "$nix_conf がリンクになっている(nix-darwin など)。その設定のほうで flakes を有効にしてから実行する"
+
+  echo "この Mac を、garenne の検査専用に用意する。いま足りないもの:"
+  local todo=0
+  plan() { todo=$((todo + 1)); echo "  $todo. $*"; }
+  has_user || plan "「通常」のユーザー $who を作る(パスワードは、次に聞かれたときに決める)"
+  "$R/usr/bin/xcode-select" -p >/dev/null 2>&1 || plan "コマンドラインツールを入れる(git が入る。Apple のウィンドウが出る)"
+  [ -x "$nix" ] || plan "Nix $nix_version を入れる(公式のインストーラー。/nix と、ビルド用のユーザーができる)"
+  grep -qxF "$nix_line" "$nix_conf" 2>/dev/null || plan "$nix_conf に「$nix_line」を足し、Nix を起動し直す"
+  awake || plan "この Mac をスリープさせない(いまの値:$(sleeps | tr '\n' ' '))"
+  same "$sshd_conf" "$(sshd_text)" || plan "SSH で入れるのを $who だけにし、パスワードでは入れなくする($sshd_conf)"
+  ready_garenne || plan "ユーザー $who に garenne を入れる(GitHub から取ってビルドするので、時間がかかる)"
+  plan "ユーザー $who の authorized_keys を、この1行だけにする(もう同じなら、何もしない):"
+  echo "       $(key_text)"
+  if remote_login; then echo "  いまリモートログインは入っている。済むと、$who のほかのユーザーは SSH で入れなくなる。"; fi
+  echo "変える前の値は $kept に残す。"
+  ask "進める?" || die "何も変えずに終わった"
+
+  mkdir -p "$kept"
+  cp "$0" "$kept/far-mac.sh.new" && mv "$kept/far-mac.sh.new" "$kept/far-mac.sh"
+  printf '#!/bin/bash\nexec bash "$(dirname "$0")/far-mac.sh" --undo\n' > "$kept/undo.sh"
+  chmod 755 "$kept/undo.sh"
+  # 変える前の値は、初めの1回だけ残す(やり直したときに、変えたあとの値で上書きしない)
+  if [ ! -e "$kept/before.txt" ]; then
+    {
+      date
+      if remote_login; then echo "リモートログイン: 入"; else echo "リモートログイン: 切"; fi
+      "$R/usr/bin/pmset" -g custom
+    } > "$kept/before.txt.new"
+    sleeps > "$kept/sleep"
+    mv "$kept/before.txt.new" "$kept/before.txt"
+  fi
+
+  if ! has_user; then
+    say "ユーザー $who を作る。新しいユーザーのパスワードを決めて打つ"
+    note user
+    root "$R/usr/sbin/sysadminctl" -addUser "$who" -fullName "garenne check" -password -
+    has_user || die "ユーザー $who ができていない"
+    ! is_admin || die "ユーザー $who が管理者になっている"
+  fi
+  root "$R/usr/sbin/createhomedir" -c -u "$who" >/dev/null
+
+  if ! "$R/usr/bin/xcode-select" -p >/dev/null 2>&1; then
+    say "コマンドラインツールを入れる。出てきたウィンドウで「インストール」を押す"
+    "$R/usr/bin/xcode-select" --install || true
+    until "$R/usr/bin/xcode-select" -p >/dev/null 2>&1; do
+      ask "インストールが終わった?" || die "終わってから、もう一度実行する"
+    done
+  fi
+
+  if [ ! -x "$nix" ]; then
+    say "Nix $nix_version を入れる"
+    local tmp
+    tmp="$(mktemp -d)"
+    "$R/usr/bin/curl" -fsSL -o "$tmp/install" "https://releases.nixos.org/nix/nix-$nix_version/install"
+    [ "$("$R/usr/bin/shasum" -a 256 < "$tmp/install" | cut -d' ' -f1)" = "$nix_sha" ] || die "Nix のインストーラーの SHA-256 が違う。実行していない"
+    note nix
+    "$R/bin/sh" "$tmp/install" --daemon --yes
+    rm -rf "$tmp"
+    [ -x "$nix" ] || die "Nix が入っていない"
+  fi
+
+  if ! grep -qxF "$nix_line" "$nix_conf" 2>/dev/null; then
+    say "Nix の flakes を有効にする"
+    note nix-conf
+    # 終わりに改行の無いファイルでも、前の行につながらないように
+    printf '\n%s\n' "$nix_line" | root "$R/usr/bin/tee" -a "$nix_conf" >/dev/null
+    root "$R/bin/launchctl" kickstart -k system/org.nixos.nix-daemon
+  fi
+
+  if ! awake; then
+    say "スリープさせない"
+    note sleep
+    root "$R/usr/bin/pmset" -a sleep 0
+  fi
+
+  if ! same "$sshd_conf" "$(sshd_text)"; then
+    say "SSH で入れるのを、鍵を持つ $who だけにする"
+    if ! changed sshd; then
+      # 前からあれば、戻せるように残す
+      if [ -e "$sshd_conf" ]; then cp "$sshd_conf" "$kept/sshd.before"; fi
+      note sshd
+    fi
+    sshd_text | root "$R/usr/bin/tee" "$sshd_conf" >/dev/null
+    root "$R/usr/sbin/sshd" -t || die "sshd の設定に誤りがある。$kept/undo.sh で戻せる"
+  fi
+
+  if ! ready_garenne; then
+    say "ユーザー $who に garenne を入れる"
+    if [ -e "$garenne" ]; then
+      as_check "$nix" profile upgrade --refresh garenne
+    else
+      as_check "$nix" profile add --refresh github:shiroinock/garenne
+    fi
+    ready_garenne || die "入った garenne が古い(far serve に --clean-slots が無い)"
+  fi
+
+  local line
+  line="$(key_text)"
+  if ! same_key "$line"; then
+    say "この Mac を使う相手の公開鍵を書く"
+    note key
+    # 検査のユーザーが書き換えられる場所なので、そのユーザーとして書く(リンクに替えられていても、ほかの場所に届かない)
+    as_check "$R/bin/mkdir" -p "$home/.ssh"
+    as_check "$R/bin/chmod" 700 "$home/.ssh"
+    printf '%s\n' "$line" | as_check "$R/usr/bin/tee" "$home/.ssh/authorized_keys" >/dev/null
+    as_check "$R/bin/chmod" 600 "$home/.ssh/authorized_keys"
+  fi
+  finish
+}
+
+ready_garenne() {
+  has_user && [ -x "$nix" ] || return 1
+  case "$(as_check "$garenne" far serve --help 2>/dev/null || true)" in *--clean-slots*) ;; *) return 1 ;; esac
+}
+
+finish() {
+  say "手ですること"
+  if remote_login; then
+    echo "  「システム設定」→「一般」→「共有」→「リモートログイン」の ⓘ で、アクセスを許可するユーザーに $who があるかを確かめる。無ければ足す。"
+  else
+    echo "  「システム設定」→「一般」→「共有」→「リモートログイン」を入にし、ⓘ で、アクセスを許可するユーザーに $who を足す。"
+  fi
+  if grep -qE '^[[:space:]]*(extra-)?min-free[[:space:]]*=' "$nix_conf"; then
+    echo "  $nix_conf の min-free と max-free の行を消して、この Mac を再起動する(検査の途中で Nix が片付けを始めないように)。"
+  fi
+  say "メインエージェントに送るもの(秘密は入っていない)"
+  if [ -e "$R/etc/ssh/ssh_host_ed25519_key.pub" ]; then
+    "$R/usr/bin/ssh-keygen" -lf "$R/etc/ssh/ssh_host_ed25519_key.pub"
+  else
+    echo "  ホストの鍵は、リモートログインを入れるとできる。入れたあとに、もう一度このスクリプトを実行する。"
+  fi
+  "$R/bin/df" -h /
+  echo
+  echo "用意が済んだ。戻すときは $kept/undo.sh"
+}
+
+undo() {
+  [ -s "$kept/changed" ] || die "戻すものの記録が無い: $kept/changed"
+  echo "このスクリプトが変えたものを戻す:"
+  if changed key; then echo "  - ユーザー $who の authorized_keys を消す(この Mac に検査を送れなくなる)"; fi
+  if changed sshd; then echo "  - $sshd_conf を前の状態に戻す"; fi
+  if changed sleep; then echo "  - スリープまでの時間を前の値に戻す($(tr '\n' ' ' < "$kept/sleep"))"; fi
+  if changed nix-conf; then echo "  - $nix_conf から「$nix_line」を消す"; fi
+  if changed user; then echo "  - ユーザー $who と、そのホームを消す(別に、もう一度聞く)"; fi
+  ask "進める?" || die "何も戻さずに終わった"
+
+  if changed key; then
+    if has_user; then as_check "$R/bin/rm" -f "$home/.ssh/authorized_keys"; fi
+    forget key
+  fi
+  if changed sshd; then
+    if [ -e "$kept/sshd.before" ]; then
+      root "$R/usr/bin/tee" "$sshd_conf" < "$kept/sshd.before" >/dev/null
+    else
+      root "$R/bin/rm" -f "$sshd_conf"
+    fi
+    forget sshd
+  fi
+  if changed sleep; then
+    local power minutes
+    while read -r power minutes; do
+      case "$power" in
+        AC) root "$R/usr/bin/pmset" -c sleep "$minutes" < /dev/null ;;
+        Battery) root "$R/usr/bin/pmset" -b sleep "$minutes" < /dev/null ;;
+      esac
+    done < "$kept/sleep"
+    forget sleep
+  fi
+  if changed nix-conf; then
+    if [ -e "$nix_conf" ]; then
+      { grep -vxF "$nix_line" "$nix_conf" || true; } > "$kept/nix.conf.new"
+      root "$R/usr/bin/tee" "$nix_conf" < "$kept/nix.conf.new" >/dev/null
+      root "$R/bin/launchctl" kickstart -k system/org.nixos.nix-daemon
+    fi
+    forget nix-conf
+  fi
+  if changed user && has_user; then
+    if ask "ユーザー $who と、そのホーム($home)を消す? 元に戻せない"; then
+      root "$R/usr/sbin/sysadminctl" -deleteUser "$who"
+      forget user
+    fi
+  fi
+  say "手ですること"
+  if grep -qxF "リモートログイン: 切" "$kept/before.txt"; then
+    echo "  「システム設定」→「一般」→「共有」→「リモートログイン」を切る。"
+  fi
+  if changed nix; then echo "  Nix を消すなら、公式の手順で消す: https://nix.dev/manual/nix/latest/installation/uninstall"; fi
+  echo "  Tailscale のタグと設定は、管理画面で戻す。"
+}
+
+pub=""
+clean_slots=0
+clean_nix=0
+mode=setup
+for a in "$@"; do
+  case "$a" in
+    --undo) mode=undo ;;
+    --clean-slots) clean_slots=1 ;;
+    --clean-nix) clean_nix=1 ;;
+    -*) die "知らない指定: $a" ;;
+    *) [ -z "$pub" ] || die "公開鍵のファイルは1つだけ"; pub="$a" ;;
+  esac
+done
+[ "$("$R/usr/bin/uname")" = Darwin ] || die "macOS で実行する"
+[ "$("$R/usr/bin/id" -u)" != 0 ] || die "sudo を付けずに、管理者のユーザーで実行する"
+if [ "$mode" = undo ]; then
+  undo
+else
+  [ -n "$pub" ] || die "使い方: bash far-mac.sh <公開鍵のファイル> [--clean-slots] [--clean-nix]"
+  setup
+fi
