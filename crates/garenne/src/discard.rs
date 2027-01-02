@@ -151,10 +151,6 @@ pub fn own(root: &Path, p: &Path, what: Own) -> Result<()> {
         return std::fs::remove_file(p).with_context(|| format!("消せない: {}", p.display()));
     }
     inside(root, p)?;
-    if matches!(what, Own::FarSlot) {
-        // 書けないフォルダが残っていても、消せるように。場所を確かめたあとにだけ変える
-        let _ = std::process::Command::new("chmod").args(["-R", "u+rwX"]).arg(p).output();
-    }
     remove(p)
 }
 

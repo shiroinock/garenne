@@ -169,7 +169,7 @@ experimental-features = nix-command flakes
 restrict,from=\"100.64.0.0/10\",command=\"<garenne の場所> far serve\" ssh-ed25519 …
 ```
 
-ディスクの空きが 60 GB より少ないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに次を足すと、自動で消す。\n\n- `--clean-slots`:garenne が作った作業場所。空きが足りないときに全部を、空きがあっても、検査が終わったときに 20 GB を超えていれば、その検査の作業場所を消す。\n- `--clean-nix /nix/var/nix/profiles/default/bin/nix`:Nix の、どこからも使われていないもの。空きが足りないときだけ。",
+ディスクの空きが 60 GB より少ないとき、このままなら何も消さず、検査を始めない。`far serve` のあとに次を足すと、自動で消す。\n\n- `--clean-slots`:garenne が作った作業場所。始めるときに空きが足りなければ、全部を消す。終わったときに 20 GB を超えているか、空きが足りなければ、その検査の作業場所を消す。\n- `--clean-nix /nix/var/nix/profiles/default/bin/nix`:Nix の、どこからも使われていないもの。空きが足りないときだけ。",
     },
     Step {
         makes: &["tailscale"],

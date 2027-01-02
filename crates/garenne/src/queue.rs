@@ -847,9 +847,12 @@ impl Queue {
                     // 道具は、呼び手の環境にあるものを使う。本体からは見えないので、あるとみなす(無ければ、流して落ちる)
                     let tools = j.needs.iter().filter(|n| n.word.starts_with("tool."));
                     o.facts.extend(tools.map(|n| (n.word.clone(), "9999".to_string())));
-                    // Xcode のある先がほかに無ければ、`swift` のための `xcode >= 1` も同じ(コマンドラインツールだけで足りる
+                    // Xcode のある先がほかに無ければ(つながらない先は、あるかもしれないので待つ)、`swift` のための `xcode >= 1` も同じ(コマンドラインツールだけで足りる
                     // こともある)。`scripts/ios.sh check` の `xcode >= 26` は満たさない
-                    if !sites.iter().any(|s| s.offer.name != HERE && self.may_run(j, s)) {
+                    let down = |s: &Site| {
+                        matches!(s.offer.space, Space::Down(_)) && wish.is_none() && !j.avoid.contains(&s.offer.name)
+                    };
+                    if !sites.iter().any(|s| s.offer.name != HERE && (down(s) || self.may_run(j, s))) {
                         o.facts.entry("xcode".into()).or_insert_with(|| "1".into());
                     }
                 } else if j.avoid.contains(&o.name) {
@@ -1219,6 +1222,10 @@ mod tests {
         // Xcode のある先があれば、そちらで流す
         let with = [site(HERE, 1, &[]), site("mini", 1, &[("xcode", "26.1")])];
         assert_eq!(at("xcode >= 1", &with).as_deref(), Some("mini"));
+        // まだ聞けていない先には、あるかもしれない
+        let mut down = with.clone();
+        down[1].offer = Offer { facts: Default::default(), space: Space::Down("".into()), ..down[1].offer.clone() };
+        assert_eq!(at("xcode >= 1", &down), None);
         drop((a, b, e));
         std::fs::remove_dir_all(dir).unwrap();
     }

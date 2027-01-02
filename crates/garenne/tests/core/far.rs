@@ -261,6 +261,11 @@ fn cleaning_there_never_runs_beside_a_check() {
     f.write("cleaned", "");
     ok(&next.wait_with_output().unwrap());
 
+    // 片付けが始められなくても、空きが足りないことは伝わる
+    f.write("tidy", &format!("{lots} --clean-nix {d}/nai"));
+    let err = text(&f.run("true")).1;
+    assert!(err.contains("空きが足りない") && err.contains("片付けは失敗した"), "{err}");
+
     // 作業場所を消したあとに止められたら、Nix の片付けは始めない
     std::fs::remove_file(f.dir.join("cleaning")).unwrap();
     f.write("tidy", &format!("{lots} --clean-slots --clean-nix {d}/nix"));

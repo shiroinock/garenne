@@ -54,6 +54,12 @@ pub struct Tidy {
 }
 
 impl Tidy {
+    /// 大きさ `slot` の作業場所を、流し終わったあとに残すか。空き `free` が足りないまま終えると、一杯のディスクには次の中身を
+    /// 受け取ることもできず、片付けを始められなくなる
+    fn keeps(&self, slot: u64, free: u64) -> bool {
+        !self.clean_slots || (slot <= bytes(self.slot_gb) && free >= bytes(self.room_gb))
+    }
+
     /// 流す側に、同じ決まりを渡す
     fn args(&self) -> Vec<std::ffi::OsString> {
         let mut v: Vec<std::ffi::OsString> =
@@ -358,7 +364,6 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     let done = slot(root, &dir, tidy).and_then(|slot| match slot {
         Some((held, at, before)) => {
             let at = &used.insert((held, at, before)).1;
-            clear_left(&at.with_extension("group"))?;
             place(root, at, &s)?;
             launch(at, &dir, &s, &log).map(Some)
         }
@@ -380,10 +385,11 @@ pub fn work(root: &Path, job: &str, tidy: &Tidy) -> Result<()> {
     }
 }
 
-/// 流し終わった作業場所が上限を超えていれば消し(消してよいときだけ)、前後の空きを記録する
+/// 流し終わった作業場所が上限を超えているか、空きが足りなければ消し(消してよいときだけ)、前後の空きを記録する
 fn trim(root: &Path, at: &Path, job: &str, before: u64, tidy: &Tidy) -> Result<()> {
     let slot = crate::disk::size_of(at);
-    let kept = !tidy.clean_slots || slot <= bytes(tidy.slot_gb);
+    let free = crate::disk::free(root).context("ディスクの空きが分からない")?;
+    let kept = tidy.keeps(slot, free);
     if !kept {
         drop_slot(root, at)?;
     }
@@ -419,12 +425,12 @@ impl std::error::Error for Full {}
 /// ように)。片付けるのは、消してよいものだけ。それでも足りないか、消してよいものが無ければ、始めずに失敗にする
 fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u64)>> {
     let need = bytes(tidy.room_gb);
-    // 待つのは1つずつ。作業場所を持ったまま待つものが並ぶと、互いに終わりを待って進まない
     // リンクに替わっていると、外のフォルダのものを、作業場所とその記録とみなしてしまう
     if !std::fs::symlink_metadata(root.join("slots"))?.is_dir() {
         bail!("作業場所を置く slots が、フォルダでない");
     }
     let may_clean = tidy.clean_slots || tidy.clean_nix.is_some();
+    // 待つのは1つずつ。作業場所を持ったまま待つものが並ぶと、互いに終わりを待って進まない
     let mut turn = None;
     loop {
         if stopped(dir).is_some() {
@@ -456,26 +462,32 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
             let mut now = free()?;
             if now < need && (held.len() == SLOTS || !may_clean) {
                 let mut done = Vec::new();
-                if may_clean {
+                let mut clean = || -> Result<()> {
                     // 流す側だけが落ちて残ったものは、ロックを持っていない。何かを消す前に落とす
                     held.iter().try_for_each(|(_, at)| clear_left(&at.with_extension("group")))?;
-                }
-                if tidy.clean_slots {
-                    for (_, at) in &held {
-                        drop_slot(root, at)?;
+                    if tidy.clean_slots {
+                        for (_, at) in held.iter().take_while(|_| stopped(dir).is_none()) {
+                            drop_slot(root, at)?;
+                        }
+                        done.push("作業場所を片付けた".to_string());
                     }
-                    now = settled()?;
-                    done.push("作業場所を片付けた");
-                }
-                if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need && stopped(dir).is_none()) {
-                    // 次のたびに片付けなくてよいように、多めに空ける
-                    let ok = nix_gc(nix, dir, turn, (need - now).saturating_add(need))?;
-                    now = settled()?;
-                    done.push(if ok { "Nix を片付けた" } else { "Nix の片付けは失敗した" });
+                    let now = settled()?;
+                    if let Some(nix) = tidy.clean_nix.as_ref().filter(|_| now < need && stopped(dir).is_none()) {
+                        // 次のたびに片付けなくてよいように、多めに空ける
+                        let ok = nix_gc(nix, dir, turn, (need - now).saturating_add(need))?;
+                        done.push(if ok { "Nix を片付けた" } else { "Nix の片付けは失敗した" }.to_string());
+                        settled()?;
+                    }
+                    Ok(())
+                };
+                // 片付けに失敗しても、空きが足りないことに変わりはない
+                if may_clean && let Err(e) = clean() {
+                    done.push(format!("片付けは失敗した: {e:#}"));
                 }
                 if stopped(dir).is_some() {
                     return Ok(None);
                 }
+                now = free()?;
                 if now < need {
                     let done =
                         if done.is_empty() { "片付けは許されていない".into() } else { done.join("。") };
@@ -483,9 +495,19 @@ fn slot(root: &Path, dir: &Path, tidy: &Tidy) -> Result<Option<(File, PathBuf, u
                     return Err(Full(why).into());
                 }
             }
-            if now >= need && !held.is_empty() {
-                let (f, at) = held.swap_remove(0);
-                return Ok(Some((f, at, now)));
+            if now >= need {
+                // 前に流したものが終わらない場所は、飛ばす
+                let mut stuck = None;
+                let all = held.len() == SLOTS;
+                for (f, at) in held {
+                    match clear_left(&at.with_extension("group")) {
+                        Ok(()) => return Ok(Some((f, at, now))),
+                        Err(e) => stuck = Some(e),
+                    }
+                }
+                if let Some(e) = stuck.filter(|_| all) {
+                    return Err(e);
+                }
             }
         }
         std::thread::sleep(LOOK * 4);
@@ -612,6 +634,19 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
         c.env_remove(k);
     }
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    // 流すものが自分で、動き始める前に番号を残す。こちらが立てたあとに書くと、その間にこちらが落ちたとき、残ったものを
+    // 見つけられない([`clear_left`])。書けなければ、流さない
+    let (mark, me) = (at.with_extension("group"), std::process::id() as i32);
+    let note = move || {
+        let id = std::process::id();
+        let start =
+            crate::process::process_start(id).ok_or_else(|| std::io::Error::other("始まった時刻が分からない"))?;
+        std::fs::write(&mark, format!("{id} {start}"))?;
+        // 書く前にこちらが落ちていれば、もう次のものが場所を使っているかもしれない
+        if unsafe { libc::getppid() } == me { Ok(()) } else { Err(std::io::Error::other("流す側が居ない")) }
+    };
+    // ここまでにほかのスレッドを立てていないので、fork のあとでもメモリを取ってよい
+    unsafe { c.pre_exec(note) };
     let mut child = match c.spawn() {
         Ok(c) => c,
         // 手元で流したときと同じ終了コードにする
@@ -623,8 +658,6 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
         }
     };
     let group = child.id() as i32;
-    let mark = at.with_extension("group");
-    let _ = std::fs::write(&mark, format!("{group} {}", crate::process::process_start(child.id()).unwrap_or(0)));
     let pump = |fd: u8, mut from: Box<dyn Read + Send>| {
         let log = log.clone();
         std::thread::spawn(move || {
@@ -670,4 +703,17 @@ fn launch(at: &Path, dir: &Path, s: &Start, log: &Arc<Mutex<Log>>) -> Result<std
 /// 受ける側の置き場
 pub fn default_root() -> Result<PathBuf> {
     Ok(PathBuf::from(std::env::var_os("HOME").context("HOME が無い")?).join("garenne-far"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slot_is_kept_unless_it_may_go_and_has_to() {
+        let t = |clean_slots| Tidy { room_gb: 60, slot_gb: 20, clean_slots, clean_nix: None };
+        assert!(t(true).keeps(bytes(20), bytes(60)));
+        assert!(!t(true).keeps(bytes(21), bytes(60)) && !t(true).keeps(0, bytes(59)));
+        assert!(t(false).keeps(bytes(21), 0));
+    }
 }
