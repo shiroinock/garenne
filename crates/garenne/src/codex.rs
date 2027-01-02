@@ -8,6 +8,10 @@
 //! `hook_hash`(codex-rs/hooks/src/engine/discovery.rs)と `version_for_toml`(codex-rs/config/src/fingerprint.rs)
 //! に合わせる:整えた hook の設定を JSON にし、キーを並べ、空白なしで SHA-256。garenne の hook だけが信頼され、
 //! ほかの hook の信頼(`--dangerously-bypass-hook-trust` のような全部を信頼する道)には触らない。
+//!
+//! - `app_server` — `codex app-server` とのやり取り(キューの一覧と削除・使用量)
+
+pub mod app_server;
 
 use anyhow::Result;
 use serde_json::json;
@@ -88,6 +92,15 @@ pub fn nudge(session: &str, sock: &str, data: &str, exe: &str) -> String {
         q(data),
         q(exe)
     )
+}
+
+/// `text` が、セッション `session` への声かけの文面([`nudge`])か。前のバージョンが積んだものも当たるように、変わりうる場所(ソケット・
+/// データ・garenne)は見ない。人が書いた文に当たらないように、文の始まりと終わりの両方を見る
+pub fn is_nudge(text: &str, session: &str) -> bool {
+    // 「知らせ」は、2026-12-31 より前の文面
+    let body = ["通知", "知らせ"].iter().find_map(|w| text.strip_prefix(&format!("本体から{w}が届いた。`")));
+    body.and_then(|b| b.strip_prefix(&format!("{}={session} GARENNE_CORE_SOCK=", crate::SESSION_ENV)))
+        .is_some_and(|b| b.ends_with(" inbox` で読む。"))
 }
 
 /// hook として走らせるコマンド(Codex はシェルを介して起動する)
@@ -348,6 +361,19 @@ mod tests {
         assert_eq!(ask("[["), None);
         std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(untrusted(&d, &[cwd, top, root]), None);
+    }
+
+    #[test]
+    fn only_a_nudge_to_the_same_session_is_a_nudge() {
+        let now = nudge("lead-a", "/it's/core.sock", "/d", "/g/garenne");
+        assert!(is_nudge(&now, "lead-a"));
+        assert!(is_nudge(&now.replace("通知", "知らせ"), "lead-a"));
+        for id in ["lead", "lead-a2", "ead-a"] {
+            assert!(!is_nudge(&now, id), "{id}");
+        }
+        // 人が、文の前後に書き足したもの
+        assert!(!is_nudge(&format!("{now}\n終わったら報告して"), "lead-a"));
+        assert!(!is_nudge(&format!("次のとおりに: {now}"), "lead-a"));
     }
 
     #[test]

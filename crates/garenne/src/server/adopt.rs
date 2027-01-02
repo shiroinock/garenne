@@ -153,7 +153,9 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     .await
     .unwrap_or_default();
     for old in stale {
+        let gone = old.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&old)).await;
+        clear_nudges(core, &gone).await;
     }
     // 戻す窓口は、記録するのと同じ鍵の中で決める(待つあいだに人がほかに窓口を付けていたら、戻さない)
     let recorded = with_sessions(core, move |s, _| {
@@ -218,14 +220,19 @@ pub(super) async fn release(core: &Arc<Core>, from: Option<String>, quit: bool) 
     let clear = PtyOp::SetToken { id: rec.pty, token: None, expect: token.clone() };
     let _ = pty_request(core, Path::new(&rec.pty_sock), clear).await;
     // PTY ホストを待つあいだに、ほかの所([`reclaim`] など)が先に、終わり方の分からない「止まった」を記録していることがある
-    with_sessions(core, move |s, _| {
-        match s.get(&id) {
-            // 待つあいだに、始め直されていれば、書かない
-            Some(r) if r.status_token == token && (!r.stopped || quit && !r.quit) => s.ended(&id, quit),
-            _ => Ok(()),
+    let me = id.clone();
+    let over = with_sessions(core, move |s, _| {
+        // 待つあいだに、始め直されていれば、書かない
+        let Some(r) = s.get(&id).filter(|r| r.status_token == token) else { return Ok(false) };
+        if !r.stopped || quit && !r.quit {
+            s.ended(&id, quit)?;
         }
+        Ok(true)
     })
     .await?;
+    if over {
+        clear_nudges(core, &me).await;
+    }
     Ok(Response { ok: true, ..Default::default() })
 }
 
@@ -322,6 +329,7 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         .await;
         let id = r.id.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
+        clear_nudges(core, &r.id).await;
     }
 }
 

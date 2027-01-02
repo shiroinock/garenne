@@ -310,6 +310,7 @@ pub(super) async fn stop(core: &Arc<Core>, id: String) -> Result<Response> {
         let id = id.clone();
         with_sessions(core, move |s, _| s.stopped(&id)).await?;
     }
+    clear_nudges(core, &id).await;
     // 裏で立てて残したものは、答えを返したあとに止める(枠を空ける片付けは、別に待つ)
     let c = core.clone();
     tokio::spawn(async move { leftover::after_stop(&c, vec![id]).await });

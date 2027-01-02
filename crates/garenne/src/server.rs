@@ -171,7 +171,7 @@ struct Core {
     busy: Arc<std::sync::atomic::AtomicUsize>,
     /// SIGTERM を受けて、終わろうとしている(新しい頼みは断る)
     stopping: std::sync::atomic::AtomicBool,
-    store: Mutex<Store>,
+    store: Arc<Mutex<Store>>,
     changed: broadcast::Sender<Status>,
     data: String,
     /// 声かけを積むときに呼ぶ codex(本体の環境で、立ち上がったときに決める。無ければ積まない)
@@ -386,6 +386,8 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
     let (tasks, stale_tasks) = load_tasks(&data, &sessions)?;
     // プロジェクトの決定の索引を、タスクの記録と突き合わせて足す
     tasks.sync_index();
+    let store = Arc::new(Mutex::new(Store::new(data)?));
+    let codex = crate::codex::find_codex();
     let core = Arc::new(Core {
         busy: Default::default(),
         stopping: Default::default(),
@@ -393,11 +395,17 @@ pub async fn serve(sock: &Path, data: PathBuf) -> Result<()> {
         sock: sock.to_path_buf(),
         data_dir,
         screen_sock: screen.is_some().then(|| screen_sock.clone()),
-        store: Mutex::new(Store::new(data)?),
+        store: store.clone(),
         changed: broadcast::channel(256).0,
         data: data_name,
-        codex: crate::codex::find_codex(),
-        queue: CodexQueue::start(sock.to_string_lossy().into_owned(), data_for_nudge.clone(), sessions.clone()),
+        codex: codex.clone(),
+        queue: CodexQueue::start(codex.map(|bin| Worker {
+            bin,
+            sock: sock.to_string_lossy().into_owned(),
+            data: data_for_nudge.clone(),
+            store,
+            sessions: sessions.clone(),
+        })),
         mirror: Default::default(),
         screen: tokio::sync::watch::channel(0).0,
         summarized: Default::default(),

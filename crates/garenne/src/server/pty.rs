@@ -56,6 +56,7 @@ pub(super) fn watch_pty(core: &Arc<Core>, sock: &str) {
             let retry = match tokio::time::timeout(Duration::from_secs(3), garenne_pty::client::watch(path)).await {
                 Ok(Ok(mut w)) => {
                     while let Ok(Some(ev)) = w.next().await {
+                        let was = core.mirror().get(&sock).and_then(|m| m.list.clone()).unwrap_or_default();
                         {
                             let mut m = core.mirror();
                             let m = m.entry(sock.clone()).or_default();
@@ -63,6 +64,7 @@ pub(super) fn watch_pty(core: &Arc<Core>, sock: &str) {
                             m.generation = ev.generation;
                         }
                         core.touch();
+                        ended_now(&core, &sock, &was, &ev.sessions).await;
                         settle_ended(&core, &sock, ev.sessions).await;
                     }
                     WATCH_RETRY
@@ -98,6 +100,41 @@ pub(super) fn pty_state(
             Some(i) if i.exit.is_some() || i.pid.is_none() => ("exited", i.exit),
             Some(_) => ("running", None),
         },
+    }
+}
+
+/// 持ち手 `sock` の前の一覧 `was` で動いていて、いまの一覧 `now` で終わっているセッションの、Codex のキューに残った声かけを消す。
+/// 本体が始まる前に終わっていたものには触らない(前から残っている文を消すかは、人が決める)
+async fn ended_now(
+    core: &Arc<Core>,
+    sock: &str,
+    was: &[garenne_pty::proto::SessionInfo],
+    now: &[garenne_pty::proto::SessionInfo],
+) {
+    let runs = |l: &[garenne_pty::proto::SessionInfo], id: &str| {
+        l.iter().any(|i| i.id == id && i.exit.is_none() && i.pid.is_some())
+    };
+    let ended: Vec<String> = was.iter().map(|i| &i.id).filter(|id| runs(was, id) && !runs(now, id)).cloned().collect();
+    if ended.is_empty() {
+        return;
+    }
+    let sock = sock.to_string();
+    let ids = with_sessions(core, move |s, _| {
+        Ok(s.all().filter(|r| r.pty_sock == sock && ended.contains(&r.pty)).map(|r| r.id.clone()).collect::<Vec<_>>())
+    })
+    .await;
+    for id in ids.unwrap_or_default() {
+        clear_nudges(core, &id).await;
+    }
+}
+
+/// 終わったセッション `id` が Codex のものなら、Codex のキューに残った声かけを消す
+pub(super) async fn clear_nudges(core: &Arc<Core>, id: &str) {
+    let (c, me) = (core.clone(), id.to_string());
+    match tokio::task::spawn_blocking(move || c.lock().codex_thread(&me)).await.map_err(Into::into).flatten() {
+        Ok(Some(thread)) => core.queue.ended(id.to_string(), thread),
+        Ok(None) => {}
+        Err(e) => eprintln!("garenne: 終わったセッションの、Codex のキューに残った声かけを消せない({id}): {e:#}"),
     }
 }
 

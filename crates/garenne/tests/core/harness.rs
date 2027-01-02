@@ -176,7 +176,7 @@ pub fn inbox_json(c: &Core, me: &str) -> Vec<serde_json::Value> {
     serde_json::from_str(&ok(&c.cli(Some(me), &["inbox", "--json"]))).unwrap()
 }
 
-/// Codex の振り:呼ばれた引数を1行ずつファイルに書く。fail-once のファイルがあれば、それを消して1回だけ失敗する
+/// Codex の振り:呼ばれた引数を1行ずつファイルに書く(キューの一覧を聞く app-server は、書かずに失敗する)。fail-once のファイルがあれば、それを消して1回だけ失敗する
 pub fn fake_codex(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("fake-codex");
@@ -185,7 +185,7 @@ pub fn fake_codex(dir: &Path) -> PathBuf {
     std::fs::write(
         &bin,
         format!(
-            "#!/bin/sh\nif [ -e '{f}' ]; then rm '{f}'; exit 1; fi\nprintf '%s\\n' \"$*\" >> '{l}'\n",
+            "#!/bin/sh\nif [ \"$1\" = app-server ]; then exit 1; fi\nif [ -e '{f}' ]; then rm '{f}'; exit 1; fi\nprintf '%s\\n' \"$*\" >> '{l}'\n",
             f = fail.display(),
             l = log.display()
         ),

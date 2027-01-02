@@ -421,3 +421,55 @@ fn the_core_never_writes_the_codex_trust() {
     let files: Vec<_> = std::fs::read_dir(&t.home).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(files, ["config.toml"]);
 }
+
+/// 声かけを積んだあと、`inbox --ack` で全部を済ませる・別の会話を届け出ると、前の会話のキューから声かけを消す
+#[test]
+fn a_nudge_is_deleted_when_notices_are_acked_or_the_conversation_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("gcd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bin, log) = (dir.join("codex"), dir.join("deleted"));
+    // どの会話のキューにも、いつも `impl-x` あての声かけが1つあると答える。消した会話の ID を残す
+    let nudge = "本体から通知が届いた。`GARENNE_SESSION_ID=impl-x GARENNE_CORE_SOCK=x inbox` で読む。";
+    let script = format!(
+        r#"#!/bin/sh
+[ "$1" = app-server ] || exit 0
+while read -r l; do
+  id=$(printf '%s' "$l" | sed -n 's/^{{"id":\([0-9]*\),.*/\1/p')
+  case "$l" in
+  *thread/queue/list*) printf '%s\n' '{{"id":'"$id"',"result":{{"data":[{{"id":"q","input":[{{"type":"text","text":"{nudge}"}}]}}],"nextCursor":null}}}}';;
+  *thread/queue/delete*) printf '%s\n' "$l" | sed 's/.*"threadId":"\([^"]*\)".*/\1/' >> '{log}'; echo '{{"id":'"$id"',"result":{{"deleted":true}}}}';;
+  esac
+done
+"#,
+        log = log.display()
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let l = Launcher::with_env(&[("GARENNE_CODEX_BIN", bin.to_str().unwrap())]);
+    let deleted = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            let got = std::fs::read_to_string(&log).unwrap_or_default();
+            if got.lines().eq(want.iter().copied()) {
+                return;
+            }
+            assert!(Instant::now() < end, "消した会話: {got:?}、期待: {want:?}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    ok(&codex_hook(&l.core.dir, &bin, r#"{"session_id":"t-1","source":"startup"}"#));
+    for n in ["one", "two"] {
+        ok(&l.core.cli(Some("lead"), &["notify", "--to", "impl-x", n]));
+    }
+    // 途中までなら、まだ読むものがあるので消さない
+    ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "1"]));
+    std::thread::sleep(Duration::from_millis(300));
+    deleted(&[]);
+    ok(&l.core.cli(Some("impl-x"), &["inbox", "--ack", "2"]));
+    deleted(&["t-1"]);
+    ok(&l.core.cli(Some("lead"), &["notify", "--to", "impl-x", "three"]));
+    ok(&codex_hook(&l.core.dir, &bin, r#"{"session_id":"t-2","source":"clear"}"#));
+    deleted(&["t-1", "t-1"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
