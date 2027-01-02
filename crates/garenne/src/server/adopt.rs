@@ -122,12 +122,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
     let mut args = match got {
         Ok(a) => a,
         Err(e) => {
-            let id = id.clone();
-            with_sessions(core, move |s, _| {
-                s.release(&id);
-                Ok(())
-            })
-            .await?;
+            release_id(core, &id).await?;
             return Err(e);
         }
     };
@@ -169,11 +164,7 @@ pub(super) async fn adopt(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         if resumed {
             rec.role = s.get(&rec.id).and_then(|r| r.role.or(r.last_role)).filter(|r| *r != session::Role::Review);
         }
-        if rec.role == Some(session::Role::Desk)
-            && s.all().any(|r| r.id != rec.id && r.role == Some(session::Role::Desk))
-        {
-            rec.role = None;
-        }
+        s.keep_desk(&mut rec);
         let role = rec.role;
         s.started(rec)?;
         Ok(role)

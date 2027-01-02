@@ -222,12 +222,7 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
             })
             .await;
             if let Err(e) = joined {
-                let id = id.clone();
-                with_sessions(core, move |s, _| {
-                    s.release(&id);
-                    Ok(())
-                })
-                .await?;
+                release_id(core, &id).await?;
                 return Err(e.context(format!("タスク {task} に入れられないので、立てない")));
             }
             Some(guard)
@@ -271,23 +266,13 @@ pub(super) async fn start(core: &Arc<Core>, op: Op, from: Option<String>, exe: P
         Ok(r) => r,
         Err(e) => {
             leave(id.clone()).await;
-            let id = id.clone();
-            with_sessions(core, move |s, _| {
-                s.release(&id);
-                Ok(())
-            })
-            .await?;
+            release_id(core, &id).await?;
             return Err(e);
         }
     };
     let Some(pty) = res.id else {
         leave(id.clone()).await;
-        let id2 = id.clone();
-        with_sessions(core, move |s, _| {
-            s.release(&id2);
-            Ok(())
-        })
-        .await?;
+        release_id(core, &id).await?;
         bail!("持ち手が ID を返さなかった");
     };
     let pick = crate::pick::Pick { model, sent, ran: None, effort, tier, why, rooms };

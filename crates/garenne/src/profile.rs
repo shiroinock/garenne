@@ -149,6 +149,11 @@ pub fn load() -> Result<Option<Profiles>> {
     user_file().map_or(Ok(None), |p| read_file(&p))
 }
 
+/// 既定のプロファイル(プロファイルのファイルが無ければ None)
+pub fn default_of(all: Option<&Profiles>) -> Result<Option<&Profile>> {
+    Ok(all.map(|p| p.pick(None)).transpose()?.map(|(_, p)| p))
+}
+
 /// 呼んだ人の環境 `env` で探したもの
 pub fn load_as(env: &std::collections::BTreeMap<String, String>) -> Result<Option<Profiles>> {
     crate::config_dir_of(env).map_or(Ok(None), |d| read_file(&d.join("profiles.toml")))

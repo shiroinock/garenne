@@ -137,6 +137,10 @@ const CONTEXT: &str = "context";
 pub(crate) const VERIFIED: &str = "verified.txt";
 /// 動かして確かめた証拠を置くフォルダ(材料のフォルダの中。段と、確かめたことの番号ごとに分かれている)
 pub(crate) const EVIDENCE: &str = "evidence";
+/// 材料のフォルダの中の、答えのスキーマ・指示・答え
+pub(crate) const SCHEMA: &str = "schema.json";
+pub(crate) const PROMPT: &str = "prompt.txt";
+pub(crate) const ANSWER: &str = "answer";
 /// リポジトリの決まりを置くフォルダ(材料のフォルダの中)
 const RULES: &str = "rules";
 
@@ -462,6 +466,13 @@ impl Reviewer {
         Ok(())
     }
 
+    /// 作業フォルダ `dir` で流す環境を作り、渡すモデルを決める
+    pub(crate) fn env(&mut self, dir: &str) -> Result<std::collections::BTreeMap<String, String>> {
+        let env = crate::auth::step_env(self.agent, dir)?;
+        self.resolve(&env)?;
+        Ok(env)
+    }
+
     /// `--model` に渡す名前
     pub fn model_arg(&self) -> Option<&String> {
         self.sent.as_ref().or(self.model.as_ref())
@@ -536,6 +547,29 @@ pub fn last(
     Reviewer { rooms: c.rooms, ..Reviewer::of(c.to, why) }
 }
 
+/// レビューを流すのに要るもの
+pub(crate) struct Ready {
+    pub material: Material,
+    pub who: Reviewer,
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+/// 材料を集め([`gather`])、見せる相手を `choose` で決めて、流す環境を作る。`choose` には、既定のプロファイルと材料を渡す
+pub(crate) fn ready(
+    dir: &Path,
+    head: &str,
+    since: Since,
+    step: Tier,
+    choose: impl FnOnce(Option<&Profile>, &Material) -> Reviewer,
+) -> Result<Ready> {
+    let profiles = crate::profile::load()?;
+    let profile = crate::profile::default_of(profiles.as_ref())?;
+    let material = gather(dir, head, since, step, crate::policy::user_file().as_deref())?;
+    let mut who = choose(profile, &material);
+    let env = who.env(&dir.to_string_lossy())?;
+    Ok(Ready { material, who, env })
+}
+
 fn near<'a>(
     p: &'a Profile,
     tier: Tier,
@@ -552,6 +586,34 @@ fn near<'a>(
 }
 
 impl Reviewer {
+    /// 材料のフォルダ `at` に、答えのスキーマと指示 `prompt` を書く。返すのは、流すコマンド
+    pub(crate) fn hand(&self, at: &Path, prompt: &str) -> Result<Vec<String>> {
+        std::fs::write(at.join(SCHEMA), schema().to_string())?;
+        std::fs::write(at.join(PROMPT), prompt)?;
+        self.argv(at, &at.join(SCHEMA))
+    }
+
+    /// 答えの記録。`tier` は頼んだ重さ、`aspects` は渡した観点
+    pub(crate) fn record(
+        &self,
+        tier: Tier,
+        aspects: Vec<String>,
+        report: Report,
+        usage: Option<crate::flow::Usage>,
+    ) -> crate::flow::Review {
+        crate::flow::Review {
+            agent: self.agent,
+            model: self.model.clone(),
+            tier: tier.name().into(),
+            pick: Some(self.pick(tier)),
+            aspects,
+            findings: report.findings,
+            judgements: Vec::new(),
+            ask_human: report.ask_human,
+            usage,
+        }
+    }
+
     /// 流すコマンド。指示は標準入力から渡し、答えは標準出力に出る。`material` は材料のフォルダ、`schema` は [`schema`] を
     /// 書いたファイル
     pub fn argv(&self, material: &Path, schema_file: &Path) -> Result<Vec<String>> {
@@ -904,6 +966,29 @@ heavy = [{ agent = "claude", model = "c" }, { agent = "codex", model = "x" }]
             assert!(has(&codex, want), "{want:?}: {codex:?}");
         }
         assert_eq!(codex.last().unwrap(), "-");
+    }
+
+    #[test]
+    fn the_command_reads_what_was_handed() {
+        let d = crate::discard::Made::new(&std::env::temp_dir(), "garenne-review-hand").unwrap();
+        let argv = Reviewer::plain(Agent::Codex).hand(d.path(), "指示").unwrap();
+        assert!(argv.contains(&d.path().join(SCHEMA).to_str().unwrap().to_string()), "{argv:?}");
+        assert_eq!(std::fs::read_to_string(d.path().join(SCHEMA)).unwrap(), schema().to_string());
+        assert_eq!(std::fs::read_to_string(d.path().join(PROMPT)).unwrap(), "指示");
+    }
+
+    #[test]
+    fn the_record_keeps_what_was_asked_and_what_ran() {
+        let who = Reviewer {
+            model: Some("opus".into()),
+            ran: Some("claude-opus-9".into()),
+            ..Reviewer::plain(Agent::Claude)
+        };
+        let report = Report { findings: Vec::new(), aspects: vec![1], ask_human: Some(vec!["わけ".into()]) };
+        let r = who.record(Tier::Heavy, vec!["観点".into()], report, None);
+        assert_eq!((r.agent, r.model.as_deref(), r.tier.as_str()), (Agent::Claude, Some("opus"), "heavy"));
+        assert_eq!(r.pick.unwrap().ran.as_deref(), Some("claude-opus-9"));
+        assert_eq!((r.aspects, r.ask_human), (vec!["観点".to_string()], Some(vec!["わけ".to_string()])));
     }
 
     #[test]
