@@ -217,18 +217,21 @@ pub(crate) fn has_env_name(pid: u32, name: &str) -> bool {
 }
 
 /// テストが起動したもののうち、残っているものを SIGKILL で止め、その数を返す(テストのフォルダを消す前に、0 になるまで呼ぶ)。
-/// 環境変数 `name` が `dir` の中を指すものと、`dir` の中のスクリプトを動かしているもの(macOS の `/bin/sh` は環境が読めない)。
+/// 環境変数 `name` が `dir` の中を指すもの、`dir` の中のスクリプトを動かしているもの(macOS の `/bin/sh` は環境が読めない)、
+/// 作業フォルダが `dir` の中で端末につながっていないもの(環境を空にして起動したもの。中を見ている人のシェルは止めない)。
 /// `dir` は、ほかのテストや人が使わない、そのテストだけのフォルダにする
 pub fn kill_using_test_dir(name: &str, dir: &std::path::Path) -> usize {
     let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
     let inside = |p: &std::path::Path| p != dir && p != real && (p.starts_with(dir) || p.starts_with(&real));
-    let uses = |p: &Seen| {
-        p.env(name).is_some_and(|v| inside(&v)) || p.argv.iter().take(2).any(|a| inside(std::path::Path::new(a)))
+    let uses = |p: &Seen, tty: bool| {
+        p.env(name).is_some_and(|v| inside(&v))
+            || p.argv.iter().take(2).any(|a| inside(std::path::Path::new(a)))
+            || (!tty && p.cwd.as_ref().is_some_and(|d| inside(d)))
     };
     let mut n = 0;
     for r in running().into_iter().filter(|r| r.pid != std::process::id()) {
         // 見ているあいだに終わって、番号が別のものに使い回されていれば、止めない
-        if see(r).is_some_and(|p| uses(&p)) && process_start(r.pid) == Some(r.start) {
+        if see(r).is_some_and(|p| uses(&p, r.tty)) && process_start(r.pid) == Some(r.start) {
             unsafe { libc::kill(r.pid as i32, libc::SIGKILL) };
             n += 1;
         }
