@@ -339,7 +339,7 @@ pub(super) async fn reclaim(core: &Arc<Core>, sock: &Path, pty: &str) {
         .await;
         let id = r.id.clone();
         let _ = with_sessions(core, move |s, _| s.stopped(&id)).await;
-        clear_nudges(core, &r.id, r.started_ms).await;
+        // Codex のキューの声かけは消さない(ラッパーだけが消えて、Codex は動き続けていることがある)
     }
 }
 

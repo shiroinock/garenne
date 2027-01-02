@@ -31,8 +31,8 @@ type Target = (String, String);
 struct QueueState {
     /// 順番を待っている頼み
     waiting: std::collections::HashMap<Target, Why>,
-    /// 直前に積めなかったセッション
-    failed: std::collections::HashSet<String>,
+    /// 直前に積めなかったもの
+    failed: std::collections::HashSet<Target>,
     /// この本体が動いているのを見た、セッションごとのいちばん新しい起動
     runs: std::collections::HashMap<String, Run>,
 }
@@ -144,9 +144,9 @@ impl CodexQueue {
     }
 
     /// 直前に積めず、次の頼みも待っていない
-    pub(super) fn failed(&self, session: &str) -> bool {
-        let s = self.lock();
-        s.failed.contains(session) && !s.waiting.iter().any(|((id, _), why)| id == session && why.add)
+    pub(super) fn failed(&self, session: &str, thread: &str) -> bool {
+        let (s, target) = (self.lock(), (session.to_string(), thread.to_string()));
+        s.failed.contains(&target) && !s.waiting.get(&target).is_some_and(|why| why.add)
     }
 
     /// 通知が届いた・届け出たので、声かけを1つ積む(もうあれば足さない)
@@ -231,6 +231,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 記録で、終わったと言えるか。シェルのペインのものは、ラッパーだけが消えて Codex は動いていることがあるので、言えない
+fn over(r: &crate::session::SessionRec) -> bool {
+    r.stopped && !r.pane
+}
+
 impl Worker {
     fn run(&self, state: &Mutex<QueueState>, target: &Target) {
         // 先に外す(このあとに変わったことは、次の頼みとして入る)
@@ -254,9 +259,9 @@ impl Worker {
         }
         let mut s = lock(state);
         if done {
-            s.failed.remove(&target.0);
+            s.failed.remove(target);
         } else {
-            s.failed.insert(target.0.clone());
+            s.failed.insert(target.clone());
         }
     }
 
@@ -292,9 +297,9 @@ impl Worker {
             let st = store.status(session)?;
             (st.arrived > st.read, store.codex_thread(session)?.as_deref() == Some(thread))
         };
-        let rec = lock(&self.sessions).get(session).map(|r| {
-            (r.role == Some(crate::session::Role::Desk), r.started_ms, r.stopped.then_some(Life::EndedBefore))
-        });
+        let rec = lock(&self.sessions)
+            .get(session)
+            .map(|r| (r.role == Some(crate::session::Role::Desk), r.started_ms, over(r).then_some(Life::EndedBefore)));
         let (desk, at, recorded) = rec.unwrap_or_default();
         let life = lock(state).runs.get(session).filter(|r| r.started_ms == at).map(|r| r.life).or(recorded);
         Ok(Seen { unread, current, desk, known: rec.is_some(), life, read: why.read })
@@ -308,7 +313,9 @@ impl Worker {
         let mut server = crate::codex::app_server::AppServer::open(cmd, TIDY_TIMEOUT)?;
         let mut done = Tidied { kept: false, all_deleted: true };
         for q in server.queued(thread)? {
-            let Some(text) = q.text.filter(|t| crate::codex::is_nudge(t, session, &self.data)) else { continue };
+            let Some(text) = q.text.filter(|t| crate::codex::is_nudge(t, session, &self.sock, &self.data)) else {
+                continue;
+            };
             if !done.kept && keep == Some(&text) {
                 done.kept = true;
             } else if let Err(e) = server.unqueue(thread, &q.id) {
@@ -531,13 +538,13 @@ done
         let state = Mutex::new(QueueState::default());
         d.list(0, &[], serde_json::Value::Null);
         notice(&w);
-        lock(&state).failed.insert("a".into());
+        lock(&state).failed.insert(target.clone());
         lock(&state).waiting.insert(target.clone(), Why::default());
         w.run(&state, &target);
-        assert!(d.calls().is_empty() && lock(&state).failed.contains("a"));
+        assert!(d.calls().is_empty() && lock(&state).failed.contains(&target));
         lock(&state).waiting.insert(target.clone(), ADD);
         w.run(&state, &target);
-        assert!(d.calls() == ["add"] && !lock(&state).failed.contains("a"));
+        assert!(d.calls() == ["add"] && !lock(&state).failed.contains(&target));
     }
 
     #[test]
@@ -592,5 +599,18 @@ done
         let (_d, w) = Dummy::new("unread");
         let broken = ("../x".to_string(), "t".to_string());
         assert!(!w.settle(&Mutex::default(), &broken, ADD));
+    }
+
+    #[test]
+    fn clearing_another_conversation_keeps_the_failure_of_this_one() {
+        let (d, w) = Dummy::new("other");
+        let (q, now, old) =
+            (CodexQueue::start(None), ("a".to_string(), "t".to_string()), ("a".to_string(), "t0".to_string()));
+        d.list(0, &[], serde_json::Value::Null);
+        notice(&w);
+        q.lock().failed.insert(now.clone());
+        q.lock().waiting.insert(old.clone(), ADD);
+        w.run(&q.state, &old);
+        assert!(q.failed("a", "t") && !q.failed("a", "t0"));
     }
 }

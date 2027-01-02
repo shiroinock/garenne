@@ -246,8 +246,10 @@ pub(super) fn answer(core: &Core, req: Request) -> Result<Response> {
             // 読まれていない知らせが無い状態から届いたときだけ積む(まとめて届いた知らせは、1回の inbox で読める。
             // 知らせごとに積むと、読むものの無いターンが続く)
             // 直前に積めなかったセッションには、次の知らせで積み直す(声かけが無いまま止まらないように)
-            if !desk && !moved && (st.arrived - st.read == 1 || core.queue.failed(&to)) {
-                queue = store.codex_thread(&to)?.map(|t| (to.clone(), t));
+            let first = st.arrived - st.read == 1;
+            if !desk && !moved {
+                queue =
+                    store.codex_thread(&to)?.filter(|t| first || core.queue.failed(&to, t)).map(|t| (to.clone(), t));
             }
             (st, None)
         }

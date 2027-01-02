@@ -86,7 +86,7 @@ async fn move_notices(core: &Arc<Core>) -> Result<std::collections::BTreeMap<Str
 fn move_from(core: &Core, old: &str, lead: &str) -> Result<()> {
     let mut store = core.lock();
     let Some((status, nudge)) = store.hand_over(old, lead)? else { return Ok(()) };
-    let thread = if nudge || core.queue.failed(lead) { store.codex_thread(lead)? } else { None };
+    let thread = store.codex_thread(lead)?.filter(|t| nudge || core.queue.failed(lead, t));
     let left = store.status(old);
     let moved = store.codex_thread(old);
     drop(store);

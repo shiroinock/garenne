@@ -124,18 +124,29 @@ pub(super) async fn note_runs(core: &Arc<Core>, sock: &str, list: &[garenne_pty:
             "running" if !r.pane || (r.wrapper_pid.is_some() && wrapper_alive(&r)) => {
                 see_run(core, &r.id, r.started_ms).await
             }
-            // ラッパーが、終わりを知らせずに消えた
-            "running" if core.queue.saw(&r.id, r.started_ms) && !wrapper_alive(&r) => over.push(r),
+            // ラッパーだけが消えたものは、Codex が動き続けていることがあるので、終わったとしない
             "exited" => over.push(r),
             "gone" if core.queue.saw(&r.id, r.started_ms) || core.queue.is_new(&r.id, r.started_ms) => gone.push(r),
             _ => {}
         }
     }
-    // 一覧に無いものは、写しが起動する前のものかもしれないので、持ち手に直に聞き直す
+    // 一覧に無いものは、写しが起動する前のものかもしれないので、持ち手に直に聞き直す。それでも無ければ、別の持ち手に替わっただけで
+    // ないかを、プロセスの印で見る([`pty_forgot`] と同じ)
     if !gone.is_empty()
         && let Some(now) = ask_pty(sock).await
     {
-        over.extend(gone.into_iter().filter(|r| matches!(pty_state(r, Some(&now)).0, "exited" | "gone")));
+        let (exited, rest): (Vec<_>, Vec<_>) = gone.into_iter().partition(|r| pty_state(r, Some(&now)).0 == "exited");
+        over.extend(exited);
+        let rest: Vec<_> = rest.into_iter().filter(|r| pty_state(r, Some(&now)).0 == "gone").collect();
+        if !rest.is_empty()
+            && let Ok(procs) = tokio::task::spawn_blocking(crate::leftover::look).await
+        {
+            let left = |r: &crate::session::SessionRec| {
+                let mark = Some(Some((r.id.clone(), r.pty.clone())));
+                procs.iter().any(|p| p.origin == mark)
+            };
+            over.extend(rest.into_iter().filter(|r| !left(r)));
+        }
     }
     for r in over {
         clear_nudges(core, &r.id, r.started_ms).await;

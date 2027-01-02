@@ -98,15 +98,17 @@ fn quote(v: &str) -> String {
     format!("'{}'", v.replace('\'', r"'\''"))
 }
 
-/// `text` が、セッション `session` への声かけの文面([`nudge`])か。前のバージョンが積んだものも当たるように、変わりうる場所(ソケットと
-/// garenne)は見ない。データの置き場 `data` は、別の garenne が積んだものと見分けるために見る。人が書いた文に当たらないように、
-/// 文の始まりと終わりの両方を見る
-pub fn is_nudge(text: &str, session: &str, data: &str) -> bool {
-    let data = format!(" GARENNE_DATA_DIR={} ", quote(data));
+/// `text` の全体が、この本体(`sock`・`data`)がセッション `session` に積んだ声かけの文面([`nudge`])か。前のバージョンが積んだものも
+/// 当たるように、garenne の場所だけは、どの絶対パスでもよい。人が引用して書き足した文には当たらない
+pub fn is_nudge(text: &str, session: &str, sock: &str, data: &str) -> bool {
+    let ours = nudge(session, sock, data, "\0");
+    let (head, tail) = ours.split_once('\0').expect("garenne の場所が1つある");
     // 「知らせ」は、2026-12-31 より前の文面
-    let body = ["通知", "知らせ"].iter().find_map(|w| text.strip_prefix(&format!("本体から{w}が届いた。`")));
-    body.and_then(|b| b.strip_prefix(&format!("{}={session} GARENNE_CORE_SOCK=", crate::SESSION_ENV)))
-        .is_some_and(|b| b.contains(&data) && b.ends_with(" inbox` で読む。"))
+    [head.to_string(), head.replacen("通知", "知らせ", 1)].iter().any(|head| {
+        let exe = text.strip_prefix(head.as_str()).and_then(|t| t.strip_suffix(tail));
+        // 引用符やバッククォートや改行があれば、場所のほかに何かが書いてある
+        exe.is_some_and(|e| e.starts_with('/') && !e.contains(|c: char| c == '\'' || c == '`' || c.is_control()))
+    })
 }
 
 /// hook として走らせるコマンド(Codex はシェルを介して起動する)
@@ -372,15 +374,23 @@ mod tests {
     #[test]
     fn only_a_nudge_to_the_same_session_is_a_nudge() {
         let now = nudge("lead-a", "/it's/core.sock", "/d", "/g/garenne");
-        assert!(is_nudge(&now, "lead-a", "/d"));
-        assert!(is_nudge(&now.replace("通知", "知らせ"), "lead-a", "/d"));
+        let is = |text: &str| is_nudge(text, "lead-a", "/it's/core.sock", "/d");
+        assert!(is(&now) && is(&now.replace("通知", "知らせ")));
+        assert!(is(&nudge("lead-a", "/it's/core.sock", "/d", "/nix/store/old/garenne")));
         for id in ["lead", "lead-a2", "ead-a"] {
-            assert!(!is_nudge(&now, id, "/d"), "{id}");
+            assert!(!is_nudge(&now, id, "/it's/core.sock", "/d"), "{id}");
         }
-        assert!(!is_nudge(&now, "lead-a", "/d2"));
-        // 人が、文の前後に書き足したもの
-        assert!(!is_nudge(&format!("{now}\n終わったら報告して"), "lead-a", "/d"));
-        assert!(!is_nudge(&format!("次のとおりに: {now}"), "lead-a", "/d"));
+        // 別の garenne のもの
+        assert!(!is_nudge(&now, "lead-a", "/other.sock", "/d") && !is_nudge(&now, "lead-a", "/it's/core.sock", "/d2"));
+        // 人が、文の前後や、2つの引用のあいだに書き足したもの
+        for text in [
+            format!("{now}\n終わったら報告して"),
+            format!("次のとおりに: {now}"),
+            format!("{now}調べて{now}"),
+            format!("{now}\n調べて\n{now}"),
+        ] {
+            assert!(!is(&text), "{text}");
+        }
     }
 
     #[test]

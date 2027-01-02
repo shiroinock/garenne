@@ -235,19 +235,25 @@ const WRAP_ERR: &str = "wrap.err";
 /// PTY ホスト `sock` に、`garenne <cmd>` を動かすセッションを作る(シェルのペインの代わり)。標準エラーはファイルに残し、テストが失敗した
 /// ときに出す(登録できないとラッパーはつながずに始めるので、一覧からは、わけが分からない)
 pub fn spawn_in_pane(l: &Launcher, sock: &Path, cmd: &[&str]) -> String {
+    spawn_in_pane_at(l, sock, &std::env::var("HOME").unwrap_or_default(), false, cmd)
+}
+
+/// 同じく、HOME を `home` にして動かす(Codex のラッパーは、`CODEX_HOME` がサーバーと違うと garenne につながない)。`shell` なら、人の
+/// シェルのペインと同じく、`garenne` が終わってもペインは残る
+pub fn spawn_in_pane_at(l: &Launcher, sock: &Path, home: &str, shell: bool, cmd: &[&str]) -> String {
     let dir = &l.core.dir;
     let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap());
-    let home = std::env::var("HOME").unwrap_or_default();
     let (core, data, talks) = (dir.join("core.sock"), dir.join("data"), dir.join("claude-home"));
     let env = [
         ("PATH", path.as_str()),
-        ("HOME", home.as_str()),
+        ("HOME", home),
         ("GARENNE_CORE_SOCK", core.to_str().unwrap()),
         ("GARENNE_DATA_DIR", data.to_str().unwrap()),
         ("GARENNE_FAKE_IDLE", "1"),
         ("CLAUDE_CONFIG_DIR", talks.to_str().unwrap()),
     ];
-    let script = format!("exec \"$0\" \"$@\" 2>> '{}'", dir.join(WRAP_ERR).display());
+    let (run, rest) = if shell { ("", "; exec sleep 600") } else { ("exec ", "") };
+    let script = format!("{run}\"$0\" \"$@\" 2>> '{}'{rest}", dir.join(WRAP_ERR).display());
     let op = garenne_pty::proto::Op::Spawn {
         cmd: [&["/bin/sh", "-c", &script, env!("CARGO_BIN_EXE_garenne")], cmd]
             .concat()
